@@ -219,7 +219,6 @@ fn lock_data(metadata: &fs::Metadata) -> io::Result<std::os::unix::net::UnixList
 
 #[cfg(target_os = "linux")]
 pub fn run(install: bool) -> Result<String, String> {
-    use std::process::Command;
     let data = dirs::data_dir().ok_or("Cannot locate your user data directory")?;
     let exe = std::env::current_exe().ok();
     if install {
@@ -244,17 +243,25 @@ pub fn run(install: bool) -> Result<String, String> {
         Change::Applied if install => "Desktop entry installed",
         Change::Applied => "Desktop entry removed",
     };
-    match Command::new("update-desktop-database")
-        .arg(data.join("applications"))
+    refresh_database(&data.join("applications"))
+        .map(|()| message.into())
+        .map_err(|e| format!("{message}, but updating the desktop database failed: {e}"))
+}
+
+/// Refresh the launcher cache when `update-desktop-database` is installed.
+#[cfg(target_os = "linux")]
+fn refresh_database(applications: &Path) -> Result<(), String> {
+    // Nothing to index, and the tool fails on a missing directory.
+    if !applications.is_dir() {
+        return Ok(());
+    }
+    match std::process::Command::new("update-desktop-database")
+        .arg(applications)
         .status()
     {
-        Ok(s) if !s.success() => Err(format!(
-            "{message}, but updating the desktop database failed: {s}"
-        )),
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!(
-            "{message}, but updating the desktop database failed: {e}"
-        )),
-        _ => Ok(message.into()),
+        Ok(s) if !s.success() => Err(s.to_string()),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
     }
 }
 

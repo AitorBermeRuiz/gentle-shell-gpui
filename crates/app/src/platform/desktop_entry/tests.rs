@@ -158,3 +158,12 @@ fn owned_launcher_removal_preserves_packaged_icon_that_preceded_install() {
     assert!(!root.0.join(ENTRY).exists());
     assert_eq!(fs::read(&icon).unwrap(), ICON_BYTES);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn refresh_skips_a_missing_applications_directory() {
+    let root = DataHome::new();
+    let applications = root.0.join("applications");
+    assert_eq!(refresh_database(&applications), Ok(()));
+    assert!(!applications.exists());
+}
