@@ -4,6 +4,8 @@
 //! shell is idle.
 
 pub mod browsers;
+#[cfg(any(target_os = "linux", test))]
+pub mod desktop_entry;
 pub mod font_metadata;
 pub mod gsd;
 pub mod icons;

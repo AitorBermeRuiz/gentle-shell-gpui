@@ -109,7 +109,15 @@ impl Workspace {
             PaletteAction::Settings => self.open_settings(window, cx),
             PaletteAction::Setup => self.open_onboarding(None, window, cx),
             PaletteAction::Welcome => self.open_welcome(None, window, cx),
-            PaletteAction::InstallGsd => self.install_gsd(window, cx),
+            PaletteAction::InstallGsd => {
+                self.run_install(crate::platform::gsd::install, window, cx)
+            }
+            #[cfg(target_os = "linux")]
+            PaletteAction::DesktopEntry { install } => self.run_install(
+                move || crate::platform::desktop_entry::run(install),
+                window,
+                cx,
+            ),
             PaletteAction::OpenExplorer => self.open_explorer(window, cx),
             PaletteAction::NewTab => self.on_new_tab(&NewTab, window, cx),
             PaletteAction::NewTerminalTab => self.on_new_terminal_tab(&NewTerminalTab, window, cx),
@@ -238,12 +246,17 @@ impl Workspace {
         self.switch_workspace(index, window, cx);
     }
 
-    /// Palette → Install `gsd` command; the result arrives as a notification.
-    fn install_gsd(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Run a user-requested installation off the UI thread and report its result.
+    fn run_install(
+        &mut self,
+        action: impl FnOnce() -> Result<String, String> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn_in(window, async move |_, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { crate::platform::gsd::install() })
+                .spawn(async move { action() })
                 .await;
             let _ = cx.update(|window, cx| {
                 let note = match result {
