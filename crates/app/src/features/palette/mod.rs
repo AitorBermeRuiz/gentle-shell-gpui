@@ -74,6 +74,20 @@ pub enum PaletteAction {
     OpenFiles,
     OpenGit,
     SetLayoutPreset(LayoutPreset),
+    /// Focus the active pane's composer (⌘L / Ctrl+Shift+L).
+    FocusComposer,
+    /// Show the Files sidebar and focus the file tree (⌘⇧B / Ctrl+Shift+B).
+    FocusFiles,
+    /// Show the Files sidebar and focus the changes list (⌘⇧G / Ctrl+Shift+G).
+    FocusChanges,
+    /// Switch to the next / previous tab in this workspace.
+    NextTab,
+    PrevTab,
+    /// Move focus to the next / previous pane in this tab.
+    FocusNextPane,
+    FocusPrevPane,
+    /// Switch to tab N (9 = the last tab).
+    ActivateTab(usize),
     SetTabLayout(TabLayout),
     /// Send `/name` as a prompt in the active agent pane.
     Command(String),

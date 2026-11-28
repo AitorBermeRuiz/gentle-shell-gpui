@@ -1059,6 +1059,7 @@ mod tests {
                         drop_hint: None,
                         pane_mode: false,
                         pane_mode_focus: cx.focus_handle(),
+                        leader: None,
                         closed: Vec::new(),
                         music: cx.new(|cx| Music::new(window, cx)),
                         devices: cx.new(DevicePanel::new),
