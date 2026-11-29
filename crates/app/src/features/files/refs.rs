@@ -1,5 +1,5 @@
 //! The sidebar's Branches tab, after Tern: a filter over the repository's
-//! branches, remotes, tags, stashes, linked worktrees and submodules, with
+//! branches, remotes, tags, stashes, other worktrees and submodules, with
 //! HEAD's branch, upstream and ahead/behind counts pinned at the bottom.
 
 use std::collections::HashSet;
@@ -358,6 +358,27 @@ impl RefsView {
         );
     }
 
+    /// An agent tab in a worktree's folder; a folder that is gone opens
+    /// nothing and says so instead.
+    fn open_worktree(&mut self, tree: &Worktree, cx: &mut Context<Self>) {
+        if !tree.missing {
+            cx.emit(RefsEvent::OpenAgent(tree.path.clone()));
+            return;
+        }
+        let next = if tree.locked.is_some() {
+            "Bring the folder back, or unlock and forget the worktree from its menu."
+        } else {
+            "Bring the folder back, or forget the worktree from its menu."
+        };
+        self.error = Some(format!(
+            "No agent tab: the worktree's folder {} is missing. {next}",
+            tree.path.display()
+        ));
+        cx.notify();
+    }
+
+    /// Ask before removing the worktree at `path`, saying what its folder
+    /// holds: what makes git refuse and the ignored files that go with it.
     fn confirm_remove_worktree(
         &mut self,
         path: PathBuf,
@@ -365,27 +386,49 @@ impl RefsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, path) = (this.clone(), path.clone());
-            alert
-                .title(format!("Remove the \u{201c}{title}\u{201d} worktree?"))
-                .description(format!(
-                    "Its folder {} is deleted; the branch stays. git refuses while \
-                     it has uncommitted changes.",
+        self.busy = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let folder = path.clone();
+            let contents = cx
+                .background_executor()
+                .spawn(async move { git::folder_contents(&folder) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                cx.notify();
+                let note = contents.map_or_else(
+                    || {
+                        "Its ignored files, such as .env, go with it. git refuses while it \
+                         has modified or untracked files."
+                            .to_string()
+                    },
+                    |contents| contents.removal_note(),
+                );
+                let description = format!(
+                    "Its folder {} is deleted; the branch stays. {note}",
                     path.display()
-                ))
-                .ok_text("Remove")
-                .ok_variant(ButtonVariant::Danger)
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    let path = path.clone();
-                    let _ = this.update(cx, |this, cx| {
-                        this.git_op(move |top| git::remove_worktree(top, &path), cx)
-                    });
-                    true
-                })
-        });
+                );
+                let this = cx.entity().downgrade();
+                window.open_alert_dialog(cx, move |alert, _, _| {
+                    let (this, path) = (this.clone(), path.clone());
+                    alert
+                        .title(format!("Remove the \u{201c}{title}\u{201d} worktree?"))
+                        .description(description.clone())
+                        .ok_text("Remove")
+                        .ok_variant(ButtonVariant::Danger)
+                        .show_cancel(true)
+                        .on_ok(move |_, _, cx| {
+                            let path = path.clone();
+                            let _ = this.update(cx, |this, cx| {
+                                this.git_op(move |top| git::remove_worktree(top, &path), cx)
+                            });
+                            true
+                        })
+                });
+            });
+        })
+        .detach();
     }
 
     fn checkout(&mut self, branch: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -467,7 +510,7 @@ impl RefsView {
         h_flex()
             .id(SharedString::from(format!("refs-section-{section:?}")))
             .h(rems(ROW_HEIGHT / 16.))
-            .mx_1p5()
+            .w_full()
             .px_1p5()
             .gap_1p5()
             .rounded_md()
@@ -507,7 +550,18 @@ impl RefsView {
             .into_any_element()
     }
 
+    /// A list item is laid out as its own root, so a row only gets the
+    /// list's width (and its text only gives way) when it asks for it: the
+    /// wrapper takes the full width, the row fills it inside the inset.
     fn render_line(&self, line: Line, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .w_full()
+            .px_1p5()
+            .child(self.render_item(line, cx))
+            .into_any_element()
+    }
+
+    fn render_item(&self, line: Line, cx: &mut Context<Self>) -> AnyElement {
         let (section, ix) = match line {
             Line::Header {
                 section,
@@ -640,65 +694,68 @@ impl RefsView {
         .into_any_element()
     }
 
-    /// A linked worktree: a click opens an agent tab in it; its menu also
-    /// removes it, or prunes it once its folder is gone.
+    /// Another worktree, the main one included: a click opens an agent tab
+    /// in it (or says why not, once its folder is gone). Its menu removes
+    /// it, or only forgets it when its folder is gone; a locked one shows
+    /// why and is unlocked first.
     fn render_worktree(&self, w: &Worktree, cx: &mut Context<Self>) -> AnyElement {
         let title = match (&w.branch, &w.head) {
             (Some(branch), _) => branch.clone(),
             (None, Some(head)) => format!("detached at {}", &head[..head.len().min(7)]),
             (None, None) => "bare".to_string(),
         };
-        let flag = if w.prunable {
-            Some(ui::chip("prunable", ui::warning()))
-        } else if w.locked {
-            Some(ui::chip("locked", ui::muted()))
-        } else {
-            None
-        };
-        let (prefix, leaf) = ui::split_path(&w.path);
-        let (path, prunable, locked) = (w.path.clone(), w.prunable, w.locked);
+        let mut chips: Vec<AnyElement> = Vec::new();
+        if w.main {
+            chips.push(ui::chip("main worktree", ui::muted()).into_any_element());
+        }
+        if w.missing {
+            chips.push(ui::chip("missing", ui::warning()).into_any_element());
+        } else if w.prunable {
+            chips.push(ui::chip("prunable", ui::warning()).into_any_element());
+        }
+        if w.locked.is_some() {
+            chips.push(ui::chip("locked", ui::muted()).into_any_element());
+        }
+        let mut tip = w.path.display().to_string();
+        if w.missing {
+            tip.push_str("\nThe folder is missing.");
+        }
+        if let Some(reason) = &w.locked {
+            tip.push('\n');
+            tip.push_str(&lock_label(reason));
+        }
+        let tree = w.clone();
         let weak = cx.entity().downgrade();
-        row(
+        path_row(
             SharedString::from(format!("refs-worktree-{}", w.path.display())),
             IconName::FolderGit,
-            ui::muted(),
             title.clone(),
-            ui::fg(),
-            Some(
-                h_flex()
-                    .min_w_0()
-                    .gap_1()
-                    .child(detail(format!("{prefix}{leaf}")))
-                    .children(flag)
-                    .into_any_element(),
-            ),
+            if w.missing { ui::muted() } else { ui::fg() },
+            &w.path,
+            chips,
+            tip,
         )
-        .when(!prunable, |d| {
-            let path = path.clone();
-            d.cursor_pointer().on_click(
-                cx.listener(move |_, _, _, cx| cx.emit(RefsEvent::OpenAgent(path.clone()))),
-            )
-        })
+        .cursor_pointer()
+        .on_click(cx.listener({
+            let tree = tree.clone();
+            move |this, _, _, cx| this.open_worktree(&tree, cx)
+        }))
         .context_menu(move |menu, _, _| {
-            if prunable {
-                let weak = weak.clone();
-                return menu.item(
-                    PopupMenuItem::new("Prune")
-                        .icon(Icon::new(IconName::Trash))
-                        .on_click(move |_, _, cx| {
-                            let _ =
-                                weak.update(cx, |this, cx| this.git_op(git::prune_worktrees, cx));
-                        }),
-                );
-            }
             let open = {
-                let (weak, path) = (weak.clone(), path.clone());
+                let (weak, tree) = (weak.clone(), tree.clone());
                 move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                    let _ = weak.update(cx, |_, cx| cx.emit(RefsEvent::OpenAgent(path.clone())));
+                    let _ = weak.update(cx, |this, cx| this.open_worktree(&tree, cx));
+                }
+            };
+            let path_op = |op: fn(&Path, &Path) -> Result<(), String>| {
+                let (weak, path) = (weak.clone(), tree.path.clone());
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    let path = path.clone();
+                    let _ = weak.update(cx, |this, cx| this.git_op(move |top| op(top, &path), cx));
                 }
             };
             let remove = {
-                let (weak, path, title) = (weak.clone(), path.clone(), title.clone());
+                let (weak, path, title) = (weak.clone(), tree.path.clone(), title.clone());
                 move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                     let (path, title) = (path.clone(), title.clone());
                     let _ = weak.update(cx, |this, cx| {
@@ -706,13 +763,36 @@ impl RefsView {
                     });
                 }
             };
-            menu.item(
+            let locked = tree.locked.is_some();
+            let menu = match &tree.locked {
+                Some(reason) => menu
+                    .label(lock_label(reason))
+                    .item(
+                        PopupMenuItem::new("Unlock")
+                            .icon(Icon::new(IconName::LockOpen))
+                            .on_click(path_op(git::unlock_worktree)),
+                    )
+                    .separator(),
+                None => menu,
+            };
+            // A folder that is gone: git forgets just this worktree.
+            if tree.missing {
+                return menu.item(
+                    PopupMenuItem::new("Forget worktree")
+                        .icon(Icon::new(IconName::Trash))
+                        .disabled(locked)
+                        .on_click(path_op(git::remove_worktree)),
+                );
+            }
+            let menu = menu.item(
                 PopupMenuItem::new("Open in agent tab")
                     .icon(Icon::new(IconName::Bot))
                     .on_click(open),
-            )
-            .separator()
-            .item(
+            );
+            if tree.main {
+                return menu;
+            }
+            menu.separator().item(
                 PopupMenuItem::new("Remove worktree…")
                     .icon(Icon::new(IconName::Trash))
                     .disabled(locked)
@@ -777,6 +857,9 @@ impl RefsView {
             .into_any_element()
     }
 
+    /// A local branch: a click checks it out. One checked out in another
+    /// worktree (git keeps a branch in one at a time) names that folder
+    /// instead, and a click opens an agent tab there.
     fn render_branch(&self, branch: &RefEntry, cx: &mut Context<Self>) -> AnyElement {
         let trailing = if branch.gone {
             Some(ui::chip("gone", ui::warning()).into_any_element())
@@ -792,16 +875,18 @@ impl RefsView {
         } else {
             None
         };
-        let name = branch.name.clone();
-        let menu_name = branch.name.clone();
-        let current = branch.current;
-        // git keeps a branch in one worktree at a time.
-        let elsewhere = self.snapshot().is_some_and(|repo| {
+        let elsewhere = self.snapshot().and_then(|repo| {
             repo.refs
                 .worktrees
                 .iter()
-                .any(|w| w.branch.as_deref() == Some(branch.name.as_str()))
+                .find(|w| w.branch.as_deref() == Some(branch.name.as_str()))
         });
+        if let Some(tree) = elsewhere {
+            return self.render_branch_in_worktree(branch, tree, trailing, cx);
+        }
+        let name = branch.name.clone();
+        let menu_name = branch.name.clone();
+        let current = branch.current;
         let weak = cx.entity().downgrade();
         row(
             SharedString::from(format!("refs-branch-{}", branch.name)),
@@ -842,8 +927,65 @@ impl RefsView {
             .item(
                 PopupMenuItem::new("New worktree")
                     .icon(Icon::new(IconName::FolderPlus))
-                    .disabled(current || elsewhere)
+                    .disabled(current)
                     .on_click(worktree),
+            )
+        })
+        .into_any_element()
+    }
+
+    fn render_branch_in_worktree(
+        &self,
+        branch: &RefEntry,
+        tree: &Worktree,
+        trailing: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut chips: Vec<AnyElement> = Vec::new();
+        if tree.missing {
+            chips.push(ui::chip("missing", ui::warning()).into_any_element());
+        }
+        chips.extend(trailing);
+        let tip = if tree.missing {
+            format!(
+                "Checked out in the worktree at {}, whose folder is missing.",
+                tree.path.display()
+            )
+        } else {
+            format!(
+                "Checked out in the worktree at {}: click to open an agent tab there.",
+                tree.path.display()
+            )
+        };
+        let tree = tree.clone();
+        let weak = cx.entity().downgrade();
+        path_row(
+            SharedString::from(format!("refs-branch-{}", branch.name)),
+            IconName::FolderGit,
+            branch.name.clone(),
+            ui::fg().opacity(0.85),
+            &tree.path,
+            chips,
+            tip,
+        )
+        .cursor_pointer()
+        .on_click(cx.listener({
+            let tree = tree.clone();
+            move |this, _, _, cx| this.open_worktree(&tree, cx)
+        }))
+        .context_menu(move |menu, _, _| {
+            let (weak, tree) = (weak.clone(), tree.clone());
+            menu.item(
+                PopupMenuItem::new("Open its worktree in agent tab")
+                    .icon(Icon::new(IconName::Bot))
+                    .on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |this, cx| this.open_worktree(&tree, cx));
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("New worktree")
+                    .icon(Icon::new(IconName::FolderPlus))
+                    .disabled(true),
             )
         })
         .into_any_element()
@@ -954,7 +1096,8 @@ impl Render for RefsView {
     }
 }
 
-/// One ref: icon, name, and an optional trailing detail.
+/// One ref: icon, name, and an optional trailing detail. The name gives way
+/// first; the row fills the list's width ([`RefsView::render_line`]).
 fn row(
     id: SharedString,
     icon: IconName,
@@ -965,8 +1108,8 @@ fn row(
 ) -> Stateful<Div> {
     h_flex()
         .id(id)
+        .w_full()
         .h(rems(ROW_HEIGHT / 16.))
-        .mx_1p5()
         .pl(rems(24. / 16.))
         .pr_1p5()
         .gap_2()
@@ -983,6 +1126,63 @@ fn row(
                 .child(title),
         )
         .children(trailing)
+}
+
+/// A row for a folder (a worktree, or a branch checked out in one): the
+/// title, at most half the row; the folder's path, shortened from its start
+/// so its end, the part that tells worktrees apart, stays; `chips`, always
+/// whole. Hovering shows `tip`.
+fn path_row(
+    id: SharedString,
+    icon: IconName,
+    title: String,
+    title_color: Hsla,
+    path: &Path,
+    chips: Vec<AnyElement>,
+    tip: String,
+) -> Stateful<Div> {
+    let (prefix, leaf) = ui::split_path(path);
+    h_flex()
+        .id(id)
+        .w_full()
+        .h(rems(ROW_HEIGHT / 16.))
+        .pl(rems(24. / 16.))
+        .pr_1p5()
+        .gap_2()
+        .rounded_md()
+        .hover(|s| s.bg(ui::surface_hover()))
+        .child(Icon::new(icon).xsmall().text_color(ui::muted()))
+        .child(
+            div()
+                .min_w_0()
+                .max_w(relative(0.5))
+                .truncate()
+                .text_size(rems(13. / 16.))
+                .text_color(title_color)
+                .child(title),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis_start()
+                .text_size(rems(11.5 / 16.))
+                .text_color(ui::faint())
+                .child(format!("{prefix}{leaf}")),
+        )
+        .children(chips.into_iter().map(|chip| div().flex_none().child(chip)))
+        .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
+}
+
+/// A locked worktree's reason, as its menu and tooltip say it.
+fn lock_label(reason: &str) -> String {
+    if reason.is_empty() {
+        "Locked".to_string()
+    } else {
+        format!("Locked: {reason}")
+    }
 }
 
 fn detail(text: String) -> AnyElement {

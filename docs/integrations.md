@@ -647,6 +647,7 @@ App paths: `dirs::data_dir()/gentle-shell-gpui/` (on macOS, `~/Library/Applicati
 | `<config>/banner.json` | Gentle AI | R (Configuration reads the `banner` store when the active tab's Shell serves it; the session hero always reads the file) | `shared/banner.rs`, `settings/snapshot.rs` |
 | `<config>/persona.json`, `<cwd>/.pi/gentle-ai/persona.json` | Gentle AI | R (Configuration reads the `persona` store when the active tab's Shell serves it; the files are the fallback) | `settings/snapshot.rs` |
 | `<cwd>/.pi/gentle-ai/profile.json`, `<git common>/gentle-ai/profile-pin.json` | Gentle AI | R/W (over RPC: the `pins` store, clone layer written by name; Make default's repo-scoped pin still writes the file) | `profiles/pins.rs` |
+| `<git common>/gentle-ai/candidate-views/<id>` (worktrees Gentle Shell's review makes read-only and removes itself) | Gentle Shell | Neither: Branches leaves them out of Worktrees, so nothing opens or removes one | `gentle_core::git::refs::other_worktrees` |
 | `*.jsonl` sessions | Pi | R | `sessions/`, `usage/stats.rs` |
 | `~/.cache/gentle-stream/FluidR3_GM.sf2` | gentle-stream (`setup-samples`) | R (exists?) | `setup/music.rs` |
 

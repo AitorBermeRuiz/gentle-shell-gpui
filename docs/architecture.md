@@ -230,7 +230,7 @@ git/mod.rs           # run git, toplevel; re-exports the types callers use
 git/
 ├── snapshot.rs     # changes for the panel and the tree
 ├── changes.rs      # Changes tab: stage, discard, stash, commit, push
-├── refs.rs         # Branches tab: branches, stash, remote checkout, worktrees (add, remove, prune)
+├── refs.rs         # Branches tab: branches, stash, remote checkout, worktrees (list, add, remove or forget one, unlock, what a removal deletes)
 ├── log.rs          # Git pane: the commits of HEAD, a branch or every ref, total, branches, dirty work tree, upstream, remotes, a command stopped midway
 └── ops.rs          # Git pane: fetch, pull, branch, tag, switch, checkout, cherry-pick, revert, reset, reword, remotes, LFS, continue or abort
 
