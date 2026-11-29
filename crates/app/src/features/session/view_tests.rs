@@ -4107,7 +4107,7 @@ fn music_controls_and_mood_are_dispatched_locally(cx: &mut TestAppContext) {
     });
     for args in ["play", "pause", "next", "stop", "status", "rainy jazz"] {
         type_in_composer(&tab.view, cx, &format!("/gentle:music {args}"));
-        cx.simulate_keystrokes("enter");
+        press_enter(&tab.view, cx);
         cx.run_until_parked();
         assert_eq!(composer_text(&tab.view, cx), "");
         assert_eq!(commands.borrow().last().map(String::as_str), Some(args));
