@@ -18,7 +18,7 @@ pub(super) struct Changelog {
     result: Option<Result<Vec<Note>, String>>,
     expanded: Option<usize>,
     request: u64,
-    task: Option<Task<()>>,
+    _task: Option<Task<()>>,
 }
 
 impl Changelog {
@@ -39,7 +39,7 @@ impl SettingsView {
         self.changelog.expanded = None;
         self.changelog.request = self.changelog.request.wrapping_add(1);
         let request = self.changelog.request;
-        self.changelog.task = Some(cx.spawn(async move |this, cx| {
+        self.changelog._task = Some(cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async move {
                 changelog::fetch(project)
             }).await;

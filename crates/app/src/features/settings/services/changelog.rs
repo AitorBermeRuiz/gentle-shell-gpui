@@ -129,8 +129,9 @@ pub(in crate::features::settings) fn fetch(project: Project) -> Result<Vec<Note>
         .timeout_global(Some(Duration::from_secs(15)))
         .build()
         .into();
+    let url = project.api_url();
     let mut response = agent
-        .get(project.api_url())
+        .get(&url)
         .header("User-Agent", concat!("gentle-shell-gpui/", env!("CARGO_PKG_VERSION")))
         .call()
         .map_err(|e| format!("Couldn't fetch release notes: {e}"))?;

@@ -79,9 +79,7 @@ impl SettingsView {
                         }))
                 })))
             .child(ui::section_label("Description"))
-            .child(ui::field().w_full().child(
-                div().flex_1().min_w_0().child(Textarea::new(&self.bug_report.description).appearance(false)),
-            ))
+            .child(div().w_full().min_w_0().child(Textarea::new(&self.bug_report.description)))
             .child(v_flex().gap_1().p_2().rounded_md().bg(ui::well())
                 .child(ui::section_label("Environment included in the draft"))
                 .child(div().text_xs().text_color(ui::fg()).child(format!("Desktop {version}")))
