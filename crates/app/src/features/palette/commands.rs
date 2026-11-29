@@ -439,8 +439,13 @@ mod tests {
     }
 
     #[test]
-    fn native_pi_pickers_are_not_marked_terminal() {
-        for (name, screen) in [("model", Screen::Model), ("thinking", Screen::Thinking)] {
+    fn native_pi_screens_are_not_marked_terminal() {
+        for (name, screen) in [
+            ("model", Screen::Model),
+            ("thinking", Screen::Thinking),
+            ("settings", Screen::Settings),
+            ("resume", Screen::Resume),
+        ] {
             let row = command_row(command(name, "Picker", true)).unwrap();
             assert!(row.meta.is_empty());
             assert_eq!(row.action, PaletteAction::Screen(screen));

@@ -10,6 +10,10 @@ pub enum Screen {
     Model,
     /// The originating agent's reasoning effort picker.
     Thinking,
+    /// The native Configuration screen.
+    Settings,
+    /// The native Sessions selector.
+    Resume,
     /// Usage, Subscription tab.
     Usage,
     /// Usage, Local stats tab.
@@ -29,7 +33,8 @@ pub enum Screen {
 
 /// The native screen for a typed or picked slash command. `text` is what
 /// follows the `/` (a leading `/` is tolerated): the name plus any arguments.
-/// Model and thinking open pickers without arguments. Profiles subcommands
+/// Model, thinking, settings and resume open native UI without arguments.
+/// Profiles subcommands
 /// (`export`, `import`, …) work over RPC and so are not routed.
 pub fn route(text: &str) -> Option<Screen> {
     let text = text.trim().trim_start_matches('/');
@@ -40,6 +45,8 @@ pub fn route(text: &str) -> Option<Screen> {
     Some(match name {
         "model" if args.is_empty() => Screen::Model,
         "thinking" if args.is_empty() => Screen::Thinking,
+        "settings" if args.is_empty() => Screen::Settings,
+        "resume" if args.is_empty() => Screen::Resume,
         "gentle:usage" => Screen::Usage,
         "gentle:stats" => Screen::Stats,
         "gentle:agents" => Screen::Agents,
@@ -206,6 +213,14 @@ mod tests {
         assert_eq!(route("model custom"), None);
         assert_eq!(route("thinking high"), None);
         assert_eq!(route("models"), None);
+    }
+
+    #[test]
+    fn settings_and_resume_route_only_without_arguments() {
+        assert_eq!(route("/settings"), Some(Screen::Settings));
+        assert_eq!(route(" /resume  "), Some(Screen::Resume));
+        assert_eq!(route("settings extra"), None);
+        assert_eq!(route("resume extra"), None);
     }
 
     #[test]

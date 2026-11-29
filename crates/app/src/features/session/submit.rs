@@ -34,7 +34,7 @@ impl SessionView {
         let typed = self.composer.read(cx).value().trim().to_string();
         if self.pasted.is_empty()
             && let Some((name, "")) = builtins::split_command(&typed)
-            && matches!(name, "model" | "thinking")
+            && matches!(name, "model" | "thinking" | "settings" | "resume")
         {
             self.open_screen_command(name, window, cx);
             return;

@@ -317,6 +317,30 @@ impl Workspace {
                     });
                 }
             }
+            Screen::Settings | Screen::Resume => {
+                if let Some(session) = session {
+                    // Both existing screens use the active agent's backend.
+                    // Reveal the originating pane before opening either one.
+                    let pane = self
+                        .panes
+                        .iter()
+                        .find(|(_, pane)| pane.session.as_ref() == Some(&session))
+                        .map(|(id, _)| *id);
+                    if let Some(pane) = pane {
+                        self.reveal_pane(pane, window, cx);
+                    }
+                    if self.active_session().as_ref() != Some(&session) {
+                        session.update(cx, |s, cx| {
+                            s.note("Open this agent in a workspace pane first.".into(), cx);
+                        });
+                        return;
+                    }
+                }
+                match screen {
+                    Screen::Settings => self.open_settings(window, cx),
+                    _ => self.open_sessions(window, cx),
+                }
+            }
             Screen::Usage => self.open_usage(window, cx),
             Screen::Stats => {
                 self.open_usage(window, cx);

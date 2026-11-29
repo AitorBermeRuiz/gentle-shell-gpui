@@ -12,6 +12,8 @@ use gentle_core::transcript::NoticeLevel;
 pub(super) const BUILTINS: &[(&str, &str)] = &[
     ("model", "Select the model for this session"),
     ("thinking", "Set the reasoning effort for this session"),
+    ("settings", "Open Configuration"),
+    ("resume", "Resume a previous conversation"),
     (
         "compact",
         "Compact the conversation context (optional: what to keep)",
@@ -186,6 +188,9 @@ mod tests {
         );
         assert_eq!(classify("/model"), Submit::Open(Screen::Model));
         assert_eq!(classify("/thinking"), Submit::Open(Screen::Thinking));
+        assert_eq!(classify("/settings"), Submit::Open(Screen::Settings));
+        assert_eq!(classify("/resume"), Submit::Open(Screen::Resume));
+        assert_eq!(classify("/resume extra"), Submit::Prompt);
         assert_eq!(classify("/gentle:usage"), Submit::Open(Screen::Usage));
         assert_eq!(classify("/gentle:profiles"), Submit::Open(Screen::Profiles));
         // With arguments the profiles command works over RPC.

@@ -3952,13 +3952,15 @@ fn enter_opens_a_highlighted_native_screen_once(cx: &mut TestAppContext) {
     assert_eq!(tab.opened(), vec![Screen::Profiles], "and only once");
 }
 
-/// Native pickers remain available in the composer even without a backend feed.
+/// Native Pi screens remain available in the composer even without a backend feed.
 #[gpui::test]
-fn native_pickers_are_visible_and_open_from_the_slash_menu(cx: &mut TestAppContext) {
+fn native_pi_screens_are_visible_and_open_from_the_slash_menu(cx: &mut TestAppContext) {
     let (tab, cx) = slash_tab(&[], cx);
     for (query, name, screen) in [
         ("/mod", "model", Screen::Model),
         ("/think", "thinking", Screen::Thinking),
+        ("/sett", "settings", Screen::Settings),
+        ("/resu", "resume", Screen::Resume),
     ] {
         tab.view.read_with(cx, |view, _| {
             let commands = view.commands();
@@ -3975,7 +3977,10 @@ fn native_pickers_are_visible_and_open_from_the_slash_menu(cx: &mut TestAppConte
         assert_eq!(composer_text(&tab.view, cx), "");
         assert_eq!(sent_prompts(&tab.view, cx), 0);
     }
-    assert_eq!(tab.opened(), vec![Screen::Model, Screen::Thinking]);
+    assert_eq!(
+        tab.opened(),
+        vec![Screen::Model, Screen::Thinking, Screen::Settings, Screen::Resume]
+    );
 }
 
 /// S2: Tab completes a command with a native screen without opening it, and
