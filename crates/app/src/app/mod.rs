@@ -29,121 +29,123 @@ pub fn run(
     url: Option<String>,
     requests: async_channel::Receiver<instance::Incoming>,
 ) {
-    gpui_kit::application()
-        .with_assets(assets::AppAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            Theme::change(ThemeMode::Dark, None, cx);
-            themes::init(cx);
-            crate::features::browser::init(cx);
-            #[cfg(target_os = "macos")]
-            crate::platform::icons::set_dock_icon();
-            app_update::init(cx);
-            crate::features::hydration::init(cx);
-            crate::shared::kisses::init(cx);
-            crate::features::genui::mode::init(cx);
-            crate::features::session::input_style::init(cx);
-            crate::features::backend::init(cx);
-            crate::features::diagnostics::start(cx);
+    let app = gpui_kit::application().with_assets(assets::AppAssets);
+    // Under a Wayland session the window runs on XWayland, where the in-app
+    // browser can embed (`platform::display`).
+    #[cfg(target_os = "linux")]
+    let app = match crate::platform::display::windowing() {
+        Some(request) => app.with_windowing(request),
+        None => app,
+    };
+    app.run(move |cx| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        themes::init(cx);
+        crate::features::browser::init(cx);
+        #[cfg(target_os = "macos")]
+        crate::platform::icons::set_dock_icon();
+        app_update::init(cx);
+        crate::features::hydration::init(cx);
+        crate::shared::kisses::init(cx);
+        crate::features::genui::mode::init(cx);
+        crate::features::session::input_style::init(cx);
+        crate::features::backend::init(cx);
+        crate::features::diagnostics::start(cx);
 
-            bind_keys(cx);
-            cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.on_action(|_: &ZoomIn, cx| step_interface_size(interface_size::bigger, cx));
-            cx.on_action(|_: &ZoomOut, cx| step_interface_size(interface_size::smaller, cx));
-            cx.on_action(|_: &ActualSize, cx| {
-                themes::set_interface_size(interface_size::DEFAULT, cx)
-            });
-            set_menus(cx);
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
+        bind_keys(cx);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &ZoomIn, cx| step_interface_size(interface_size::bigger, cx));
+        cx.on_action(|_: &ZoomOut, cx| step_interface_size(interface_size::smaller, cx));
+        cx.on_action(|_: &ActualSize, cx| themes::set_interface_size(interface_size::DEFAULT, cx));
+        set_menus(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
 
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(size(px(1280.), px(820.)), cx)),
-                window_min_size: Some(size(px(720.), px(480.))),
-                window_background: WindowBackgroundAppearance::Blurred,
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Gentle Shell".into()),
-                    appears_transparent: true,
-                    // Centered in the 36 px title bar (workspace.rs).
-                    traffic_light_position: Some(point(px(14.), px(11.))),
-                }),
-                app_id: Some("dev.gentle-shell.gpui".into()),
-                #[cfg(target_os = "linux")]
-                icon: crate::platform::icons::window_icon(),
-                ..TitleBar::window_options()
-            };
-            integration::register(cx);
-            let (handle, workspace) = gpui_kit::open_window(options, cx, |window, cx| {
-                let workspace = cx.new(|cx| {
-                    Workspace::new(folder.clone(), prompt.clone(), url.clone(), window, cx)
-                });
-                integration::attach_sidebar(&workspace, window, cx);
-                workspace
-            })
-            .expect("failed to open the Gentle Shell window");
-            // Requests from later launches: bring this window forward and act on them.
-            // Weak, so quitting releases the workspace (and stops its tabs' backends).
-            let workspace = workspace.downgrade();
-            cx.spawn(async move |cx| {
-                while let Ok(incoming) = requests.recv().await {
-                    let request = match incoming {
-                        instance::Incoming::Open(request) => request,
-                        instance::Incoming::Workspace { command, reply } => {
-                            let activate = matches!(
-                                &command,
-                                gentle_core::workspace_commands::Command::Create { .. }
-                                    | gentle_core::workspace_commands::Command::Switch { .. }
-                            );
-                            let answered = handle.update(cx, |_, window, cx| {
-                                workspace
-                                    .update(cx, |w, cx| w.workspace_command(command, window, cx))
-                            });
-                            let result = match answered {
-                                Ok(Ok(result)) => result,
-                                _ => Err("The window is closed".into()),
-                            };
-                            if activate && result.is_ok() {
-                                cx.update(|cx| cx.activate(true));
-                            }
-                            let _ = reply.send(result);
-                            continue;
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::centered(size(px(1280.), px(820.)), cx)),
+            window_min_size: Some(size(px(720.), px(480.))),
+            window_background: WindowBackgroundAppearance::Blurred,
+            titlebar: Some(TitlebarOptions {
+                title: Some("Gentle Shell".into()),
+                appears_transparent: true,
+                // Centered in the 36 px title bar (workspace.rs).
+                traffic_light_position: Some(point(px(14.), px(11.))),
+            }),
+            app_id: Some("dev.gentle-shell.gpui".into()),
+            #[cfg(target_os = "linux")]
+            icon: crate::platform::icons::window_icon(),
+            ..TitleBar::window_options()
+        };
+        integration::register(cx);
+        let (handle, workspace) = gpui_kit::open_window(options, cx, |window, cx| {
+            let workspace = cx
+                .new(|cx| Workspace::new(folder.clone(), prompt.clone(), url.clone(), window, cx));
+            integration::attach_sidebar(&workspace, window, cx);
+            workspace
+        })
+        .expect("failed to open the Gentle Shell window");
+        // Requests from later launches: bring this window forward and act on them.
+        // Weak, so quitting releases the workspace (and stops its tabs' backends).
+        let workspace = workspace.downgrade();
+        cx.spawn(async move |cx| {
+            while let Ok(incoming) = requests.recv().await {
+                let request = match incoming {
+                    instance::Incoming::Open(request) => request,
+                    instance::Incoming::Workspace { command, reply } => {
+                        let activate = matches!(
+                            &command,
+                            gentle_core::workspace_commands::Command::Create { .. }
+                                | gentle_core::workspace_commands::Command::Switch { .. }
+                        );
+                        let answered = handle.update(cx, |_, window, cx| {
+                            workspace.update(cx, |w, cx| w.workspace_command(command, window, cx))
+                        });
+                        let result = match answered {
+                            Ok(Ok(result)) => result,
+                            _ => Err("The window is closed".into()),
+                        };
+                        if activate && result.is_ok() {
+                            cx.update(|cx| cx.activate(true));
                         }
-                        // An agent driving a page doesn't pull the window forward.
-                        instance::Incoming::Browser { op, reply } => {
-                            let answered = handle.update(cx, |_, window, cx| {
-                                workspace.update(cx, |w, cx| {
-                                    w.browser_request(op, reply.clone(), window, cx)
-                                })
-                            });
-                            if !matches!(answered, Ok(Ok(()))) {
-                                let _ = reply.send(gentle_core::browser::error(
-                                    "closed",
-                                    "the window is closed",
-                                ));
-                            }
-                            continue;
-                        }
-                    };
-                    // An agent's `gentle-device` doesn't pull the window forward.
-                    let activate = request.device.is_none();
-                    let _ = handle.update(cx, |_, window, cx| {
-                        if activate {
-                            window.activate_window();
-                        }
-                        let _ = workspace.update(cx, |w, cx| w.open_request(request, window, cx));
-                    });
-                    if activate {
-                        cx.update(|cx| cx.activate(true));
+                        let _ = reply.send(result);
+                        continue;
                     }
+                    // An agent driving a page doesn't pull the window forward.
+                    instance::Incoming::Browser { op, reply } => {
+                        let answered = handle.update(cx, |_, window, cx| {
+                            workspace.update(cx, |w, cx| {
+                                w.browser_request(op, reply.clone(), window, cx)
+                            })
+                        });
+                        if !matches!(answered, Ok(Ok(()))) {
+                            let _ = reply.send(gentle_core::browser::error(
+                                "closed",
+                                "the window is closed",
+                            ));
+                        }
+                        continue;
+                    }
+                };
+                // An agent's `gentle-device` doesn't pull the window forward.
+                let activate = request.device.is_none();
+                let _ = handle.update(cx, |_, window, cx| {
+                    if activate {
+                        window.activate_window();
+                    }
+                    let _ = workspace.update(cx, |w, cx| w.open_request(request, window, cx));
+                });
+                if activate {
+                    cx.update(|cx| cx.activate(true));
                 }
-            })
-            .detach();
-            cx.activate(true);
-        });
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
 }
 
 /// The interface size one step from the current one, in every window.
