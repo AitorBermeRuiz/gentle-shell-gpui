@@ -13,6 +13,7 @@ pub mod contrast;
 pub mod credits;
 pub mod devices;
 pub mod diagnostics;
+pub mod display_server;
 pub mod docs;
 pub mod double_interrupt;
 pub mod engram;
