@@ -448,7 +448,12 @@ impl<L: Clone + PartialEq> PaneTree<L> {
                 PaneDirection::Left | PaneDirection::Right => (fy + fh).min(cy + ch) - fy.max(cy),
                 PaneDirection::Up | PaneDirection::Down => (fx + fw).min(cx + cw) - fx.max(cx),
             };
-            let overlap = overlap.max(0.)
+            // A pane beside the focused one with no shared span is
+            // diagonal, not a neighbour in this direction.
+            if overlap <= 0. {
+                continue;
+            }
+            let overlap = overlap
                 / match direction {
                     PaneDirection::Left | PaneDirection::Right => fh.min(ch),
                     PaneDirection::Up | PaneDirection::Down => fw.min(cw),
@@ -852,6 +857,20 @@ mod tests {
                 assert_eq!(tree.neighbour(&3, PaneDirection::Left, SIZE, SIZE), Some(1));
             }
         }
+    }
+
+    #[test]
+    fn neighbour_skips_panes_with_no_overlap() {
+        // [1 | [2 / 3]]: 1 is tall on the left, 2 and 3 are stacked on the
+        // right. Nothing is above or below 1, so up and down stay put
+        // instead of jumping diagonally to the right column.
+        let mut tree = h(1, 2);
+        tree.split(&2, 3, SplitAxis::Vertical);
+        assert_eq!(tree.neighbour(&1, PaneDirection::Up, SIZE, SIZE), None);
+        assert_eq!(tree.neighbour(&1, PaneDirection::Down, SIZE, SIZE), None);
+        assert_eq!(tree.neighbour(&2, PaneDirection::Down, SIZE, SIZE), Some(3));
+        assert_eq!(tree.neighbour(&3, PaneDirection::Up, SIZE, SIZE), Some(2));
+        assert_eq!(tree.neighbour(&3, PaneDirection::Left, SIZE, SIZE), Some(1));
     }
 
     #[test]

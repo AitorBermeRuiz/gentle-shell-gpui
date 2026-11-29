@@ -263,7 +263,9 @@ impl Render for Workspace {
             || window.has_active_sheet(cx)
             || cx.has_active_drag()
             || crate::features::browser::popovers_open(cx);
-        if self.pane_mode && (covered || !window.is_window_active()) {
+        // A sidebar floating over the panes covers them too, so pane mode
+        // ends when one opens.
+        if self.pane_mode && (covered || active_overlay.is_some() || !window.is_window_active()) {
             self.pane_mode = false;
             // Focus still parked on the pane-mode handle goes back to the
             // active pane; an overlay that already took it keeps it.
