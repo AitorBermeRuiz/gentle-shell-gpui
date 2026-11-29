@@ -55,6 +55,117 @@ impl Closed {
     }
 }
 
+/// Whether two pane trees have the same structure (ignoring leaf values).
+fn same_shape<A, B>(a: &PaneTree<A>, b: &PaneTree<B>) -> bool {
+    match (a, b) {
+        (PaneTree::Leaf(_), PaneTree::Leaf(_)) => true,
+        (
+            PaneTree::Split {
+                first: af,
+                second: as_,
+                ..
+            },
+            PaneTree::Split {
+                first: bf,
+                second: bs,
+                ..
+            },
+        ) => same_shape(af, bf) && same_shape(as_, bs),
+        _ => false,
+    }
+}
+
+/// Rebuild the saved slot tree into a live pane tree whose surviving panes
+/// changed ids but kept their places: Open slots take the next leaf of the
+/// (shape-equal) live tree, Closed slots the next restored pane, keeping the
+/// saved split axes, ratios and order.
+fn restore_positionally(
+    layout: &PaneTree<Slot>,
+    live: &PaneTree<PaneId>,
+    reopened: &[PaneId],
+) -> PaneTree<PaneId> {
+    fn walk(
+        node: &PaneTree<Slot>,
+        live_leaves: &mut impl Iterator<Item = PaneId>,
+        reopened: &mut impl Iterator<Item = PaneId>,
+    ) -> PaneTree<PaneId> {
+        match node {
+            PaneTree::Leaf(Slot::Open(_)) => PaneTree::Leaf(
+                live_leaves
+                    .next()
+                    .expect("an open slot matches a live leaf"),
+            ),
+            PaneTree::Leaf(Slot::Closed(_)) => {
+                PaneTree::Leaf(reopened.next().expect("a closed slot has a restored pane"))
+            }
+            PaneTree::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => PaneTree::Split {
+                axis: *axis,
+                ratio: *ratio,
+                first: Box::new(walk(first, live_leaves, reopened)),
+                second: Box::new(walk(second, live_leaves, reopened)),
+            },
+        }
+    }
+    let mut live_leaves = live.leaves().into_iter();
+    let mut reopened = reopened.iter().copied();
+    walk(layout, &mut live_leaves, &mut reopened)
+}
+
+/// Where the single closed pane of a partial close sat.
+#[derive(Clone, Copy)]
+struct Placement {
+    /// The sibling leaf it was split from (the nearest leaf of the sibling
+    /// subtree at close time).
+    neighbour: PaneId,
+    axis: SplitAxis,
+    /// Whether the pane was the first child (left or above) of its split.
+    before: bool,
+}
+
+fn closed_placement(layout: &PaneTree<Slot>) -> Option<Placement> {
+    fn nearest(sibling: &PaneTree<Slot>, closed_before: bool) -> Option<PaneId> {
+        let leaves = sibling.leaves();
+        let leaf = if closed_before {
+            leaves.first()
+        } else {
+            leaves.last()
+        }?;
+        match leaf {
+            Slot::Open(id) => Some(*id),
+            Slot::Closed(_) => None,
+        }
+    }
+    fn walk(
+        node: &PaneTree<Slot>,
+        parent: Option<(&PaneTree<Slot>, SplitAxis, bool)>,
+    ) -> Option<Placement> {
+        match node {
+            PaneTree::Leaf(Slot::Closed(_)) => {
+                let (sibling, axis, before) = parent?;
+                Some(Placement {
+                    neighbour: nearest(sibling, before)?,
+                    axis,
+                    before,
+                })
+            }
+            PaneTree::Leaf(_) => None,
+            PaneTree::Split {
+                axis,
+                first,
+                second,
+                ..
+            } => walk(first, Some((second, *axis, true)))
+                .or_else(|| walk(second, Some((first, *axis, false)))),
+        }
+    }
+    walk(layout, None)
+}
+
 impl Workspace {
     /// Remember that `closing` (all of tab `index`'s panes, or some) are
     /// about to close. Panes that can't be described again aren't kept.
@@ -162,28 +273,19 @@ impl Workspace {
                     Slot::Open(id) => Some(*id),
                     Slot::Closed(_) => None,
                 });
-                let (beside, room) = {
-                    let tab = &self.spaces[space].tabs[index];
-                    let TabState::Built {
-                        tree: live,
-                        focused,
-                    } = &tab.state
-                    else {
-                        unreachable!("a partial close record only exists for a built tab");
-                    };
-                    let beside = if live.contains(focused) {
-                        *focused
-                    } else {
-                        live.leaves()[0]
-                    };
-                    // A pane too small to halve opens the new one as a tab
-                    // instead, exactly as a fresh split does.
-                    let room = self
-                        .pane_sizes(window)
-                        .into_iter()
-                        .find(|(id, ..)| *id == beside)
-                        .is_none_or(|(_, w, h)| fits_split(SplitAxis::Horizontal, w, h));
-                    (beside, room)
+                let focused_id = self.spaces[space].tabs[index].focused();
+                // Sizes must be read before borrowing the tab mutably below.
+                let sizes = self.pane_sizes(window);
+                let placement_plan = if reopened.len() == 1 {
+                    closed_placement(&closed.layout).and_then(|placement| {
+                        let room = sizes
+                            .iter()
+                            .find(|(id, ..)| *id == placement.neighbour)
+                            .is_none_or(|(_, w, h)| fits_split(placement.axis, *w, *h));
+                        room.then_some(placement)
+                    })
+                } else {
+                    None
                 };
                 let tab = &mut self.spaces[space].tabs[index];
                 if let TabState::Built {
@@ -194,15 +296,50 @@ impl Workspace {
                     if still_open.as_ref() == Some(live) {
                         // The tab is as the close left it: rebuild its layout exactly.
                         *live = tree;
+                    } else if same_shape(
+                        still_open.as_ref().expect("a partial close keeps opens"),
+                        live,
+                    ) && let rebuilt =
+                        restore_positionally(&closed.layout, live, &reopened)
+                    {
+                        // The same panes survive, only their ids changed: put
+                        // each reopened pane back where it was.
+                        *live = rebuilt;
                     } else {
-                        // The tab changed since: the panes come back beside its focus.
-                        if room {
-                            for id in reopened {
-                                live.split(&beside, id, SplitAxis::Horizontal);
-                            }
-                        } else {
-                            for id in reopened {
-                                self.push_pane_tab(id, window, cx);
+                        // The tab changed since: a single closed pane comes back
+                        // split from the neighbour it was split from, on its own
+                        // axis and side, if that neighbour still has room; else
+                        // beside the focus as before; else its own tab.
+                        let mut placed = false;
+                        if let Some(placement) =
+                            placement_plan.filter(|p| live.contains(&p.neighbour))
+                        {
+                            live.insert(
+                                &placement.neighbour,
+                                reopened[0],
+                                placement.axis,
+                                placement.before,
+                            );
+                            placed = true;
+                        }
+                        if !placed {
+                            // Fall back to today's behaviour: beside the surviving
+                            // focus (a tab when it has no room).
+                            let beside = focused_id
+                                .filter(|id| live.contains(id))
+                                .unwrap_or_else(|| live.leaves()[0]);
+                            let room = sizes
+                                .iter()
+                                .find(|(id, ..)| *id == beside)
+                                .is_none_or(|(_, w, h)| fits_split(SplitAxis::Horizontal, *w, *h));
+                            if room {
+                                for id in reopened {
+                                    live.split(&beside, id, SplitAxis::Horizontal);
+                                }
+                            } else {
+                                for id in reopened {
+                                    self.push_pane_tab(id, window, cx);
+                                }
                             }
                         }
                     }
@@ -268,7 +405,9 @@ mod tests {
     use super::{
         Closed, DevicePanel, Invisible, Music, Notices, Pane, PaneFactories, PaneItem, PaneKind,
         PaneTree, SavedPane, SavedTab, Slot, Space, SplitAxis, Tab, TabLayout, TabState, Workspace,
+        closed_placement, same_shape,
     };
+    use crate::shared::pane::PaneId;
 
     fn exercise_reopen(cx: &mut TestAppContext, missing_file: bool) {
         cx.update(gpui_kit::init);
@@ -407,6 +546,7 @@ mod tests {
                     music: cx.new(|cx| Music::new(window, cx)),
                     devices: cx.new(DevicePanel::new),
                     focus: cx.focus_handle(),
+                    right_sidebar_focus: cx.focus_handle(),
                 });
                 workspace.update(cx, |workspace, cx| workspace.reopen_closed(window, cx));
                 let notices = window.notifications(cx).len();
@@ -562,5 +702,250 @@ mod tests {
     #[gpui::test]
     fn reopen_beside_a_pane_with_room_restores_beside(cx: &mut TestAppContext) {
         exercise_reopen_beside(cx, false);
+    }
+
+    fn saved(kind: PaneKind, cwd: &std::path::Path) -> SavedPane {
+        SavedPane {
+            kind,
+            cwd: cwd.to_path_buf(),
+            path: None,
+            session: None,
+        }
+    }
+
+    fn open(id: PaneId) -> Slot {
+        Slot::Open(id)
+    }
+
+    fn closed(kind: PaneKind, cwd: &std::path::Path) -> Slot {
+        Slot::Closed(saved(kind, cwd))
+    }
+
+    /// The single closed pane's placement in the saved layout.
+    #[test]
+    fn placement_records_neighbour_axis_and_side() {
+        let layout = PaneTree::Split {
+            axis: SplitAxis::Horizontal,
+            ratio: 0.5,
+            first: Box::new(PaneTree::Leaf(open(1))),
+            second: Box::new(PaneTree::Split {
+                axis: SplitAxis::Vertical,
+                ratio: 0.5,
+                first: Box::new(PaneTree::Leaf(open(2))),
+                second: Box::new(PaneTree::Leaf(closed(
+                    PaneKind::Terminal,
+                    std::path::Path::new("/x"),
+                ))),
+            }),
+        };
+        let placement = closed_placement(&layout).expect("one closed leaf");
+        assert_eq!(placement.neighbour, 2);
+        assert_eq!(placement.axis, SplitAxis::Vertical);
+        assert!(!placement.before, "3 sat below 2, so after");
+
+        // [[A / B] | C]: closing B (after A) has neighbour A.
+        let layout = PaneTree::Split {
+            axis: SplitAxis::Horizontal,
+            ratio: 0.5,
+            first: Box::new(PaneTree::Split {
+                axis: SplitAxis::Vertical,
+                ratio: 0.5,
+                first: Box::new(PaneTree::Leaf(open(1))),
+                second: Box::new(PaneTree::Leaf(closed(
+                    PaneKind::Terminal,
+                    std::path::Path::new("/x"),
+                ))),
+            }),
+            second: Box::new(PaneTree::Leaf(open(3))),
+        };
+        let placement = closed_placement(&layout).expect("one closed leaf");
+        assert_eq!(placement.neighbour, 1);
+        assert_eq!(placement.axis, SplitAxis::Vertical);
+        assert!(!placement.before, "B sat below A, so after");
+
+        // Two closed leaves: no single placement.
+        let two = PaneTree::Split {
+            axis: SplitAxis::Horizontal,
+            ratio: 0.5,
+            first: Box::new(PaneTree::Leaf(closed(
+                PaneKind::Terminal,
+                std::path::Path::new("/x"),
+            ))),
+            second: Box::new(PaneTree::Leaf(closed(
+                PaneKind::Terminal,
+                std::path::Path::new("/x"),
+            ))),
+        };
+        assert!(closed_placement(&two).is_none());
+    }
+
+    /// Same split structure but different leaf values.
+    #[test]
+    fn shape_ignores_leaf_values() {
+        let a = PaneTree::Split {
+            axis: SplitAxis::Horizontal,
+            ratio: 0.5,
+            first: Box::new(PaneTree::Leaf(Slot::Open(1))),
+            second: Box::new(PaneTree::Leaf(Slot::Closed(saved(
+                PaneKind::Terminal,
+                std::path::Path::new("/x"),
+            )))),
+        };
+        let b = PaneTree::Split {
+            axis: SplitAxis::Horizontal,
+            ratio: 0.4,
+            first: Box::new(PaneTree::Leaf(9)),
+            second: Box::new(PaneTree::Leaf(7)),
+        };
+        assert!(same_shape(&a, &b));
+        assert!(!same_shape(&a, &PaneTree::Leaf(Slot::Open(1))));
+    }
+
+    /// Reopening a pane restores its original split axis and side when the
+    /// tab changed since the close.
+    fn exercise_reopen_axis(cx: &mut TestAppContext, cramped: bool) {
+        let root = std::env::temp_dir().join(format!(
+            "gentle-reopen-axis-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+
+        // The tab changed since the close: the neighbour (2) now sits beside
+        // a brand-new pane (3), where the close recorded 2 with the closed
+        // pane stacked below it.
+        let mut source = Space::new("Source".into(), root.clone());
+        source.tabs.push(Tab {
+            id: 1,
+            pinned: false,
+            state: TabState::Built {
+                tree: PaneTree::Split {
+                    axis: SplitAxis::Horizontal,
+                    ratio: 0.5,
+                    first: Box::new(PaneTree::Leaf(2)),
+                    second: Box::new(PaneTree::Leaf(3)),
+                },
+                focused: 2,
+            },
+        });
+
+        with_workspace(cx, vec![source], 0, move |ws, window, cx| {
+            if cramped {
+                // No room to split 2 horizontally, but enough height to stack.
+                window.resize(size(px(560.), px(900.)));
+                window.bounds_changed(cx);
+            } else {
+                window.resize(size(px(1600.), px(900.)));
+                window.bounds_changed(cx);
+            }
+            ws.panes
+                .insert(2, inert_pane(&root, PaneKind::Terminal, cx));
+            ws.panes
+                .insert(3, inert_pane(&root, PaneKind::Terminal, cx));
+            ws.closed.push(Closed {
+                space: 0,
+                tab: 1,
+                index: 0,
+                pinned: false,
+                // At close time the pane was stacked below its neighbour (2).
+                layout: PaneTree::Split {
+                    axis: SplitAxis::Vertical,
+                    ratio: 0.5,
+                    first: Box::new(PaneTree::Leaf(open(2))),
+                    second: Box::new(PaneTree::Leaf(closed(PaneKind::Terminal, &root))),
+                },
+                title: "Closed".into(),
+            });
+            ws.reopen_closed(window, cx);
+            let reopened = ws
+                .panes
+                .keys()
+                .copied()
+                .find(|id| !matches!(id, 2 | 3))
+                .expect("the pane came back");
+            // No new tab in either case: it came back into the surviving tab.
+            assert_eq!(ws.spaces[0].tabs.len(), 1);
+            let tree = ws.spaces[0].tabs[0].built_tree().expect("built");
+            assert_eq!(tree.leaves(), vec![2, reopened, 3]);
+            // The pane is stacked below its neighbour, not beside it.
+            let (axis, before) = split_axis_of(tree, reopened).expect("split holds the pane");
+            assert_eq!(axis, SplitAxis::Vertical);
+            assert!(!before, "the pane sat below its neighbour");
+        });
+    }
+
+    /// The immediate split holding `pane`, with its axis and whether `pane`
+    /// is its first child.
+    fn split_axis_of(tree: &PaneTree<PaneId>, pane: PaneId) -> Option<(SplitAxis, bool)> {
+        match tree {
+            PaneTree::Leaf(_) => None,
+            PaneTree::Split {
+                axis,
+                first,
+                second,
+                ..
+            } => {
+                if matches!(**first, PaneTree::Leaf(id) if id == pane) {
+                    Some((*axis, true))
+                } else if matches!(**second, PaneTree::Leaf(id) if id == pane) {
+                    Some((*axis, false))
+                } else {
+                    split_axis_of(first, pane).or_else(|| split_axis_of(second, pane))
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn reopen_restores_the_original_split_axis(cx: &mut TestAppContext) {
+        exercise_reopen_axis(cx, false);
+    }
+
+    #[gpui::test]
+    fn reopen_stacks_instead_of_a_tab_when_only_height_fits(cx: &mut TestAppContext) {
+        exercise_reopen_axis(cx, true);
+    }
+
+    /// Neighbour gone: fall back to beside the surviving focus, as before.
+    #[test]
+    fn reopen_with_a_missing_neighbour_falls_back_beside_the_focus() {
+        // [[1 / B] | [2 | 3]] closes B; the live tab kept only 2 and 3, so B's
+        // neighbour (1) is gone.
+        let layout = PaneTree::Split {
+            axis: SplitAxis::Horizontal,
+            ratio: 0.5,
+            first: Box::new(PaneTree::Split {
+                axis: SplitAxis::Vertical,
+                ratio: 0.5,
+                first: Box::new(PaneTree::Leaf(Slot::Open(1))),
+                second: Box::new(PaneTree::Leaf(Slot::Closed(saved(
+                    PaneKind::Terminal,
+                    std::path::Path::new("/x"),
+                )))),
+            }),
+            second: Box::new(PaneTree::Split {
+                axis: SplitAxis::Horizontal,
+                ratio: 0.5,
+                first: Box::new(PaneTree::Leaf(Slot::Open(2))),
+                second: Box::new(PaneTree::Leaf(Slot::Open(3))),
+            }),
+        };
+        let placement = closed_placement(&layout).expect("one closed leaf");
+        assert_eq!(placement.neighbour, 1);
+        // The live tree no longer holds 1, so the caller's fallback path runs.
+        let live = PaneTree::Split {
+            axis: SplitAxis::Horizontal,
+            ratio: 0.5,
+            first: Box::new(PaneTree::Leaf(2)),
+            second: Box::new(PaneTree::Leaf(3)),
+        };
+        assert!(!live.contains(&placement.neighbour));
     }
 }
