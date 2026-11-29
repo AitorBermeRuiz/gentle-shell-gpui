@@ -1059,6 +1059,10 @@ impl SessionView {
     /// command list): Pi replaces the session on the same backend, so the
     /// conversation and the channel start over on the one it reports.
     pub(super) fn replace_session(&mut self, command: Value, cx: &mut Context<Self>) {
+        if self.fork_pending {
+            self.note("Wait for the conversation fork to finish.".into(), cx);
+            return;
+        }
         // Counted when asked, not on the answer: what the backend says while
         // it switches (the new session's startup notices) is the new one's.
         let before = self.conversation;
@@ -1079,6 +1083,10 @@ impl SessionView {
 
     /// RPC `switch_session` to a saved conversation.
     pub fn open_session(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.fork_pending {
+            self.note("Wait for the conversation fork to finish.".into(), cx);
+            return;
+        }
         // Another conversation, counted when asked (see `replace_session`);
         // resuming the one shown (at launch, on a restart) is not.
         let before = self.conversation;

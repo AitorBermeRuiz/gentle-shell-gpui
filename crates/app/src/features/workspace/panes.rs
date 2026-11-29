@@ -163,6 +163,40 @@ impl Workspace {
         id
     }
 
+    /// Keep the forked live process in a new tab, restoring the original
+    /// saved conversation in the old pane's layout.
+    fn finish_fork(
+        &mut self,
+        id: PaneId,
+        session: &Entity<SessionView>,
+        original: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.spaces.iter().any(|space| space.tabs.iter().any(|tab| tab.state.contains(&id))) {
+            return;
+        }
+        self.reveal_pane(id, window, cx);
+        let (cwd, backend) = {
+            let agent = session.read(cx);
+            (agent.cwd().clone(), agent.credential_backend())
+        };
+        let restored = self.new_agent_pane(cwd, None, Some(original), false, window, cx);
+        if let Some(agent) = self.panes.get(&restored).and_then(|pane| pane.session.clone()) {
+            agent.update(cx, |agent, _| agent.set_fork_backend(backend));
+        }
+        if let Some(tab) = self.tab_mut() {
+            if let Some(tree) = tab.built_tree_mut() {
+                tree.swap(&id, &restored);
+            }
+            if tab.focused() == Some(id) {
+                tab.state.set_focused(restored);
+            }
+        }
+        self.push_pane_tab(id, window, cx);
+        self.schedule_save(cx);
+    }
+
     /// What an agent asks of the window: pane `id` shows it (its own pane, or
     /// the canvas it floats in).
     pub(super) fn on_session_event(
@@ -223,6 +257,12 @@ impl Workspace {
             }
             SessionEvent::OpenScreen(screen) => {
                 self.open_screen(*screen, Some(session.clone()), window, cx)
+            }
+            SessionEvent::ForkCreated { original } => {
+                if matches!(&self.overlay, Some((Overlay::Fork(view), _)) if view.read(cx).is_for(session)) {
+                    self.close_overlay(window, cx);
+                }
+                self.finish_fork(id, session, original.clone(), window, cx);
             }
             SessionEvent::OpenMemory(target) => {
                 let cwd = session.read(cx).cwd().clone();

@@ -20,6 +20,8 @@ pub enum Screen {
     Logout,
     /// Information and statistics for the originating conversation.
     SessionInfo,
+    /// Choose a previous user message to fork the conversation.
+    Fork,
     /// Usage, Subscription tab.
     Usage,
     /// Usage, Local stats tab.
@@ -55,6 +57,7 @@ pub fn route(text: &str) -> Option<Screen> {
         "login" if args.is_empty() => Screen::Login,
         "logout" if args.is_empty() => Screen::Logout,
         "session" if args.is_empty() => Screen::SessionInfo,
+        "fork" if args.is_empty() => Screen::Fork,
         "gentle:usage" => Screen::Usage,
         "gentle:stats" => Screen::Stats,
         "gentle:agents" => Screen::Agents,
@@ -243,6 +246,12 @@ mod tests {
     fn session_info_routes_only_without_arguments() {
         assert_eq!(route("/session"), Some(Screen::SessionInfo));
         assert_eq!(route("session extra"), None);
+    }
+
+    #[test]
+    fn fork_routes_only_without_arguments() {
+        assert_eq!(route("/fork"), Some(Screen::Fork));
+        assert_eq!(route("fork extra"), None);
     }
 
     #[test]

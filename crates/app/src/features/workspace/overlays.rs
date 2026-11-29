@@ -360,6 +360,19 @@ impl Workspace {
                     _ => unreachable!(),
                 }
             }
+            Screen::Fork => {
+                if let Some(session) = session.or_else(|| self.active_session()) {
+                    let pane = self
+                        .panes
+                        .iter()
+                        .find(|(_, pane)| pane.session.as_ref() == Some(&session))
+                        .map(|(id, _)| *id);
+                    if let Some(pane) = pane {
+                        self.reveal_pane(pane, window, cx);
+                        self.open_fork(session, window, cx);
+                    }
+                }
+            }
             Screen::Usage => self.open_usage(window, cx),
             Screen::Stats => {
                 self.open_usage(window, cx);
@@ -469,6 +482,23 @@ impl Workspace {
             },
         );
         self.overlay = Some((Overlay::Sessions(view), subscription));
+        cx.notify();
+    }
+
+    fn open_fork(
+        &mut self,
+        session: Entity<SessionView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| ForkView::new(session, window, cx));
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, _: &ForkEvent, window, cx| this.close_overlay(window, cx),
+        );
+        self.overlay = Some((Overlay::Fork(view.clone()), subscription));
+        view.update(cx, |view, cx| view.load(cx));
         cx.notify();
     }
 

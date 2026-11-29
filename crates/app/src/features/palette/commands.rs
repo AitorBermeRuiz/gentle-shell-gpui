@@ -448,6 +448,7 @@ mod tests {
             ("login", Screen::Login),
             ("logout", Screen::Logout),
             ("session", Screen::SessionInfo),
+            ("fork", Screen::Fork),
         ] {
             let row = command_row(command(name, "Picker", true)).unwrap();
             assert!(row.meta.is_empty());

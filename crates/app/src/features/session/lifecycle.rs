@@ -360,6 +360,7 @@ impl SessionView {
         self.capture = None;
         self.usage.compacting = false;
         self.usage.reset_context();
+        self.fork_pending = false;
         self.set_model_default(None, cx);
         // A folder that's gone starts nothing: spawning there would blame
         // the launcher. The tab says so and keeps the conversation it would

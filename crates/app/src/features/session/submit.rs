@@ -31,12 +31,16 @@ impl SessionView {
     /// user's own attachments are judged first, then the disk (off the UI
     /// thread), then the backend.
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fork_pending {
+            self.note("Wait for the conversation fork to finish.".into(), cx);
+            return;
+        }
         let typed = self.composer.read(cx).value().trim().to_string();
         if self.pasted.is_empty()
             && let Some((name, "")) = builtins::split_command(&typed)
             && matches!(
                 name,
-                "model" | "thinking" | "settings" | "resume" | "login" | "logout" | "session"
+                "model" | "thinking" | "settings" | "resume" | "login" | "logout" | "session" | "fork"
             )
         {
             self.open_screen_command(name, window, cx);
@@ -237,6 +241,10 @@ impl SessionView {
     /// Run a slash command the way typing it would: built-ins and natively
     /// shown commands run here, the rest goes to Pi.
     pub fn run_prompt(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.fork_pending {
+            self.note("Wait for the conversation fork to finish.".into(), cx);
+            return;
+        }
         if !self.intercept(&text, cx) {
             self.send_prompt(text, cx);
         }

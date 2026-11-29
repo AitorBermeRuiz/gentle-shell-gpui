@@ -19,6 +19,7 @@ mod agents;
 mod attachments;
 mod builtins;
 mod events;
+mod fork;
 pub mod input_style;
 mod lifecycle;
 mod reads;
@@ -30,6 +31,7 @@ mod view;
 mod view_tests;
 
 pub use agents::{AgentsPanel, AgentsTab};
+pub(crate) use fork::{ForkEvent, ForkView};
 pub(crate) use reads::READ_DECIDE_WAIT;
 pub(crate) use state::desktop::reads::{
     ReadFailure, ReadOutcome, ReadRequest, ReadSupport, ReadTicket,
@@ -63,6 +65,8 @@ pub enum SessionEvent {
     /// A Gentle Shell command whose UI is terminal-only was run (typed or
     /// from the palette): open the app's own screen for it instead.
     OpenScreen(gentle_core::commands::Screen),
+    /// Pi forked this process; restore the original in its old layout.
+    ForkCreated { original: PathBuf },
     /// The session's Engram status was clicked: the Memory screen on the
     /// project and memory it names.
     OpenMemory(gentle_core::engram::MemoryTarget),
@@ -216,6 +220,7 @@ pub struct SessionView {
     skill_dirs: Vec<(String, PathBuf)>,
     session_name: Option<String>,
     session_file: Option<PathBuf>,
+    fork_pending: bool,
     /// Which conversation the tab shows, counting each time another one
     /// replaces it on this backend (⌘N, `/new`, `/clone`, switching to
     /// another session); a restart or resume on the same one keeps it.
@@ -430,6 +435,7 @@ impl SessionView {
             skill_dirs: Vec::new(),
             session_name: None,
             session_file: None,
+            fork_pending: false,
             conversation: 0,
             title: None,
             active_shell: None,
@@ -487,6 +493,13 @@ impl SessionView {
         self.runs_on
             .clone()
             .unwrap_or_else(|| crate::features::backend::for_tab(&self.cwd))
+    }
+
+    /// A restored fork origin must run on the same backend as its source.
+    pub(crate) fn set_fork_backend(&mut self, backend: gentle_core::backend::Backend) {
+        if !self.backend.started {
+            self.runs_on = Some(backend);
+        }
     }
 
     /// Pairs this agent with a canvas; set before its backend starts.
