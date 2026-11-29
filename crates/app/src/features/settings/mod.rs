@@ -308,6 +308,11 @@ impl SettingsView {
         self.navigate_to(SettingsPage::Hotkeys, cx);
     }
 
+    /// `/gentle:music` when the player is not installed or usable.
+    pub(crate) fn show_music(&mut self, cx: &mut Context<Self>) {
+        self.navigate_to(SettingsPage::Integrations, cx);
+    }
+
     /// Reuse a single navigation path for the sidebar, compact picker and search.
     fn navigate_to(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.compact_categories_open = false;

@@ -386,6 +386,7 @@ impl Workspace {
                 }
             }
             Screen::Bug => self.open_bug_report("", window, cx),
+            Screen::Music => self.open_music("", window, cx),
             Screen::Usage => self.open_usage(window, cx),
             Screen::Stats => {
                 self.open_usage(window, cx);
@@ -414,6 +415,23 @@ impl Workspace {
                 self.open_tower(window, cx);
             }
         }
+    }
+
+    /// Reuse the title-bar player, or its existing installation settings.
+    pub(super) fn open_music(&mut self, args: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.music.read(cx).available() {
+            self.open_settings(window, cx);
+            if let Some((Overlay::Settings(view), _)) = &self.overlay {
+                view.update(cx, |view, cx| view.show_music(cx));
+            }
+            return;
+        }
+        self.close_overlay(window, cx);
+        self.music.update(cx, |music, cx| {
+            music.set_open(true, window, cx);
+            music.run_command(args, cx);
+        });
+        cx.notify();
     }
 
     /// Gentle Tower in a tab of its own, so it spans the whole window: the

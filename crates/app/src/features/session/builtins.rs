@@ -21,6 +21,7 @@ pub(super) const BUILTINS: &[(&str, &str)] = &[
     ("hotkeys", "Show keyboard shortcuts in Configuration"),
     ("changelog", "Browse release notes in Configuration"),
     ("bug", "Prepare a bug report (optional description)"),
+    ("gentle:music", "Open the music player (play, pause, next, stop, status or mood)"),
     (
         "compact",
         "Compact the conversation context (optional: what to keep)",

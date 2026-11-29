@@ -261,6 +261,7 @@ impl Workspace {
             SessionEvent::BugReport(hint) => {
                 self.open_bug_report(hint, window, cx);
             }
+            SessionEvent::MusicCommand(args) => self.open_music(args, window, cx),
             SessionEvent::ForkCreated { original } => {
                 if matches!(&self.overlay, Some((Overlay::Fork(view), _)) if view.read(cx).is_for(session)) {
                     self.close_overlay(window, cx);

@@ -43,6 +43,8 @@ pub enum Screen {
     Changes,
     /// Gentle Tower, in a tab of its own instead of the system browser.
     Tower,
+    /// The existing gentle-stream player.
+    Music,
 }
 
 /// The native screen for a typed or picked slash command. `text` is what
@@ -75,6 +77,7 @@ pub fn route(text: &str) -> Option<Screen> {
         "gentle:commands" => Screen::Palette,
         "gentle:changes" => Screen::Changes,
         "gentle:tower" => Screen::Tower,
+        "gentle:music" => Screen::Music,
         _ => return None,
     })
 }
@@ -98,7 +101,6 @@ const SOON: &[(&str, &str)] = &[
     ("trust", "Save project trust decision"),
     ("gentle:customize", "Customize Gentle Shell"),
     ("gentle:voice", "Local voice dictation"),
-    ("gentle:music", "Control the terminal music player"),
     ("history", "Search prompt history"),
     ("gentle:images", "List cached draft image paths"),
     ("gentle:review-session-permission", "Manage terminal review session permission"),
@@ -414,6 +416,10 @@ mod tests {
         assert_eq!(route("gentle:commands"), Some(Screen::Palette));
         assert_eq!(route("gentle:changes"), Some(Screen::Changes));
         assert_eq!(route("gentle:tower"), Some(Screen::Tower));
+        assert_eq!(route("gentle:music"), Some(Screen::Music));
+        assert_eq!(route("/gentle:music pause"), Some(Screen::Music));
+        assert!(!extension_pending("gentle:music", Some(false)));
+        assert!(!soon("gentle:music"));
     }
 
     #[test]
@@ -494,7 +500,6 @@ mod tests {
             "gentle:customize",
             "gentle:guide",
             "gentle:voice",
-            "gentle:music",
             "gentle:panel",
             "history",
         ] {

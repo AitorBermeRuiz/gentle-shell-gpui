@@ -219,7 +219,7 @@ Categories: All, Commands, Workspaces, Files, Branches. Includes every Gentle Sh
 
 <br>
 
-Commands without a native implementation or RPC support are visible but disabled with a SOON label in both command menus. Internal transport commands and the terminal-only `/gentle:guide` and `/gentle:panel` are hidden. Double-click an agent tab to rename its session.
+`/gentle:music` opens the existing native player (or its installation settings); explicit controls and mood text use the same gentle-stream client. Commands without a native implementation or RPC support are visible but disabled with a SOON label in both command menus. Internal transport commands and the terminal-only `/gentle:guide` and `/gentle:panel` are hidden. Double-click an agent tab to rename its session.
 
 </details>
 

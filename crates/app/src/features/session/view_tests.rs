@@ -4019,6 +4019,7 @@ fn native_pi_screens_are_visible_and_open_from_the_slash_menu(cx: &mut TestAppCo
         ("/hotkeys", "hotkeys", Screen::Hotkeys),
         ("/changelog", "changelog", Screen::Changelog),
         ("/bug", "bug", Screen::Bug),
+        ("/gentle:music", "gentle:music", Screen::Music),
     ] {
         tab.view.read_with(cx, |view, _| {
             let commands = view.commands();
@@ -4049,6 +4050,7 @@ fn native_pi_screens_are_visible_and_open_from_the_slash_menu(cx: &mut TestAppCo
             Screen::Hotkeys,
             Screen::Changelog,
             Screen::Bug,
+            Screen::Music,
         ]
     );
 }
