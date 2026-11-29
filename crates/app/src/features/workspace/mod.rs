@@ -52,6 +52,7 @@ mod actions;
 mod badge;
 mod closed;
 mod commands;
+pub(crate) mod last_tab;
 mod layout;
 mod menu;
 mod overlays;
