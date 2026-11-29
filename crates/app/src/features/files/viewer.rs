@@ -960,17 +960,20 @@ impl FileView {
         let has_mode = !toggle_labels.is_empty();
         // Include conservative room for xsmall buttons and their gaps.
         // The compact mode menu and diff wrapping control remain usable.
-        let action_count = 2 + usize::from(edit.is_some())
-            + usize::from(has_mode) + usize::from(diff_mode.is_some());
+        let action_count = 2
+            + usize::from(edit.is_some())
+            + usize::from(has_mode)
+            + usize::from(diff_mode.is_some());
         let reserved = 32. + 8. + action_count as f32 * 32.;
         let stacked = needs_action_row(available, reserved, 56.);
-        let name_width = (chars(&self.crumbs.1) * 7.6).max(56.)
-            + 22. + if dirty { 13. } else { 0. };
+        let name_width =
+            (chars(&self.crumbs.1) * 7.6).max(56.) + 22. + if dirty { 13. } else { 0. };
         let mut budget = HeaderBudget::new(available, reserved + name_width);
         let full_mode_width = toggle_labels
             .iter()
             .map(|label| chars(label) * 7.5 + 24.)
-            .sum::<f32>() + 14.;
+            .sum::<f32>()
+            + 14.;
         let full_mode = has_mode && !stacked && budget.take((full_mode_width - 28.).max(0.));
         let chip_label = if self.meta.plain {
             PLAIN_NOTE
@@ -978,10 +981,11 @@ impl FileView {
             self.meta.language
         };
         let show_saved = !stacked && just_saved && budget.take(66.);
-        let show_change = !stacked && self.meta.change.is_some_and(|(status, added, removed)| {
-            let counts = format!("+{added} −{removed}");
-            budget.take(chars(&counts) * 7. + chars(status) * 6. + 42.)
-        });
+        let show_change = !stacked
+            && self.meta.change.is_some_and(|(status, added, removed)| {
+                let counts = format!("+{added} −{removed}");
+                budget.take(chars(&counts) * 7. + chars(status) * 6. + 42.)
+            });
         let show_language = !stacked && budget.take(chars(chip_label) * 6. + 24.);
         let show_facts = !stacked && !facts.is_empty() && budget.take(chars(&facts) * 6.6 + 8.);
         let show_prefix = !stacked && budget.take((chars(&self.crumbs.0) * 6.8).min(90.) + 8.);

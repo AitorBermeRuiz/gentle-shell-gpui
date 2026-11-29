@@ -33,8 +33,7 @@ pub(super) fn allocate(
     compact: bool,
     other_docks: f32,
 ) -> Allocation {
-    let room = (window - ROW_PADDING - rails as f32 * (ACTIVITY_BAR_WIDTH + ROW_GAP)
-        - other_docks)
+    let room = (window - ROW_PADDING - rails as f32 * (ACTIVITY_BAR_WIDTH + ROW_GAP) - other_docks)
         .max(0.);
     let compact_tabs = tabs.0.min(COMPACT_SIDEBAR_WIDTH * tabs.1 / ROW_GAP) + tabs.1;
     let center = WORK_AREA_MIN_WIDTH.min((room - compact_tabs).max(0.));
@@ -173,7 +172,10 @@ pub(super) fn coexist(
     }
 
     let browser_width = if browser_docked {
-        requests.browser.width.min(requests.browser.minimum + remaining)
+        requests
+            .browser
+            .width
+            .min(requests.browser.minimum + remaining)
     } else {
         0.
     };
@@ -232,7 +234,11 @@ mod tests {
         assert_eq!(a.files.0, SIDEBAR_MIN_WIDTH);
         assert!(a.tabs.0 >= SIDEBAR_MIN_WIDTH && a.tabs.0 < 480.);
         assert!(!a.compact);
-        assert!(occupied(a) <= 1100. - ROW_PADDING - 2. * (ACTIVITY_BAR_WIDTH + ROW_GAP) - WORK_AREA_MIN_WIDTH + 0.01);
+        assert!(
+            occupied(a)
+                <= 1100. - ROW_PADDING - 2. * (ACTIVITY_BAR_WIDTH + ROW_GAP) - WORK_AREA_MIN_WIDTH
+                    + 0.01
+        );
     }
 
     #[test]
@@ -296,17 +302,29 @@ mod tests {
         let now = Instant::now();
         let later = now + std::time::Duration::from_secs(1);
         DockRequests {
-            right_at: Some(if newest == Auxiliary::Right { later } else { now }),
+            right_at: Some(if newest == Auxiliary::Right {
+                later
+            } else {
+                now
+            }),
             manual_float_at: None,
             browser: DockRequest {
                 width: 420.,
                 minimum: 320.,
-                requested_at: Some(if newest == Auxiliary::Browser { later } else { now }),
+                requested_at: Some(if newest == Auxiliary::Browser {
+                    later
+                } else {
+                    now
+                }),
             },
             devices: DockRequest {
                 width: 400.,
                 minimum: 400.,
-                requested_at: Some(if newest == Auxiliary::Devices { later } else { now }),
+                requested_at: Some(if newest == Auxiliary::Devices {
+                    later
+                } else {
+                    now
+                }),
             },
         }
     }
@@ -315,14 +333,35 @@ mod tests {
     fn newest_dock_replaces_an_older_one_when_space_is_limited() {
         let tabs = (COMPACT_SIDEBAR_WIDTH, ROW_GAP);
         let files = (260., ROW_GAP);
-        let a = coexist(1000., 1, tabs, files, true, competing_requests(Auxiliary::Browser));
+        let a = coexist(
+            1000.,
+            1,
+            tabs,
+            files,
+            true,
+            competing_requests(Auxiliary::Browser),
+        );
         assert!(a.browser_width >= 320.);
         assert_eq!(a.layout.files.0, 0.);
         assert!(!a.devices_docked);
-        let b = coexist(1000., 1, tabs, files, true, competing_requests(Auxiliary::Right));
+        let b = coexist(
+            1000.,
+            1,
+            tabs,
+            files,
+            true,
+            competing_requests(Auxiliary::Right),
+        );
         assert!(b.layout.files.0 >= SIDEBAR_MIN_WIDTH);
         assert_eq!(b.browser_width, 0.);
-        let c = coexist(1050., 1, tabs, files, true, competing_requests(Auxiliary::Devices));
+        let c = coexist(
+            1050.,
+            1,
+            tabs,
+            files,
+            true,
+            competing_requests(Auxiliary::Devices),
+        );
         assert!(c.devices_docked);
         assert_eq!(c.layout.files.0, 0.);
     }
@@ -368,7 +407,14 @@ mod tests {
             .devices
             .requested_at
             .map(|at| at + std::time::Duration::from_secs(1));
-        let a = coexist(700., 1, (COMPACT_SIDEBAR_WIDTH, ROW_GAP), (260., ROW_GAP), true, requests);
+        let a = coexist(
+            700.,
+            1,
+            (COMPACT_SIDEBAR_WIDTH, ROW_GAP),
+            (260., ROW_GAP),
+            true,
+            requests,
+        );
         assert_eq!(a.overlay, None);
         assert_eq!(a.layout.files.0, 0.);
         assert!(!a.devices_docked);
@@ -398,9 +444,16 @@ mod tests {
                     competing_requests(newest),
                 );
                 let used = occupied(a.layout)
-                    + if a.browser_width > 0. { a.browser_width + ROW_GAP } else { 0. }
+                    + if a.browser_width > 0. {
+                        a.browser_width + ROW_GAP
+                    } else {
+                        0.
+                    }
                     + if a.devices_docked { 400. + ROW_GAP } else { 0. };
-                assert!(width as f32 - ROW_PADDING - 2. * (ACTIVITY_BAR_WIDTH + ROW_GAP) - used >= WORK_AREA_MIN_WIDTH - 0.01);
+                assert!(
+                    width as f32 - ROW_PADDING - 2. * (ACTIVITY_BAR_WIDTH + ROW_GAP) - used
+                        >= WORK_AREA_MIN_WIDTH - 0.01
+                );
                 assert!(a.layout.tabs.0 >= COMPACT_SIDEBAR_WIDTH);
             }
         }
@@ -419,7 +472,11 @@ mod tests {
                     0.,
                 );
                 assert!(a.tabs.0 >= 0. && a.files.0 >= 0.);
-                assert!(occupied(a) <= (width - ROW_PADDING - 2. * (ACTIVITY_BAR_WIDTH + ROW_GAP)).max(0.) + 0.01);
+                assert!(
+                    occupied(a)
+                        <= (width - ROW_PADDING - 2. * (ACTIVITY_BAR_WIDTH + ROW_GAP)).max(0.)
+                            + 0.01
+                );
             }
         }
     }

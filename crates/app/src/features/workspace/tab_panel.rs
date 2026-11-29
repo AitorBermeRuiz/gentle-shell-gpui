@@ -50,8 +50,7 @@ impl Workspace {
 
     /// Resize only the expanded navigator, keeping its width while compact.
     pub(super) fn resize_tab_sidebar(&mut self, width: f32, cx: &mut Context<Self>) {
-        if !self.navigation_visible() || self.sidebar_compact || !width.is_finite()
-        {
+        if !self.navigation_visible() || self.sidebar_compact || !width.is_finite() {
             return;
         }
         let width = gentle_core::workspaces::saved_sidebar_width(width);
