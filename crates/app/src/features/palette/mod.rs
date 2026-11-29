@@ -291,8 +291,8 @@ impl PaletteView {
 
     /// Run a row's action. A branch's worktree whose folder is gone (its
     /// row says so) opens no agent tab.
-    fn run(action: &PaletteAction, cx: &mut Context<Self>) {
-        if matches!(action, PaletteAction::Command(name) if gentle_core::commands::soon(name)) {
+    fn run(action: &PaletteAction, pending: bool, cx: &mut Context<Self>) {
+        if pending {
             return;
         }
         if let PaletteAction::OpenWorktree(folder) = action

@@ -363,6 +363,9 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
                     {"name": "compact", "description": "Pi compact", "args": null, "terminal": true, "source": "builtin"},
                     {"name": "model", "description": "Select model", "args": null, "terminal": true, "source": "builtin"},
                     {"name": "tree", "description": "Navigate session tree", "args": null, "terminal": true, "source": "builtin"},
+                    {"name": "future:terminal", "description": "TUI only", "args": null, "terminal": true, "rpc": false, "source": "extension"},
+                    {"name": "future:rpc", "description": "RPC supported", "args": null, "terminal": true, "rpc": true, "source": "extension"},
+                    {"name": "gentle:doctor", "description": "Doctor", "args": null, "terminal": true, "rpc": false, "source": "extension"},
                 ], "truncated": false},
             }}}),
         ));
@@ -380,7 +383,11 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
         let model = commands.iter().find(|c| c.name == "model").unwrap();
         assert!(!model.terminal, "the native model picker wins over the feed");
         assert_eq!(commands.iter().filter(|c| c.name == "model").count(), 1);
-        assert!(commands.iter().find(|c| c.name == "tree").unwrap().terminal);
+        assert!(commands.iter().find(|c| c.name == "tree").unwrap().is_soon());
+        assert!(commands.iter().find(|c| c.name == "future:terminal").unwrap().is_soon());
+        assert!(!commands.iter().find(|c| c.name == "future:rpc").unwrap().is_soon());
+        assert!(!commands.iter().find(|c| c.name == "gentle:doctor").unwrap().is_soon());
+        assert!(view.command_pending("future:terminal"));
 
         let before = view.transcript.items.len();
         view.run_prompt("/model".into(), cx);
@@ -391,6 +398,13 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
             view.transcript.items.last(),
             Some(gentle_core::transcript::Item::Notice { text, .. })
                 if text == "/tree is coming soon to Gentle Desktop."
+        ));
+        view.run_prompt("/future:terminal args".into(), cx);
+        assert_eq!(view.transcript.items.len(), before + 2);
+        assert!(matches!(
+            view.transcript.items.last(),
+            Some(gentle_core::transcript::Item::Notice { text, .. })
+                if text == "/future:terminal is coming soon to Gentle Desktop."
         ));
     });
 }

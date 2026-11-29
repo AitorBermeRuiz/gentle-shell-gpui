@@ -7,7 +7,7 @@ use gpui_kit::*;
 use crate::features::session::SessionView;
 use crate::features::session::builtins;
 use crate::shared::ui;
-use gentle_core::commands::{SlashCommand, soon};
+use gentle_core::commands::SlashCommand;
 
 impl SessionView {
     /// The commands the `/` menu offers for the composer's text, in
@@ -76,13 +76,13 @@ impl SessionView {
                 self.live.slash_scroll.scroll_to_item(next);
             }
             "tab" => {
-                if !soon(&matches[cursor].name) {
+                if !matches[cursor].is_soon() {
                     self.insert_command(&matches[cursor].name, window, cx);
                 }
             }
             "enter" => {
                 let picked = &matches[cursor].name;
-                if soon(picked) {
+                if matches[cursor].is_soon() {
                     return true;
                 }
                 // Typed in full, completion has nothing left to add: Enter
@@ -111,7 +111,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if soon(name) {
+        if self.command_pending(name) {
             return;
         }
         match pick(name) {
@@ -167,12 +167,8 @@ impl SessionView {
                             .overflow_y_scroll()
                             .track_scroll(&self.live.slash_scroll)
                             .children(matches.into_iter().enumerate().map(|(i, command)| {
-                                let SlashCommand {
-                                    name,
-                                    description,
-                                    terminal,
-                                } = command;
-                                let pending = soon(&name);
+                                let pending = command.is_soon();
+                                let SlashCommand { name, description, .. } = command;
                                 h_flex()
                                     .id(("command", i))
                                     .debug_selector(move || format!("slash-command-{i}"))
@@ -214,13 +210,12 @@ impl SessionView {
                                             .child(description),
                                     )
                                     // Pending commands are visible but disabled.
-                                    // Other terminal-only commands retain their label.
-                                    .when(pending || terminal, |row| {
+                                    .when(pending, |row| {
                                         row.child(
                                             div()
                                                 .flex_shrink_0()
                                                 .child(ui::chip(
-                                                    if pending { "SOON" } else { "terminal" },
+                                                    "SOON",
                                                     ui::faint(),
                                                 )),
                                         )

@@ -577,8 +577,15 @@ impl SessionView {
         gentle_core::commands::menu(
             builtins::BUILTINS,
             &self.desktop.sections().pi_commands(),
+            &self.desktop.sections().extension_commands(),
             &self.commands,
         )
+    }
+
+    /// The same availability policy used by the menus and direct submission.
+    fn command_pending(&self, name: &str) -> bool {
+        gentle_core::commands::soon(name)
+            || self.commands().iter().any(|command| command.name == name && command.is_soon())
     }
 
     /// Where skill `name` lives, if this tab's Gentle Shell has it.

@@ -164,6 +164,28 @@ impl Sections {
                         name: command.name.clone(),
                         description: command.description.clone().unwrap_or_default(),
                         terminal: command.terminal,
+                        pending: command.rpc == Some(false),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Extension compatibility is explicit on new peers; old peers omit it.
+    pub(in crate::features::session) fn extension_commands(&self) -> Vec<SlashCommand> {
+        self.current
+            .as_ref()
+            .and_then(|sections| sections.commands.as_ref())
+            .map(|commands| {
+                commands
+                    .items
+                    .iter()
+                    .filter(|command| command.source == CommandSource::Extension)
+                    .map(|command| SlashCommand {
+                        name: command.name.clone(),
+                        description: command.description.clone().unwrap_or_default(),
+                        terminal: false,
+                        pending: gentle_core::commands::extension_pending(&command.name, command.rpc),
                     })
                     .collect()
             })

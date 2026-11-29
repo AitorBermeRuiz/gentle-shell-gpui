@@ -38,7 +38,7 @@ impl SessionView {
         let typed = self.composer.read(cx).value().trim().to_string();
         if self.pasted.is_empty()
             && let Some((name, _)) = builtins::split_command(&typed)
-            && gentle_core::commands::soon(name)
+            && self.command_pending(name)
         {
             self.note(format!("/{name} is coming soon to Gentle Desktop."), cx);
             return;
@@ -296,7 +296,7 @@ impl SessionView {
         let Some((name, _)) = builtins::split_command(text) else {
             return false;
         };
-        if gentle_core::commands::soon(name) {
+        if self.command_pending(name) {
             self.note(format!("/{name} is coming soon to Gentle Desktop."), cx);
             return true;
         }

@@ -219,7 +219,7 @@ Categories: All, Commands, Workspaces, Files, Branches. Includes every Gentle Sh
 
 <br>
 
-`/gentle:customize`, `/gentle:guide`, `/gentle:voice`, `/gentle:music`, `/gentle:panel` and `/history` do nothing over RPC and are hidden. Double-click an agent tab to rename its session.
+Commands without a native implementation or RPC support are visible but disabled with a SOON label in both command menus. Internal transport commands are hidden. Double-click an agent tab to rename its session.
 
 </details>
 

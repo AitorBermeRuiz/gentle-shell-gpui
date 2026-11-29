@@ -303,10 +303,11 @@ pub(super) fn card_rows(card: BrowserCard) -> Vec<Row> {
 /// terminal-only Gentle Shell ones open their native screen instead of
 /// running, and Pi built-ins that only work in the terminal say so.
 pub(super) fn command_row(command: SlashCommand) -> Option<Row> {
+    let pending = command.is_soon();
     let SlashCommand {
         name,
         description: detail,
-        terminal,
+        ..
     } = command;
     if commands::hidden(&name) {
         return None;
@@ -325,10 +326,8 @@ pub(super) fn command_row(command: SlashCommand) -> Option<Row> {
     Some(Row {
         icon,
         title: format!("/{name}"),
-        meta: if commands::soon(&name) {
+        meta: if pending {
             "SOON".to_string()
-        } else if terminal && commands::route(&name).is_none() {
-            "terminal".to_string()
         } else {
             String::new()
         },
@@ -352,6 +351,7 @@ mod tests {
             name: name.into(),
             description: detail.into(),
             terminal,
+            pending: false,
         }
     }
 
@@ -385,9 +385,14 @@ mod tests {
 
     #[test]
     fn backend_commands_skip_dead_ones_and_open_native_screens() {
-        assert_eq!(action("gentle:guide"), None);
-        assert_eq!(action("history"), None);
-        assert_eq!(action("gentle:panel"), None);
+        assert_eq!(action("gentle:desktop"), None);
+        assert_eq!(action("gentle-ui:event"), None);
+        for name in ["gentle:guide", "history", "gentle:panel"] {
+            assert_eq!(command_row(command(name, "Pending", false)).unwrap().meta, "SOON");
+        }
+        let mut future = command("future:terminal", "Future", false);
+        future.pending = true;
+        assert_eq!(command_row(future).unwrap().meta, "SOON");
         assert_eq!(
             action("gentle:usage"),
             Some(PaletteAction::Screen(Screen::Usage))
