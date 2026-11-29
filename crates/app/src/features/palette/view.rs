@@ -51,7 +51,8 @@ impl PaletteView {
     }
 
     fn render_row(&self, i: usize, row: &Row, cx: &mut Context<Self>) -> impl IntoElement {
-        let pending = matches!(&row.action, super::PaletteAction::Command(name) if gentle_core::commands::soon(name));
+        let pending =
+            matches!(&row.action, super::PaletteAction::Command(name) if gentle_core::commands::soon(name));
         let selected = i == self.selected && !pending;
         let action = row.action.clone();
         let renaming = self

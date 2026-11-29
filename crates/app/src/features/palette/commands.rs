@@ -438,7 +438,10 @@ mod tests {
         let row = command_row(command("tree", "Navigate session tree", true)).unwrap();
         assert_eq!(row.meta, "SOON");
         assert_eq!(row.action, PaletteAction::Command("tree".into()));
-        assert_eq!(command_row(command("tree", "Tree", false)).unwrap().meta, "SOON");
+        assert_eq!(
+            command_row(command("tree", "Tree", false)).unwrap().meta,
+            "SOON"
+        );
     }
 
     #[test]

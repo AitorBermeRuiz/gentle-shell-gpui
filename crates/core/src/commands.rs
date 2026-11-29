@@ -134,13 +134,15 @@ pub fn menu(
             terminal: false,
         })
         .chain(pi.iter().filter(|command| !own(&command.name)).cloned())
-        .chain(SOON.iter().filter_map(|(name, description)| {
-            (!own(name) && !pi.iter().any(|command| command.name == *name)).then(|| SlashCommand {
-                name: (*name).to_string(),
-                description: (*description).to_string(),
-                terminal: true,
-            })
-        }))
+        .chain(
+            SOON.iter()
+                .filter(|(name, _)| !own(name) && !pi.iter().any(|command| command.name == *name))
+                .map(|(name, description)| SlashCommand {
+                    name: (*name).to_string(),
+                    description: (*description).to_string(),
+                    terminal: true,
+                }),
+        )
         .chain(
             backend
                 .iter()
@@ -227,13 +229,20 @@ mod tests {
 
     #[test]
     fn pending_commands_are_visible_once_and_do_not_overlap_native_routes() {
-        let rows = menu(&[], &[pi("tree", true)], &[("tree".into(), "duplicate".into())]);
+        let rows = menu(
+            &[],
+            &[pi("tree", true)],
+            &[("tree".into(), "duplicate".into())],
+        );
         assert_eq!(rows.iter().filter(|row| row.name == "tree").count(), 1);
         for (name, _) in SOON {
             assert!(soon(name));
             assert_eq!(route(name), None);
         }
-        for name in ["model", "thinking", "settings", "resume", "login", "logout", "session", "fork", "new", "clone", "compact"] {
+        for name in [
+            "model", "thinking", "settings", "resume", "login", "logout", "session", "fork", "new",
+            "clone", "compact",
+        ] {
             assert!(!soon(name));
         }
     }

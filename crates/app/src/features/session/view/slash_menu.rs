@@ -191,7 +191,11 @@ impl SessionView {
                                             .flex_shrink_0()
                                             .font_family(ui::mono())
                                             .text_size(ui::code_rems(12.))
-                                            .text_color(if pending { ui::faint() } else { ui::accent() })
+                                            .text_color(if pending {
+                                                ui::faint()
+                                            } else {
+                                                ui::accent()
+                                            })
                                             .child(format!("/{name}")),
                                     )
                                     .child(
@@ -202,16 +206,23 @@ impl SessionView {
                                             .text_ellipsis()
                                             .whitespace_nowrap()
                                             .text_size(rems(12. / 16.))
-                                            .text_color(if pending { ui::faint() } else { ui::muted() })
+                                            .text_color(if pending {
+                                                ui::faint()
+                                            } else {
+                                                ui::muted()
+                                            })
                                             .child(description),
                                     )
-                                    // Pi shows its result only in the
-                                    // terminal: picking it says so.
+                                    // Pending commands are visible but disabled.
+                                    // Other terminal-only commands retain their label.
                                     .when(pending || terminal, |row| {
                                         row.child(
                                             div()
                                                 .flex_shrink_0()
-                                                .child(ui::chip(if pending { "SOON" } else { "terminal" }, ui::faint())),
+                                                .child(ui::chip(
+                                                    if pending { "SOON" } else { "terminal" },
+                                                    ui::faint(),
+                                                )),
                                         )
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
