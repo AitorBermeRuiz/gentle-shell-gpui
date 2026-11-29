@@ -1113,8 +1113,18 @@ impl ChangesView {
             .gap_2()
             .rounded_md()
             .cursor_pointer()
-            .when(selected, |d| d.bg(ui::raised()))
-            .when(!selected, |d| d.hover(|s| s.bg(ui::surface_hover())))
+            // The keyboard cursor, as the palette marks its choice: a tint and a
+            // hairline that stay readable on any theme (the border is always there
+            // so the row never shifts).
+            .border_1()
+            .when(selected, |d| {
+                d.bg(ui::accent().opacity(0.14))
+                    .border_color(ui::accent().opacity(0.45))
+            })
+            .when(!selected, |d| {
+                d.border_color(gpui_kit::transparent_black())
+                    .hover(|s| s.bg(ui::surface_hover()))
+            })
             .child(check)
             .child(status_badge(badge))
             .child(

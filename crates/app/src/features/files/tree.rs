@@ -1775,8 +1775,18 @@ fn row_shell(id: SharedString, depth: usize, highlighted: bool) -> Stateful<Div>
         .pr_2()
         .gap_1p5()
         .rounded_md()
-        .when(highlighted, |d| d.bg(ui::raised()))
-        .when(!highlighted, |d| d.hover(|s| s.bg(ui::surface_hover())))
+        // The keyboard cursor, as the palette marks its choice: a tint and a
+        // hairline that stay readable on any theme (the border is always there
+        // so the row never shifts).
+        .border_1()
+        .when(highlighted, |d| {
+            d.bg(ui::accent().opacity(0.14))
+                .border_color(ui::accent().opacity(0.45))
+        })
+        .when(!highlighted, |d| {
+            d.border_color(gpui_kit::transparent_black())
+                .hover(|s| s.bg(ui::surface_hover()))
+        })
 }
 
 fn empty_state(icon: IconName, text: &'static str) -> Div {
