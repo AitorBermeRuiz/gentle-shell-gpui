@@ -89,7 +89,10 @@ impl SessionView {
         if self.usage.compacting
             || (!self.backend.is_ready() && !self.usage.context_visible(false))
         {
-            self.note("Session information is available when the agent is ready and not compacting.".into(), cx);
+            self.note(
+                "Session information is available when the agent is ready and not compacting.".into(),
+                cx,
+            );
             return;
         }
         self.set_model_picker(false, window, cx);
@@ -149,19 +152,28 @@ impl SessionView {
             ui::success()
         };
         let expanded = self.usage.session_details_expanded;
-        let stats = self.usage.session_stats.clone();
+        let stats = if expanded {
+            self.usage.session_stats.clone()
+        } else {
+            None
+        };
         let stats_failed = self.usage.session_stats_failed;
-        let mut details = vec![
-            ("Conversation", self.title()),
-            ("Project", self.cwd().display().to_string()),
-            ("Backend", self.credential_backend().label()),
-        ];
-        if let Some(model) = &self.models.current {
-            details.push(("Model", format!("{} / {}", model.provider, model.name)));
-            if model.reasoning {
-                details.push(("Reasoning effort", self.models.thinking.clone()));
+        let details = if expanded {
+            let mut details = vec![
+                ("Conversation", self.title()),
+                ("Project", self.cwd().display().to_string()),
+                ("Backend", self.credential_backend().label()),
+            ];
+            if let Some(model) = &self.models.current {
+                details.push(("Model", format!("{} / {}", model.provider, model.name)));
+                if model.reasoning {
+                    details.push(("Reasoning effort", self.models.thinking.clone()));
+                }
             }
-        }
+            details
+        } else {
+            Vec::new()
+        };
         let weak = cx.entity().downgrade();
         let options = ChipPopoverOptions::new("context-ring", IconName::Gauge, color, label)
             .title("Context")
@@ -316,7 +328,9 @@ impl SessionView {
                 let mut summary = v_flex()
                     .debug_selector(|| "context-session-details".into())
                     .gap_2()
-                    .children(details.iter().map(|(label, value)| session_detail_row(label, value)))
+                    .children(
+                        details.iter().map(|(label, value)| session_detail_row(label, value)),
+                    )
                     .child(ui::section_label("Session totals"));
                 match &stats {
                     Some(values) if !values.is_empty() => {
@@ -690,27 +704,27 @@ impl SessionView {
         let ring = (self.usage.context_visible(ready)
             || (ready && self.usage.context_details_open))
             .then(|| {
-            div()
-                .id("context-ring")
-                .debug_selector(|| "context-ring".into())
-                .relative()
-                .flex_shrink_0()
-                .child(self.render_context_control(cx))
-                .when(self.usage.compacting, |ring| {
-                    ring.child(
-                        self.live_slots
-                            .slot("context-compaction-orbit", || {
-                                ui::paused_orbit(ui::info(), rems(99.)).into_any_element()
-                            })
-                            .debug_selector(|| "context-compaction-orbit".into())
-                            .absolute()
-                            .top(px(-2.))
-                            .left(px(-2.))
-                            .right(px(-2.))
-                            .bottom(px(-2.)),
-                    )
-                })
-        });
+                div()
+                    .id("context-ring")
+                    .debug_selector(|| "context-ring".into())
+                    .relative()
+                    .flex_shrink_0()
+                    .child(self.render_context_control(cx))
+                    .when(self.usage.compacting, |ring| {
+                        ring.child(
+                            self.live_slots
+                                .slot("context-compaction-orbit", || {
+                                    ui::paused_orbit(ui::info(), rems(99.)).into_any_element()
+                                })
+                                .debug_selector(|| "context-compaction-orbit".into())
+                                .absolute()
+                                .top(px(-2.))
+                                .left(px(-2.))
+                                .right(px(-2.))
+                                .bottom(px(-2.)),
+                        )
+                    })
+            });
         let action = div()
             .relative()
             .flex_shrink_0()

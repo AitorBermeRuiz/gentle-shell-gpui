@@ -1652,8 +1652,11 @@ fn session_info_opens_existing_context_popover(cx: &mut TestAppContext) {
     });
     assert!(drawn(cx, "context-compact-control"));
     assert!(drawn(cx, "context-session-details"));
-    assert!(drawn(cx, "context-session-detail-Total tokens-1234"));
     view.update(cx, |view, cx| {
+        assert_eq!(
+            view.usage.session_stats.as_deref(),
+            Some(&[("Total tokens", "1234".to_owned())][..])
+        );
         view.reset_conversation();
         assert!(view.usage.session_stats.is_none());
         assert!(!view.usage.session_details_expanded);

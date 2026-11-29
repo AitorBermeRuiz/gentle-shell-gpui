@@ -934,7 +934,11 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         self.usage.context_stats_received = true;
-        if self.usage.session_stats_revision.is_none_or(|last| revision >= last) {
+        if self
+            .usage
+            .session_stats_revision
+            .is_none_or(|last| revision >= last)
+        {
             self.usage.session_stats_revision = Some(revision);
             self.usage.session_stats_failed = result.is_err();
             self.usage.session_stats = result.as_ref().ok().map(gentle_core::session_stats::rows);
