@@ -65,6 +65,8 @@ pub enum SessionEvent {
     /// A Gentle Shell command whose UI is terminal-only was run (typed or
     /// from the palette): open the app's own screen for it instead.
     OpenScreen(gentle_core::commands::Screen),
+    /// A typed /bug description, kept in the local report draft.
+    BugReport(String),
     /// Pi forked this process; restore the original in its old layout.
     ForkCreated { original: PathBuf },
     /// The session's Engram status was clicked: the Memory screen on the

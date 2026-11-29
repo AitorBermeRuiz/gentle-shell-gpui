@@ -379,6 +379,13 @@ impl Workspace {
                     view.update(cx, |view, cx| view.show_hotkeys(cx));
                 }
             }
+            Screen::Changelog => {
+                self.open_settings(window, cx);
+                if let Some((Overlay::Settings(view), _)) = &self.overlay {
+                    view.update(cx, |view, cx| view.show_changelog(cx));
+                }
+            }
+            Screen::Bug => self.open_bug_report("", window, cx),
             Screen::Usage => self.open_usage(window, cx),
             Screen::Stats => {
                 self.open_usage(window, cx);
@@ -579,6 +586,18 @@ impl Workspace {
 
     /// Configuration's update status is asked of the window's active agent
     /// tab when its Gentle Shell reports it.
+    pub(super) fn open_bug_report(
+        &mut self,
+        hint: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings(window, cx);
+        if let Some((Overlay::Settings(view), _)) = &self.overlay {
+            view.update(cx, |view, cx| view.show_bug_report(hint, window, cx));
+        }
+    }
+
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.start_active_session(window, cx);
         let cwd = self.active_cwd(cx);

@@ -24,6 +24,10 @@ pub enum Screen {
     Fork,
     /// Keyboard shortcuts in Configuration.
     Hotkeys,
+    /// Release history in Configuration.
+    Changelog,
+    /// Prepare a local bug report in Configuration.
+    Bug,
     /// Usage, Subscription tab.
     Usage,
     /// Usage, Local stats tab.
@@ -61,6 +65,8 @@ pub fn route(text: &str) -> Option<Screen> {
         "session" if args.is_empty() => Screen::SessionInfo,
         "fork" if args.is_empty() => Screen::Fork,
         "hotkeys" if args.is_empty() => Screen::Hotkeys,
+        "changelog" if args.is_empty() => Screen::Changelog,
+        "bug" => Screen::Bug,
         "gentle:usage" => Screen::Usage,
         "gentle:stats" => Screen::Stats,
         "gentle:agents" => Screen::Agents,
@@ -99,9 +105,7 @@ const SOON: &[(&str, &str)] = &[
     ("scoped-models", "Enable or disable models for cycling"),
     ("import", "Import a JSONL session"),
     ("share", "Share a session"),
-    ("changelog", "Show changelog entries"),
     ("trust", "Save project trust decision"),
-    ("bug", "Report a bug to the Pi developers"),
 ];
 
 pub fn soon(name: &str) -> bool {
@@ -297,6 +301,16 @@ mod tests {
     fn session_info_routes_only_without_arguments() {
         assert_eq!(route("/session"), Some(Screen::SessionInfo));
         assert_eq!(route("session extra"), None);
+    }
+
+    #[test]
+    fn changelog_and_bug_route_to_configuration() {
+        assert_eq!(route("/changelog"), Some(Screen::Changelog));
+        assert_eq!(route("changelog extra"), None);
+        assert_eq!(route("/bug"), Some(Screen::Bug));
+        assert_eq!(route("/bug a description"), Some(Screen::Bug));
+        assert!(!soon("changelog"));
+        assert!(!soon("bug"));
     }
 
     #[test]

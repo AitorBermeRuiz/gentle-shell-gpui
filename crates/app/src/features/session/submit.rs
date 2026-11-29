@@ -44,10 +44,17 @@ impl SessionView {
             return;
         }
         if self.pasted.is_empty()
+            && let Some(("bug", args)) = builtins::split_command(&typed)
+            && !args.is_empty()
+        {
+            self.open_screen_command(typed.trim_start_matches('/'), window, cx);
+            return;
+        }
+        if self.pasted.is_empty()
             && let Some((name, "")) = builtins::split_command(&typed)
             && matches!(
                 name,
-                "model" | "thinking" | "settings" | "resume" | "login" | "logout" | "session" | "fork" | "hotkeys"
+                "model" | "thinking" | "settings" | "resume" | "login" | "logout" | "session" | "fork" | "hotkeys" | "changelog" | "bug"
             )
         {
             self.open_screen_command(name, window, cx);
@@ -267,7 +274,14 @@ impl SessionView {
                 true
             }
             builtins::Submit::Open(screen) => {
-                cx.emit(SessionEvent::OpenScreen(screen));
+                if screen == gentle_core::commands::Screen::Bug
+                    && let Some((_, hint)) = builtins::split_command(text)
+                    && !hint.is_empty()
+                {
+                    cx.emit(SessionEvent::BugReport(hint.to_string()));
+                } else {
+                    cx.emit(SessionEvent::OpenScreen(screen));
+                }
                 true
             }
             builtins::Submit::Prompt => self.intercept_pi_builtin(text, cx),

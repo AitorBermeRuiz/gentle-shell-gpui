@@ -111,7 +111,7 @@ impl SettingsPage {
     fn keywords(self) -> &'static str {
         match self {
             Self::General => {
-                "home setup requirements agent directory configuration launcher path environment initial diagnostics performance cpu memory slow record recording report backend wsl linux distro remote vm orbstack lima docker container where agents run status doctor dev binary assets routing workspace workspaces close closing last tab keep ask"
+                "home setup requirements agent directory configuration launcher path environment initial diagnostics performance cpu memory slow record recording report bug feedback backend wsl linux distro remote vm orbstack lima docker container where agents run status doctor dev binary assets routing workspace workspaces close closing last tab keep ask"
             }
             Self::Appearance => {
                 "theme color dark light import share transparency window opacity blur glass contrast readable readability accessibility interface zoom size font fonts family typeface nerd monospace code scene motion background picture animated library terminal banner rose text layout presets minimal expanded custom tools title bar reorder tabs vertical horizontal placement sidebar panels icon rail files expand compact hidden show hide visibility typing kisses hearts particles composer input style card bar prompt pill soft"
@@ -133,7 +133,7 @@ impl SettingsPage {
                 "notification notifications sounds alert alerts toggle status turn ended needs you context threshold water hydration reminder frequency preview"
             }
             Self::Updates => {
-                "update upgrade versions app gentle shell engram release install notes check github restart desktop rpc"
+                "update upgrade versions app gentle shell engram release install notes changelog history what's new check github restart desktop rpc"
             }
             Self::Extensions => {
                 "package packages extension extensions install remove npm git local updates version management advanced"

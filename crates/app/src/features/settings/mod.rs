@@ -15,6 +15,8 @@ use crate::{
 mod agent_ui;
 mod app;
 mod background;
+mod bug_report;
+mod changelog;
 mod browser;
 mod claude;
 mod devices;
@@ -75,6 +77,8 @@ pub struct SettingsView {
     _settings_search: Subscription,
     shortcut_search: Entity<InputState>,
     _shortcut_search: Subscription,
+    changelog: changelog::Changelog,
+    bug_report: bug_report::BugReport,
     compact_categories_open: bool,
     snapshot: Option<Snapshot>,
     /// Package input, progress, output and event subscription.
@@ -194,6 +198,8 @@ impl SettingsView {
             _settings_search: settings_search_subscription,
             shortcut_search,
             _shortcut_search: shortcut_search_subscription,
+            changelog: changelog::Changelog::default(),
+            bug_report: bug_report::BugReport::new(window, cx),
             _workspace_sub: cx.observe(&workspace, |this, workspace, cx| {
                 this.sync_workspace(workspace, cx);
             }),
@@ -308,6 +314,9 @@ impl SettingsView {
         if self.page != page {
             self.page = page;
             self.body_scroll.scroll_to_item(0);
+        }
+        if page == SettingsPage::Updates && self.changelog.needs_load() {
+            self.load_changelog(cx);
         }
         cx.notify();
     }

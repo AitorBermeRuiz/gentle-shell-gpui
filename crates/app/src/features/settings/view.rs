@@ -22,6 +22,18 @@ impl Render for SettingsView {
         let body: AnyElement = match (page, &self.snapshot) {
             (navigation::SettingsPage::Hotkeys, _) => self.render_hotkeys(cx),
             (_, Some(snapshot)) => self.render_page(page, snapshot, cx),
+            (navigation::SettingsPage::Updates, None) => v_flex()
+                .p_4()
+                .gap_3()
+                .child(self.changelog_section(cx))
+                .into_any_element(),
+            (navigation::SettingsPage::General, None) => v_flex()
+                .p_4()
+                .gap_3()
+                .child(self.bug_report_section(cx))
+                .child(self.diagnostics_section(cx))
+                .child(div().text_xs().text_color(ui::muted()).child("Reading configuration…"))
+                .into_any_element(),
             (_, None) => h_flex()
                 .p_6()
                 .gap_2()

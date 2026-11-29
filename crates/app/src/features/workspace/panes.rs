@@ -258,6 +258,9 @@ impl Workspace {
             SessionEvent::OpenScreen(screen) => {
                 self.open_screen(*screen, Some(session.clone()), window, cx)
             }
+            SessionEvent::BugReport(hint) => {
+                self.open_bug_report(hint, window, cx);
+            }
             SessionEvent::ForkCreated { original } => {
                 if matches!(&self.overlay, Some((Overlay::Fork(view), _)) if view.read(cx).is_for(session)) {
                     self.close_overlay(window, cx);

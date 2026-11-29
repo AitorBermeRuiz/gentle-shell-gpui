@@ -456,6 +456,8 @@ mod tests {
             ("session", Screen::SessionInfo),
             ("fork", Screen::Fork),
             ("hotkeys", Screen::Hotkeys),
+            ("changelog", Screen::Changelog),
+            ("bug", Screen::Bug),
         ] {
             let row = command_row(command(name, "Picker", true)).unwrap();
             assert!(row.meta.is_empty());
