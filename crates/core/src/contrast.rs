@@ -1,8 +1,7 @@
 //! WCAG 2 contrast for translucent glass: relative luminance, contrast
 //! ratio, compositing a translucent color over what is behind it, and the
-//! two corrections the palette makes so text stays readable (AA): the least
-//! opacity a text backing needs over a worst-case backdrop, and the least
-//! nudge a text color needs over an opaque backing.
+//! correction the palette makes so text stays readable (AA): the least
+//! nudge a text color needs over its backings.
 //!
 //! Colors are `0xRRGGBB`; blending happens on the sRGB-encoded channels, the
 //! way the window's renderer and the system compositor blend.
@@ -60,28 +59,6 @@ impl Rgb {
 pub fn ratio(a: Rgb, b: Rgb) -> f64 {
     let (la, lb) = (a.luminance(), b.luminance());
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
-}
-
-/// The least alpha (0–1) at which `backing`, drawn over each of `below`,
-/// gives every `(text, target)` its target ratio; 1 when even opaque it
-/// can't (the text color itself is too close, see [`readable`]).
-///
-/// Contrast doesn't always grow with alpha (a mid backdrop under a mid
-/// backing), so the search walks up in small steps rather than bisecting.
-pub fn min_alpha(backing: Rgb, below: &[Rgb], texts: &[(Rgb, f64)]) -> f64 {
-    const STEPS: u32 = 200;
-    let meets = |alpha: f64| {
-        below.iter().all(|&under| {
-            let behind = backing.over(alpha, under);
-            texts
-                .iter()
-                .all(|&(text, target)| ratio(text, behind) >= target)
-        })
-    };
-    (0..=STEPS)
-        .map(|i| f64::from(i) / f64::from(STEPS))
-        .find(|&alpha| meets(alpha))
-        .unwrap_or(1.)
 }
 
 /// `text`, nudged toward white or black by the least amount that reaches
@@ -153,27 +130,6 @@ mod tests {
         // Out-of-range alpha clamps.
         assert_eq!(red.over(2., blue), red);
         assert_eq!(Rgb::hex(0x123456).to_hex(), 0x123456);
-    }
-
-    #[test]
-    fn min_alpha_is_the_least_that_reads_over_every_backdrop() {
-        let backing = Rgb::hex(0x1a1a1a);
-        let text = Rgb::hex(0xe6e6e6);
-        let below = WORST_BACKDROPS.map(Rgb::hex);
-        let alpha = min_alpha(backing, &below, &[(text, AA_TEXT)]);
-        assert!(alpha > 0. && alpha < 1.);
-        // At that alpha it reads over both, just below it fails over white.
-        for under in below {
-            assert!(ratio(text, backing.over(alpha, under)) >= AA_TEXT);
-        }
-        assert!(ratio(text, backing.over(alpha - 0.01, below[1])) < AA_TEXT);
-        // Text that reads over any backdrop needs no backing at all…
-        let black_text = Rgb::hex(0x000000);
-        let white_bg = [Rgb::hex(0xffffff)];
-        assert_eq!(min_alpha(backing, &white_bg, &[(black_text, AA_TEXT)]), 0.);
-        // …and text too close to its own backing can't be helped by opacity.
-        let gray = Rgb::hex(0x333333);
-        assert_eq!(min_alpha(backing, &below, &[(gray, AA_TEXT)]), 1.);
     }
 
     #[test]
