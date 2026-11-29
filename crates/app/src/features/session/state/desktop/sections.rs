@@ -394,8 +394,13 @@ mod tests {
         assert_eq!(
             commands,
             [("new".to_string(), false), ("model".to_string(), true)],
-            "only Pi's built-ins; extensions come from get_commands"
+            "Pi built-ins are kept separate from extension compatibility"
         );
+
+        let extensions = sections.extension_commands();
+        assert_eq!(extensions.len(), 1);
+        assert_eq!(extensions[0].name, "gentle:jobs");
+        assert!(!extensions[0].is_soon(), "a native route wins");
 
         // Only the todo changed: the rest stays.
         desktop.ui(&event(

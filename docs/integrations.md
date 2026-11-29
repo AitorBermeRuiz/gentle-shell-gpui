@@ -752,7 +752,7 @@ If the data comes from an event or a tool result (like jobs), read it in `handle
 
 ### A native screen for a `/` command
 
-1. `crates/core/src/commands.rs`: a variant in `Screen` and a case in `route`; remove it from `hidden` if it was there. Update the tests (`routed_and_hidden_never_overlap`).
+1. `crates/core/src/commands.rs`: a variant in `Screen` and a case in `route`; remove it from `SOON` if it was there. Update the tests (`routed_and_hidden_never_overlap`).
 2. `workspace/overlays.rs` `open_screen`: open the screen for the new variant.
 3. The screen, in its own `features/<name>/` folder, reading files via `pi_rpc::resolve_homes()`.
 4. If it must ask the backend for something, emit an event that the window turns into `run_prompt` or `run_extension_command` (the `ProfilesEvent::RunCommand` and `SettingsEvent::ShellCommand` pattern), or use `send_command` for a model or thinking-level command (it re-reads only the model state).

@@ -570,9 +570,8 @@ impl SessionView {
     }
 
     /// Commands for the `/` menu and the palette: Pi's built-ins the app
-    /// runs, then the other Pi built-ins Gentle Shell's session feed lists
-    /// (terminal-only ones marked), then Gentle Shell's, without the ones
-    /// that do nothing here.
+    /// runs, then the session's Pi and extension commands. Unsupported user
+    /// commands remain visible as SOON; internal channels are excluded.
     pub fn commands(&self) -> Vec<gentle_core::commands::SlashCommand> {
         gentle_core::commands::menu(
             builtins::BUILTINS,

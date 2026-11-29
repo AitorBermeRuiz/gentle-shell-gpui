@@ -300,8 +300,8 @@ pub(super) fn card_rows(card: BrowserCard) -> Vec<Row> {
 }
 
 /// The row of a slash command: `None` for commands that do nothing over RPC;
-/// terminal-only Gentle Shell ones open their native screen instead of
-/// running, and Pi built-ins that only work in the terminal say so.
+/// terminal-only Gentle Shell ones open their native screen if available;
+/// unsupported commands stay visible as disabled SOON rows.
 pub(super) fn command_row(command: SlashCommand) -> Option<Row> {
     let pending = command.is_soon();
     let SlashCommand {

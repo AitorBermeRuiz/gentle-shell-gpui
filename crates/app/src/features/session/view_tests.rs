@@ -407,6 +407,18 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
                 if text == "/future:terminal is coming soon to Gentle Desktop."
         ));
     });
+    type_in_composer(&view, cx, "/future:terminal");
+    assert!(drawn(cx, "slash-command-0"));
+    cx.simulate_keystrokes("tab");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "/future:terminal");
+    click(cx, "slash-command-0");
+    assert_eq!(composer_text(&view, cx), "/future:terminal");
+    type_in_composer(&view, cx, "/future:terminal args");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(sent_prompts(&view, cx), 0);
 }
 
 /// A tab under the window's text-selection layer, as the app's Root draws it.
