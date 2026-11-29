@@ -223,7 +223,11 @@ fn layout_preview(profile: &LayoutProfile) -> Div {
                                     .gap_1()
                                     .rounded_sm()
                                     .when(index == 0, |d| d.bg(ui::accent().opacity(0.16)))
-                                    .child(preview_icon(if vertical { IconName::Bot } else { IconName::Layers }))
+                                    .child(preview_icon(if vertical {
+                                        IconName::Bot
+                                    } else {
+                                        IconName::Layers
+                                    }))
                                     .when(profile.workspace_visible, |d| {
                                         d.child(preview_line(0.50))
                                     })
@@ -556,8 +560,10 @@ impl SettingsView {
                 let count = profile
                     .shortcuts
                     .iter()
-                    .filter(|s| s.placement == placement
-                        && !(active == LayoutPreset::Expanded && s.tool == LayoutTool::History))
+                    .filter(|s| {
+                        s.placement == placement
+                            && !(active == LayoutPreset::Expanded && s.tool == LayoutTool::History)
+                    })
                     .count();
                 v_flex()
                     .id(("layout-destination", placement as usize))
@@ -670,11 +676,13 @@ impl SettingsView {
         }
         settings
             .when(active == LayoutPreset::Expanded, |d| {
-                d.child(div().text_xs().text_color(ui::muted()).child(
-                    "Git History is available inside the Git panel.",
-                ))
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child("Git History is available inside the Git panel."),
+                )
             })
             .child(rows)
     }
-
 }

@@ -1598,15 +1598,16 @@ impl Render for FileTreeView {
             .child(self.tab_button(Tab::Branches, IconName::GitBranch, "Branches", 0, cx))
             .when(self.integrated_history || !self.original_tabs, |d| {
                 d.child(
-                    ui::sidebar_section_tab(IconName::GitGraph, "History", 0, false)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let repo = this
-                            .git
-                            .as_ref()
-                            .and_then(|git| git.as_ref())
-                            .map_or_else(|| this.root.clone(), |state| state.toplevel.clone());
-                        cx.emit(FileTreeEvent::OpenHistory(repo));
-                    })),
+                    ui::sidebar_section_tab(IconName::GitGraph, "History", 0, false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            let repo = this
+                                .git
+                                .as_ref()
+                                .and_then(|git| git.as_ref())
+                                .map_or_else(|| this.root.clone(), |state| state.toplevel.clone());
+                            cx.emit(FileTreeEvent::OpenHistory(repo));
+                        }),
+                    ),
                 )
             });
         // Finding a file, under the tabs while the tree shows.

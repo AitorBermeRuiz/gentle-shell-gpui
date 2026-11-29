@@ -973,23 +973,27 @@ pub fn adaptive_segmented(
 
     if compact {
         let on_select = std::rc::Rc::new(on_select);
-        let tooltip = selected
-            .and_then(|index| labels.get(index))
-            .map_or_else(|| "View mode".to_string(), |label| format!("View mode: {label}"));
+        let tooltip = selected.and_then(|index| labels.get(index)).map_or_else(
+            || "View mode".to_string(),
+            |label| format!("View mode: {label}"),
+        );
         Button::new(id)
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::Ellipsis))
             .tooltip(tooltip)
             .dropdown_menu(move |menu, _, _| {
-                labels.iter().enumerate().fold(menu, |menu, (index, label)| {
-                    let on_select = on_select.clone();
-                    menu.item(
-                        PopupMenuItem::new(*label)
-                            .checked(selected == Some(index))
-                            .on_click(move |_, window, cx| on_select(&index, window, cx)),
-                    )
-                })
+                labels
+                    .iter()
+                    .enumerate()
+                    .fold(menu, |menu, (index, label)| {
+                        let on_select = on_select.clone();
+                        menu.item(
+                            PopupMenuItem::new(*label)
+                                .checked(selected == Some(index))
+                                .on_click(move |_, window, cx| on_select(&index, window, cx)),
+                        )
+                    })
             })
             .into_any_element()
     } else {
@@ -1385,9 +1389,7 @@ pub(crate) fn sidebar_section_tab(
         .rounded_md()
         .cursor_pointer()
         .when(active, |d| d.bg(surface_hover()))
-        .when(!active, |d| {
-            d.hover(|s| s.bg(surface_hover().opacity(0.6)))
-        })
+        .when(!active, |d| d.hover(|s| s.bg(surface_hover().opacity(0.6))))
         .child(
             Icon::new(icon)
                 .small()

@@ -38,7 +38,9 @@ impl Stage {
     /// The floating card, while shown.
     pub(super) fn element(&self, cx: &App) -> Option<AnyElement> {
         let panel = self.panel.read(cx);
-        (self.shown && !panel.responsive_suspended() && !panel.responsive_floating()
+        (self.shown
+            && !panel.responsive_suspended()
+            && !panel.responsive_floating()
             && panel.mode() == floating::Mode::Floating)
             .then(|| self.panel.clone().into_any_element())
     }
@@ -308,14 +310,11 @@ impl Workspace {
     /// The shown card with the keyboard (on the card or in its page), for
     /// the switcher's card commands.
     pub(super) fn focused_card(&self, window: &Window, cx: &App) -> Option<BrowserCard> {
-        let stage = self
-            .stages
-            .iter()
-            .find(|stage| {
-                stage.shown
-                    && !stage.panel.read(cx).responsive_suspended()
-                    && stage.panel.read(cx).has_keyboard(window, cx)
-            })?;
+        let stage = self.stages.iter().find(|stage| {
+            stage.shown
+                && !stage.panel.read(cx).responsive_suspended()
+                && stage.panel.read(cx).has_keyboard(window, cx)
+        })?;
         let panel = stage.panel.read(cx);
         Some(BrowserCard {
             stage: stage.id,
@@ -715,8 +714,8 @@ impl Workspace {
             .max_by_key(|stage| stage.panel.read(cx).requested_at())
             .map(|stage| stage.id);
         for stage in &self.stages {
-            let preferred_dock = stage.shown
-                && stage.panel.read(cx).preferred_mode() == floating::Mode::Docked;
+            let preferred_dock =
+                stage.shown && stage.panel.read(cx).preferred_mode() == floating::Mode::Docked;
             let floating = preferred_dock
                 && plan.overlay == Some(responsive::Auxiliary::Browser)
                 && Some(stage.id) == latest_browser;
@@ -731,7 +730,8 @@ impl Workspace {
             });
         }
         let devices = self.devices.read(cx);
-        let preferred_dock = devices.visible() && devices.preferred_mode() == floating::Mode::Docked;
+        let preferred_dock =
+            devices.visible() && devices.preferred_mode() == floating::Mode::Docked;
         let floating = preferred_dock && plan.overlay == Some(responsive::Auxiliary::Devices);
         let suspended = devices.visible()
             && if preferred_dock {

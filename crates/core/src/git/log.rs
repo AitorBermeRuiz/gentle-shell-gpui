@@ -447,7 +447,9 @@ pub fn folded_history(
         .map(|&i| {
             let mut commit = commits[i].clone();
             // Hidden or not-yet-loaded parents do not consume phantom lanes.
-            commit.parents.retain(|parent| visible.contains(parent.as_str()));
+            commit
+                .parents
+                .retain(|parent| visible.contains(parent.as_str()));
             commit
         })
         .collect();
