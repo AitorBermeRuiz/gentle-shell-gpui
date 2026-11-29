@@ -692,7 +692,7 @@ Engram (`engram.rs`): the installed version from `engram version`, the latest fr
 
 | Check | Install |
 | --- | --- |
-| Node | `fetch.rs` `install_node`: Node 22 LTS from `https://nodejs.org/dist`, checksum-verified, into `toolchain/node` |
+| Node | `fetch.rs` `install_node`: Node 22 LTS from `https://nodejs.org/dist`, checksum-verified, into `toolchain/node`; then `extras.rs` `verify_node` checks that node and npm answer, giving their first run `probe::FIRST_RUN` (2 minutes: the system may scan the new files before they start) instead of a check's `probe::DEADLINE` (20 s) |
 | GentleShell | A launcher reporting 4.1.0 or newer runs `gentle-shell upgrade`. A self-contained or gentle-ai managed launcher without a version is refused: Retry reports the launcher path and its stderr and asks to run the Gentle Shell installer again, rather than install a second copy with a different profiles folder. Recognition uses the bundled candidate paths, generated launcher marker or managed binding/shim, even when `spec.bundled` is `None`. Otherwise `npm install -g gentle-pi --allow-scripts=gentle-pi --foreground-scripts` is used; `install_prefix` adds `--prefix` (the managed Node's, or `toolchain/npm-global` if the global one requires root). |
 | Setup | `gentle-shell setup` |
 | Engram | `Gentleman-Programming/engram` release from GitHub, verified, into `toolchain/bin` |
@@ -700,7 +700,7 @@ Engram (`engram.rs`): the installed version from `engram version`, the latest fr
 | Music (Settings → Music, not part of this checklist) | macOS and Linux only. The player is looked up (`toolchain/music/bin`, `gentle-stream` on the PATH, Gentle Shell's `~/.gentle-shell/music/bin`) and driven over its `ctl` CLI. Install mirrors Gentle Shell's `/gentle:music` offer: uv 0.13.6 (its pinned sha256, `fetch.rs` `install_uv`) into `toolchain/music/uv`, then `uv tool install --python 3.13 'gentle-stream[samples] @ <pinned archive>'` with every uv folder inside `toolchain/music` and inherited `UV_*`/`PYTHON*`/`PIP_*` dropped; without the system FluidSynth library it retries without `[samples]`. Sampled instruments run `gentle-stream setup-samples`. Remove stops the player and deletes `toolchain/music`. |
 | Provider | Providers screen |
 
-Anything that needs `sudo` or an interactive login is delivered as `Fix::Terminal`, and `features/onboarding/` opens it in a terminal tab. After installing, `refresh_paths` (= `forget_cached` + `apply_toolchain_path`).
+Anything that needs `sudo` or an interactive login is delivered as `Fix::Terminal`, and `features/onboarding/` opens it in a terminal tab. After installing, `refresh_paths` (= `forget_cached` + `apply_toolchain_path`), and the checklist looks at the machine again: until that look lands, the step just installed shows Checking (`OnboardingView::rechecking`) rather than what it was before the install. A tool that doesn't answer within its deadline is reported as late (`probe::Answer::Late`: "Node 22.23.5 found, but npm didn't answer within 20s"), not as missing.
 
 ### Music (`features/music/`)
 
