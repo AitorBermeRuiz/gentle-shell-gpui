@@ -3961,6 +3961,8 @@ fn native_pi_screens_are_visible_and_open_from_the_slash_menu(cx: &mut TestAppCo
         ("/think", "thinking", Screen::Thinking),
         ("/sett", "settings", Screen::Settings),
         ("/resu", "resume", Screen::Resume),
+        ("/login", "login", Screen::Login),
+        ("/logout", "logout", Screen::Logout),
     ] {
         tab.view.read_with(cx, |view, _| {
             let commands = view.commands();
@@ -3979,7 +3981,14 @@ fn native_pi_screens_are_visible_and_open_from_the_slash_menu(cx: &mut TestAppCo
     }
     assert_eq!(
         tab.opened(),
-        vec![Screen::Model, Screen::Thinking, Screen::Settings, Screen::Resume]
+        vec![
+            Screen::Model,
+            Screen::Thinking,
+            Screen::Settings,
+            Screen::Resume,
+            Screen::Login,
+            Screen::Logout,
+        ]
     );
 }
 

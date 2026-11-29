@@ -445,6 +445,8 @@ mod tests {
             ("thinking", Screen::Thinking),
             ("settings", Screen::Settings),
             ("resume", Screen::Resume),
+            ("login", Screen::Login),
+            ("logout", Screen::Logout),
         ] {
             let row = command_row(command(name, "Picker", true)).unwrap();
             assert!(row.meta.is_empty());

@@ -317,10 +317,10 @@ impl Workspace {
                     });
                 }
             }
-            Screen::Settings | Screen::Resume => {
+            Screen::Settings | Screen::Resume | Screen::Login | Screen::Logout => {
                 if let Some(session) = session {
-                    // Both existing screens use the active agent's backend.
-                    // Reveal the originating pane before opening either one.
+                    // These screens concern the active agent. Reveal the
+                    // originating pane before opening one.
                     let pane = self
                         .panes
                         .iter()
@@ -338,7 +338,25 @@ impl Workspace {
                 }
                 match screen {
                     Screen::Settings => self.open_settings(window, cx),
-                    _ => self.open_sessions(window, cx),
+                    Screen::Resume => self.open_sessions(window, cx),
+                    Screen::Login | Screen::Logout => {
+                        if let Some(session) = self.active_session() {
+                            let agent = session.read(cx);
+                            let cwd = agent.cwd().clone();
+                            let backend = agent.credential_backend();
+                            let view = cx.new(|cx| {
+                                ProvidersView::for_command(
+                                    cwd,
+                                    backend,
+                                    screen == Screen::Logout,
+                                    window,
+                                    cx,
+                                )
+                            });
+                            self.attach_providers(view, window, cx);
+                        }
+                    }
+                    _ => unreachable!(),
                 }
             }
             Screen::Usage => self.open_usage(window, cx),
@@ -669,6 +687,15 @@ impl Workspace {
     pub(super) fn open_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cwd = self.active_cwd(cx);
         let view = cx.new(|cx| ProvidersView::new(cwd, window, cx));
+        self.attach_providers(view, window, cx);
+    }
+
+    fn attach_providers(
+        &mut self,
+        view: Entity<ProvidersView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let subscription = cx.subscribe_in(
             &view,
             window,

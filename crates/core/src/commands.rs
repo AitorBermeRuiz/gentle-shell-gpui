@@ -14,6 +14,10 @@ pub enum Screen {
     Settings,
     /// The native Sessions selector.
     Resume,
+    /// Sign in through the Providers screen.
+    Login,
+    /// Select a provider to sign out of, with confirmation.
+    Logout,
     /// Usage, Subscription tab.
     Usage,
     /// Usage, Local stats tab.
@@ -33,8 +37,7 @@ pub enum Screen {
 
 /// The native screen for a typed or picked slash command. `text` is what
 /// follows the `/` (a leading `/` is tolerated): the name plus any arguments.
-/// Model, thinking, settings and resume open native UI without arguments.
-/// Profiles subcommands
+/// Pi's native UI commands open without arguments. Profiles subcommands
 /// (`export`, `import`, …) work over RPC and so are not routed.
 pub fn route(text: &str) -> Option<Screen> {
     let text = text.trim().trim_start_matches('/');
@@ -47,6 +50,8 @@ pub fn route(text: &str) -> Option<Screen> {
         "thinking" if args.is_empty() => Screen::Thinking,
         "settings" if args.is_empty() => Screen::Settings,
         "resume" if args.is_empty() => Screen::Resume,
+        "login" if args.is_empty() => Screen::Login,
+        "logout" if args.is_empty() => Screen::Logout,
         "gentle:usage" => Screen::Usage,
         "gentle:stats" => Screen::Stats,
         "gentle:agents" => Screen::Agents,
@@ -221,6 +226,14 @@ mod tests {
         assert_eq!(route(" /resume  "), Some(Screen::Resume));
         assert_eq!(route("settings extra"), None);
         assert_eq!(route("resume extra"), None);
+    }
+
+    #[test]
+    fn login_and_logout_route_only_without_arguments() {
+        assert_eq!(route("/login"), Some(Screen::Login));
+        assert_eq!(route(" /logout  "), Some(Screen::Logout));
+        assert_eq!(route("login extra"), None);
+        assert_eq!(route("logout extra"), None);
     }
 
     #[test]

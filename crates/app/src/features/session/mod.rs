@@ -481,6 +481,14 @@ impl SessionView {
         &self.cwd
     }
 
+    /// Credentials belong to the backend fixed when this agent starts, not
+    /// necessarily the choice currently saved for newly opened agents.
+    pub(crate) fn credential_backend(&self) -> gentle_core::backend::Backend {
+        self.runs_on
+            .clone()
+            .unwrap_or_else(|| crate::features::backend::for_tab(&self.cwd))
+    }
+
     /// Pairs this agent with a canvas; set before its backend starts.
     pub fn set_canvas(&mut self, path: PathBuf) {
         self.canvas = Some(path);
