@@ -38,6 +38,7 @@ mod permissions;
 mod plan_limits;
 mod rail;
 mod review;
+mod session_details;
 mod slash_menu;
 mod todo_island;
 mod transcript_list;

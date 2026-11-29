@@ -19,6 +19,7 @@ use gpui_kit::*;
 
 use super::activity::{ChipPopoverOptions, chip_popover};
 use super::dialogs::checkbox_box;
+use super::session_details::{context_metrics, render_session_details};
 use super::{FileStrip, NARROW, TINY, file_tile, image_tile, number_badge};
 use crate::features::session::SessionView;
 use crate::features::session::attachments::{self, PastedText};
@@ -27,23 +28,6 @@ use crate::shared::kisses::{HEART, LIPS, noise, paint_sprite};
 use crate::shared::ui;
 use gentle_core::input_style::InputStyle;
 use gentle_core::transcript::format_tokens;
-
-fn session_detail_row(label: &'static str, value: &str) -> Div {
-    let selector = format!("context-session-detail-{label}-{value}");
-    v_flex()
-        .min_w_0()
-        .gap_0p5()
-        .child(ui::section_label(label))
-        .child(
-            div()
-                .debug_selector(move || selector.clone())
-                .min_w_0()
-                .whitespace_normal()
-                .text_xs()
-                .text_color(ui::fg())
-                .child(value.to_owned()),
-        )
-}
 
 impl SessionView {
     /// While the agent works a light runs round the composer's action
@@ -189,23 +173,7 @@ impl SessionView {
             let compact = weak.clone();
             let toggle = weak.clone();
             let mut rows = Vec::new();
-            rows.extend(ring_rows.iter().filter_map(|(id, label, value)| {
-                let value = value.clone()?;
-                let selector = format!("context-ring-{id}-{value}");
-                Some(
-                    h_flex()
-                        .text_size(rems(12. / 16.))
-                        .child(div().flex_1().text_color(ui::muted()).child(*label))
-                        .child(
-                            div()
-                                .debug_selector(move || selector.clone())
-                                .font_family(ui::mono())
-                                .text_color(ui::fg())
-                                .child(value),
-                        )
-                        .into_any_element(),
-                )
-            }));
+            rows.push(context_metrics(&ring_rows, color).into_any_element());
             rows.push(
                 div()
                     .debug_selector(|| "context-ring-progress".into())
@@ -325,33 +293,7 @@ impl SessionView {
                     .into_any_element(),
             );
             if expanded {
-                let mut summary = v_flex()
-                    .debug_selector(|| "context-session-details".into())
-                    .gap_2()
-                    .children(
-                        details.iter().map(|(label, value)| session_detail_row(label, value)),
-                    )
-                    .child(ui::section_label("Session totals"));
-                match &stats {
-                    Some(values) if !values.is_empty() => {
-                        summary = summary.children(
-                            values.iter().map(|(label, value)| session_detail_row(label, value)),
-                        );
-                    }
-                    _ => {
-                        let message = if stats_failed {
-                            "Session statistics unavailable."
-                        } else if stats.is_some() {
-                            "No statistics reported."
-                        } else {
-                            "Loading session statistics…"
-                        };
-                        summary = summary.child(
-                            div().text_xs().text_color(ui::muted()).child(message),
-                        );
-                    }
-                }
-                rows.push(summary.into_any_element());
+                rows.push(render_session_details(&details, stats.as_deref(), stats_failed));
             }
             rows
         })
