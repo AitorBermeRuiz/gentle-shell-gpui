@@ -89,6 +89,23 @@ pub fn hidden(name: &str) -> bool {
     )
 }
 
+/// Pi commands not implemented natively yet. Keep them discoverable even
+/// before the desktop feed is available, but never forward them as prompts.
+const SOON: &[(&str, &str)] = &[
+    ("tree", "Navigate session tree (switch branches)"),
+    ("scoped-models", "Enable or disable models for cycling"),
+    ("hotkeys", "Show keyboard shortcuts"),
+    ("import", "Import a JSONL session"),
+    ("share", "Share a session"),
+    ("changelog", "Show changelog entries"),
+    ("trust", "Save project trust decision"),
+    ("bug", "Report a bug to the Pi developers"),
+];
+
+pub fn soon(name: &str) -> bool {
+    SOON.iter().any(|(pending, _)| *pending == name)
+}
+
 /// One row of the composer's `/` menu and the palette's command list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SlashCommand {
@@ -117,10 +134,17 @@ pub fn menu(
             terminal: false,
         })
         .chain(pi.iter().filter(|command| !own(&command.name)).cloned())
+        .chain(SOON.iter().filter_map(|(name, description)| {
+            (!own(name) && !pi.iter().any(|command| command.name == *name)).then(|| SlashCommand {
+                name: (*name).to_string(),
+                description: (*description).to_string(),
+                terminal: true,
+            })
+        }))
         .chain(
             backend
                 .iter()
-                .filter(|(name, _)| !hidden(name))
+                .filter(|(name, _)| !hidden(name) && !soon(name))
                 .map(|(name, description)| SlashCommand {
                     name: name.clone(),
                     description: description.clone(),
@@ -174,6 +198,7 @@ mod tests {
         let menu = menu(&app, &feed, &backend);
         let rows: Vec<(&str, &str, bool)> = menu
             .iter()
+            .filter(|command| !soon(&command.name))
             .map(|c| (c.name.as_str(), c.description.as_str(), c.terminal))
             .collect();
         assert_eq!(
@@ -195,7 +220,22 @@ mod tests {
             .into_iter()
             .map(|c| c.name)
             .collect();
-        assert_eq!(names, ["copy", "skill:x"]);
+        assert_eq!(names.first().map(String::as_str), Some("copy"));
+        assert_eq!(names.last().map(String::as_str), Some("skill:x"));
+        assert_eq!(names.iter().filter(|name| soon(name)).count(), SOON.len());
+    }
+
+    #[test]
+    fn pending_commands_are_visible_once_and_do_not_overlap_native_routes() {
+        let rows = menu(&[], &[pi("tree", true)], &[("tree".into(), "duplicate".into())]);
+        assert_eq!(rows.iter().filter(|row| row.name == "tree").count(), 1);
+        for (name, _) in SOON {
+            assert!(soon(name));
+            assert_eq!(route(name), None);
+        }
+        for name in ["model", "thinking", "settings", "resume", "login", "logout", "session", "fork", "new", "clone", "compact"] {
+            assert!(!soon(name));
+        }
     }
 
     #[test]

@@ -325,7 +325,9 @@ pub(super) fn command_row(command: SlashCommand) -> Option<Row> {
     Some(Row {
         icon,
         title: format!("/{name}"),
-        meta: if terminal && commands::route(&name).is_none() {
+        meta: if commands::soon(&name) {
+            "SOON".to_string()
+        } else if terminal && commands::route(&name).is_none() {
             "terminal".to_string()
         } else {
             String::new()
@@ -434,8 +436,9 @@ mod tests {
     #[test]
     fn terminal_only_pi_built_ins_are_marked() {
         let row = command_row(command("tree", "Navigate session tree", true)).unwrap();
-        assert_eq!(row.meta, "terminal");
+        assert_eq!(row.meta, "SOON");
         assert_eq!(row.action, PaletteAction::Command("tree".into()));
+        assert_eq!(command_row(command("tree", "Tree", false)).unwrap().meta, "SOON");
     }
 
     #[test]

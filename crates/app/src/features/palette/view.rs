@@ -51,7 +51,8 @@ impl PaletteView {
     }
 
     fn render_row(&self, i: usize, row: &Row, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = i == self.selected;
+        let pending = matches!(&row.action, super::PaletteAction::Command(name) if gentle_core::commands::soon(name));
+        let selected = i == self.selected && !pending;
         let action = row.action.clone();
         let renaming = self
             .renaming
@@ -72,9 +73,9 @@ impl PaletteView {
             .pr_2()
             .gap_3()
             .rounded_lg()
-            .cursor_pointer()
+            .when(!pending, |d| d.cursor_pointer())
             .when(selected, |d| d.bg(ui::raised()))
-            .when(!selected, |d| d.hover(|s| s.bg(ui::surface_hover())))
+            .when(!selected && !pending, |d| d.hover(|s| s.bg(ui::surface_hover())))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.renaming.is_none() {
                     Self::run(&action, cx);
@@ -103,7 +104,9 @@ impl PaletteView {
                     .border_1()
                     .border_color(ui::border_strong())
                     .bg(ui::well())
-                    .text_color(if selected || row.current {
+                    .text_color(if pending {
+                        ui::faint()
+                    } else if selected || row.current {
                         ui::accent()
                     } else {
                         ui::muted()
@@ -138,7 +141,7 @@ impl PaletteView {
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .text_size(rems(14. / 16.))
-                                .text_color(ui::fg())
+                                .text_color(if pending { ui::faint() } else { ui::fg() })
                                 .child(row.title.clone()),
                         )
                         .when(!row.meta.is_empty(), |d| {
@@ -159,7 +162,7 @@ impl PaletteView {
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .text_xs()
-                                .text_color(ui::muted())
+                                .text_color(if pending { ui::faint() } else { ui::muted() })
                                 .child(row.detail.clone()),
                         ),
                 ),

@@ -390,7 +390,7 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
         assert!(matches!(
             view.transcript.items.last(),
             Some(gentle_core::transcript::Item::Notice { text, .. })
-                if text == "/tree only works in Gentle Shell's terminal."
+                if text == "/tree is coming soon to Gentle Desktop."
         ));
     });
 }
@@ -4019,6 +4019,23 @@ fn native_pi_screens_are_visible_and_open_from_the_slash_menu(cx: &mut TestAppCo
             Screen::Fork,
         ]
     );
+}
+
+#[gpui::test]
+fn soon_commands_are_visible_but_not_sent(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    type_in_composer(&tab.view, cx, "/tree");
+    assert!(drawn(cx, "slash-command-0"));
+    cx.simulate_keystrokes("tab");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&tab.view, cx), "/tree");
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
+    assert!(tab.opened().is_empty());
+    click(cx, "slash-command-0");
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
+    tab.view.update(cx, |view, cx| view.run_prompt("/tree".into(), cx));
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
 }
 
 /// S2: Tab completes a command with a native screen without opening it, and
