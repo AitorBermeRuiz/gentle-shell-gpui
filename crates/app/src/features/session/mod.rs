@@ -92,6 +92,10 @@ pub enum SessionEvent {
     /// A second Ctrl+C on the idle agent: close its pane, as ⌘W does (its
     /// confirmations included).
     CloseRequested,
+    /// The tab's folder is gone and the person chose a new conversation in
+    /// the workspace's folder: the window moves the tab there
+    /// ([`SessionView::change_cwd`]), leaving its saved one behind.
+    NewInWorkspace,
 }
 
 /// What the window reads from a tab, to emit [`SessionEvent::ChromeChanged`]
@@ -487,13 +491,16 @@ impl SessionView {
     }
 
     /// The backend answered (its model list came back), or it isn't coming
-    /// up: it failed to start or exited. The window holds its startup checks
-    /// until one tab's is, so they don't compete with that boot.
+    /// up: it failed to start, exited, or its folder is gone. The window
+    /// holds its startup checks until one tab's is, so they don't compete
+    /// with that boot.
     pub fn backend_settled(&self) -> bool {
         match self.backend.status {
             state::BackendStatus::Starting => false,
             state::BackendStatus::Ready(_) => self.models.loaded,
-            state::BackendStatus::Failed(_) | state::BackendStatus::Exited(_) => true,
+            state::BackendStatus::Failed(_)
+            | state::BackendStatus::Exited(_)
+            | state::BackendStatus::FolderMissing => true,
         }
     }
 

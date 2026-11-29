@@ -4838,3 +4838,45 @@ fn a_running_tools_card_shows_its_growing_output(cx: &mut TestAppContext) {
     assert!(drawn(cx, "fold:22 earlier lines"));
     assert!(!drawn(cx, "fold:2 earlier lines"));
 }
+
+/// A tab whose folder is gone says so and offers its ways out: trying
+/// again (still gone, nothing starts), closing it, or a new conversation in
+/// the workspace, both asked of the window.
+#[gpui::test]
+fn a_tab_whose_folder_is_gone_offers_its_ways_out(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let gone = std::env::temp_dir().join(format!("gs-gone-{}", std::process::id()));
+    view.update(cx, |view, cx| {
+        view.cwd = gone.clone();
+        view.backend.pending_session = Some("conversation.jsonl".into());
+        view.backend.status = super::state::BackendStatus::FolderMissing;
+        cx.notify();
+    });
+    assert!(drawn(cx, "folder-missing-retry"));
+
+    click(cx, "folder-missing-retry");
+    view.read_with(cx, |view, _| {
+        assert!(matches!(
+            view.backend.status,
+            super::state::BackendStatus::FolderMissing
+        ));
+        assert_eq!(view.session_file(), Some("conversation.jsonl".into()));
+    });
+
+    let (closes, _closing) = close_requests(&view, cx);
+    let moves: Rc<RefCell<usize>> = Rc::default();
+    let seen = moves.clone();
+    let _moving = cx.cx.update(|cx| {
+        cx.subscribe(&view, move |_, event: &super::SessionEvent, _| {
+            if matches!(event, super::SessionEvent::NewInWorkspace) {
+                *seen.borrow_mut() += 1;
+            }
+        })
+    });
+    click(cx, "folder-missing-close");
+    assert_eq!(*closes.borrow(), 1);
+    click(cx, "folder-missing-workspace");
+    assert_eq!(*moves.borrow(), 1);
+    // The tab itself moves nothing: the window does.
+    view.read_with(cx, |view, _| assert_eq!(view.cwd(), &gone));
+}

@@ -417,7 +417,7 @@ Gentle Shell writes them. The app only reads them: where the active agent tab's 
 
 - `features/sessions/discovery.rs`: `settings.json` `sessionDir` (with `~` expanded) or `<agent>/sessions/<session_dir_name(cwd)>/*.jsonl`; `summary.rs` does a light cached scan. `find_session` finds one file by session id, so a session Gentle Shell listed for another project opens in a new tab rooted at its folder.
 - `features/usage/stats.rs`: local token and cost stats.
-- The active session path comes from `get_state.sessionFile` (re-read after either kind of switch); the window stores it in `workspaces.json` to resume with `--session`.
+- The active session path comes from `get_state.sessionFile` (re-read after either kind of switch); the window stores it in `workspaces.json` to resume with `--session`, together with the tab's folder. A tab whose folder no longer exists (a removed worktree, an unplugged drive) starts no backend (`BackendStatus::FolderMissing`, checked in `session/lifecycle.rs` before the spawn, so the error names the folder instead of the launcher): `workspaces.json` keeps both the folder and the session path, and the conversation resumes only there. The tab offers Try again, Close tab and a new conversation in the workspace folder (`SessionEvent::NewInWorkspace`, which starts empty).
 - `features/sessions/mod.rs` (`resumed_messages`): while a tab's backend starts with `--session <file>`, the app reads that file (up to `MAX_SCAN_BYTES`, 16 MB) and rebuilds what `get_messages` will answer with `gentle_core::sessions::branch`, the way Pi's `SessionManager` does: the active branch runs from the file's last entry up its `parentId`s, the newest `compaction` stands for what it summarized (from `firstKeptEntryId`), each `context_edit` replaces or removes its target, and `message`, `custom_message`, `branch_summary` and `compaction` entries become messages; every other entry type and every malformed line is skipped. Files older than session version 3 are left to Pi, which migrates them.
 
 ## Devices: Android emulators and iOS simulators
@@ -650,6 +650,7 @@ App paths: `dirs::data_dir()/gentle-shell-gpui/` (on macOS, `~/Library/Applicati
 | `<config>/banner.json` | Gentle AI | R (Configuration reads the `banner` store when the active tab's Shell serves it; the session hero always reads the file) | `shared/banner.rs`, `settings/snapshot.rs` |
 | `<config>/persona.json`, `<cwd>/.pi/gentle-ai/persona.json` | Gentle AI | R (Configuration reads the `persona` store when the active tab's Shell serves it; the files are the fallback) | `settings/snapshot.rs` |
 | `<cwd>/.pi/gentle-ai/profile.json`, `<git common>/gentle-ai/profile-pin.json` | Gentle AI | R/W (over RPC: the `pins` store, clone layer written by name; Make default's repo-scoped pin still writes the file) | `profiles/pins.rs` |
+| `<git common>/gentle-ai/candidate-views/<id>` (worktrees Gentle Shell's review makes read-only and removes itself) | Gentle Shell | Neither: Branches leaves them out of Worktrees, so nothing opens or removes one | `gentle_core::git::refs::other_worktrees` |
 | `*.jsonl` sessions | Pi | R | `sessions/`, `usage/stats.rs` |
 | `~/.cache/gentle-stream/FluidR3_GM.sf2` | gentle-stream (`setup-samples`) | R (exists?) | `setup/music.rs` |
 

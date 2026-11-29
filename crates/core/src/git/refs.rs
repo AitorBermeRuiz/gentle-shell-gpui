@@ -118,12 +118,19 @@ pub struct Worktree {
     pub branch: Option<String>,
     pub detached: bool,
     pub bare: bool,
-    pub locked: bool,
+    /// Locked (`git worktree lock`), with its reason; empty without one.
+    pub locked: Option<String>,
     pub prunable: bool,
+    /// The main worktree, the one git lists first.
+    pub main: bool,
+    /// Its folder is gone. git doesn't say so for a locked worktree (it is
+    /// never prunable), so whoever can look at the folder fills this in.
+    pub missing: bool,
 }
 
 /// Parse `git worktree list --porcelain`: blank-line separated blocks of
-/// `worktree <path>`, `HEAD <sha>`, `branch <ref>`/`detached`, flags.
+/// `worktree <path>`, `HEAD <sha>`, `branch <ref>`/`detached`, flags. The
+/// first block is the main worktree (or a bare repository).
 pub fn parse_worktrees(raw: &str) -> Vec<Worktree> {
     let mut out: Vec<Worktree> = Vec::new();
     for line in raw.lines() {
@@ -150,12 +157,121 @@ pub fn parse_worktrees(raw: &str) -> Vec<Worktree> {
             }
             "detached" => tree.detached = true,
             "bare" => tree.bare = true,
-            "locked" => tree.locked = true,
+            "locked" => tree.locked = Some(value.to_string()),
             "prunable" => tree.prunable = true,
             _ => {}
         }
     }
+    if let Some(first) = out.first_mut() {
+        first.main = !first.bare;
+    }
     out
+}
+
+/// Where Gentle Shell's review keeps its candidate views: temporary,
+/// read-only worktrees it makes and removes itself, at
+/// `<git-common-dir>/gentle-ai/candidate-views/<id>`.
+pub fn candidate_views(common_dir: &Path) -> PathBuf {
+    common_dir.join("gentle-ai").join("candidate-views")
+}
+
+/// The worktrees to list from the one at `current` (its top level), out of
+/// every one git lists ([`parse_worktrees`]): the main one and the other
+/// linked ones, without `current` itself, a bare repository's entry
+/// (nothing to open) or Gentle Shell's review candidate views under
+/// `common_dir` ([`candidate_views`]). Paths compare in the form git prints
+/// them.
+pub fn other_worktrees(all: Vec<Worktree>, current: &Path, common_dir: &Path) -> Vec<Worktree> {
+    let views = candidate_views(common_dir);
+    all.into_iter()
+        .filter(|tree| !tree.bare && tree.path != current && !tree.path.starts_with(&views))
+        .collect()
+}
+
+/// What a worktree's folder holds besides its commits, from
+/// `git status --porcelain=v1 -z --ignored` run in it: what makes
+/// `git worktree remove` refuse (modified and untracked files) and what it
+/// deletes without asking (ignored files).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FolderContents {
+    /// Tracked files with changes, staged or not.
+    pub modified: usize,
+    pub untracked: usize,
+    /// Ignored files, and folders git reports whole (`node_modules/`).
+    pub ignored: Vec<String>,
+}
+
+impl FolderContents {
+    /// `git worktree remove` refuses without `--force`, which the app
+    /// doesn't offer.
+    pub fn blocks_removal(&self) -> bool {
+        self.modified + self.untracked > 0
+    }
+
+    /// "2 modified files and 1 untracked file"; empty when neither.
+    fn changes(&self) -> String {
+        let counts: Vec<String> = [(self.modified, "modified"), (self.untracked, "untracked")]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, kind)| format!("{n} {kind} {}", if n == 1 { "file" } else { "files" }))
+            .collect();
+        counts.join(" and ")
+    }
+
+    /// The Remove worktree dialog's note, after what it deletes: what stops
+    /// git, and the ignored files that go with the folder.
+    pub fn removal_note(&self) -> String {
+        let mut note = String::new();
+        if self.blocks_removal() {
+            note.push_str(&format!(
+                "It has {}, so git won't remove it: commit, stash or delete them first. ",
+                self.changes()
+            ));
+        }
+        const SHOWN: usize = 3;
+        match self.ignored.len() {
+            0 => note.push_str("Ignored files, such as .env, would go with it; it has none."),
+            n => {
+                let mut names = self.ignored[..n.min(SHOWN)].join(", ");
+                if n > SHOWN {
+                    names.push_str(&format!(" and {} more", n - SHOWN));
+                }
+                note.push_str(&format!("Its ignored files go with it: {names}."));
+            }
+        }
+        note
+    }
+
+    /// Why `git worktree remove` refused, in place of git's `use --force`.
+    pub fn refusal(&self) -> String {
+        format!(
+            "The worktree stays: it has {}. Commit, stash or delete them, then remove it again.",
+            self.changes()
+        )
+    }
+}
+
+/// Parse `git status --porcelain=v1 -z --ignored` into [`FolderContents`].
+/// A rename or copy carries its source as an extra field, skipped.
+pub fn parse_folder_contents(raw: &str) -> FolderContents {
+    let mut contents = FolderContents::default();
+    let mut fields = raw.split('\0').filter(|f| !f.is_empty());
+    while let Some(entry) = fields.next() {
+        let (Some(code), Some(path)) = (entry.get(..2), entry.get(3..)) else {
+            continue;
+        };
+        match code {
+            "??" => contents.untracked += 1,
+            "!!" => contents.ignored.push(path.to_string()),
+            _ => {
+                if code.contains(['R', 'C']) {
+                    fields.next();
+                }
+                contents.modified += 1;
+            }
+        }
+    }
+    contents
 }
 
 /// Where a new worktree for `branch` goes: `<repo>.worktrees/<branch>` next
@@ -255,7 +371,7 @@ pub struct RefsSnapshot {
     pub remotes: Vec<RefEntry>,
     pub tags: Vec<RefEntry>,
     pub stashes: Vec<Stash>,
-    /// Linked worktrees; the main one is left out.
+    /// The other worktrees, the main one included ([`other_worktrees`]).
     pub worktrees: Vec<Worktree>,
     pub submodules: Vec<Submodule>,
 }
@@ -319,14 +435,105 @@ mod tests {
             "worktree /Users/me/repo\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/main\n\n",
             "worktree /Users/me/repo wt/feature\nHEAD 2222222222222222222222222222222222222222\nbranch refs/heads/feature/a\nlocked\n\n",
             "worktree /tmp/detached\nHEAD 3333333333333333333333333333333333333333\ndetached\nprunable gitdir file points to non-existent location\n\n",
+            "worktree /Volumes/usb/spike\nHEAD 4444444444444444444444444444444444444444\nbranch refs/heads/spike\nlocked on the usb drive\n\n",
         );
         let trees = parse_worktrees(raw);
-        assert_eq!(trees.len(), 3);
+        assert_eq!(trees.len(), 4);
         assert_eq!(trees[0].branch.as_deref(), Some("main"));
+        assert!(trees[0].main && !trees[1].main);
         assert_eq!(trees[1].path, PathBuf::from("/Users/me/repo wt/feature"));
         assert_eq!(trees[1].branch.as_deref(), Some("feature/a"));
-        assert!(trees[1].locked);
+        assert_eq!(trees[1].locked.as_deref(), Some(""));
         assert!(trees[2].detached && trees[2].prunable && trees[2].branch.is_none());
+        assert_eq!(trees[2].locked, None);
+        assert_eq!(trees[3].locked.as_deref(), Some("on the usb drive"));
+    }
+
+    #[test]
+    fn a_bare_repository_has_no_main_worktree() {
+        let raw = "worktree /srv/repo.git\nbare\n\nworktree /srv/wt\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/x\n\n";
+        let trees = parse_worktrees(raw);
+        assert!(trees[0].bare && !trees[0].main && !trees[1].main);
+        let listed = other_worktrees(trees, Path::new("/srv/wt"), Path::new("/srv/repo.git"));
+        assert!(listed.is_empty());
+    }
+
+    #[test]
+    fn other_worktrees_from_the_main_or_a_linked_one() {
+        let tree = |path: &str, main: bool| Worktree {
+            path: PathBuf::from(path),
+            main,
+            ..Worktree::default()
+        };
+        let all = vec![
+            tree("/code/shop", true),
+            tree("/code/shop.worktrees/login", false),
+            tree("/code/shop.worktrees/signup", false),
+            tree("/code/shop/.git/gentle-ai/candidate-views/0b1c", false),
+            tree("/code/shop/.git/gentle-ai/notes", false),
+        ];
+        let paths = |current: &str| -> Vec<PathBuf> {
+            other_worktrees(
+                all.clone(),
+                Path::new(current),
+                Path::new("/code/shop/.git"),
+            )
+            .into_iter()
+            .map(|t| t.path)
+            .collect()
+        };
+        // From the main one: the linked ones, no review candidate view.
+        assert_eq!(
+            paths("/code/shop"),
+            vec![
+                PathBuf::from("/code/shop.worktrees/login"),
+                PathBuf::from("/code/shop.worktrees/signup"),
+                PathBuf::from("/code/shop/.git/gentle-ai/notes"),
+            ]
+        );
+        // From a linked one: the main one and the others, not itself.
+        assert_eq!(
+            paths("/code/shop.worktrees/login/"),
+            vec![
+                PathBuf::from("/code/shop"),
+                PathBuf::from("/code/shop.worktrees/signup"),
+                PathBuf::from("/code/shop/.git/gentle-ai/notes"),
+            ]
+        );
+    }
+
+    #[test]
+    fn folder_contents_and_what_removal_says() {
+        let raw = " M src/a.rs\0R  new.rs\0old.rs\0?? scratch.txt\0!! .env\0!! node_modules/\0!! debug.log\0!! target/\0";
+        let contents = parse_folder_contents(raw);
+        assert_eq!((contents.modified, contents.untracked), (2, 1));
+        assert_eq!(
+            contents.ignored,
+            vec![".env", "node_modules/", "debug.log", "target/"]
+        );
+        assert!(contents.blocks_removal());
+        assert_eq!(
+            contents.removal_note(),
+            "It has 2 modified files and 1 untracked file, so git won't remove it: commit, \
+             stash or delete them first. Its ignored files go with it: .env, node_modules/, \
+             debug.log and 1 more."
+        );
+        assert_eq!(
+            contents.refusal(),
+            "The worktree stays: it has 2 modified files and 1 untracked file. Commit, stash \
+             or delete them, then remove it again."
+        );
+        let only_ignored = parse_folder_contents("!! .env\0");
+        assert!(!only_ignored.blocks_removal());
+        assert_eq!(
+            only_ignored.removal_note(),
+            "Its ignored files go with it: .env."
+        );
+        let clean = parse_folder_contents("");
+        assert_eq!(
+            clean.removal_note(),
+            "Ignored files, such as .env, would go with it; it has none."
+        );
     }
 
     #[test]

@@ -756,6 +756,105 @@ fn pruned_selection(
     })
 }
 
+/// Whether `cwd` is `folder` or inside it, as given or once both resolve
+/// symlinks (`/tmp` is `/private/tmp` on macOS).
+fn inside(cwd: &Path, folder: &Path) -> bool {
+    cwd.starts_with(folder)
+        || match (std::fs::canonicalize(cwd), std::fs::canonicalize(folder)) {
+            (Ok(cwd), Ok(folder)) => cwd.starts_with(folder),
+            _ => false,
+        }
+}
+
+impl Workspace {
+    /// Tabs, in every workspace, with a pane working in `folder` or below
+    /// it (an agent's or a terminal's folder, a file's): `(workspace, tab
+    /// id, that pane's title)`. Tabs not shown yet count by their saved panes.
+    fn tabs_in_folder(&self, folder: &Path, cx: &App) -> Vec<(usize, usize, SharedString)> {
+        let mut found = Vec::new();
+        for (space, entry) in self.spaces.iter().enumerate() {
+            for tab in &entry.tabs {
+                let title = match tab.state.unbuilt() {
+                    Some(saved) => saved
+                        .layout
+                        .leaves()
+                        .iter()
+                        .find(|pane| inside(&pane.cwd, folder))
+                        .map(super::sidebars::saved_title),
+                    None => tab
+                        .leaves()
+                        .iter()
+                        .filter_map(|id| self.panes.get(id))
+                        .find(|pane| inside(&self.pane_cwd(pane, cx), folder))
+                        .map(|pane| pane.title.clone()),
+                };
+                if let Some(title) = title {
+                    found.push((space, tab.id, title));
+                }
+            }
+        }
+        found
+    }
+
+    /// The titles of the tabs working in `folder` or below it, for a
+    /// dialog that is about to delete it.
+    pub fn tab_titles_in_folder(&self, folder: &Path, cx: &App) -> Vec<SharedString> {
+        self.tabs_in_folder(folder, cx)
+            .into_iter()
+            .map(|(_, _, title)| title)
+            .collect()
+    }
+
+    /// Close every tab working in `folder` or below it, asking first about
+    /// agents at work and unsaved files as any close does, then run `then`
+    /// (which deletes the folder). Cancelling keeps every tab and never
+    /// runs `then`.
+    pub fn close_tabs_in_folder_then(
+        &mut self,
+        folder: &Path,
+        then: impl FnOnce(&mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tabs: Vec<(usize, usize)> = self
+            .tabs_in_folder(folder, cx)
+            .into_iter()
+            .map(|(space, id, _)| (space, id))
+            .collect();
+        let leaves: Vec<PaneId> = tabs
+            .iter()
+            .filter_map(|(space, id)| self.spaces[*space].tabs.iter().find(|t| t.id == *id))
+            .flat_map(Tab::leaves)
+            .collect();
+        let unsaved = self.unsaved_titles(leaves.clone(), cx);
+        let busy = self.busy_titles(leaves);
+        let close = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            for space in 0..this.spaces.len() {
+                let ids: Vec<usize> = tabs
+                    .iter()
+                    .filter(|(s, _)| *s == space)
+                    .map(|(_, id)| *id)
+                    .collect();
+                if !ids.is_empty() {
+                    this.close_tab_ids_now(space, &ids, window, cx);
+                }
+            }
+        };
+        if unsaved.is_empty() && busy.is_empty() {
+            close(self, window, cx);
+            then(window, cx);
+            return;
+        }
+        let then = std::cell::RefCell::new(Some(then));
+        self.confirm_close(unsaved, busy, window, cx, move |this, window, cx| {
+            close(this, window, cx);
+            if let Some(then) = then.borrow_mut().take() {
+                then(window, cx);
+            }
+        });
+    }
+}
+
 /// Transfer ownership of a tab, preserving its identity and pinned order.
 fn transfer_tab(spaces: &mut [Space], from: usize, to: usize, id: usize) -> Option<usize> {
     if from == to || from >= spaces.len() || to >= spaces.len() {
@@ -799,7 +898,7 @@ pub(super) fn after_removal(space: &mut Space, index: usize) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::PathBuf;
 
     use super::{
@@ -1056,8 +1155,9 @@ mod tests {
     }
 
     /// Runs `body` on a workspace with `spaces` shown at `current`, without
-    /// startup, saving or a real PTY (terminals are inert views).
-    fn with_workspace(
+    /// startup, saving or a real PTY (terminals are inert views). The window
+    /// has the app's root, so notifications show (and can be counted).
+    pub(in crate::features::workspace) fn with_workspace(
         cx: &mut TestAppContext,
         spaces: Vec<Space>,
         current: usize,
@@ -1082,7 +1182,10 @@ mod tests {
                     terminal: Some(Rc::new(terminal)),
                     ..Default::default()
                 });
-                gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Invisible))
+                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                    let view = cx.new(|_| Invisible);
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
             })
             .unwrap();
         cx.update(|cx| {
@@ -1287,6 +1390,55 @@ mod tests {
             );
             assert!(!ws.may_close(window, cx));
             assert!(window.has_active_dialog(cx));
+        });
+    }
+
+    /// Removing a worktree first closes the tabs working in it, in every
+    /// workspace, built or not; a sibling folder with a longer name stays.
+    #[gpui::test]
+    fn closing_the_tabs_in_a_folder_before_deleting_it(cx: &mut TestAppContext) {
+        let in_folder = |id: usize, folder: PathBuf| Tab {
+            id,
+            pinned: false,
+            state: TabState::Unbuilt(SavedTab {
+                layout: PaneTree::Leaf(SavedPane {
+                    kind: PaneKind::Terminal,
+                    cwd: folder,
+                    path: None,
+                    session: None,
+                }),
+                pinned: false,
+                focused: 0,
+            }),
+        };
+        let root = std::env::temp_dir();
+        let worktree = root.join("shop.worktrees").join("feature");
+        let mut a = space_with("A", &[]);
+        a.tabs = vec![
+            in_folder(1, root.join("shop")),
+            in_folder(2, worktree.join("src")),
+        ];
+        let mut b = space_with("B", &[]);
+        b.tabs = vec![
+            in_folder(3, worktree.clone()),
+            in_folder(4, root.join("shop.worktrees").join("feature-2")),
+        ];
+        with_workspace(cx, vec![a, b], 0, move |ws, window, cx| {
+            assert_eq!(ws.tab_titles_in_folder(&worktree, cx).len(), 2);
+            ws.open_tab(PaneKind::Terminal, worktree.clone(), None, None, window, cx);
+            assert_eq!(ws.tab_titles_in_folder(&worktree, cx).len(), 3);
+            let built = ws.focused_pane().unwrap();
+            let deleted = Rc::new(std::cell::Cell::new(false));
+            let then = {
+                let deleted = deleted.clone();
+                move |_: &mut Window, _: &mut gpui_kit::App| deleted.set(true)
+            };
+            ws.close_tabs_in_folder_then(&worktree, then, window, cx);
+            assert!(deleted.get());
+            assert_eq!(ids(&ws.spaces[0].tabs), [1]);
+            assert_eq!(ids(&ws.spaces[1].tabs), [4]);
+            assert!(!ws.panes.contains_key(&built));
+            assert!(ws.tab_titles_in_folder(&worktree, cx).is_empty());
         });
     }
 

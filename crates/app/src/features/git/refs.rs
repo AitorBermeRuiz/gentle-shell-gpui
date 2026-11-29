@@ -4,8 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use gentle_core::git::refs::{
-    HeadInfo, REF_FORMAT, RefKind, RefsSnapshot, parse_left_right, parse_refs, parse_stashes,
-    parse_submodules, parse_worktrees, worktree_path,
+    FolderContents, HeadInfo, REF_FORMAT, RefKind, RefsSnapshot, other_worktrees,
+    parse_folder_contents, parse_left_right, parse_refs, parse_stashes, parse_submodules,
+    parse_worktrees, worktree_path,
 };
 use gentle_core::git::status::parse_status_v2;
 
@@ -100,14 +101,18 @@ pub fn refs_snapshot(toplevel: &Path) -> Option<RefsSnapshot> {
         .unwrap_or_default();
     let worktrees = git(toplevel, &["worktree", "list", "--porcelain"])
         .map(|raw| {
-            parse_worktrees(&raw)
+            let all = parse_worktrees(&raw)
                 .into_iter()
-                .skip(1)
                 .map(|mut tree| {
                     tree.path = backend::host_path(toplevel, &tree.path.to_string_lossy());
                     tree
                 })
-                .collect()
+                .collect();
+            let mut trees = other_worktrees(all, toplevel, &common_dir(toplevel));
+            for tree in &mut trees {
+                tree.missing = !tree.path.exists();
+            }
+            trees
         })
         .unwrap_or_default();
     let submodules = if toplevel.join(".gitmodules").exists() {
@@ -156,17 +161,58 @@ pub fn add_worktree(toplevel: &Path, branch: &str, new: bool) -> Result<PathBuf,
     Ok(path)
 }
 
+/// The repository's git directory shared by all its worktrees
+/// (`<main>/.git`), from any of them.
+fn common_dir(toplevel: &Path) -> PathBuf {
+    let printed = git(toplevel, &["rev-parse", "--git-common-dir"]).unwrap_or_default();
+    let printed = printed.trim();
+    // The main worktree gets it relative to itself (`.git`).
+    if Path::new(printed).is_relative() {
+        toplevel.join(printed)
+    } else {
+        backend::host_path(toplevel, printed)
+    }
+}
+
 /// Remove the linked worktree at `path`: its folder goes, its branch stays.
-/// git refuses while it has changes of its own.
+/// For a folder already gone, git only forgets that worktree. git refuses
+/// while the folder has modified or untracked files, said in the app's
+/// words ([`FolderContents::refusal`]: the app has no `--force`).
 pub fn remove_worktree(toplevel: &Path, path: &Path) -> Result<(), String> {
     run(
         toplevel,
         &["worktree", "remove", "--", &backend::there(toplevel, path)],
     )
     .map(drop)
+    .map_err(|error| match folder_contents(path) {
+        Some(contents) if contents.blocks_removal() => contents.refusal(),
+        _ => error,
+    })
 }
 
-/// Forget worktrees whose folders are gone.
-pub fn prune_worktrees(toplevel: &Path) -> Result<(), String> {
-    run(toplevel, &["worktree", "prune"]).map(drop)
+/// What the worktree at `path` holds besides its commits: what would stop
+/// its removal and the ignored files that would go with it. `None` when git
+/// can't read it (its folder is gone).
+pub fn folder_contents(path: &Path) -> Option<FolderContents> {
+    git(
+        path,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--ignored",
+        ],
+    )
+    .map(|raw| parse_folder_contents(&raw))
+}
+
+/// Unlock the worktree at `path`, locked with `git worktree lock`, so it can
+/// be removed or forgotten.
+pub fn unlock_worktree(toplevel: &Path, path: &Path) -> Result<(), String> {
+    run(
+        toplevel,
+        &["worktree", "unlock", "--", &backend::there(toplevel, path)],
+    )
+    .map(drop)
 }
