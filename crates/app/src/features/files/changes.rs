@@ -386,6 +386,26 @@ impl ChangesView {
                 }
             }
         }
+        // The selection lives only on a visible row: when its file moved
+        // to another group (staged, unstaged, or a `git add` elsewhere) it
+        // follows the file; when the row is folded away or gone, it clears.
+        self.selected = self.selected.take().and_then(|(group, path)| {
+            let tree = self.tree()?;
+            let visible = |want: Option<ChangeGroup>| {
+                lines.iter().find_map(|line| match line {
+                    Line::Entry {
+                        group: g, entry, ..
+                    } if want.is_none_or(|want| want == *g)
+                        && tree.entries.get(*entry).is_some_and(|e| e.path == path) =>
+                    {
+                        Some(*g)
+                    }
+                    _ => None,
+                })
+            };
+            let group = visible(Some(group)).or_else(|| visible(None))?;
+            Some((group, path))
+        });
         self.lines = Rc::new(lines);
     }
 
@@ -516,15 +536,17 @@ impl ChangesView {
         self.click_entry(&path, group, cx);
     }
 
-    fn toggle_selected(&mut self, _: &ToggleSelected, _: &mut Window, cx: &mut Context<Self>) {
-        let Some((group, path)) = self.selected.clone() else {
-            return;
+    /// The entry on the highlighted row: the keys act only on what the list
+    /// shows.
+    fn selected_entry(&self) -> Option<(ChangeGroup, StatusEntry)> {
+        let Line::Entry { group, entry, .. } = self.lines.get(self.selected_index()?)? else {
+            return None;
         };
-        let Some(entry) = self
-            .tree()
-            .and_then(|tree| tree.entries.iter().find(|e| e.path == path))
-            .cloned()
-        else {
+        Some((*group, self.tree()?.entries.get(*entry)?.clone()))
+    }
+
+    fn toggle_selected(&mut self, _: &ToggleSelected, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((group, entry)) = self.selected_entry() else {
             return;
         };
         self.toggle(&entry, group, cx);
@@ -532,37 +554,23 @@ impl ChangesView {
 
     /// `s` stages the selected entry; untracked files count as unstaged.
     fn stage_selected(&mut self, _: &StageSelected, _: &mut Window, cx: &mut Context<Self>) {
-        let Some((group, path)) = self.selected.clone() else {
+        let Some((group, entry)) = self.selected_entry() else {
             return;
         };
         if group == ChangeGroup::Staged {
             return;
         }
-        let Some(entry) = self
-            .tree()
-            .and_then(|tree| tree.entries.iter().find(|e| e.path == path))
-            .cloned()
-        else {
-            return;
-        };
         self.toggle(&entry, group, cx);
     }
 
     /// `u` unstages the selected entry; only staged entries can be unstaged.
     fn unstage_selected(&mut self, _: &UnstageSelected, _: &mut Window, cx: &mut Context<Self>) {
-        let Some((group, path)) = self.selected.clone() else {
+        let Some((group, entry)) = self.selected_entry() else {
             return;
         };
         if group != ChangeGroup::Staged {
             return;
         }
-        let Some(entry) = self
-            .tree()
-            .and_then(|tree| tree.entries.iter().find(|e| e.path == path))
-            .cloned()
-        else {
-            return;
-        };
         self.toggle(&entry, group, cx);
     }
 
@@ -1682,6 +1690,68 @@ mod tests {
                         "Untracked c.txt"
                     ]
                 );
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn keyboard_selection_follows_the_visible_rows(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir();
+        let (view, cx) =
+            cx.add_window_view(|window, cx| ChangesView::new(root.clone(), window, cx));
+        let repo = |raw: &str| Repo {
+            toplevel: root.clone(),
+            tree: parse_status_v2(raw),
+            repository: None,
+            stashes: 0,
+        };
+        let unstaged = "1 .M N... 100644 100644 100644 aaaa bbbb a.rs\0\
+                        1 .M N... 100644 100644 100644 aaaa bbbb src/c.txt\0";
+        let staged = "1 .M N... 100644 100644 100644 aaaa bbbb a.rs\0\
+                      1 M. N... 100644 100644 100644 aaaa bbbb src/c.txt\0";
+        let committed = "1 .M N... 100644 100644 100644 aaaa bbbb a.rs\0";
+        let select = |view: &mut ChangesView, cx: &mut gpui::Context<ChangesView>, row: &str| {
+            let ix = rows(view).iter().position(|r| r == row).unwrap();
+            view.select_index(ix, cx);
+        };
+        let c = |group| Some((group, "src/c.txt".to_string()));
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.tree_mode = true;
+                view.apply(Some(repo(unstaged)), cx);
+
+                // Collapsing the folder that holds the selection hides it:
+                // the selection clears, so Space has nothing to act on.
+                select(view, cx, "Unstaged src/c.txt");
+                view.collapsed
+                    .insert((ChangeGroup::Unstaged, "src".to_string()));
+                view.relayout();
+                assert_eq!(view.selected, None);
+                assert!(view.selected_entry().is_none());
+                view.collapsed.clear();
+                view.relayout();
+
+                // The file changes group (Space, then the status refresh,
+                // or a `git add` elsewhere): the highlight follows it.
+                select(view, cx, "Unstaged src/c.txt");
+                view.apply(Some(repo(staged)), cx);
+                assert_eq!(view.selected, c(ChangeGroup::Staged));
+                assert_eq!(
+                    view.selected_entry().map(|(g, e)| (g, e.path)),
+                    c(ChangeGroup::Staged)
+                );
+                assert_eq!(
+                    view.selected_index().map(|ix| rows(view)[ix].clone()),
+                    Some("Staged src/c.txt".to_string())
+                );
+                // And back again.
+                view.apply(Some(repo(unstaged)), cx);
+                assert_eq!(view.selected, c(ChangeGroup::Unstaged));
+
+                // The file is no longer changed: nothing stays selected.
+                view.apply(Some(repo(committed)), cx);
+                assert_eq!(view.selected, None);
             });
         });
     }
