@@ -58,6 +58,8 @@ pub enum SessionEvent {
     /// [`SessionView::model_choices`]. Streaming
     /// output does not emit it, so the window need not redraw per token.
     ChromeChanged,
+    /// The session's Agents window was opened or closed.
+    AgentsPanelChanged,
     /// A Gentle Shell command whose UI is terminal-only was run (typed or
     /// from the palette): open the app's own screen for it instead.
     OpenScreen(gentle_core::commands::Screen),
@@ -121,6 +123,9 @@ pub struct SessionView {
     /// the shown text already pushed and how many Mermaid diagrams it showed
     /// drawn (a new drawing replaces source, so the text is set again).
     markdown: HashMap<(usize, usize), (Entity<TextViewState>, usize, usize)>,
+    /// Source and segmentation plan for rendered blocks, discarded on transcript changes.
+    segment_plans:
+        std::cell::RefCell<HashMap<(usize, usize), (String, gentle_core::markdown::MarkdownPlan)>>,
     /// Which code spans in the answers name a file under `cwd` (see
     /// `view::paths`); remade with `cwd`.
     paths: std::sync::Arc<view::PathLookup>,
@@ -129,6 +134,8 @@ pub struct SessionView {
     /// The `data:` images messages you sent show, decoded once.
     bubble_images: std::sync::Arc<crate::features::files::EmbeddedImages>,
     expanded: HashSet<usize>,
+    /// Expanded answer code cards, keyed by item, text block and source offset.
+    expanded_code: HashSet<(usize, usize, usize)>,
     /// Generative UI surfaces the agent showed (`gentle_ui`), rebuilt
     /// from the transcript.
     genui: crate::features::genui::GenUi,
@@ -370,10 +377,12 @@ impl SessionView {
             permission: state::desktop::permission::Permission::default(),
             transcript: Transcript::default(),
             markdown: HashMap::new(),
+            segment_plans: Default::default(),
             paths,
             diagrams: Default::default(),
             bubble_images: Default::default(),
             expanded: HashSet::new(),
+            expanded_code: HashSet::new(),
             genui: Default::default(),
             genui_mode: crate::features::genui::mode::mode(cx),
             canvas: None,
@@ -572,6 +581,18 @@ impl SessionView {
                 )
             })
             .collect()
+    }
+
+    /// Whether the session's Agents window is open.
+    pub fn agents_panel_open(&self) -> bool {
+        self.agents_panel.open
+    }
+
+    /// Close the Agents window without stopping the session or its helpers.
+    pub fn close_agents_panel(&mut self, cx: &mut Context<Self>) {
+        if self.agents_panel.open {
+            self.close_agents(cx);
+        }
     }
 
     /// Opens the Agents window on `tab`.
