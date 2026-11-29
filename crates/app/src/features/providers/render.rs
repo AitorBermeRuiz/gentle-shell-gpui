@@ -69,34 +69,44 @@ impl Render for ProvidersView {
             && !(self.error.is_some() && self.helper.is_none());
         let body: AnyElement = if let Some((cwd, label)) = &self.remote {
             let (cwd, label) = (cwd.clone(), label.clone());
-            let command = if self.mode == Mode::Logout { "/logout" } else { "/login" };
+            let command = if self.mode == Mode::Logout {
+                "/logout"
+            } else {
+                "/login"
+            };
+            let message = if self.mode == Mode::Manage {
+                format!(
+                    "Agents here run on {label}, so they sign in there: open Gentle Shell \
+                     in a terminal on {label} and run /login. Credentials go to its auth.json."
+                )
+            } else {
+                format!(
+                    "This agent runs on {label}. Open Gentle Shell in a terminal on \
+                     {label} and run {command}. No local credentials will be changed."
+                )
+            };
             v_flex()
                 .gap_3()
-                .child(notice(
-                    IconName::SquareTerminal,
-                    ui::accent(),
-                    format!(
-                        "This agent runs on {label}. Open Gentle Shell in a terminal on \
-                         {label} and run {command}. No local credentials will be changed."
-                    ),
-                ))
+                .child(notice(IconName::SquareTerminal, ui::accent(), message))
                 // The existing terminal launcher uses the current saved backend.
                 // A slash command may concern an older, differently bound agent.
-                .when(self.mode == Mode::Manage, |d| d.child(
-                    h_flex().child(
-                        Button::new("providers-remote-login")
-                            .primary()
-                            .small()
-                            .icon(Icon::new(IconName::SquareTerminal))
-                            .label(format!("Open a terminal on {label}"))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(ProvidersEvent::Terminal(
-                                    cwd.clone(),
-                                    "gentle-shell".to_string(),
-                                ))
-                            })),
-                    ),
-                ))
+                .when(self.mode == Mode::Manage, |d| {
+                    d.child(
+                        h_flex().child(
+                            Button::new("providers-remote-login")
+                                .primary()
+                                .small()
+                                .icon(Icon::new(IconName::SquareTerminal))
+                                .label(format!("Open a terminal on {label}"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(ProvidersEvent::Terminal(
+                                        cwd.clone(),
+                                        "gentle-shell".to_string(),
+                                    ))
+                                })),
+                        ),
+                    )
+                })
                 .into_any_element()
         } else if let Some(error) = &self.error
             && self.helper.is_none()
