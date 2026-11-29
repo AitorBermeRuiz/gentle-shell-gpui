@@ -77,7 +77,7 @@ impl PaletteView {
             .when(!selected, |d| d.hover(|s| s.bg(ui::surface_hover())))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.renaming.is_none() {
-                    cx.emit(PaletteEvent::Run(action.clone()));
+                    Self::run(&action, cx);
                 }
             }))
             .when(selected, |d| {
@@ -385,7 +385,6 @@ impl Render for PaletteView {
             .occlude()
             .capture_key_down(cx.listener(Self::on_key_down))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Close)))
-            .child(ui::scrim("palette-scrim"))
             .child(ui::pop_in(
                 "palette-in",
                 div().flex().max_h_full().child(panel),

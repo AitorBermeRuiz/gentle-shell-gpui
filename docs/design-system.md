@@ -4,7 +4,7 @@ How the app looks and which pieces it is built from. Everything lives in `crates
 
 ## Principles
 
-These principles come from the current code. They are not aspirations.
+These principles come from the current code. They are not aspirations. The [responsive layout contract](#responsive-layout) below also defines the requirements for new and changed UI; existing views that do not meet it should be migrated when their layout is changed.
 
 | Principle | How it applies |
 | --- | --- |
@@ -87,13 +87,13 @@ All are argument-less functions in `crate::shared::ui` that return `Hsla`.
 
 Configuration › Appearance › Theme has three sliders, 0–100 % each, saved as `transparency`, `blur` and `opacity` (0–1) in the app's `settings.json` (`themes::Glass`, `read_glass`/`write_glass`; a missing key takes its default, so an older file keeps its transparency). Dragging applies live; the file is written on release.
 
-- **Transparency** (default `DEFAULT_TRANSPARENCY = 0.6`, or `0.15` on Linux, where the compositor usually doesn't blur behind the window and a sharp desktop would show through): how much the desktop or the theme's backdrop shows through. `Palette::new(theme, glass)` fades each glass role from a solid alpha toward a floor (`fade(solid, floor)`): `window_bg` 0.9 → 0.3, `panel` 0.93 → 0.16, `surface` 0.94 → 0.4, `well` 0.92 → 0.45. The chrome (the window's ground: title bar, the gaps between panes) follows it fully. `popover_bg` and `screen_bg` do not change.
-- **Opacity** (default 0.2): how solid the **text areas** are — `panel` (panes, sidebars, the conversation, terminals), and on it `surface` (composer, cards), `surface_hover`, `raised` (selected rows, user messages) and `well` (code, diffs, the editor). Each starts from the transparency's fade, is held at its **AA floor** (below), and Opacity takes it from there (0) to opaque (1): `alpha = low + (1 − low) × opacity` with `low = max(fade, floor)`. No dead zone: every step of the slider changes something.
+- **Transparency** (default `DEFAULT_TRANSPARENCY = 0.6`, or `0.15` on Linux, where the compositor usually doesn't blur behind the window and a sharp desktop would show through): how much the desktop or the theme's backdrop shows through. `Palette::new(theme, glass)` fades each glass role from a solid alpha toward a floor (`fade(solid, floor)`): `window_bg` 0.9 → 0.3, `panel` 0.93 → 0.16, `surface` 0.94 → 0.4, `well` 0.92 → 0.45. The chrome (the window's ground: title bar, the gaps between panes) and the text areas follow it alike. `popover_bg` and `screen_bg` do not change.
+- **Opacity** (default 0): how solid the **text areas** are — `panel` (panes, sidebars, the conversation, terminals), and on it `surface` (composer, cards), `surface_hover`, `raised` (selected rows, user messages) and `well` (code, diffs, the editor). Each starts from the transparency's fade and Opacity takes it from there (0) to opaque (1): `alpha = fade + (1 − fade) × opacity`. At the default the panes are exactly the transparency's glass; it is the slider for anyone who finds text hard to read over a bright or busy desktop.
 - **Blur** (default 0): softens the theme's own backdrop, not the desktop (the window keeps GPUI's `Blurred` background as it was; no private APIs). A picture is blurred for real (`backdrop::blurred_picture`): GPUI has no blur shader, so the decoded frames are shrunk and blurred once on a background thread (`gentle_core::glass::PictureBlur`: sigma up to 2 % of the picture's longer side, at least half size so a GIF's blurred copy adds at most a quarter of its frames' memory; in 5 % steps, `blur_percent`), drawn instead of the sharp picture once ready, and dropped from the atlas (`drop_image`) when the strength or the theme changes. Picture effects work on the same blurred picture. An animated scene is redrawn every frame, so it is faded toward the theme's background instead (`scene_fade`, up to 50 %): no per-frame CPU blur. Themes without a picture or scene have nothing to blur; the slider is disabled with a note.
 
 ### Contrast (WCAG AA)
 
-Every theme — built-in, installed, the user's own — reads at **WCAG AA** at any slider position, over the worst backdrop: a pure black and a pure white desktop (or theme picture). A blur only averages what is behind, so a uniform white window stays white; the guarantee doesn't lean on blur. The math is `gentle_core::contrast` (relative luminance, contrast ratio, compositing on sRGB channels, `min_alpha`, `readable`).
+Every theme — built-in, installed, the user's own — reads at **WCAG AA** on its glass. The math is `gentle_core::contrast` (relative luminance, contrast ratio, compositing on sRGB channels, `readable`).
 
 | Role | Target | Why |
 | --- | --- | --- |
@@ -103,12 +103,9 @@ Every theme — built-in, installed, the user's own — reads at **WCAG AA** at 
 | `on_accent` on `accent` | 4.5:1 | Labels of accent buttons. |
 | `border`, `border_strong`, `selection`, dividers, scrollbars | — | Decorative: separation comes from space and surface changes. |
 
-Two corrections in `Palette::new`, in this order:
+**Ink**: in `Palette::new`, each color above is nudged toward white or black, whichever gets there with less, by the least amount, until it meets its target on every backing text sits on (`popover`, `screen`, and `panel`, `surface`, `surface_hover`, `raised`, `well` at `INK_COVERAGE = 0.92` over a pure black and a pure white backdrop). Colors that already read are untouched, so most themes keep their own `fg`; dim `muted`/`faint` picks are what usually move. 0.92 is a balance: lower recolors more (at 0.85 Solarized's blue and Gruvbox's orange turned pale), 1 only fixes colors that fail on the theme's own background.
 
-1. **Ink**: each color above is nudged toward white or black, whichever gets there with less, by the least amount, until it meets its target on every backing text sits on (`popover`, `screen`, and `panel`, `surface`, `surface_hover`, `raised`, `well` at `INK_COVERAGE = 0.92` over black and white). Colors that already read are untouched, so most themes keep their own `fg`; dim `muted`/`faint` picks are what usually move. 0.92 is a balance: lower keeps more glass but recolors more (at 0.85 Solarized's blue and Gruvbox's orange turned pale), 1 only fixes colors that fail on the theme's own background but leaves panes nearly opaque.
-2. **Floor**: each text area's alpha never goes below the least that keeps all of those colors at their targets over black and white (`min_alpha`, through what is below it: `window_bg` over the desktop, or, in a theme with a backdrop, the backdrop itself, which is drawn over `window_bg`; then `panel` for cards and wells).
-
-The chrome (title bar, gaps) is not held: it follows Transparency, so the title bar's own text is outside the guarantee. `ui::tests::every_builtin_theme_meets_aa_over_any_backdrop` checks every built-in theme at the defaults and at both ends of Transparency.
+The panes' alpha is not raised to hold AA over any desktop: the glass is the window's look, and holding every pane readable over a pure black *and* a pure white desktop behind a blurred window halved how much of the desktop showed through at the default (that floor was on `main` after 0.1.28 and never shipped). The guarantee over any backdrop holds with Opacity at 100 %; the chrome (title bar, gaps) follows Transparency, so the title bar's own text is outside it. `ui::tests::every_builtin_theme_meets_aa_with_opaque_text_areas` checks every built-in theme there, at both ends of Transparency and the default.
 
 **OLED themes** (`Theme::oled`, today only *OLED Black*) ignore transparency and opacity: `window_bg`, `panel`, `well` and `screen` are opaque `#000000` so an OLED panel turns those pixels off, and cards, menus and user messages are opaque layers just above black. Don't add tints or glows that would light large areas in that theme.
 
@@ -210,6 +207,107 @@ Recurring sizes:
 | Chip card | 360 px wide, `p_3`, list with `max_h` 380 |
 
 Current screen widths: Providers 640, Onboarding 720, Sessions and Usage 760, Settings 960 (720 tall, with a category rail on `surface` that turns into a picker below 820 px); Profiles, Memory and Agents use `screen(None)` (Profiles caps it at 1100 × 760).
+
+## Responsive layout
+
+The desktop window is a flexible workspace, not a fixed-size screen. A view may be the only pane in a tab, one of several split panes, a docked tool, or an overlay. Its usable space also changes with interface size, sidebars and platform chrome. The following is the layout contract for new and changed UI, including both Minimal and Expanded presentations. It defines the target behavior; not every existing view implements it yet.
+
+### Measure the space the component actually has
+
+- Base a component's layout on its allocated content bounds, not monitor resolution or the total window width. A wide window can contain a narrow pane. Measure the workspace content area for global decisions and individual panes for their local decisions.
+- Use the existing [interface size](#interface-size) convention. Express text-dependent minimums and breakpoints as sizes at 100% and convert with `rems(N / 16.).to_pixels(window.rem_size())` when comparing with measured bounds. Keep user-dragged geometry and paint-only details in pixels as described above.
+- Prefer intrinsic sizing and flex layout before introducing a breakpoint. A breakpoint describes when a meaningful layout no longer fits, not an arbitrary device class. Include padding, gaps, dividers, rails, scrollbars and platform controls in the space budget.
+- Share a named layout policy where multiple features make the same decision. Keep pure width allocation and visibility decisions testable in `gentle-core`; generic GPUI measurement and presentation helpers belong in `shared/`, and workspace-specific panel coordination belongs in `features/workspace/`. Do not add a new abstraction for a single consumer.
+- Respond to resize, split changes, dock toggles and interface zoom without recreating views, resetting scroll or focus unnecessarily, or changing saved preferences. Notify only when the measured value or effective presentation changes; avoid resize feedback loops.
+
+### Header and row priorities
+
+Reserve the space for actions before distributing the remaining width. A horizontal row should have a flexible content group and a non-shrinking action group, rather than a long sequence of fixed-width siblings.
+
+| Priority (highest first) | Examples | What happens when space runs out |
+| --- | --- | --- |
+| Essential actions | Close, Save, Stop, Open externally, navigation needed to leave a view | Keep visible and usable; compact labels to icons with tooltips where appropriate. Never clip them at the edge or silently drop them. |
+| Primary content and state | File name, commit subject, session name, unsaved/error state | Give it the remaining flexible space. Truncate text with a way to read the full value; wrap or use a second line if useful. Preserve important state in a compact form. |
+| Secondary controls | Code / Preview / Diff, filters, sort, optional commands | Shorten labels or replace a wide selector with a compact menu; retain the same actions and selected state. |
+| Supplementary information | Path prefixes, change counts, language chips, timestamps, secondary labels | Truncate, collapse or move into details first. Preserve access through a tooltip, menu or details view when useful. |
+| Decoration | Nonessential icons, extra gaps, dividers | Remove or reduce first without sacrificing readable typography or hit targets. |
+
+For GPUI, the usual pattern is:
+
+```rust
+h_flex()
+    .w_full()
+    .min_w_0()
+    .gap_2()
+    .child(
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .child(div().min_w_0().truncate().child(title)),
+    )
+    .child(
+        h_flex()
+            .flex_none()
+            .gap_1()
+            .children(actions),
+    )
+```
+
+This is a composition pattern, not a new component API. Apply `min_w_0()` at each flexible ancestor that would otherwise keep its intrinsic minimum. Use `flex_none()` for genuinely fixed items, not every chip or label. A vertical equivalent uses `flex_1().min_h_0()` on the scrollable body. Clip only the intended flexible content; never hide an entire header's overflow as a substitute for layout. If even the essential actions cannot fit, use another row or enforce a usable minimum at the container; keep a reachable way to close or leave. Keyboard shortcuts supplement visible controls, not replace them.
+
+The file viewer is a concrete case: Save, Open externally and Close take precedence over change counts, language chips, the path prefix and the mode selector ([#323](https://github.com/Gentleman-Programming/gentle-shell-gpui/issues/323)). The same principle applies to toolbars, footers, cards and overlays. A disabled action may remain visible when its operation is not available.
+
+### Workspace space budget and breakpoints
+
+Compute a single effective layout from the available space, the current panes, requested docks and saved presentation. Reserve the primary workspace's usable minimum first, accounting for its split geometry; then allocate the remaining space to auxiliary surfaces. Count all visible rails, sidebars, docked browser/device panels, gaps and handles together. Independent per-panel width caps alone do not guarantee that the center fits.
+
+Use named, content-driven states instead of a different set of magic widths in every feature:
+
+| State | Entry condition | Effective behavior |
+| --- | --- | --- |
+| Spacious | Requested panels and the primary workspace fit at their preferred widths | Show the requested layout. |
+| Constrained | Preferred widths do not fit, but usable minimum widths do | Shrink flexible auxiliary panels, compact toolbars and preserve a usable workspace. |
+| Compact | The requested combination cannot fit at usable minimums | Use a compact navigator, choose a single auxiliary tool in a shared dock, or use an on-demand overlay. Keep essential actions and the primary workspace accessible. |
+
+Specific numeric thresholds must be derived from the actual component minimums and tested at the configured interface size. Do not treat 800, 1100 or 1440 physical pixels as universal breakpoints. Where a measured transition can oscillate, use a small stable threshold or hysteresis and test both resize directions.
+
+The effective layout is transient: reducing the window must not rewrite the user's preset, saved sidebar widths, tool placements or tab orientation. On expansion, restore the requested layout unless the person explicitly changed it. Preserve live agents, terminals, editors, selection, unsaved data and panel state when their surface is compacted or hidden. Manual resize follows the pointer and never silently changes unrelated preferences.
+
+### Panel coexistence and tab consistency
+
+Panel coexistence is a workspace-level decision. A tool cannot independently take another fixed-width column without accounting for the central workspace and other visible surfaces.
+
+| Surface | Coexistence rule |
+| --- | --- |
+| Activity rails | May coexist on either side if the remaining workspace fits; empty rails take no space. Keep access to tools through Commands when a rail is not shown. |
+| Workspace navigator | Owns the vertical tab presentation. May compact to a rail with usable tab entries, but must not disappear while tabs are vertical. Horizontal tabs use the title-bar workspace switcher instead. |
+| Files, Changes, Branches, Git History, Engram | The right tool dock is a shared slot; switching tools replaces the displayed view in that slot, not the underlying workspace or its sessions. |
+| Additional browser/device or other auxiliary docks | Coexist only when the total space budget permits. Define a compact or on-demand presentation rather than squeezing the primary workspace below its minimum. |
+| Overlay screens | Use the established screen/scrim pattern; fit the available bounds and keep close/back actions accessible. Do not create a second persistent dock merely to show a screen. |
+
+Tabs have exactly one effective placement: horizontal or vertical. Neither both nor neither is a valid state, including during layout transitions. Keep the existing title-bar workspace switcher in both orientations.
+
+| Requested tabs | Title-bar workspace switcher | Horizontal tab strip | Vertical navigator |
+| --- | --- | --- | --- |
+| Horizontal | Yes | Current workspace's tabs | No |
+| Vertical (expanded) | Yes | No | Workspaces grouped with their tabs |
+| Vertical (compact) | Yes | No | Workspace groups and usable compact tab entries |
+
+There is no Hidden setting for tabs. A legacy hidden preference restores its saved orientation. Compacting vertical navigation keeps access to its tabs; switching orientations replaces one presentation atomically with the other. Derive the title bar, navigator, settings preview and command state from the same presentation decision. A layout transition must not duplicate tabs, agents, panes or persisted state, or remove both tab presentations. Automatic adaptation must respect this invariant; if space is insufficient, compact the vertical navigator or use the horizontal presentation without losing access to tabs.
+
+### Dense lists, trees and graphs
+
+- Use scrolling or virtualization for long content. Keep headers and essential actions outside the scrolling body. Constrain widths and heights at the actual container, including nested scroll areas.
+- Allocate decorative or structural columns to the relevant visible data. For a Git graph, keep commit nodes readable and connections aligned across visible rows. Do not reserve the widest lane count of unrelated history for every row or compress all nodes until unreadable.
+- Preserve the underlying data and default history scope. Compacting the presentation is not a reason to hide commits, collapse branches or change filters without an explicit user choice. If a dense graph still needs more space, offer scrolling or a larger view. Retain relevant connections and avoid implying relationships that are not in the data.
+- Keep the primary label readable, align repeated metadata, and provide the full value of clipped branch names, tags and paths through a reachable detail or tooltip. Use a second line when it improves readability without making the list unstable.
+
+### Review and test responsive UI
+
+For each new or changed layout, test the smallest supported width, a typical width and a wide layout, as well as just below/at/above its breakpoints. Include narrow and nested splits, simultaneous auxiliary panels, resizing in both directions, long names and labels, empty and busy/error states, and both Minimal and Expanded presets where relevant. Test at 80%, 100% and 150% interface size and in light and dark themes.
+
+Add regression tests for pure allocation and visibility decisions (space budget, mutually exclusive tab placement, action priority and restoration of preferences). When GPUI test facilities are available, test observable action visibility and interaction, not just helper return values. Manually exercise mouse resizing, keyboard navigation, overflow controls and restoration of the previous layout in an isolated app. Attach representative narrow and wide screenshots to a visual PR and identify which platforms were tested. Document checks that could not be run.
 
 ## Surfaces and components
 
@@ -369,7 +467,7 @@ While files are dragged over an agent tab — from Finder or from the sidebar's 
 
 Every new chip uses `chip_popover(ChipPopoverOptions::new(id, icon, color, label).title(..).count(..), body)`: a `ghost().xsmall()` `Button` with `text_color(color)` that opens a `Popover` anchored `BottomRight`, 360 px wide, with `appearance(false)`, content in `ui::island(cx)` + `ui::popover_in`. The card shows icon and title (`text_sm MEDIUM`), the count in `ui::mono()` — or a header action where the count would sit (`.action(..)`, as the plan-limits card's text "See all →") — and a scrollable list; `body` builds the rows only on open. Chip color: `accent` if something is running, `muted` at rest, `faint` for passive information (token usage). In panels narrower than `TINY`, extension states collapse into a single chip.
 
-Two buttons in the row are not chips but open a screen, in the look of an xsmall ghost button (`h_5`, `px_1`, `rounded_md`, `faint`, hover `muted` on `surface_hover`, pointer cursor, a tooltip saying what opens): the review's `±` with the changed files' count, and Engram's brain. The brain stands for gentle-engram's status (key `engram`, `🧠 <project> · <state>`), with the memory's `#id` in `ui::mono()` once the status names one (saved, updated, read, reviewed); its tooltip is the status and "Open memory #id" / "Open <project>'s memories". A click opens the Memory screen on that project with that memory selected and scrolled into view, fetched on its own when the latest 60 don't hold it (`gentle_core::engram::status_target`). Below `TINY` the status folds with the other extension states.
+Two buttons in the row are not chips but open a screen, in the look of an xsmall ghost button (`h_5`, `px_1`, `rounded_md`, `faint`, hover `muted` on `surface_hover`, pointer cursor, a tooltip saying what opens): the review's `±` with the changed files' count, and Engram's brain. The brain stands for gentle-engram's status (key `engram`, `🧠 <project> · <state>`), with the memory's `#id` in `ui::mono()` once the status names one (saved, updated, read, reviewed); its tooltip is the status and "Open memory #id" / "Open <project>'s memories". A click opens the Memory screen on that project with that memory selected and scrolled into view, fetched on its own when the 60 newest don't hold it (`gentle_core::engram::status_target`); older ones load 60 at a time with **Load older memories** at the end of the list. Below `TINY` the status folds with the other extension states.
 
 Inside the composer's box, right after the effort picker (`📎 · model · effort · NN% · … · send`), the plan-limits chip (`view/plan_limits.rs`) shows the current model provider's plan usage: the most-used window's percent as the label, toned muted / warning ≥ 80 / danger ≥ 95 by gentle-core's `limit_tone` — the same thresholds the legacy limit chips and the Usage meters share. Its card ("Plan usage limits · <plan>") lists one row per window ordered shortest first — a 5-hour window reads "5-hour limit", a week "Weekly · all models" — with the local reset clock ("resets at 5:30 p.m." today, "resets Sun 6:00 a.m." later), the percent and a thin bar, the freshness ("updated Nm ago", "stale") muted under the rows, and the "See all →" opening Usage & stats. While the session has a model and the chip has nothing to show, it seeds the subscription slice itself, outside the render pass and at most every 30 s. It hides when nothing reports plan usage; on a legacy snapshot it hides whenever the legacy limit chips would feed it — one number only — and when it does show, its card says "Plan limits need Gentle Shell 4.8.0 or newer". The chip keeps its width; in a tight bar the model picker before it is the one that shrinks.
 
@@ -485,6 +583,9 @@ Typical screen footer: `h_flex().px_4().py_3().gap_2().border_t_1().border_color
 | Large effects in a `canvas`, without input and with a `Task` that clears them. | Wrap the window root in an animation. |
 | Test in a light theme (e.g. Catppuccin Latte) and with transparency at maximum. | Assume dark mode or an opaque background. |
 | Make a key hint that stands for one action a `key_button` with the key's handler. | Leave an `esc`/`↵` cap that looks pressable but ignores the mouse. |
+| Measure allocated bounds, reserve actions, let secondary content yield. | Base pane layout on monitor width or make every header item `flex_none()`. |
+| Derive effective visibility from one layout policy and preserve saved preferences. | Render horizontal and vertical tabs together or persist automatic compaction. |
+| Keep nodes and text legible, with overflow or larger views where needed. | Shrink a dense graph until it cannot be read, or silently filter its data. |
 
 ## Checklist for a new screen
 
@@ -497,4 +598,6 @@ Typical screen footer: `h_flex().px_4().py_3().gap_2().border_t_1().border_color
 7. New icons added to `ExtraIcons`.
 8. Animations only with `appear`/`appear_after`/`pop_in`/`popover_in`/`pulse`, with stable ids.
 9. Reviewed in a light theme, in a dark theme and with different transparencies.
-10. Sizes in rems (`rems(px / 16.)`), and checked at 80 % and 150 % interface size: nothing clips or overlaps.
+10. Sizes in rems (`rems(px / 16.)`), and checked at 80 %, 100 % and 150 % interface size: nothing clips or overlaps.
+11. Follow the [responsive layout contract](#responsive-layout): measured bounds, flexible content, reserved actions, reachable overflow and no duplicated presentations.
+12. Test narrow and wide panes, resize in both directions, long labels and relevant panel combinations; add regression tests and screenshots for changed behavior.

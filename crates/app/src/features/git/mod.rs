@@ -25,10 +25,10 @@ pub use gentle_core::git::refs::{RefEntry, RefsSnapshot, Worktree};
 pub use gentle_core::git::status::{
     ChangeGroup, EntryKind, GitSnapshot, StatusEntry, WorkTree, change_groups,
 };
-pub use log::{History, Scope, earlier, history};
+pub use log::{History, Scope, earlier, history, history_mode};
 pub use refs::{
-    StashAction, add_worktree, checkout_remote, prune_worktrees, refs_snapshot, remove_worktree,
-    stash,
+    StashAction, add_worktree, checkout_remote, folder_contents, refs_snapshot, remove_worktree,
+    stash, unlock_worktree,
 };
 pub use snapshot::snapshot;
 
@@ -260,15 +260,51 @@ mod tests {
         let fix = add_worktree(&feature, "fix", true).unwrap();
         assert_eq!(fix, siblings.join("fix"));
         let refs = refs_snapshot(&top).unwrap();
-        assert_eq!(refs.worktrees.len(), 2);
+        let listed = |refs: &RefsSnapshot| -> Vec<PathBuf> {
+            let mut paths: Vec<PathBuf> = refs.worktrees.iter().map(|w| w.path.clone()).collect();
+            paths.sort();
+            paths
+        };
+        assert_eq!(listed(&refs), vec![feature.clone(), fix.clone()]);
+        assert!(refs.worktrees.iter().all(|w| !w.main && !w.missing));
         assert!(refs.branches.iter().any(|b| b.name == "fix"));
+        // From a linked worktree: the main one and the other linked one,
+        // not itself; the main one's branch is checked out elsewhere.
+        let linked = toplevel(&feature).unwrap();
+        assert_eq!(linked, feature);
+        let from_linked = refs_snapshot(&linked).unwrap();
+        assert_eq!(listed(&from_linked), vec![top.clone(), fix.clone()]);
+        let main = from_linked.worktrees.iter().find(|w| w.main).unwrap();
+        assert_eq!(
+            (main.path.as_path(), main.branch.as_deref()),
+            (top.as_path(), Some("main"))
+        );
+        // Gentle Shell's review candidate views stay out, from either side.
+        let view = gentle_core::git::refs::candidate_views(&top.join(".git")).join("0b1c");
+        let view_arg = view.to_string_lossy().into_owned();
+        sh(&["worktree", "add", "--detach", "--no-checkout", &view_arg]);
+        assert_eq!(listed(&refs_snapshot(&top).unwrap()).len(), 2);
+        assert_eq!(listed(&refs_snapshot(&linked).unwrap()).len(), 2);
+        sh(&["worktree", "remove", "--force", &view_arg]);
         // A branch checked out elsewhere can't get a second worktree.
         assert!(add_worktree(&top, "fix", false).is_err());
-        // Changes of its own keep a worktree; without them it goes, its
-        // branch stays.
+        // Modified or untracked files keep a worktree, said without git's
+        // `use --force`; ignored files go with it, its branch stays.
+        std::fs::write(top.join(".git/info/exclude"), "*.log\n").unwrap();
         std::fs::write(fix.join("wip.txt"), "x\n").unwrap();
-        assert!(remove_worktree(&top, &fix).is_err());
+        std::fs::write(fix.join("debug.log"), "x\n").unwrap();
+        let contents = folder_contents(&fix).unwrap();
+        assert_eq!(
+            (
+                contents.modified,
+                contents.untracked,
+                contents.ignored.clone()
+            ),
+            (0, 1, vec!["debug.log".to_string()])
+        );
+        assert_eq!(remove_worktree(&top, &fix).unwrap_err(), contents.refusal());
         std::fs::remove_file(fix.join("wip.txt")).unwrap();
+        assert!(!folder_contents(&fix).unwrap().blocks_removal());
         remove_worktree(&top, &fix).unwrap();
         assert!(!fix.exists());
         assert!(
@@ -278,10 +314,39 @@ mod tests {
                 .iter()
                 .any(|b| b.name == "fix")
         );
-        // A folder deleted by hand is prunable until pruned.
-        std::fs::remove_dir_all(&feature).unwrap();
-        assert!(refs_snapshot(&top).unwrap().worktrees[0].prunable);
-        prune_worktrees(&top).unwrap();
+        // Folders deleted by hand: each is forgotten on its own, and a
+        // locked one (never prunable) is missing until unlocked and forgotten.
+        let gone = add_worktree(&top, "gone", true).unwrap();
+        let usb = add_worktree(&top, "usb", true).unwrap();
+        sh(&[
+            "worktree",
+            "lock",
+            "--reason",
+            "usb drive",
+            &usb.to_string_lossy(),
+        ]);
+        for folder in [&feature, &gone, &usb] {
+            std::fs::remove_dir_all(folder).unwrap();
+        }
+        let refs = refs_snapshot(&top).unwrap();
+        let tree = |path: &Path| refs.worktrees.iter().find(|w| w.path == path).unwrap();
+        assert!(tree(&feature).prunable && tree(&feature).missing);
+        assert!(tree(&gone).prunable && tree(&gone).missing);
+        let locked = tree(&usb);
+        assert!(locked.missing && !locked.prunable);
+        assert_eq!(locked.locked.as_deref(), Some("usb drive"));
+        remove_worktree(&top, &gone).unwrap();
+        assert_eq!(
+            listed(&refs_snapshot(&top).unwrap()),
+            vec![feature.clone(), usb.clone()]
+        );
+        assert!(remove_worktree(&top, &usb).is_err());
+        unlock_worktree(&top, &usb).unwrap();
+        let refs = refs_snapshot(&top).unwrap();
+        let unlocked = refs.worktrees.iter().find(|w| w.path == usb).unwrap();
+        assert!(unlocked.locked.is_none() && unlocked.missing);
+        remove_worktree(&top, &usb).unwrap();
+        remove_worktree(&top, &feature).unwrap();
         assert!(refs_snapshot(&top).unwrap().worktrees.is_empty());
 
         let _ = std::fs::remove_dir_all(&siblings);

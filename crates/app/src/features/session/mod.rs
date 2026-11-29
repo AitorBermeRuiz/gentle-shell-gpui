@@ -58,6 +58,8 @@ pub enum SessionEvent {
     /// [`SessionView::model_choices`]. Streaming
     /// output does not emit it, so the window need not redraw per token.
     ChromeChanged,
+    /// The session's Agents window was opened or closed.
+    AgentsPanelChanged,
     /// A Gentle Shell command whose UI is terminal-only was run (typed or
     /// from the palette): open the app's own screen for it instead.
     OpenScreen(gentle_core::commands::Screen),
@@ -90,6 +92,10 @@ pub enum SessionEvent {
     /// A second Ctrl+C on the idle agent: close its pane, as ⌘W does (its
     /// confirmations included).
     CloseRequested,
+    /// The tab's folder is gone and the person chose a new conversation in
+    /// the workspace's folder: the window moves the tab there
+    /// ([`SessionView::change_cwd`]), leaving its saved one behind.
+    NewInWorkspace,
 }
 
 /// What the window reads from a tab, to emit [`SessionEvent::ChromeChanged`]
@@ -121,6 +127,9 @@ pub struct SessionView {
     /// the shown text already pushed and how many Mermaid diagrams it showed
     /// drawn (a new drawing replaces source, so the text is set again).
     markdown: HashMap<(usize, usize), (Entity<TextViewState>, usize, usize)>,
+    /// Source and segmentation plan for rendered blocks, discarded on transcript changes.
+    segment_plans:
+        std::cell::RefCell<HashMap<(usize, usize), (String, gentle_core::markdown::MarkdownPlan)>>,
     /// Which code spans in the answers name a file under `cwd` (see
     /// `view::paths`); remade with `cwd`.
     paths: std::sync::Arc<view::PathLookup>,
@@ -129,6 +138,8 @@ pub struct SessionView {
     /// The `data:` images messages you sent show, decoded once.
     bubble_images: std::sync::Arc<crate::features::files::EmbeddedImages>,
     expanded: HashSet<usize>,
+    /// Expanded answer code cards, keyed by item, text block and source offset.
+    expanded_code: HashSet<(usize, usize, usize)>,
     /// Generative UI surfaces the agent showed (`gentle_ui`), rebuilt
     /// from the transcript.
     genui: crate::features::genui::GenUi,
@@ -232,6 +243,11 @@ pub struct SessionView {
     drop_over: bool,
     focus_handle: FocusHandle,
     _io: Task<()>,
+    /// Reads the resumed session file while the backend starts; a restart
+    /// drops it with the read.
+    _preload: Task<()>,
+    /// Starts the backend once setup stops installing (`start_after_setup`).
+    _after_setup: Task<()>,
     _subscriptions: Vec<Subscription>,
     /// View-only state: live timers, the prompt in flight, picker highlights.
     live: view::Live,
@@ -370,10 +386,12 @@ impl SessionView {
             permission: state::desktop::permission::Permission::default(),
             transcript: Transcript::default(),
             markdown: HashMap::new(),
+            segment_plans: Default::default(),
             paths,
             diagrams: Default::default(),
             bubble_images: Default::default(),
             expanded: HashSet::new(),
+            expanded_code: HashSet::new(),
             genui: Default::default(),
             genui_mode: crate::features::genui::mode::mode(cx),
             canvas: None,
@@ -425,6 +443,8 @@ impl SessionView {
             chrome: None,
             focus_handle: cx.focus_handle(),
             _io: Task::ready(()),
+            _preload: Task::ready(()),
+            _after_setup: Task::ready(()),
             _subscriptions: subscriptions,
             live: view::Live::default(),
             model_search,
@@ -468,6 +488,31 @@ impl SessionView {
 
     pub fn is_running(&self) -> bool {
         self.transcript.running
+    }
+
+    /// The backend answered (its model list came back), or it isn't coming
+    /// up: it failed to start, exited, or its folder is gone. The window
+    /// holds its startup checks until one tab's is, so they don't compete
+    /// with that boot.
+    pub fn backend_settled(&self) -> bool {
+        match self.backend.status {
+            state::BackendStatus::Starting => false,
+            state::BackendStatus::Ready(_) => self.models.loaded,
+            state::BackendStatus::Failed(_)
+            | state::BackendStatus::Exited(_)
+            | state::BackendStatus::FolderMissing => true,
+        }
+    }
+
+    /// Its backend was started and hasn't settled yet
+    /// ([`Self::backend_settled`]): the window's startup checks wait on it.
+    pub fn backend_booting(&self) -> bool {
+        self.backend.started && !self.backend_settled()
+    }
+
+    /// A `!command` runs in its backend.
+    pub fn is_running_shell(&self) -> bool {
+        self.active_shell.is_some()
     }
 
     /// Something was said here, a turn is running or a saved conversation
@@ -572,6 +617,18 @@ impl SessionView {
                 )
             })
             .collect()
+    }
+
+    /// Whether the session's Agents window is open.
+    pub fn agents_panel_open(&self) -> bool {
+        self.agents_panel.open
+    }
+
+    /// Close the Agents window without stopping the session or its helpers.
+    pub fn close_agents_panel(&mut self, cx: &mut Context<Self>) {
+        if self.agents_panel.open {
+            self.close_agents(cx);
+        }
     }
 
     /// Opens the Agents window on `tab`.

@@ -29,122 +29,145 @@ pub fn run(
     url: Option<String>,
     requests: async_channel::Receiver<instance::Incoming>,
 ) {
-    gpui_kit::application()
-        .with_assets(assets::AppAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            Theme::change(ThemeMode::Dark, None, cx);
-            themes::init(cx);
-            crate::features::browser::init(cx);
-            #[cfg(target_os = "macos")]
-            crate::platform::icons::set_dock_icon();
-            app_update::init(cx);
-            crate::features::hydration::init(cx);
-            crate::shared::kisses::init(cx);
-            crate::features::genui::mode::init(cx);
-            crate::features::session::input_style::init(cx);
-            crate::shared::vim_keys::init(cx);
-            crate::features::backend::init(cx);
-            crate::features::diagnostics::start(cx);
+    let app = gpui_kit::application().with_assets(assets::AppAssets);
+    // Under a Wayland session the window runs on XWayland, where the in-app
+    // browser can embed (`platform::display`).
+    #[cfg(target_os = "linux")]
+    let app = match crate::platform::display::windowing() {
+        Some(request) => app.with_windowing(request),
+        None => app,
+    };
+    app.run(move |cx| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        themes::init(cx);
+        crate::features::browser::init(cx);
+        #[cfg(target_os = "macos")]
+        crate::platform::icons::set_dock_icon();
+        app_update::init(cx);
+        crate::features::hydration::init(cx);
+        crate::shared::kisses::init(cx);
+        crate::features::genui::mode::init(cx);
+        crate::features::session::input_style::init(cx);
+        crate::shared::vim_keys::init(cx);
+        crate::features::backend::init(cx);
+        workspace::last_tab::init(cx);
+        crate::features::diagnostics::start(cx);
 
-            bind_keys(cx);
-            cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.on_action(|_: &ZoomIn, cx| step_interface_size(interface_size::bigger, cx));
-            cx.on_action(|_: &ZoomOut, cx| step_interface_size(interface_size::smaller, cx));
-            cx.on_action(|_: &ActualSize, cx| {
-                themes::set_interface_size(interface_size::DEFAULT, cx)
+        bind_keys(cx);
+        cx.on_action(|_: &ZoomIn, cx| step_interface_size(interface_size::bigger, cx));
+        cx.on_action(|_: &ZoomOut, cx| step_interface_size(interface_size::smaller, cx));
+        cx.on_action(|_: &ActualSize, cx| themes::set_interface_size(interface_size::DEFAULT, cx));
+        set_menus(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::centered(size(px(1280.), px(820.)), cx)),
+            window_min_size: Some(size(px(720.), px(480.))),
+            window_background: WindowBackgroundAppearance::Blurred,
+            titlebar: Some(TitlebarOptions {
+                title: Some("Gentle Shell".into()),
+                appears_transparent: true,
+                // Centered in the 36 px title bar (workspace.rs).
+                traffic_light_position: Some(point(px(14.), px(11.))),
+            }),
+            app_id: Some("dev.gentle-shell.gpui".into()),
+            #[cfg(target_os = "linux")]
+            icon: crate::platform::icons::window_icon(),
+            ..TitleBar::window_options()
+        };
+        integration::register(cx);
+        let (handle, workspace) = gpui_kit::open_window(options, cx, |window, cx| {
+            let workspace = cx
+                .new(|cx| Workspace::new(folder.clone(), prompt.clone(), url.clone(), window, cx));
+            integration::attach_sidebar(&workspace, window, cx);
+            // Closing the window quits: ask first when work would stop.
+            let closing = workspace.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                closing
+                    .update(cx, |w, cx| w.may_close(window, cx))
+                    .unwrap_or(true)
             });
-            set_menus(cx);
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
+            workspace
+        })
+        .expect("failed to open the Gentle Shell window");
+        // ⌘Q / Ctrl+Q and the menu's Quit ask first too. A key's action
+        // arrives while the window is busy dispatching it: ask after.
+        let quitting = workspace.downgrade();
+        cx.on_action(move |_: &Quit, cx| {
+            let quitting = quitting.clone();
+            cx.defer(move |cx| {
+                let asked = handle.update(cx, |_, window, cx| {
+                    quitting.update(cx, |w, cx| w.request_quit(window, cx))
+                });
+                if !matches!(asked, Ok(Ok(()))) {
                     cx.quit();
                 }
-            })
-            .detach();
-
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(size(px(1280.), px(820.)), cx)),
-                window_min_size: Some(size(px(720.), px(480.))),
-                window_background: WindowBackgroundAppearance::Blurred,
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Gentle Shell".into()),
-                    appears_transparent: true,
-                    // Centered in the 36 px title bar (workspace.rs).
-                    traffic_light_position: Some(point(px(14.), px(11.))),
-                }),
-                app_id: Some("dev.gentle-shell.gpui".into()),
-                #[cfg(target_os = "linux")]
-                icon: crate::platform::icons::window_icon(),
-                ..TitleBar::window_options()
-            };
-            integration::register(cx);
-            let (handle, workspace) = gpui_kit::open_window(options, cx, |window, cx| {
-                let workspace = cx.new(|cx| {
-                    Workspace::new(folder.clone(), prompt.clone(), url.clone(), window, cx)
-                });
-                integration::attach_sidebar(&workspace, window, cx);
-                workspace
-            })
-            .expect("failed to open the Gentle Shell window");
-            // Requests from later launches: bring this window forward and act on them.
-            // Weak, so quitting releases the workspace (and stops its tabs' backends).
-            let workspace = workspace.downgrade();
-            cx.spawn(async move |cx| {
-                while let Ok(incoming) = requests.recv().await {
-                    let request = match incoming {
-                        instance::Incoming::Open(request) => request,
-                        instance::Incoming::Workspace { command, reply } => {
-                            let activate = matches!(
-                                &command,
-                                gentle_core::workspace_commands::Command::Create { .. }
-                                    | gentle_core::workspace_commands::Command::Switch { .. }
-                            );
-                            let answered = handle.update(cx, |_, window, cx| {
-                                workspace
-                                    .update(cx, |w, cx| w.workspace_command(command, window, cx))
-                            });
-                            let result = match answered {
-                                Ok(Ok(result)) => result,
-                                _ => Err("The window is closed".into()),
-                            };
-                            if activate && result.is_ok() {
-                                cx.update(|cx| cx.activate(true));
-                            }
-                            let _ = reply.send(result);
-                            continue;
-                        }
-                        // An agent driving a page doesn't pull the window forward.
-                        instance::Incoming::Browser { op, reply } => {
-                            let answered = handle.update(cx, |_, window, cx| {
-                                workspace.update(cx, |w, cx| {
-                                    w.browser_request(op, reply.clone(), window, cx)
-                                })
-                            });
-                            if !matches!(answered, Ok(Ok(()))) {
-                                let _ = reply.send(gentle_core::browser::error(
-                                    "closed",
-                                    "the window is closed",
-                                ));
-                            }
-                            continue;
-                        }
-                    };
-                    // An agent's `gentle-device` doesn't pull the window forward.
-                    let activate = request.device.is_none();
-                    let _ = handle.update(cx, |_, window, cx| {
-                        if activate {
-                            window.activate_window();
-                        }
-                        let _ = workspace.update(cx, |w, cx| w.open_request(request, window, cx));
-                    });
-                    if activate {
-                        cx.update(|cx| cx.activate(true));
-                    }
-                }
-            })
-            .detach();
-            cx.activate(true);
+            });
         });
+        // Requests from later launches: bring this window forward and act on them.
+        // Weak, so quitting releases the workspace (and stops its tabs' backends).
+        let workspace = workspace.downgrade();
+        cx.spawn(async move |cx| {
+            while let Ok(incoming) = requests.recv().await {
+                let request = match incoming {
+                    instance::Incoming::Open(request) => request,
+                    instance::Incoming::Workspace { command, reply } => {
+                        let activate = matches!(
+                            &command,
+                            gentle_core::workspace_commands::Command::Create { .. }
+                                | gentle_core::workspace_commands::Command::Switch { .. }
+                        );
+                        let answered = handle.update(cx, |_, window, cx| {
+                            workspace.update(cx, |w, cx| w.workspace_command(command, window, cx))
+                        });
+                        let result = match answered {
+                            Ok(Ok(result)) => result,
+                            _ => Err("The window is closed".into()),
+                        };
+                        if activate && result.is_ok() {
+                            cx.update(|cx| cx.activate(true));
+                        }
+                        let _ = reply.send(result);
+                        continue;
+                    }
+                    // An agent driving a page doesn't pull the window forward.
+                    instance::Incoming::Browser { op, reply } => {
+                        let answered = handle.update(cx, |_, window, cx| {
+                            workspace.update(cx, |w, cx| {
+                                w.browser_request(op, reply.clone(), window, cx)
+                            })
+                        });
+                        if !matches!(answered, Ok(Ok(()))) {
+                            let _ = reply.send(gentle_core::browser::error(
+                                "closed",
+                                "the window is closed",
+                            ));
+                        }
+                        continue;
+                    }
+                };
+                // An agent's `gentle-device` doesn't pull the window forward.
+                let activate = request.device.is_none();
+                let _ = handle.update(cx, |_, window, cx| {
+                    if activate {
+                        window.activate_window();
+                    }
+                    let _ = workspace.update(cx, |w, cx| w.open_request(request, window, cx));
+                });
+                if activate {
+                    cx.update(|cx| cx.activate(true));
+                }
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
 }
 
 /// The interface size one step from the current one, in every window.
@@ -198,6 +221,13 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(split_down, SplitDown, None),
         KeyBinding::new(key!("]"), FocusNextPane, None),
         KeyBinding::new(key!("["), FocusPrevPane, None),
+        // Off macOS also F6, the Windows convention for the next pane: on
+        // layouts such as Spanish, [ and ] need AltGr. Terminals don't keep
+        // it, so it is also the keyboard's way out of a terminal pane.
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("f6", FocusNextPane, None),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("shift-f6", FocusPrevPane, None),
         KeyBinding::new(key!("b"), ToggleSidebar, None),
         KeyBinding::new(key!("q"), Quit, None),
         KeyBinding::new("escape", workspace::CloseOverlay, Some("GentleWorkspace")),
@@ -228,9 +258,24 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(key!("-"), ZoomOut, None),
         KeyBinding::new(key!("0"), ActualSize, None),
     ]);
+    // Off macOS these global chords are control keys a shell or vim needs
+    // (Ctrl+W deletes a word, Ctrl+[ is Escape): a focused terminal gets
+    // them, every other view keeps the command.
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys(
+        TERMINAL_KEEPS
+            .iter()
+            .map(|keys| KeyBinding::new(keys, NoAction, Some("Terminal"))),
+    );
     files::bind_keys(cx);
     crate::features::canvas::bind_keys(cx);
 }
+
+/// Global chords off macOS that a focused terminal receives instead.
+#[cfg(not(target_os = "macos"))]
+const TERMINAL_KEEPS: [&str; 8] = [
+    "ctrl-t", "ctrl-w", "ctrl-b", "ctrl-k", "ctrl-o", "ctrl-q", "ctrl-[", "ctrl-]",
+];
 
 fn set_menus(cx: &mut App) {
     cx.set_menus(vec![Menu {
@@ -257,4 +302,74 @@ fn set_menus(cx: &mut App) {
         ],
         disabled: false,
     }]);
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(not(target_os = "macos"))]
+    use gpui_kit::TestAppContext;
+
+    /// Off macOS a focused terminal receives the shell/vim control keys;
+    /// elsewhere the same chords keep their command.
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn terminals_keep_their_control_keys_off_macos(cx: &mut TestAppContext) {
+        use gpui::{KeyContext, Keystroke};
+        use gpui_kit::Action as _;
+
+        use crate::features::workspace::{
+            ClosePane, FocusNextPane, FocusPrevPane, NewTab, NewTerminalTab, OpenExplorer,
+            OpenPalette, Quit, ToggleSidebar,
+        };
+
+        cx.update(gpui_kit::init);
+        cx.update(super::bind_keys);
+        let workspace = KeyContext::parse("GentleWorkspace").unwrap();
+        let terminal = KeyContext::parse("Terminal").unwrap();
+        let resolve = |cx: &mut TestAppContext, keys: &'static str, stack: &[KeyContext]| {
+            let input = [Keystroke::parse(keys).unwrap()];
+            cx.update(|cx| {
+                cx.key_bindings()
+                    .borrow()
+                    .bindings_for_input(&input, stack)
+                    .0
+                    .iter()
+                    .map(|b| b.action().name().to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let in_terminal = [workspace.clone(), terminal];
+        let elsewhere = [workspace];
+        for (keys, action) in [
+            ("ctrl-t", NewTab.name()),
+            ("ctrl-w", ClosePane.name()),
+            ("ctrl-b", ToggleSidebar.name()),
+            ("ctrl-k", OpenPalette.name()),
+            ("ctrl-o", OpenExplorer.name()),
+            ("ctrl-q", Quit.name()),
+            ("ctrl-[", FocusPrevPane.name()),
+            ("ctrl-]", FocusNextPane.name()),
+        ] {
+            assert_eq!(
+                resolve(cx, keys, &in_terminal),
+                Vec::<String>::new(),
+                "{keys}"
+            );
+            assert_eq!(resolve(cx, keys, &elsewhere), [action], "{keys}");
+        }
+        // F6 / Shift+F6 stay the app's everywhere: the way out of a terminal
+        // pane from the keyboard.
+        for (keys, action) in [
+            ("f6", FocusNextPane.name()),
+            ("shift-f6", FocusPrevPane.name()),
+        ] {
+            assert_eq!(resolve(cx, keys, &in_terminal), [action], "{keys}");
+            assert_eq!(resolve(cx, keys, &elsewhere), [action], "{keys}");
+        }
+        // Chords with shift stay app commands inside a terminal.
+        assert_eq!(
+            resolve(cx, "ctrl-shift-t", &in_terminal),
+            [NewTerminalTab.name()]
+        );
+    }
 }

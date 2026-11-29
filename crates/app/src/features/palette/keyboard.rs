@@ -27,7 +27,7 @@ impl PaletteView {
     fn run_selected(&mut self, cx: &mut Context<Self>) {
         let last = self.rows.len().saturating_sub(1);
         if let Some(row) = self.rows.get(self.selected.min(last)) {
-            cx.emit(PaletteEvent::Run(row.action.clone()));
+            Self::run(&row.action, cx);
         }
     }
 

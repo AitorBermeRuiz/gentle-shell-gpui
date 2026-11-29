@@ -17,7 +17,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationElement, AnimationExt as _, App, BoxShadow, Div, ElementId, EntityId,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems,
-    SharedString, Stateful, Styled, Window, canvas, div, ease_out_quint, point, px, rems, rgb,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window, canvas, div,
+    ease_out_quint, point, px, rems, rgb,
 };
 
 use crate::shared::themes::{self, Glass, Theme, mix};
@@ -84,21 +85,18 @@ fn with_hue(hex: u32, degrees: f32) -> Hsla {
 impl Palette {
     /// The theme's roles under `glass` (the Appearance sliders).
     ///
-    /// Transparency fades the chrome (the window's ground: title bar, the
-    /// gaps between panes) from its solid alpha toward a floor. The text
-    /// areas (panes, sidebars, cards, code and terminal wells, selected
-    /// rows) start from that same fade and are then held readable: never
-    /// clearer than the alpha at which every text color still meets WCAG AA
-    /// over a pure black *and* a pure white backdrop (whatever the desktop
-    /// or the theme's picture shows lies between them, and a blur only
-    /// averages it), and Opacity takes them from there (0) to opaque (1).
+    /// Transparency fades every glass role from its solid alpha toward a
+    /// floor: the chrome (the window's ground: title bar, the gaps between
+    /// panes) and the text areas (panes, sidebars, cards, code and terminal
+    /// wells, selected rows) alike. Opacity then lifts the text areas from
+    /// that fade (0) to opaque (1); the chrome doesn't follow it.
     ///
-    /// Text colors are nudged first (toward white or black, whichever is
-    /// the smaller change, by the least amount) wherever the theme's own
-    /// pick would fall short on its backings at [`INK_COVERAGE`], so the
-    /// floor never has to make a pane opaque.
+    /// Text colors are nudged (toward white or black, whichever is the
+    /// smaller change, by the least amount) wherever the theme's own pick
+    /// would fall short of WCAG AA on its backings at [`INK_COVERAGE`] over
+    /// a black and a white backdrop.
     pub fn new(t: &Theme, glass: Glass) -> Self {
-        use gentle_core::contrast::{AA_TEXT, AA_UI, Rgb, WORST_BACKDROPS, min_alpha, readable};
+        use gentle_core::contrast::{AA_TEXT, AA_UI, Rgb, WORST_BACKDROPS, readable};
 
         let clear = glass.transparency.clamp(0., 1.);
         let opacity = glass.opacity.clamp(0., 1.);
@@ -164,49 +162,24 @@ impl Palette {
         )
         .to_hex();
 
-        // What each text area needs to read, over what is below it.
-        let needs = [
-            (fg, AA_TEXT),
-            (muted, AA_TEXT),
-            (accent, AA_TEXT),
-            (faint, AA_UI),
-            (info, AA_UI),
-            (success, AA_UI),
-            (danger, AA_UI),
-            (warning, AA_UI),
-            (input, AA_UI),
-        ]
-        .map(|(c, target)| (Rgb::hex(c), target));
         let window_a = if opaque {
             1.
         } else {
             fade(if t.light { 0.92 } else { 0.9 }, 0.3)
         };
-        // A text area's alpha: the transparency's fade, held at the AA
-        // floor, then lifted toward opaque by Opacity.
-        let text_alpha = |c: u32, faded: f32, below: &[Rgb]| -> f32 {
+        // A text area's alpha: the transparency's fade, lifted toward opaque
+        // by Opacity.
+        let text_alpha = |faded: f32| -> f32 {
             if opaque {
                 return 1.;
             }
-            let floor = min_alpha(Rgb::hex(c), below, &needs) as f32;
-            let low = faded.max(floor);
-            low + (1. - low) * opacity
+            faded + (1. - faded) * opacity
         };
-        // A pane sits on the window's ground over the desktop; a theme's
-        // backdrop (sky, picture, scene) is drawn over that ground, so there
-        // the pane sits right on whatever the backdrop shows.
-        let under_window = if t.background.is_some() {
-            worst
-        } else {
-            worst.map(|d| Rgb::hex(window_c).over(f64::from(window_a), d))
-        };
-        let panel_a = text_alpha(panel_c, fade(0.93, 0.16), &under_window);
-        // Cards, wells and rows sit on a pane.
-        let under_panel = under_window.map(|b| Rgb::hex(panel_c).over(f64::from(panel_a), b));
-        let surface_a = text_alpha(surface_c, fade(0.94, 0.4), &under_panel);
-        let hover_a = text_alpha(hover_c, fade(0.96, 0.55), &under_panel);
-        let raised_a = text_alpha(raised_c, fade(0.96, 0.7), &under_panel);
-        let well_a = text_alpha(well_c, fade(0.92, 0.45), &under_panel);
+        let panel_a = text_alpha(fade(0.93, 0.16));
+        let surface_a = text_alpha(fade(0.94, 0.4));
+        let hover_a = text_alpha(fade(0.96, 0.55));
+        let raised_a = text_alpha(fade(0.96, 0.7));
+        let well_a = text_alpha(fade(0.92, 0.45));
 
         let solid = |hex| color(hex, 1.);
         Self {
@@ -270,10 +243,9 @@ impl Palette {
 }
 
 /// How much of a glass text area the ink is made to read over (with the
-/// worst backdrop showing through the rest). A balance: lower keeps more
-/// glass but recolors more of a theme (0.85 turned Solarized's blue and
-/// Gruvbox's orange pale); 1 only fixes colors that fail on the theme's
-/// own background but leaves the panes nearly opaque.
+/// worst backdrop showing through the rest). A balance: lower recolors more
+/// of a theme (0.85 turned Solarized's blue and Gruvbox's orange pale); 1
+/// only fixes colors that fail on the theme's own background.
 pub const INK_COVERAGE: f64 = 0.92;
 
 /// Panes, sidebars and screens.
@@ -401,6 +373,11 @@ static TERMINAL_FONT: RwLock<Option<SharedString>> = RwLock::new(None);
 static CODE_SIZE: AtomicU32 = AtomicU32::new(gentle_core::fonts::DEFAULT_CODE_SIZE.to_bits());
 static TERMINAL_SIZE: AtomicU32 =
     AtomicU32::new(gentle_core::fonts::DEFAULT_TERMINAL_SIZE.to_bits());
+
+/// Primary and secondary text sizes shared by the workspace's side panels,
+/// at the default interface and code font sizes.
+pub const SIDEBAR_TEXT_SIZE: f32 = 12.5;
+pub const SIDEBAR_METADATA_SIZE: f32 = 10.5;
 
 /// Code text of `px_at_100` px (at the default code size and 100 % zoom) as
 /// rems: it follows the chosen code size and the zoom (the rem), and at the
@@ -761,14 +738,21 @@ pub fn section_label(text: impl Into<SharedString>) -> Div {
 /// centered glass panel with a header (icon, title, subtitle, trailing).
 /// `width` is in px at 100 % and grows with the interface size.
 pub fn screen(width: Option<f32>) -> (Div, Div) {
+    let (backdrop, panel) = workspace_screen(width);
+    (backdrop.child(scrim("screen-scrim")), panel)
+}
+
+/// Workspace modals share one full-width scrim painted by the workspace.
+/// Their content is inset independently to keep the activity rails usable.
+/// Standalone and first-run screens use `screen` instead.
+pub fn workspace_screen(width: Option<f32>) -> (Div, Div) {
     let backdrop = div()
         .absolute()
         .inset_0()
         .flex()
         .items_center()
         .justify_center()
-        .p(rems(32. / 16.))
-        .child(scrim("screen-scrim"));
+        .p(rems(32. / 16.));
     let panel = div()
         .flex()
         .flex_col()
@@ -938,6 +922,54 @@ pub fn segmented(
                 .on_click(move |_, window, cx| on_select(&i, window, cx))
                 .child(*label)
         }))
+}
+
+/// A fixed group of header actions. Flexible text and optional metadata
+/// belong outside this group, so they cannot clip its buttons.
+pub fn header_actions() -> Div {
+    h_flex().flex_none().gap_1()
+}
+
+/// A full segmented selector when space permits, otherwise an icon-only
+/// menu with the same options and current selection.
+pub fn adaptive_segmented(
+    id: &'static str,
+    labels: &'static [&'static str],
+    selected: Option<usize>,
+    compact: bool,
+    on_select: impl Fn(&usize, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    use gpui_kit::component::button::{Button, ButtonVariants as _};
+    use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+
+    if compact {
+        let on_select = std::rc::Rc::new(on_select);
+        let tooltip = selected.and_then(|index| labels.get(index)).map_or_else(
+            || "View mode".to_string(),
+            |label| format!("View mode: {label}"),
+        );
+        Button::new(id)
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::Ellipsis))
+            .tooltip(tooltip)
+            .dropdown_menu(move |menu, _, _| {
+                labels
+                    .iter()
+                    .enumerate()
+                    .fold(menu, |menu, (index, label)| {
+                        let on_select = on_select.clone();
+                        menu.item(
+                            PopupMenuItem::new(*label)
+                                .checked(selected == Some(index))
+                                .on_click(move |_, window, cx| on_select(&index, window, cx)),
+                        )
+                    })
+            })
+            .into_any_element()
+    } else {
+        segmented(id, labels, selected, on_select).into_any_element()
+    }
 }
 
 // ── Motion ─────────────────────────────────────────────────────────────────
@@ -1311,6 +1343,64 @@ pub fn orbit(color: Hsla, radius: Rems) -> Div {
         .child(frames_every(SLOW_FRAME))
 }
 
+/// A sidebar section tab: inactive sections are icons, the active one has a label.
+pub(crate) fn sidebar_section_tab(
+    icon: IconName,
+    label: &'static str,
+    count: usize,
+    active: bool,
+) -> Stateful<Div> {
+    h_flex()
+        .id(label)
+        .h(rems(26. / 16.))
+        .min_w(rems(32. / 16.))
+        .px_2()
+        .gap_1()
+        .justify_center()
+        .rounded_md()
+        .cursor_pointer()
+        .when(active, |d| d.bg(surface_hover()))
+        .when(!active, |d| d.hover(|s| s.bg(surface_hover().opacity(0.6))))
+        .child(
+            Icon::new(icon)
+                .small()
+                .text_color(if active { fg() } else { faint() }),
+        )
+        // The open tab says what it is; the others keep to their icons.
+        .when(active, |d| {
+            d.child(
+                div()
+                    .text_size(rems(12.5 / 16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg())
+                    .child(label),
+            )
+        })
+        .when(count > 0, |d| {
+            d.child(
+                div()
+                    .font_family(mono())
+                    .text_size(code_rems(10.5))
+                    .text_color(warning())
+                    .child(count.to_string()),
+            )
+        })
+        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+}
+
+/// The running tab's loading streak. Its absolute overlay never changes row
+/// measurements or adds an interactive surface. Reduced motion uses a
+/// stationary outline rather than a moving streak.
+#[track_caller]
+pub(crate) fn tab_work_orbit(radius: Rems, reduce_motion: bool) -> Div {
+    let overlay = div().absolute().inset_0().rounded(radius);
+    if reduce_motion {
+        overlay.border_1().border_color(accent().opacity(0.65))
+    } else {
+        overlay.child(orbit(accent(), radius))
+    }
+}
+
 /// A five-second orbit with a pause on each side, for compaction in progress.
 #[track_caller]
 pub(crate) fn paused_orbit(color: Hsla, radius: Rems) -> Div {
@@ -1542,21 +1632,24 @@ mod tests {
     }
 
     #[test]
-    fn chrome_follows_transparency_and_text_areas_hold_their_floor() {
+    fn glass_follows_transparency_and_opacity_lifts_the_text_areas() {
         let catalog = crate::shared::themes::load_catalog(Vec::new(), Vec::new());
         let cute = catalog.iter().find(|t| t.name == "Gentleman-Cute").unwrap();
         let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
         let fade = |solid: f32, floor: f32, clear: f32| solid - (solid - floor) * clear;
-        // The chrome is the transparency's fade, nothing else.
+        // Out of the box (Opacity 0) every glass role is the transparency's
+        // fade: the panes show as much of the blurred desktop as the chrome.
         let p = Palette::new(cute, clear_at(0.6));
+        assert_eq!(Glass::DEFAULT.opacity, 0.);
         assert!(close(p.window_bg.a, fade(0.9, 0.3, 0.6)));
         assert!(close(p.border.a, 0.69));
-        // Text areas never go clearer than the fade, nor than their floor:
-        // fully transparent, the pane still keeps most of its glass.
+        assert!(close(p.panel.a, fade(0.93, 0.16, 0.6)));
+        assert!(close(p.surface.a, fade(0.94, 0.4, 0.6)));
+        assert!(close(p.well.a, fade(0.92, 0.45, 0.6)));
+        // More transparency, clearer panes.
         let clear = Palette::new(cute, clear_at(1.));
-        assert!(clear.panel.a >= fade(0.93, 0.16, 1.));
-        assert!(clear.panel.a > clear.window_bg.a, "{:?}", clear.panel);
-        // Opacity lifts them from that floor to opaque, step by step.
+        assert!(clear.panel.a < p.panel.a, "{:?}", clear.panel);
+        // Opacity lifts the text areas from the fade to opaque, step by step.
         let mut last = 0.;
         for opacity in [0., 0.25, 0.5, 0.75, 1.] {
             let p = Palette::new(
@@ -1635,15 +1728,19 @@ mod tests {
     }
 
     #[test]
-    fn every_builtin_theme_meets_aa_over_any_backdrop() {
+    fn every_builtin_theme_meets_aa_with_opaque_text_areas() {
         // Text (fg, muted, links in the accent) at 4.5:1; faint hints,
-        // status colors and input borders at 3:1; over a black and a white
-        // backdrop (the desktop or the theme's picture lies between them),
-        // at the defaults and at the clearest the sliders allow.
+        // status colors and input borders at 3:1; with Opacity at 100 %
+        // (where the slider points anyone who finds the glass hard to
+        // read), over a black and a white backdrop, at any Transparency.
         let catalog = crate::shared::themes::load_catalog(Vec::new(), Vec::new());
         let mut failures = Vec::new();
         for theme in &catalog {
-            for glass in [Glass::DEFAULT, clear_at(1.), clear_at(0.)] {
+            for transparency in [0., 0.6, 1.] {
+                let glass = Glass {
+                    opacity: 1.,
+                    ..clear_at(transparency)
+                };
                 let p = Palette::new(theme, glass);
                 for backdrop in gentle_core::contrast::WORST_BACKDROPS {
                     let pictured = theme.background.is_some();

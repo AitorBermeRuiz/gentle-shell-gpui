@@ -11,27 +11,27 @@ fn platform_select_modifier(event: &ClickEvent, cx: &App) -> bool {
 
 impl Workspace {
     /// The main navigator stays on the left; this button only switches
-    /// between the expanded panel and the narrow icon rail. Hiding is a
-    /// separate, persisted state.
+    /// between the expanded panel and the narrow icon rail. Tabs stay visible.
     pub(super) fn toggle_sidebar_compact(&mut self, cx: &mut Context<Self>) {
         self.set_sidebar_compact(!self.sidebar_compact, cx);
     }
 
     pub(super) fn set_sidebar_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
-        if self.sidebar_compact == compact {
+        if self.tab_layout != TabLayout::Vertical || self.sidebar_compact == compact {
             return;
         }
         self.cancel_workspace_rename_state(cx);
         self.sidebar_compact = compact;
         self.tabs_sidebar_motion.revision += 1;
+        self.layout_profiles.current_mut().workspace_visible = !compact;
         self.schedule_save(cx);
         cx.notify();
     }
 
     /// Whether the left navigator's vertical panel is showing (expanded or
-    /// rail), independent of tab placement.
+    /// rail), only in vertical placement.
     pub(super) fn tabs_sidebar_visible(&self) -> bool {
-        self.tab_layout == TabLayout::Vertical && !self.tabs_sidebar_hidden
+        self.navigation_visible()
     }
 
     /// Live state for the Configuration screen, which observes the workspace
@@ -48,35 +48,9 @@ impl Workspace {
         self.tabs_sidebar_hidden
     }
 
-    /// Show or hide the vertical navigator without touching tab placement,
-    /// the compact rail, the active tab or the saved width. Hiding a
-    /// horizontal layout is a no-op: the panel is already in the title bar.
-    pub(super) fn set_tabs_sidebar_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
-        if self.tab_layout != TabLayout::Vertical || self.tabs_sidebar_hidden == hidden {
-            return;
-        }
-        self.cancel_workspace_rename_state(cx);
-        self.tabs_sidebar_motion
-            .retarget(!self.tabs_sidebar_hidden, cx.reduce_motion());
-        self.tabs_sidebar_hidden = hidden;
-        self.schedule_save(cx);
-        cx.notify();
-    }
-
-    pub(super) fn toggle_tabs_sidebar(&mut self, cx: &mut Context<Self>) {
-        if self.tab_layout == TabLayout::Vertical {
-            self.set_tabs_sidebar_hidden(!self.tabs_sidebar_hidden, cx);
-        }
-    }
-
-    /// Resize only the expanded navigator, keeping its width while compact
-    /// or hidden.
+    /// Resize only the expanded navigator, keeping its width while compact.
     pub(super) fn resize_tab_sidebar(&mut self, width: f32, cx: &mut Context<Self>) {
-        if self.tab_layout != TabLayout::Vertical
-            || self.sidebar_compact
-            || self.tabs_sidebar_hidden
-            || !width.is_finite()
-        {
+        if !self.navigation_visible() || self.sidebar_compact || !width.is_finite() {
             return;
         }
         let width = gentle_core::workspaces::saved_sidebar_width(width);
@@ -93,16 +67,22 @@ impl Workspace {
             return;
         }
         self.cancel_workspace_rename_state(cx);
-        // Animate only when the panel's effective visibility actually
-        // changes. A hidden vertical panel stays hidden (and unmounted)
-        // across a round trip through horizontal, so it never flashes in.
-        let was_open = self.tabs_sidebar_visible();
-        let will_open = layout == TabLayout::Vertical && !self.tabs_sidebar_hidden;
-        if was_open != will_open {
-            self.tabs_sidebar_motion
-                .retarget(was_open, cx.reduce_motion());
+        let was_open = self.navigation_visible();
+        // The existing command to switch to vertical tabs opens the full
+        // navigator. Configuration can explicitly request compact tabs.
+        if layout == TabLayout::Vertical && self.tab_layout == TabLayout::Horizontal {
+            self.sidebar_compact = false;
         }
+        let profile = self.layout_profiles.current_mut();
+        profile.tabs_visible = true;
+        profile.tabs_sidebar_hidden = false;
+        profile.tab_layout = layout;
+        profile.workspace_visible = layout == TabLayout::Vertical && !self.sidebar_compact;
+        self.sidebar_compact = profile.navigation_compact();
         self.tab_layout = layout;
+        self.tabs_sidebar_hidden = false;
+        // Change placement atomically, without a frame with zero or two tab lists.
+        self.tabs_sidebar_motion.retarget(was_open, true);
         // File browsing is a separate right sidebar; switching tab placement
         // must neither open nor hide that independent panel.
         self.schedule_save(cx);
@@ -303,13 +283,7 @@ impl Workspace {
                 .icon(Icon::new(IconName::X))
                 .on_click(move |_, window, cx| {
                     let _ = close.update(cx, |this, cx| {
-                        let index = this
-                            .spaces
-                            .get(space)
-                            .and_then(|s| s.tabs.iter().position(|t| t.id == id));
-                        if let Some(i) = index {
-                            this.close_tab_in_space(space, i, window, cx);
-                        }
+                        this.close_tab_by_id(id, window, cx);
                     });
                 }),
         )
@@ -599,14 +573,19 @@ impl Workspace {
             gentle_core::workspaces::active_after_removals(original_len, original_active, &removed);
         self.prune_tab_selection(cx);
         self.announce_close(window, cx);
-        if space == self.current {
-            if self.space().tabs.is_empty() {
-                let root = self.space().root.clone();
-                self.open_tab(PaneKind::Agent, root, None, None, window, cx);
-                self.save_now(cx);
-            } else {
-                self.activate(self.space().active, window, cx);
-            }
+        if self.spaces[space].tabs.is_empty() {
+            // Kept, the shown workspace gets a fresh agent tab.
+            self.after_last_tab(space, window, cx, |this, space, window, cx| {
+                if space == this.current && this.space().tabs.is_empty() {
+                    let root = this.space().root.clone();
+                    this.open_tab(PaneKind::Agent, root, None, None, window, cx);
+                    this.save_now(cx);
+                }
+            });
+            self.schedule_save(cx);
+            cx.notify();
+        } else if space == self.current {
+            self.activate(self.space().active, window, cx);
         } else {
             self.schedule_save(cx);
             cx.notify();
@@ -776,6 +755,105 @@ fn pruned_selection(
     })
 }
 
+/// Whether `cwd` is `folder` or inside it, as given or once both resolve
+/// symlinks (`/tmp` is `/private/tmp` on macOS).
+fn inside(cwd: &Path, folder: &Path) -> bool {
+    cwd.starts_with(folder)
+        || match (std::fs::canonicalize(cwd), std::fs::canonicalize(folder)) {
+            (Ok(cwd), Ok(folder)) => cwd.starts_with(folder),
+            _ => false,
+        }
+}
+
+impl Workspace {
+    /// Tabs, in every workspace, with a pane working in `folder` or below
+    /// it (an agent's or a terminal's folder, a file's): `(workspace, tab
+    /// id, that pane's title)`. Tabs not shown yet count by their saved panes.
+    fn tabs_in_folder(&self, folder: &Path, cx: &App) -> Vec<(usize, usize, SharedString)> {
+        let mut found = Vec::new();
+        for (space, entry) in self.spaces.iter().enumerate() {
+            for tab in &entry.tabs {
+                let title = match tab.state.unbuilt() {
+                    Some(saved) => saved
+                        .layout
+                        .leaves()
+                        .iter()
+                        .find(|pane| inside(&pane.cwd, folder))
+                        .map(super::sidebars::saved_title),
+                    None => tab
+                        .leaves()
+                        .iter()
+                        .filter_map(|id| self.panes.get(id))
+                        .find(|pane| inside(&self.pane_cwd(pane, cx), folder))
+                        .map(|pane| pane.title.clone()),
+                };
+                if let Some(title) = title {
+                    found.push((space, tab.id, title));
+                }
+            }
+        }
+        found
+    }
+
+    /// The titles of the tabs working in `folder` or below it, for a
+    /// dialog that is about to delete it.
+    pub fn tab_titles_in_folder(&self, folder: &Path, cx: &App) -> Vec<SharedString> {
+        self.tabs_in_folder(folder, cx)
+            .into_iter()
+            .map(|(_, _, title)| title)
+            .collect()
+    }
+
+    /// Close every tab working in `folder` or below it, asking first about
+    /// agents at work and unsaved files as any close does, then run `then`
+    /// (which deletes the folder). Cancelling keeps every tab and never
+    /// runs `then`.
+    pub fn close_tabs_in_folder_then(
+        &mut self,
+        folder: &Path,
+        then: impl FnOnce(&mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tabs: Vec<(usize, usize)> = self
+            .tabs_in_folder(folder, cx)
+            .into_iter()
+            .map(|(space, id, _)| (space, id))
+            .collect();
+        let leaves: Vec<PaneId> = tabs
+            .iter()
+            .filter_map(|(space, id)| self.spaces[*space].tabs.iter().find(|t| t.id == *id))
+            .flat_map(Tab::leaves)
+            .collect();
+        let unsaved = self.unsaved_titles(leaves.clone(), cx);
+        let busy = self.busy_titles(leaves);
+        let close = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            for space in 0..this.spaces.len() {
+                let ids: Vec<usize> = tabs
+                    .iter()
+                    .filter(|(s, _)| *s == space)
+                    .map(|(_, id)| *id)
+                    .collect();
+                if !ids.is_empty() {
+                    this.close_tab_ids_now(space, &ids, window, cx);
+                }
+            }
+        };
+        if unsaved.is_empty() && busy.is_empty() {
+            close(self, window, cx);
+            then(window, cx);
+            return;
+        }
+        let then = std::cell::RefCell::new(Some(then));
+        self.confirm_close(unsaved, busy, window, cx, move |this, window, cx| {
+            close(this, window, cx);
+            if let Some(then) = then.borrow_mut().take() {
+                then(window, cx);
+            }
+        });
+    }
+}
+
 /// Transfer ownership of a tab, preserving its identity and pinned order.
 fn transfer_tab(spaces: &mut [Space], from: usize, to: usize, id: usize) -> Option<usize> {
     if from == to || from >= spaces.len() || to >= spaces.len() {
@@ -794,18 +872,36 @@ fn transfer_tab(spaces: &mut [Space], from: usize, to: usize, id: usize) -> Opti
     Some(insert)
 }
 
-/// Keep the selected tab after removal, or select its neighbour if it closed.
+/// Remember the shown tab before `index` replaces it.
+pub(super) fn record_previous(space: &mut Space, index: usize) {
+    if index != space.active
+        && let Some(shown) = space.tabs.get(space.active)
+    {
+        space.previous = Some(shown.id);
+    }
+}
+
+/// Keep the selected tab after removal. If the selected tab closed, go back
+/// to the one shown before it, or else to its neighbour.
 pub(super) fn after_removal(space: &mut Space, index: usize) {
+    if index == space.active
+        && let Some(previous) = space
+            .previous
+            .and_then(|id| space.tabs.iter().position(|t| t.id == id))
+    {
+        space.active = previous;
+        return;
+    }
     let active = space.active - usize::from(index < space.active);
     space.active = active.min(space.tabs.len().saturating_sub(1));
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::PathBuf;
 
     use super::{
-        Space, Tab, TabState, after_removal, move_by, pin_tabs, pruned_selection,
+        Space, Tab, TabState, after_removal, move_by, pin_tabs, pruned_selection, record_previous,
         remap_selection_space, reorder_keeping_active, toggle_pin,
     };
     use crate::features::workspaces::{SavedPane, SavedTab};
@@ -986,15 +1082,70 @@ mod tests {
     use std::collections::HashMap;
     use std::rc::Rc;
 
+    use gentle_core::workspaces::LastTabClose;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::component::input::InputState;
     use gpui_kit::{AppContext as _, Context, Task, TestAppContext, Window, WindowOptions};
 
     use super::super::{
-        DevicePanel, Invisible, Music, Notices, PaneFactories, PaneItem, TabLayout, TabSelection,
-        Workspace,
+        DevicePanel, Invisible, Music, Notices, Pane, PaneFactories, PaneItem, TabLayout,
+        TabSelection, Workspace,
     };
 
     use crate::features::workspace::Overlay;
+
+    /// Showing another tab remembers the one shown before; showing the same
+    /// tab again changes nothing.
+    #[test]
+    fn showing_another_tab_remembers_the_previous_one() {
+        let mut space = space_with("a", &[1, 2, 3]);
+        record_previous(&mut space, 2);
+        assert_eq!(space.previous, Some(1));
+        space.active = 2;
+        record_previous(&mut space, 2);
+        assert_eq!(space.previous, Some(1));
+    }
+
+    /// Closing the shown tab goes back to the tab shown before it, wherever
+    /// it sits (tab 1 → new tab 3 → close it → tab 1, not tab 2).
+    #[test]
+    fn closing_the_shown_tab_returns_to_the_previous_one() {
+        let mut space = space_with("a", &[1, 2, 3]);
+        space.active = 2;
+        space.previous = Some(1);
+        space.tabs.remove(2);
+        after_removal(&mut space, 2);
+        assert_eq!(space.active, 0);
+    }
+
+    /// With no previous tab, or one already closed, its neighbour is shown
+    /// as before.
+    #[test]
+    fn closing_the_shown_tab_without_a_previous_one_shows_its_neighbour() {
+        let mut space = space_with("a", &[1, 2, 3]);
+        space.active = 1;
+        space.tabs.remove(1);
+        after_removal(&mut space, 1);
+        assert_eq!(space.active, 1);
+
+        let mut space = space_with("a", &[1, 2, 3]);
+        space.active = 2;
+        space.previous = Some(9);
+        space.tabs.remove(2);
+        after_removal(&mut space, 2);
+        assert_eq!(space.active, 1);
+    }
+
+    /// Closing a tab that isn't shown keeps the shown one.
+    #[test]
+    fn closing_another_tab_keeps_the_shown_one() {
+        let mut space = space_with("a", &[1, 2, 3]);
+        space.active = 2;
+        space.previous = Some(1);
+        space.tabs.remove(0);
+        after_removal(&mut space, 0);
+        assert_eq!(space.active, 1);
+    }
 
     fn space_with(name: &str, ids: &[usize]) -> Space {
         let mut space = Space::new(name.into(), std::env::temp_dir());
@@ -1003,8 +1154,9 @@ mod tests {
     }
 
     /// Runs `body` on a workspace with `spaces` shown at `current`, without
-    /// startup, saving or a real PTY (terminals are inert views).
-    fn with_workspace(
+    /// startup, saving or a real PTY (terminals are inert views). The window
+    /// has the app's root, so notifications show (and can be counted).
+    pub(in crate::features::workspace) fn with_workspace(
         cx: &mut TestAppContext,
         spaces: Vec<Space>,
         current: usize,
@@ -1029,7 +1181,10 @@ mod tests {
                     terminal: Some(Rc::new(terminal)),
                     ..Default::default()
                 });
-                gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Invisible))
+                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                    let view = cx.new(|_| Invisible);
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
             })
             .unwrap();
         cx.update(|cx| {
@@ -1043,7 +1198,17 @@ mod tests {
                         overlay: None,
                         web_shown: Default::default(),
                         sidebar: None,
+                        sidebar_memory_active: false,
+                        sidebar_memory: None,
+                        sidebar_history_active: false,
+                        sidebar_history: None,
                         sidebar_visible: false,
+                        layout_profiles: crate::features::workspaces::LayoutProfiles::from_saved(
+                            &crate::features::workspaces::SavedState {
+                                version: 1,
+                                ..Default::default()
+                            },
+                        ),
                         tab_layout: TabLayout::Horizontal,
                         tabs_sidebar_motion: Default::default(),
                         files_sidebar_motion: Default::default(),
@@ -1109,6 +1274,174 @@ mod tests {
     }
 
     #[gpui::test]
+    fn close_tab_by_id_leaves_other_workspaces_and_tabs_untouched(cx: &mut TestAppContext) {
+        with_workspace(
+            cx,
+            vec![space_with("A", &[1, 2]), space_with("B", &[3, 4, 5])],
+            0,
+            |ws, window, cx| {
+                ws.close_tab_by_id(4, window, cx);
+                assert_eq!(ws.current, 0);
+                assert_eq!(ids(&ws.spaces[0].tabs), [1, 2]);
+                assert_eq!(ids(&ws.spaces[1].tabs), [3, 5]);
+                assert!(ws.spaces[1].tabs.iter().all(|tab| !tab.is_built()));
+                assert_eq!(ws.closed.last().unwrap().tab, 4);
+
+                // A stale click must not close the tab that filled its row.
+                ws.close_tab_by_id(4, window, cx);
+                assert_eq!(ids(&ws.spaces[1].tabs), [3, 5]);
+            },
+        );
+    }
+
+    fn choose_last_tab_close(choice: LastTabClose, cx: &mut gpui_kit::App) {
+        cx.set_global(super::super::last_tab::Choice(choice));
+    }
+
+    #[gpui::test]
+    fn closing_the_last_tab_closes_the_workspace_and_shows_the_previous_one(
+        cx: &mut TestAppContext,
+    ) {
+        let mut spaces = vec![
+            space_with("A", &[1]),
+            space_with("B", &[2]),
+            space_with("C", &[3]),
+        ];
+        spaces[1].last_active = 1;
+        spaces[2].last_active = 2;
+        with_workspace(cx, spaces, 0, |ws, window, cx| {
+            choose_last_tab_close(LastTabClose::CloseWorkspace, cx);
+            ws.close_tab_by_id(1, window, cx);
+            let names: Vec<_> = ws.spaces.iter().map(|s| s.name.as_str()).collect();
+            assert_eq!(names, ["B", "C"]);
+            assert_eq!(
+                ws.space().name,
+                "C",
+                "the one shown last, not the neighbour"
+            );
+            assert!(!window.has_active_dialog(cx));
+
+            // A workspace that isn't shown closes too; the shown one stays shown.
+            ws.close_tab_by_id(2, window, cx);
+            let names: Vec<_> = ws.spaces.iter().map(|s| s.name.as_str()).collect();
+            assert_eq!(names, ["C"]);
+            assert_eq!(ws.space().name, "C");
+
+            // The only workspace always stays.
+            ws.close_tab_by_id(3, window, cx);
+            assert_eq!(ws.spaces.len(), 1);
+            assert!(ws.space().tabs.is_empty());
+            assert!(!window.has_active_dialog(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn closing_the_last_tab_keeps_or_asks_as_chosen(cx: &mut TestAppContext) {
+        with_workspace(
+            cx,
+            vec![space_with("A", &[1, 2]), space_with("B", &[3])],
+            0,
+            |ws, window, cx| {
+                choose_last_tab_close(LastTabClose::KeepOpen, cx);
+                ws.close_tab_by_id(3, window, cx);
+                assert_eq!(ws.spaces.len(), 2);
+                assert!(ws.spaces[1].tabs.is_empty());
+                assert!(!window.has_active_dialog(cx));
+
+                choose_last_tab_close(LastTabClose::Ask, cx);
+                // Not the last tab: nothing to ask.
+                ws.close_tab_by_id(1, window, cx);
+                assert!(!window.has_active_dialog(cx));
+                ws.close_tab_by_id(2, window, cx);
+                assert!(window.has_active_dialog(cx));
+                assert_eq!(ws.spaces.len(), 2, "nothing closes before the answer");
+            },
+        );
+    }
+
+    /// Quitting closes at once with nothing to lose, and asks otherwise.
+    #[gpui::test]
+    fn quitting_asks_only_when_something_would_be_lost(cx: &mut TestAppContext) {
+        with_workspace(cx, vec![space_with("A", &[])], 0, |ws, window, cx| {
+            assert!(ws.may_close(window, cx));
+            assert!(!window.has_active_dialog(cx));
+            let item = PaneItem {
+                kind: PaneKind::File,
+                view: cx.new(|_| Invisible).into(),
+                focus: cx.focus_handle(),
+                title: Rc::new(|_| "notes.md".into()),
+                unsaved: Some(Rc::new(|_| true)),
+            };
+            ws.panes.insert(
+                1,
+                Pane {
+                    item,
+                    session: None,
+                    cwd: std::env::temp_dir(),
+                    path: None,
+                    session_file: None,
+                    conversation: 0,
+                    title: "notes.md".into(),
+                    running: false,
+                    needs_you: false,
+                    _subscriptions: Vec::new(),
+                },
+            );
+            assert!(!ws.may_close(window, cx));
+            assert!(window.has_active_dialog(cx));
+        });
+    }
+
+    /// Removing a worktree first closes the tabs working in it, in every
+    /// workspace, built or not; a sibling folder with a longer name stays.
+    #[gpui::test]
+    fn closing_the_tabs_in_a_folder_before_deleting_it(cx: &mut TestAppContext) {
+        let in_folder = |id: usize, folder: PathBuf| Tab {
+            id,
+            pinned: false,
+            state: TabState::Unbuilt(SavedTab {
+                layout: PaneTree::Leaf(SavedPane {
+                    kind: PaneKind::Terminal,
+                    cwd: folder,
+                    path: None,
+                    session: None,
+                }),
+                pinned: false,
+                focused: 0,
+            }),
+        };
+        let root = std::env::temp_dir();
+        let worktree = root.join("shop.worktrees").join("feature");
+        let mut a = space_with("A", &[]);
+        a.tabs = vec![
+            in_folder(1, root.join("shop")),
+            in_folder(2, worktree.join("src")),
+        ];
+        let mut b = space_with("B", &[]);
+        b.tabs = vec![
+            in_folder(3, worktree.clone()),
+            in_folder(4, root.join("shop.worktrees").join("feature-2")),
+        ];
+        with_workspace(cx, vec![a, b], 0, move |ws, window, cx| {
+            assert_eq!(ws.tab_titles_in_folder(&worktree, cx).len(), 2);
+            ws.open_tab(PaneKind::Terminal, worktree.clone(), None, None, window, cx);
+            assert_eq!(ws.tab_titles_in_folder(&worktree, cx).len(), 3);
+            let built = ws.focused_pane().unwrap();
+            let deleted = Rc::new(std::cell::Cell::new(false));
+            let then = {
+                let deleted = deleted.clone();
+                move |_: &mut Window, _: &mut gpui_kit::App| deleted.set(true)
+            };
+            ws.close_tabs_in_folder_then(&worktree, then, window, cx);
+            assert!(deleted.get());
+            assert_eq!(ids(&ws.spaces[0].tabs), [1]);
+            assert_eq!(ids(&ws.spaces[1].tabs), [4]);
+            assert!(!ws.panes.contains_key(&built));
+            assert!(ws.tab_titles_in_folder(&worktree, cx).is_empty());
+        });
+    }
+
+    #[gpui::test]
     fn sidebar_width_survives_compact_toggle_and_respects_limits(cx: &mut TestAppContext) {
         with_workspace(cx, vec![space_with("A", &[])], 0, |ws, _, cx| {
             let width = |ws: &Workspace| {
@@ -1117,11 +1450,11 @@ mod tests {
             };
             // Compact is an explicit state change: it never moves the tabs
             // between the strip and the sidebar.
-            ws.tab_layout = TabLayout::Vertical;
+            ws.set_tab_layout(TabLayout::Vertical, cx);
             ws.resize_tab_sidebar(345., cx);
             assert_eq!(width(ws), 345.);
             ws.set_sidebar_compact(true, cx);
-            assert_eq!(width(ws), 48.);
+            assert_eq!(width(ws), super::super::right_sidebar::ACTIVITY_BAR_WIDTH);
             // Resizing while compact leaves the saved expanded width alone.
             ws.resize_tab_sidebar(420., cx);
             assert_eq!(ws.tabs_sidebar_width, 345.);
@@ -1137,7 +1470,7 @@ mod tests {
     #[gpui::test]
     fn dragging_below_the_minimum_clamps_instead_of_collapsing(cx: &mut TestAppContext) {
         with_workspace(cx, vec![space_with("A", &[])], 0, |ws, _, cx| {
-            ws.tab_layout = TabLayout::Vertical;
+            ws.set_tab_layout(TabLayout::Vertical, cx);
             ws.sidebar_compact = false;
             ws.resize_tab_sidebar(50., cx);
             // Dragging never collapses or reorients: it clamps at the minimum.
@@ -1151,69 +1484,24 @@ mod tests {
     }
 
     #[gpui::test]
-    fn hiding_and_reopening_preserves_width_active_tab_and_orientation(cx: &mut TestAppContext) {
+    fn orientation_round_trip_preserves_width_and_active_tab(cx: &mut TestAppContext) {
         with_workspace(cx, vec![space_with("A", &[1, 2, 3])], 0, |ws, _, cx| {
-            ws.tab_layout = TabLayout::Vertical;
-            ws.sidebar_compact = false;
-            ws.tabs_sidebar_hidden = false;
+            ws.set_tab_layout(TabLayout::Vertical, cx);
             ws.resize_tab_sidebar(345., cx);
             ws.space_mut().active = 2;
             assert!(ws.tabs_sidebar_visible());
 
-            ws.set_tabs_sidebar_hidden(true, cx);
-            assert!(!ws.tabs_sidebar_visible());
-            assert_eq!(ws.tab_layout, TabLayout::Vertical, "hiding never reorients");
-            assert_eq!(ws.space().active, 2, "hiding keeps the active tab");
-            assert_eq!(ws.tabs_sidebar_width, 345., "hiding keeps the saved width");
-
-            ws.set_tabs_sidebar_hidden(false, cx);
-            assert!(ws.tabs_sidebar_visible());
-            assert_eq!(ws.tab_layout, TabLayout::Vertical);
-            assert_eq!(ws.space().active, 2);
-            assert_eq!(
-                ws.tabs_sidebar_width, 345.,
-                "reopening restores the last width"
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn hiding_a_horizontal_layout_is_a_no_op(cx: &mut TestAppContext) {
-        with_workspace(cx, vec![space_with("A", &[1, 2])], 0, |ws, _, cx| {
-            ws.tab_layout = TabLayout::Horizontal;
-            assert!(!ws.tabs_sidebar_visible());
-            ws.set_tabs_sidebar_hidden(true, cx);
-            assert!(
-                !ws.tabs_sidebar_hidden,
-                "hiding never persists for horizontal"
-            );
-            assert_eq!(
-                ws.tab_layout,
-                TabLayout::Horizontal,
-                "visibility never changes orientation"
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn hidden_panel_stays_hidden_across_orientation_round_trip(cx: &mut TestAppContext) {
-        with_workspace(cx, vec![space_with("A", &[1])], 0, |ws, _, cx| {
-            ws.tab_layout = TabLayout::Vertical;
-            ws.set_tabs_sidebar_hidden(true, cx);
-            assert!(!ws.tabs_sidebar_visible());
-
-            // Going horizontal hides the panel; coming back must not mount it.
             ws.set_tab_layout(TabLayout::Horizontal, cx);
-            ws.set_tab_layout(TabLayout::Vertical, cx);
-            assert!(
-                !ws.tabs_sidebar_visible(),
-                "hidden panel must not flash back"
-            );
-            assert!(ws.tabs_sidebar_hidden);
+            assert!(!ws.tabs_sidebar_visible());
+            assert!(ws.layout_profiles.current().horizontal_tabs());
+            assert_eq!(ws.space().active, 2);
 
-            // Only an explicit show restores it.
-            ws.set_tabs_sidebar_hidden(false, cx);
+            ws.set_tab_layout(TabLayout::Vertical, cx);
             assert!(ws.tabs_sidebar_visible());
+            assert!(ws.layout_profiles.current().vertical_tabs());
+            assert_eq!(ws.space().active, 2);
+            assert_eq!(ws.tabs_sidebar_width, 345.);
+            assert!(!ws.tabs_sidebar_hidden);
         });
     }
 
@@ -1222,7 +1510,7 @@ mod tests {
         let captured = Rc::new(RefCell::new(None));
         let out = captured.clone();
         with_workspace(cx, vec![space_with("A", &[1])], 0, move |ws, window, cx| {
-            ws.tab_layout = TabLayout::Vertical;
+            ws.set_tab_layout(TabLayout::Vertical, cx);
             ws.sidebar_compact = true;
             ws.tabs_sidebar_hidden = false;
             ws.sidebar_visible = true;
@@ -1261,24 +1549,21 @@ mod tests {
     }
 
     #[gpui::test]
-    fn compact_and_hidden_are_independent(cx: &mut TestAppContext) {
+    fn compact_toggle_never_hides_vertical_tabs(cx: &mut TestAppContext) {
         with_workspace(cx, vec![space_with("A", &[1])], 0, |ws, _, cx| {
-            ws.tab_layout = TabLayout::Vertical;
-            // Compact leaves the panel visible as the rail.
-            ws.set_sidebar_compact(true, cx);
+            ws.set_tab_layout(TabLayout::Vertical, cx);
+            ws.toggle_sidebar_compact(cx);
             assert!(ws.sidebar_compact);
             assert!(ws.tabs_sidebar_visible());
-            // Hiding removes the panel but keeps the compact choice.
-            ws.set_tabs_sidebar_hidden(true, cx);
+            ws.toggle_sidebar_compact(cx);
+            assert!(!ws.sidebar_compact);
+            assert!(ws.tabs_sidebar_visible());
+
+            ws.set_tab_layout(TabLayout::Horizontal, cx);
+            ws.toggle_sidebar_compact(cx);
+            assert!(ws.layout_profiles.current().horizontal_tabs());
             assert!(!ws.tabs_sidebar_visible());
-            assert!(
-                ws.sidebar_compact,
-                "hiding doesn't clear the compact choice"
-            );
-            // Reopening restores the rail, still compact.
-            ws.set_tabs_sidebar_hidden(false, cx);
-            assert!(ws.tabs_sidebar_visible());
-            assert!(ws.sidebar_compact);
+            assert!(!ws.sidebar_compact);
         });
     }
 

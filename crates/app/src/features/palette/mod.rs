@@ -12,7 +12,7 @@ use gpui_kit::*;
 use gentle_core::commands::Screen;
 use gentle_core::fuzzy::{FileEntry, Needle};
 
-use crate::features::workspaces::TabLayout;
+use crate::features::workspaces::{LayoutPreset, TabLayout};
 
 mod commands;
 mod keyboard;
@@ -21,9 +21,9 @@ mod sources;
 mod view;
 
 use commands::{card_rows, command_row, screen_rows};
-use sources::list_branches;
 pub use sources::switch_branch;
 pub(crate) use sources::walk_files;
+use sources::{Branch, list_branches};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaletteAction {
@@ -60,6 +60,9 @@ pub enum PaletteAction {
     ClosePane,
     ReopenClosed,
     ToggleSidebar,
+    OpenFiles,
+    OpenGit,
+    SetLayoutPreset(LayoutPreset),
     SetTabLayout(TabLayout),
     /// Send `/name` as a prompt in the active agent pane.
     Command(String),
@@ -80,6 +83,8 @@ pub enum PaletteAction {
     OpenFile(PathBuf),
     /// Asks for confirmation before running `git switch`.
     SwitchBranch(String),
+    /// An agent tab in the worktree a branch is checked out in.
+    OpenWorktree(PathBuf),
     /// Maximize, restore, hide or close the browser card that had the keyboard
     /// (the workspace's id for it).
     BrowserCard {
@@ -201,7 +206,7 @@ pub struct PaletteView {
     workspaces: Vec<WorkspaceRow>,
     root: PathBuf,
     files: Option<Vec<FileEntry>>,
-    branches: Option<Vec<(String, bool)>>,
+    branches: Option<Vec<Branch>>,
     renaming: Option<(usize, Entity<InputState>)>,
     /// The query as last matched.
     needle: Needle,
@@ -282,6 +287,17 @@ impl PaletteView {
         };
         this.refresh_rows(cx);
         this
+    }
+
+    /// Run a row's action. A branch's worktree whose folder is gone (its
+    /// row says so) opens no agent tab.
+    fn run(action: &PaletteAction, cx: &mut Context<Self>) {
+        if let PaletteAction::OpenWorktree(folder) = action
+            && !folder.exists()
+        {
+            return;
+        }
+        cx.emit(PaletteEvent::Run(action.clone()));
     }
 
     pub fn category(&self) -> Category {

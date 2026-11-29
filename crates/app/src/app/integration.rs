@@ -162,7 +162,10 @@ pub fn attach_sidebar(
     ) -> Subscription {
         let tree = cx.new(|cx| FileTreeView::new(root, window, cx));
         let shown = workspace.read(cx).files_sidebar_visible();
-        tree.update(cx, |tree, cx| tree.set_visible(shown, cx));
+        tree.update(cx, |tree, cx| {
+            tree.set_visible(shown, cx);
+            tree.set_workspace(workspace.downgrade(), cx);
+        });
         let target = workspace.downgrade();
         window
             .subscribe(&tree, cx, move |_, event: &FileTreeEvent, window, cx| {
@@ -202,7 +205,7 @@ pub fn attach_sidebar(
                 let _ = visible.update(cx, |tree, cx| tree.set_visible(*shown, cx));
             }
         });
-        workspace.update(cx, |workspace, cx| workspace.set_sidebar(tree.into(), cx));
+        workspace.update(cx, |workspace, cx| workspace.set_sidebar(tree, window, cx));
         toggled
     }
 

@@ -231,7 +231,7 @@ impl SettingsView {
                 "Opacity",
                 &self.glass.opacity,
                 glass.opacity,
-                "How solid the areas with text are. Text always stays readable (WCAG AA).",
+                "How solid the areas with text are. Raise it if text is hard to read over your desktop.",
                 true,
             ))
             .child(interface_size_row(size))

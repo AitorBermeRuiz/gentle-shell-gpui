@@ -318,6 +318,13 @@ impl TerminalView {
         }
     }
 
+    /// Whether a command runs at the shell's prompt, which closing the
+    /// terminal (or quitting) stops. A shell this machine can't follow (a
+    /// backend's) counts as idle: nothing tells.
+    pub fn running_command(&self) -> bool {
+        !self.exited && self.shell_idle.as_ref().is_some_and(|shell| !shell.idle())
+    }
+
     /// OSC title if the shell set one, otherwise `user@cwd-leaf`.
     pub fn title(&self) -> SharedString {
         if let Some(title) = self.osc_title.as_ref().filter(|t| !t.trim().is_empty()) {
@@ -544,7 +551,10 @@ impl TerminalView {
             return;
         }
         // Composition in progress or plain text: the input handler delivers it.
-        if self.marked.is_some() || keys::is_text_input(ks) {
+        if self.marked.is_some()
+            || keys::is_text_input(ks)
+            || (cfg!(windows) && keys::altgr_composes(ks, event.prefer_character_input))
+        {
             return;
         }
         let app_cursor = self.term.lock().mode().contains(TermMode::APP_CURSOR);

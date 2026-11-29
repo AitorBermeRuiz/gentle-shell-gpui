@@ -32,11 +32,13 @@ Dependency rules and the anatomy of a feature: [`docs/architecture.md`](docs/arc
 ## Rules
 
 - **Design:** use the tokens and components in `crates/app/src/shared/ui.rs`; don't invent one-off colors, borders or animations. The window chrome has no lines: separate with space and surface changes. Inside an overlay screen, the only lines are the thin ones from `ui::screen_header` and the footers. See [`docs/design-system.md`](docs/design-system.md).
+- **Responsive layout:** before adding or changing any screen, pane, header, toolbar, dock or tab presentation, read [`docs/design-system.md#responsive-layout`](docs/design-system.md#responsive-layout). Measure the actual available bounds, reserve essential actions, let secondary content yield, and share the workspace space budget. Automatic compaction must preserve user preferences and live views; exactly one tab presentation (horizontal or vertical) must remain visible; neither duplicated nor fully hidden. Test narrow/wide layouts, split panes and 80/100/150% interface size.
 - **Behavior-preserving refactors** ([ADR 0003](docs/adr/0003-behavior-preserving-refactors.md)): moving code doesn't change what it does; a fix found along the way goes in its own commit.
 - **No single-implementation abstractions:** don't create traits, adapters or new crates without a real second need.
 - **Tests:** pure logic is tested in `gentle-core`; file effects use temporary directories. No tests that only restate the implementation.
 - **Gentle Shell configuration:** the app reads and writes files that Gentle Shell also owns. Before touching one, check who owns it in [`docs/integrations.md`](docs/integrations.md).
 - **Security:** crates only from crates.io, never `pull_request_target`, actions pinned to a commit SHA, workflows with a read-only token. A PR that touches `.github/`, `build.rs`, `Cargo.*`, `packaging/` or the updater gets a Code Owner's review. See [`docs/security.md`](docs/security.md).
+- **Solvers list:** never edit `.github/solvers.txt`, not even in a PR (it gets closed); the owner changes it with Actions → Solvers. See [`CONTRIBUTING.md`](CONTRIBUTING.md#merging-with-solve).
 - **Windows and Linux:** code under `#[cfg(windows)]` or `#[cfg(target_os = "linux")]` doesn't compile on macOS; be careful with imports and paths there, and rely on CI to check it.
 
 ## Testing without breaking anything

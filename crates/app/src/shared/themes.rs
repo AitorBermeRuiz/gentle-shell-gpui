@@ -926,14 +926,13 @@ pub const DEFAULT_TRANSPARENCY: f32 = if cfg!(target_os = "linux") { 0.15 } else
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Glass {
     /// How much shows through the glass: the chrome (title bar, the gaps
-    /// between panes) follows it fully; text areas only down to the
-    /// clearest they can be and still meet AA (`ui::Palette::new`).
+    /// between panes) and the text areas alike (`ui::Palette::new`).
     pub transparency: f32,
     /// How soft the theme's own background picture is (`backdrop`): 0 is
     /// sharp. Themes without a picture or scene have nothing to blur.
     pub blur: f32,
-    /// How opaque the areas that always hold text are, from the clearest
-    /// that still meets AA (0) to opaque (1).
+    /// How opaque the areas that always hold text are, from Transparency's
+    /// glass (0) to opaque (1).
     pub opacity: f32,
 }
 
@@ -942,13 +941,12 @@ impl Glass {
     pub const BLUR: &str = "blur";
     pub const OPACITY: &str = "opacity";
 
-    /// Out of the box: AA holds at any Opacity (the floor sees to it), so
-    /// the default only adds a margin over the bare minimum; the theme's
-    /// picture stays as its author drew it.
+    /// Out of the box: Opacity adds nothing, so the panes are as clear as
+    /// Transparency says; the theme's picture stays as its author drew it.
     pub const DEFAULT: Self = Self {
         transparency: DEFAULT_TRANSPARENCY,
         blur: 0.,
-        opacity: 0.2,
+        opacity: 0.,
     };
 }
 
