@@ -1,8 +1,11 @@
 //! Version history in Updates. Fetch only the selected public source.
 
+use std::sync::Arc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -94,12 +97,7 @@ impl SettingsView {
                                 cx.notify();
                             })))
                         .when(expanded, |card| {
-                            card.child(div().min_w_0().text_sm().text_color(ui::fg())
-                                .child(if note.body.is_empty() {
-                                    "No description published.".to_string()
-                                } else {
-                                    note.body.clone()
-                                }))
+                            card.child(render_notes(project, state.request, index, &note.body))
                         })
                 })).into_any_element(),
             }
@@ -118,5 +116,83 @@ impl SettingsView {
                     .icon(Icon::new(IconName::ExternalLink)).label("Open full history")
                     .on_click(move |_, _, cx| cx.open_url(&source))))
             .child(body)
+    }
+}
+
+
+/// Use the same themed Markdown as the conversation, without fetching
+/// images or opening local files from external release notes.
+fn render_notes(project: Project, request: u64, index: usize, body: &str) -> Div {
+    let content = if body.trim().is_empty() {
+        "No description published."
+    } else {
+        body
+    };
+    div()
+        .w_full()
+        .min_w_0()
+        .pt_2()
+        .border_t_1()
+        .border_color(ui::border())
+        .text_sm()
+        .text_color(ui::fg())
+        .child(
+            TextView::markdown(
+                SharedString::from(format!("changelog-{request}-{index}")),
+                content.to_string(),
+            )
+            .selectable(true)
+            .style(ui::prose_style())
+            .list_style(ui::prose_list_style())
+            .image_source(|_| {
+                ImageSource::Custom(Arc::new(|_, _| {
+                    Some(Err(ImageCacheError::Asset("not loaded".into())))
+                }))
+            })
+            .on_link_click(move |url, _, _, cx| {
+                if let Some(url) = note_link(project, url) {
+                    cx.open_url(&url);
+                }
+            }),
+        )
+}
+
+/// Pi's changelog also links to documentation relative to its package.
+/// Restrict external Markdown links to HTTP(S); never open local paths.
+fn note_link(project: Project, url: &str) -> Option<String> {
+    let url = url.trim();
+    if url.starts_with("https://") || url.starts_with("http://") {
+        return Some(url.to_string());
+    }
+    if project == Project::Pi
+        && !url.is_empty()
+        && !url.starts_with(['/', '#'])
+        && !url.contains([':', '\\'])
+    {
+        return Some(format!(
+            "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/{url}"
+        ));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Project, note_link};
+
+    #[test]
+    fn release_notes_only_open_web_links() {
+        assert_eq!(
+            note_link(Project::Pi, "docs/settings.md#models").as_deref(),
+            Some("https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md#models")
+        );
+        assert_eq!(
+            note_link(Project::Desktop, "https://github.com/example/repo").as_deref(),
+            Some("https://github.com/example/repo")
+        );
+        for url in ["file:///etc/passwd", "C:\\secret", "javascript:alert(1)", "//host/path"] {
+            assert!(note_link(Project::Pi, url).is_none());
+        }
+        assert!(note_link(Project::Desktop, "README.md").is_none());
     }
 }
