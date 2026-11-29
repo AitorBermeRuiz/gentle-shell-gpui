@@ -301,6 +301,22 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match screen {
+            Screen::Model | Screen::Thinking => {
+                if let Some(session) = session.or_else(|| self.active_session()) {
+                    let pane = self
+                        .panes
+                        .iter()
+                        .find(|(_, pane)| pane.session.as_ref() == Some(&session))
+                        .map(|(id, _)| *id);
+                    if let Some(pane) = pane {
+                        self.reveal_pane(pane, window, cx);
+                    }
+                    session.update(cx, |s, cx| match screen {
+                        Screen::Model => s.set_model_picker(true, window, cx),
+                        _ => s.open_effort_picker(window, cx),
+                    });
+                }
+            }
             Screen::Usage => self.open_usage(window, cx),
             Screen::Stats => {
                 self.open_usage(window, cx);

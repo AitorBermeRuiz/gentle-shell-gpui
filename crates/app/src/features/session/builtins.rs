@@ -10,6 +10,8 @@ use gentle_core::transcript::NoticeLevel;
 
 /// Pi built-ins the app runs itself, for the `/` menu and the palette.
 pub(super) const BUILTINS: &[(&str, &str)] = &[
+    ("model", "Select the model for this session"),
+    ("thinking", "Set the reasoning effort for this session"),
     (
         "compact",
         "Compact the conversation context (optional: what to keep)",
@@ -182,6 +184,8 @@ mod tests {
             classify("/compact"),
             Submit::Builtin(Builtin::Compact(None))
         );
+        assert_eq!(classify("/model"), Submit::Open(Screen::Model));
+        assert_eq!(classify("/thinking"), Submit::Open(Screen::Thinking));
         assert_eq!(classify("/gentle:usage"), Submit::Open(Screen::Usage));
         assert_eq!(classify("/gentle:profiles"), Submit::Open(Screen::Profiles));
         // With arguments the profiles command works over RPC.

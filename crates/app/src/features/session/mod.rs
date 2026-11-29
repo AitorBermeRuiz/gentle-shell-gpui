@@ -718,7 +718,12 @@ impl SessionView {
     /// agent by accident.
     fn abort(&mut self, _: &Abort, window: &mut Window, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
-        let closed = if self.agents_panel.open {
+        let closed = if self.live.effort_picker {
+            self.live.effort_picker = false;
+            self.focus_composer(window, cx);
+            cx.notify();
+            true
+        } else if self.agents_panel.open {
             self.close_agents(cx);
             true
         } else if !self.extension.dialogs.is_empty() {

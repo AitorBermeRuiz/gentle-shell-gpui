@@ -32,6 +32,13 @@ impl SessionView {
     /// thread), then the backend.
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.composer.read(cx).value().trim().to_string();
+        if self.pasted.is_empty()
+            && let Some((name, "")) = builtins::split_command(&typed)
+            && matches!(name, "model" | "thinking")
+        {
+            self.open_screen_command(name, window, cx);
+            return;
+        }
         // Told apart as typed: a paste that starts with `!` or `/` is
         // content, not a command.
         let shell = typed.starts_with('!');

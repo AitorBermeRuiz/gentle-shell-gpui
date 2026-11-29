@@ -325,7 +325,7 @@ pub(super) fn command_row(command: SlashCommand) -> Option<Row> {
     Some(Row {
         icon,
         title: format!("/{name}"),
-        meta: if terminal {
+        meta: if terminal && commands::route(&name).is_none() {
             "terminal".to_string()
         } else {
             String::new()
@@ -433,8 +433,17 @@ mod tests {
 
     #[test]
     fn terminal_only_pi_built_ins_are_marked() {
-        let row = command_row(command("model", "Select model", true)).unwrap();
+        let row = command_row(command("tree", "Navigate session tree", true)).unwrap();
         assert_eq!(row.meta, "terminal");
-        assert_eq!(row.action, PaletteAction::Command("model".into()));
+        assert_eq!(row.action, PaletteAction::Command("tree".into()));
+    }
+
+    #[test]
+    fn native_pi_pickers_are_not_marked_terminal() {
+        for (name, screen) in [("model", Screen::Model), ("thinking", Screen::Thinking)] {
+            let row = command_row(command(name, "Picker", true)).unwrap();
+            assert!(row.meta.is_empty());
+            assert_eq!(row.action, PaletteAction::Screen(screen));
+        }
     }
 }

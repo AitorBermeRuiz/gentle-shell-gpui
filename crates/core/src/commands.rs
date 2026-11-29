@@ -6,6 +6,10 @@
 /// A native screen a slash command opens instead of reaching the backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
+    /// The originating agent's model picker.
+    Model,
+    /// The originating agent's reasoning effort picker.
+    Thinking,
     /// Usage, Subscription tab.
     Usage,
     /// Usage, Local stats tab.
@@ -25,8 +29,8 @@ pub enum Screen {
 
 /// The native screen for a typed or picked slash command. `text` is what
 /// follows the `/` (a leading `/` is tolerated): the name plus any arguments.
-/// Arguments matter only for `gentle:profiles`, whose subcommands (`export`,
-/// `import`, …) work over RPC and so are not routed.
+/// Model and thinking open pickers without arguments. Profiles subcommands
+/// (`export`, `import`, …) work over RPC and so are not routed.
 pub fn route(text: &str) -> Option<Screen> {
     let text = text.trim().trim_start_matches('/');
     let (name, args) = match text.split_once(char::is_whitespace) {
@@ -34,6 +38,8 @@ pub fn route(text: &str) -> Option<Screen> {
         None => (text, ""),
     };
     Some(match name {
+        "model" if args.is_empty() => Screen::Model,
+        "thinking" if args.is_empty() => Screen::Thinking,
         "gentle:usage" => Screen::Usage,
         "gentle:stats" => Screen::Stats,
         "gentle:agents" => Screen::Agents,
@@ -191,6 +197,15 @@ mod tests {
             pi_builtin(&pi("future", false)),
             PiBuiltin::Elsewhere { terminal: false }
         );
+    }
+
+    #[test]
+    fn model_and_thinking_route_only_without_arguments() {
+        assert_eq!(route("/model"), Some(Screen::Model));
+        assert_eq!(route(" /thinking  "), Some(Screen::Thinking));
+        assert_eq!(route("model custom"), None);
+        assert_eq!(route("thinking high"), None);
+        assert_eq!(route("models"), None);
     }
 
     #[test]

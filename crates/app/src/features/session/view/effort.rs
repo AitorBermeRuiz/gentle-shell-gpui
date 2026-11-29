@@ -13,6 +13,23 @@ use crate::features::session::SessionView;
 use crate::shared::ui;
 
 impl SessionView {
+    /// Open the same effort card as the composer's thinking button.
+    pub(crate) fn open_effort_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.models.current.as_ref().is_some_and(|m| m.reasoning)
+            || self.models.thinking_levels.is_empty()
+        {
+            self.note(
+                "The current model does not offer reasoning effort levels.".into(),
+                cx,
+            );
+            return;
+        }
+        self.set_model_picker(false, window, cx);
+        self.focus_composer(window, cx);
+        self.live.effort_picker = true;
+        cx.notify();
+    }
+
     /// The effort (thinking level) control: the level's icon and name in
     /// the composer bar (the name drops only in a tiny pane, where the
     /// tooltip still says it). It opens a card with a slider in Gentle
@@ -42,9 +59,22 @@ impl SessionView {
             .icon(Icon::new(effort_icon(&current)))
             .tooltip(format!("Effort: {current}. How long the model thinks"))
             .when(!tiny, |b| b.label(current.clone()));
+        let toggle = weak.clone();
         Popover::new("effort-popover")
             .anchor(Anchor::BottomLeft)
             .trigger(trigger)
+            .open(self.live.effort_picker)
+            .on_open_change(move |open, _, cx| {
+                let _ = toggle.update(cx, |this, cx| {
+                    this.live.effort_picker = *open;
+                    if *open {
+                        this.live.model_picker = false;
+                    } else {
+                        this.live.escape_closed = Some(Instant::now());
+                    }
+                    cx.notify();
+                });
+            })
             .w(rems(EFFORT_W / 16.))
             .appearance(false)
             .content(move |_, _, cx| {
