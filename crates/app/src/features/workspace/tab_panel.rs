@@ -574,14 +574,19 @@ impl Workspace {
             gentle_core::workspaces::active_after_removals(original_len, original_active, &removed);
         self.prune_tab_selection(cx);
         self.announce_close(window, cx);
-        if space == self.current {
-            if self.space().tabs.is_empty() {
-                let root = self.space().root.clone();
-                self.open_tab(PaneKind::Agent, root, None, None, window, cx);
-                self.save_now(cx);
-            } else {
-                self.activate(self.space().active, window, cx);
-            }
+        if self.spaces[space].tabs.is_empty() {
+            // Kept, the shown workspace gets a fresh agent tab.
+            self.after_last_tab(space, window, cx, |this, space, window, cx| {
+                if space == this.current && this.space().tabs.is_empty() {
+                    let root = this.space().root.clone();
+                    this.open_tab(PaneKind::Agent, root, None, None, window, cx);
+                    this.save_now(cx);
+                }
+            });
+            self.schedule_save(cx);
+            cx.notify();
+        } else if space == self.current {
+            self.activate(self.space().active, window, cx);
         } else {
             self.schedule_save(cx);
             cx.notify();
@@ -868,8 +873,26 @@ fn transfer_tab(spaces: &mut [Space], from: usize, to: usize, id: usize) -> Opti
     Some(insert)
 }
 
-/// Keep the selected tab after removal, or select its neighbour if it closed.
+/// Remember the shown tab before `index` replaces it.
+pub(super) fn record_previous(space: &mut Space, index: usize) {
+    if index != space.active
+        && let Some(shown) = space.tabs.get(space.active)
+    {
+        space.previous = Some(shown.id);
+    }
+}
+
+/// Keep the selected tab after removal. If the selected tab closed, go back
+/// to the one shown before it, or else to its neighbour.
 pub(super) fn after_removal(space: &mut Space, index: usize) {
+    if index == space.active
+        && let Some(previous) = space
+            .previous
+            .and_then(|id| space.tabs.iter().position(|t| t.id == id))
+    {
+        space.active = previous;
+        return;
+    }
     let active = space.active - usize::from(index < space.active);
     space.active = active.min(space.tabs.len().saturating_sub(1));
 }
@@ -879,7 +902,7 @@ pub(super) mod tests {
     use std::path::PathBuf;
 
     use super::{
-        Space, Tab, TabState, after_removal, move_by, pin_tabs, pruned_selection,
+        Space, Tab, TabState, after_removal, move_by, pin_tabs, pruned_selection, record_previous,
         remap_selection_space, reorder_keeping_active, toggle_pin,
     };
     use crate::features::workspaces::{SavedPane, SavedTab};
@@ -1060,15 +1083,70 @@ pub(super) mod tests {
     use std::collections::HashMap;
     use std::rc::Rc;
 
+    use gentle_core::workspaces::LastTabClose;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::component::input::InputState;
     use gpui_kit::{AppContext as _, Context, Task, TestAppContext, Window, WindowOptions};
 
     use super::super::{
-        DevicePanel, Invisible, Music, Notices, PaneFactories, PaneItem, TabLayout, TabSelection,
-        Workspace,
+        DevicePanel, Invisible, Music, Notices, Pane, PaneFactories, PaneItem, TabLayout,
+        TabSelection, Workspace,
     };
 
     use crate::features::workspace::Overlay;
+
+    /// Showing another tab remembers the one shown before; showing the same
+    /// tab again changes nothing.
+    #[test]
+    fn showing_another_tab_remembers_the_previous_one() {
+        let mut space = space_with("a", &[1, 2, 3]);
+        record_previous(&mut space, 2);
+        assert_eq!(space.previous, Some(1));
+        space.active = 2;
+        record_previous(&mut space, 2);
+        assert_eq!(space.previous, Some(1));
+    }
+
+    /// Closing the shown tab goes back to the tab shown before it, wherever
+    /// it sits (tab 1 → new tab 3 → close it → tab 1, not tab 2).
+    #[test]
+    fn closing_the_shown_tab_returns_to_the_previous_one() {
+        let mut space = space_with("a", &[1, 2, 3]);
+        space.active = 2;
+        space.previous = Some(1);
+        space.tabs.remove(2);
+        after_removal(&mut space, 2);
+        assert_eq!(space.active, 0);
+    }
+
+    /// With no previous tab, or one already closed, its neighbour is shown
+    /// as before.
+    #[test]
+    fn closing_the_shown_tab_without_a_previous_one_shows_its_neighbour() {
+        let mut space = space_with("a", &[1, 2, 3]);
+        space.active = 1;
+        space.tabs.remove(1);
+        after_removal(&mut space, 1);
+        assert_eq!(space.active, 1);
+
+        let mut space = space_with("a", &[1, 2, 3]);
+        space.active = 2;
+        space.previous = Some(9);
+        space.tabs.remove(2);
+        after_removal(&mut space, 2);
+        assert_eq!(space.active, 1);
+    }
+
+    /// Closing a tab that isn't shown keeps the shown one.
+    #[test]
+    fn closing_another_tab_keeps_the_shown_one() {
+        let mut space = space_with("a", &[1, 2, 3]);
+        space.active = 2;
+        space.previous = Some(1);
+        space.tabs.remove(0);
+        after_removal(&mut space, 0);
+        assert_eq!(space.active, 1);
+    }
 
     fn space_with(name: &str, ids: &[usize]) -> Space {
         let mut space = Space::new(name.into(), std::env::temp_dir());
@@ -1215,6 +1293,104 @@ pub(super) mod tests {
                 assert_eq!(ids(&ws.spaces[1].tabs), [3, 5]);
             },
         );
+    }
+
+    fn choose_last_tab_close(choice: LastTabClose, cx: &mut gpui_kit::App) {
+        cx.set_global(super::super::last_tab::Choice(choice));
+    }
+
+    #[gpui::test]
+    fn closing_the_last_tab_closes_the_workspace_and_shows_the_previous_one(
+        cx: &mut TestAppContext,
+    ) {
+        let mut spaces = vec![
+            space_with("A", &[1]),
+            space_with("B", &[2]),
+            space_with("C", &[3]),
+        ];
+        spaces[1].last_active = 1;
+        spaces[2].last_active = 2;
+        with_workspace(cx, spaces, 0, |ws, window, cx| {
+            choose_last_tab_close(LastTabClose::CloseWorkspace, cx);
+            ws.close_tab_by_id(1, window, cx);
+            let names: Vec<_> = ws.spaces.iter().map(|s| s.name.as_str()).collect();
+            assert_eq!(names, ["B", "C"]);
+            assert_eq!(
+                ws.space().name,
+                "C",
+                "the one shown last, not the neighbour"
+            );
+            assert!(!window.has_active_dialog(cx));
+
+            // A workspace that isn't shown closes too; the shown one stays shown.
+            ws.close_tab_by_id(2, window, cx);
+            let names: Vec<_> = ws.spaces.iter().map(|s| s.name.as_str()).collect();
+            assert_eq!(names, ["C"]);
+            assert_eq!(ws.space().name, "C");
+
+            // The only workspace always stays.
+            ws.close_tab_by_id(3, window, cx);
+            assert_eq!(ws.spaces.len(), 1);
+            assert!(ws.space().tabs.is_empty());
+            assert!(!window.has_active_dialog(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn closing_the_last_tab_keeps_or_asks_as_chosen(cx: &mut TestAppContext) {
+        with_workspace(
+            cx,
+            vec![space_with("A", &[1, 2]), space_with("B", &[3])],
+            0,
+            |ws, window, cx| {
+                choose_last_tab_close(LastTabClose::KeepOpen, cx);
+                ws.close_tab_by_id(3, window, cx);
+                assert_eq!(ws.spaces.len(), 2);
+                assert!(ws.spaces[1].tabs.is_empty());
+                assert!(!window.has_active_dialog(cx));
+
+                choose_last_tab_close(LastTabClose::Ask, cx);
+                // Not the last tab: nothing to ask.
+                ws.close_tab_by_id(1, window, cx);
+                assert!(!window.has_active_dialog(cx));
+                ws.close_tab_by_id(2, window, cx);
+                assert!(window.has_active_dialog(cx));
+                assert_eq!(ws.spaces.len(), 2, "nothing closes before the answer");
+            },
+        );
+    }
+
+    /// Quitting closes at once with nothing to lose, and asks otherwise.
+    #[gpui::test]
+    fn quitting_asks_only_when_something_would_be_lost(cx: &mut TestAppContext) {
+        with_workspace(cx, vec![space_with("A", &[])], 0, |ws, window, cx| {
+            assert!(ws.may_close(window, cx));
+            assert!(!window.has_active_dialog(cx));
+            let item = PaneItem {
+                kind: PaneKind::File,
+                view: cx.new(|_| Invisible).into(),
+                focus: cx.focus_handle(),
+                title: Rc::new(|_| "notes.md".into()),
+                unsaved: Some(Rc::new(|_| true)),
+            };
+            ws.panes.insert(
+                1,
+                Pane {
+                    item,
+                    session: None,
+                    cwd: std::env::temp_dir(),
+                    path: None,
+                    session_file: None,
+                    conversation: 0,
+                    title: "notes.md".into(),
+                    running: false,
+                    needs_you: false,
+                    _subscriptions: Vec::new(),
+                },
+            );
+            assert!(!ws.may_close(window, cx));
+            assert!(window.has_active_dialog(cx));
+        });
     }
 
     /// Removing a worktree first closes the tabs working in it, in every
