@@ -13,9 +13,12 @@ use super::SessionView;
 use crate::shared::ui;
 
 pub(crate) struct SessionInfoEvent;
+
+type Rows = Vec<(&'static str, String)>;
+
 pub(crate) struct SessionInfoView {
-    details: Vec<(&'static str, String)>,
-    stats: Option<Result<Vec<(&'static str, String)>, String>>,
+    details: Rows,
+    stats: Option<Result<Rows, String>>,
 }
 
 impl EventEmitter<SessionInfoEvent> for SessionInfoView {}
@@ -44,34 +47,44 @@ impl SessionInfoView {
                 return false;
             }
             let conversation = session.conversation();
-            session.request(json!({"type": "get_session_stats"}), cx, move |session, result, cx| {
-                let stats = if session.conversation() != conversation {
-                    Err("The conversation changed. Reopen Session information.".into())
-                } else {
-                    result
-                        .map(|data| gentle_core::session_stats::rows(&data))
-                        .map_err(|error| format!("{error:#}"))
-                };
-                let _ = target.update(cx, |view, cx| {
-                    if view.stats.is_none() {
-                        view.stats = Some(stats);
-                        cx.notify();
-                    }
-                });
-            });
+            session.request(
+                json!({"type": "get_session_stats"}),
+                cx,
+                move |session, result, cx| {
+                    let stats = if session.conversation() != conversation {
+                        Err("The conversation changed. Reopen Session information.".into())
+                    } else {
+                        result
+                            .map(|data| gentle_core::session_stats::rows(&data))
+                            .map_err(|error| format!("{error:#}"))
+                    };
+                    let _ = target.update(cx, |view, cx| {
+                        if view.stats.is_none() {
+                            view.stats = Some(stats);
+                            cx.notify();
+                        }
+                    });
+                },
+            );
             true
         });
         view.update(cx, |view, cx| {
             if !sent {
-                view.stats = Some(Err("The agent is not ready. Try /session again once it starts.".into()));
+                view.stats = Some(Err(
+                    "The agent is not ready. Try /session again once it starts.".into(),
+                ));
                 cx.notify();
                 return;
             }
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_secs(15)).await;
+                cx.background_executor()
+                    .timer(Duration::from_secs(15))
+                    .await;
                 let _ = this.update(cx, |view, cx| {
                     if view.stats.is_none() {
-                        view.stats = Some(Err("The agent did not return statistics. Try /session again.".into()));
+                        view.stats = Some(Err(
+                            "The agent did not return statistics. Try /session again.".into(),
+                        ));
                         cx.notify();
                     }
                 });
@@ -86,7 +99,13 @@ fn detail_row(label: &'static str, value: &str) -> Div {
         .gap_0p5()
         .min_w_0()
         .child(ui::section_label(label))
-        .child(div().min_w_0().text_sm().text_color(ui::fg()).child(value.to_owned()))
+        .child(
+            div()
+                .min_w_0()
+                .text_sm()
+                .text_color(ui::fg())
+                .child(value.to_owned()),
+        )
 }
 
 impl Render for SessionInfoView {
@@ -98,13 +117,23 @@ impl Render for SessionInfoView {
             .child(ui::section_label("Session statistics"));
         match &self.stats {
             None => {
-                body = body.child(div().text_sm().text_color(ui::muted()).child("Loading statistics…"));
+                body = body.child(
+                    div()
+                        .text_sm()
+                        .text_color(ui::muted())
+                        .child("Loading statistics…"),
+                );
             }
             Some(Ok(rows)) if !rows.is_empty() => {
                 body = body.children(rows.iter().map(|(label, value)| detail_row(label, value)));
             }
             Some(Ok(_)) => {
-                body = body.child(div().text_sm().text_color(ui::muted()).child("No statistics reported."));
+                body = body.child(
+                    div()
+                        .text_sm()
+                        .text_color(ui::muted())
+                        .child("No statistics reported."),
+                );
             }
             Some(Err(error)) => {
                 body = body.child(div().text_sm().text_color(ui::danger()).child(error.clone()));
@@ -119,7 +148,16 @@ impl Render for SessionInfoView {
                 .child(
                     ui::screen_header()
                         .child(Icon::new(IconName::Gauge).small().text_color(ui::muted()))
-                        .child(div().flex_1().min_w_0().truncate().text_base().font_weight(FontWeight::SEMIBOLD).text_color(ui::fg()).child("Session information"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ui::fg())
+                                .child("Session information"),
+                        )
                         .child(
                             Button::new("session-info-close")
                                 .ghost()

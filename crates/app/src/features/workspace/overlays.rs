@@ -361,7 +361,7 @@ impl Workspace {
             }
             Screen::SessionInfo => {
                 if let Some(session) = session.or_else(|| self.active_session()) {
-                    let view = cx.new(|cx| SessionInfoView::new(&session.read(cx)));
+                    let view = cx.new(|cx| SessionInfoView::new(session.read(cx)));
                     let subscription = cx.subscribe_in(
                         &view,
                         window,
