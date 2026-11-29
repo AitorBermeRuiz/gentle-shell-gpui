@@ -362,6 +362,7 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
                 "commands": {"items": [
                     {"name": "compact", "description": "Pi compact", "args": null, "terminal": true, "source": "builtin"},
                     {"name": "model", "description": "Select model", "args": null, "terminal": true, "source": "builtin"},
+                    {"name": "tree", "description": "Navigate session tree", "args": null, "terminal": true, "source": "builtin"},
                 ], "truncated": false},
             }}}),
         ));
@@ -377,15 +378,19 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
         let compact = commands.iter().find(|c| c.name == "compact").unwrap();
         assert!(!compact.terminal, "the app's own /compact wins");
         let model = commands.iter().find(|c| c.name == "model").unwrap();
-        assert!(model.terminal);
+        assert!(!model.terminal, "the native model picker wins over the feed");
+        assert_eq!(commands.iter().filter(|c| c.name == "model").count(), 1);
+        assert!(commands.iter().find(|c| c.name == "tree").unwrap().terminal);
 
         let before = view.transcript.items.len();
         view.run_prompt("/model".into(), cx);
+        assert_eq!(view.transcript.items.len(), before);
+        view.run_prompt("/tree".into(), cx);
         assert_eq!(view.transcript.items.len(), before + 1);
         assert!(matches!(
             view.transcript.items.last(),
             Some(gentle_core::transcript::Item::Notice { text, .. })
-                if text == "/model only works in Gentle Shell's terminal."
+                if text == "/tree only works in Gentle Shell's terminal."
         ));
     });
 }
@@ -3945,6 +3950,32 @@ fn enter_opens_a_highlighted_native_screen_once(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(tab.opened(), vec![Screen::Profiles], "and only once");
+}
+
+/// Native pickers remain available in the composer even without a backend feed.
+#[gpui::test]
+fn native_pickers_are_visible_and_open_from_the_slash_menu(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    for (query, name, screen) in [
+        ("/mod", "model", Screen::Model),
+        ("/think", "thinking", Screen::Thinking),
+    ] {
+        tab.view.read_with(cx, |view, _| {
+            let commands = view.commands();
+            let mut matches = commands.iter().filter(|c| c.name == name);
+            assert!(!matches.next().unwrap().terminal);
+            assert!(matches.next().is_none());
+        });
+        type_in_composer(&tab.view, cx, query);
+        assert!(tab.view.read_with(cx, |view, cx| view.slash_menu_open(cx)));
+        assert!(drawn(cx, "slash-command-0"));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(tab.opened().last(), Some(&screen));
+        assert_eq!(composer_text(&tab.view, cx), "");
+        assert_eq!(sent_prompts(&tab.view, cx), 0);
+    }
+    assert_eq!(tab.opened(), vec![Screen::Model, Screen::Thinking]);
 }
 
 /// S2: Tab completes a command with a native screen without opening it, and
