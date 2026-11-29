@@ -503,6 +503,11 @@ impl SessionView {
         self.backend.started && !self.backend_settled()
     }
 
+    /// A `!command` runs in its backend.
+    pub fn is_running_shell(&self) -> bool {
+        self.active_shell.is_some()
+    }
+
     /// Something was said here, a turn is running or a saved conversation
     /// is about to be resumed: moving this agent to another folder loses it.
     pub fn has_conversation(&self) -> bool {
