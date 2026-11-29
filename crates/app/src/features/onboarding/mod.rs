@@ -5,6 +5,7 @@
 //! provider sign-in to the Providers screen.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use gpui_kit::*;
 
@@ -59,6 +60,37 @@ impl Probe {
     }
 }
 
+/// Agent tabs don't start a backend while setup installs: Gentle Shell's
+/// launcher sets up a home that isn't set up yet by itself when an agent
+/// starts, running the installs `gentle-shell setup` runs into the same npm
+/// folder, and two at once break each other (npm `ENOTEMPTY`).
+#[derive(Default)]
+struct SetupGate(Arc<()>);
+
+impl Global for SetupGate {}
+
+/// Setup installs until every clone is dropped: an "Install everything"
+/// queue holds one until the look after its last install lands, and each
+/// install's own work holds one until it returns, even when its screen
+/// closes meanwhile.
+#[derive(Clone)]
+pub struct SetupHold {
+    _gate: Arc<()>,
+}
+
+/// Setup counts as installing until this hold and its clones are dropped.
+pub fn hold_setup(cx: &mut App) -> SetupHold {
+    SetupHold {
+        _gate: cx.default_global::<SetupGate>().0.clone(),
+    }
+}
+
+/// An install from setup is running: agent backends wait for it.
+pub fn setup_running(cx: &App) -> bool {
+    cx.try_global::<SetupGate>()
+        .is_some_and(|gate| Arc::strong_count(&gate.0) > 1)
+}
+
 #[derive(Clone, Debug)]
 pub enum OnboardingEvent {
     /// Continue (after recording completion) or Skip.
@@ -83,6 +115,9 @@ pub struct OnboardingView {
     checks: Option<Vec<Check>>,
     checking: bool,
     installing: Option<CheckId>,
+    /// Held from an install's start until the look after the last queued
+    /// one lands (see [`SetupHold`]).
+    hold: Option<SetupHold>,
     /// "Install everything": what still runs after the current install.
     queue: VecDeque<CheckId>,
     /// Output of the last install, and the check it belongs to.
@@ -111,6 +146,7 @@ impl OnboardingView {
             checks: None,
             checking: false,
             installing: None,
+            hold: None,
             queue: VecDeque::new(),
             log: Vec::new(),
             log_for: None,

@@ -208,6 +208,7 @@ When stdout closes, pending requests are flushed (their callers get the error "g
 - `restart_when_idle` / `backend.restart_pending`: restarts in the middle of a turn (or with a dialog open) wait for it to finish. Used by `reload` (`/reload`), `reload_models` (packages, the Claude bridge's plan, and a sign-in on a Shell without `reload_credentials`), `restart_for_update` (after `gentle-shell upgrade`) and `choose_mode` (permission change).
 - `reload_credentials` (after a sign-in saved in the Providers screen): when the tab advertises `reload_credentials`, the tab sends it (a screen read, `state::desktop::reads`) instead of restarting: Gentle Shell refreshes its model registry offline, mid-turn too, and the tab re-reads `get_available_models`. An answer other than `reloaded: true, aborted: false` (a refusal, `reload_failed`, `auth_unavailable`, a timeout) falls back to `reload_models`; a backend replaced meanwhile read the credentials when it started.
 - `retry_start` retries tabs whose backend never started (after onboarding).
+- While setup installs (`onboarding::setup_running`), `start` starts nothing: `start_after_setup` marks the tab ("Waiting for setup to finish…"), leaves a running backend running, and starts it once setup is done, checking every 500 ms. Gentle Shell's launcher sets up a home that isn't set up yet by itself when an agent starts, running the same installs `gentle-shell setup` is running into the same `<agent>/npm`, so a tab starting mid-setup made two `npm install gentle-engram` collide (`ENOTEMPTY`, #117). Every path that starts a backend (shown, retried after an install, restarted, a new tab or canvas agent) goes through `start`.
 
 ### Permission mode (`state::desktop::permission`)
 
@@ -696,7 +697,7 @@ Engram (`engram.rs`): the installed version from `engram version`, the latest fr
 | Music (Settings → Music, not part of this checklist) | macOS and Linux only. The player is looked up (`toolchain/music/bin`, `gentle-stream` on the PATH, Gentle Shell's `~/.gentle-shell/music/bin`) and driven over its `ctl` CLI. Install mirrors Gentle Shell's `/gentle:music` offer: uv 0.13.6 (its pinned sha256, `fetch.rs` `install_uv`) into `toolchain/music/uv`, then `uv tool install --python 3.13 'gentle-stream[samples] @ <pinned archive>'` with every uv folder inside `toolchain/music` and inherited `UV_*`/`PYTHON*`/`PIP_*` dropped; without the system FluidSynth library it retries without `[samples]`. Sampled instruments run `gentle-stream setup-samples`. Remove stops the player and deletes `toolchain/music`. |
 | Provider | Providers screen |
 
-Anything that needs `sudo` or an interactive login is delivered as `Fix::Terminal`, and `features/onboarding/` opens it in a terminal tab. After installing, `refresh_paths` (= `forget_cached` + `apply_toolchain_path`).
+Anything that needs `sudo` or an interactive login is delivered as `Fix::Terminal`, and `features/onboarding/` opens it in a terminal tab. After installing, `refresh_paths` (= `forget_cached` + `apply_toolchain_path`). Setup counts as installing (`SetupHold`, `onboarding::hold_setup`) from an install's start until the look after the queue's last install lands, and for as long as an install's own work runs, even when its screen closes meanwhile; agent backends wait for it (see Tab lifecycle).
 
 ### Music (`features/music/`)
 

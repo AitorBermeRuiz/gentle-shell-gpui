@@ -239,6 +239,8 @@ pub struct SessionView {
     drop_over: bool,
     focus_handle: FocusHandle,
     _io: Task<()>,
+    /// Starts the backend once setup stops installing (`start_after_setup`).
+    _after_setup: Task<()>,
     _subscriptions: Vec<Subscription>,
     /// View-only state: live timers, the prompt in flight, picker highlights.
     live: view::Live,
@@ -434,6 +436,7 @@ impl SessionView {
             chrome: None,
             focus_handle: cx.focus_handle(),
             _io: Task::ready(()),
+            _after_setup: Task::ready(()),
             _subscriptions: subscriptions,
             live: view::Live::default(),
             model_search,
