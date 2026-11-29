@@ -52,6 +52,7 @@ mod actions;
 mod badge;
 mod closed;
 mod commands;
+pub(crate) mod last_tab;
 mod layout;
 mod menu;
 mod overlays;
@@ -288,6 +289,9 @@ struct Space {
     last_active: u64,
     tabs: Vec<Tab>,
     active: usize,
+    /// The id of the tab shown before the active one: closing the active tab
+    /// goes back to it. Not saved; it only lives while the app runs.
+    previous: Option<usize>,
     /// The badge's chosen icon and color.
     badge: Badge,
     /// Whether this workspace's sessions are visible in the sidebar.
@@ -302,6 +306,7 @@ impl Space {
             last_active: workspaces::now(),
             tabs: Vec::new(),
             active: 0,
+            previous: None,
             badge: Badge::default(),
             sidebar_expanded: true,
         }
@@ -528,6 +533,7 @@ impl Workspace {
                     last_active: w.last_active,
                     tabs: Vec::new(),
                     active: 0,
+                    previous: None,
                     badge: w.badge,
                     sidebar_expanded: w.sidebar_expanded,
                 }
@@ -690,6 +696,34 @@ impl Workspace {
             this.open_welcome(None, window, cx);
         } else {
             cx.spawn_in(window, async move |this, cx| {
+                // Not while the first agent's backend boots: on a cold disk the
+                // checks (`gentle-shell --version` is another Node start) slow
+                // it down. They run once a tab's backend answers or fails, or
+                // after `WAIT`; at once when no agent tab is starting.
+                // Configuration and onboarding opened earlier look at the
+                // machine themselves.
+                const WAIT: Duration = Duration::from_secs(10);
+                const POLL: Duration = Duration::from_millis(250);
+                for _ in 0..WAIT.as_millis() / POLL.as_millis() {
+                    let Ok(booting) = this.update(cx, |this, cx| {
+                        let sessions = this.sessions();
+                        let sessions = sessions.iter().map(|session| session.read(cx));
+                        let mut booting = false;
+                        for session in sessions {
+                            if session.backend_settled() {
+                                return false;
+                            }
+                            booting |= session.backend_booting();
+                        }
+                        booting
+                    }) else {
+                        return;
+                    };
+                    if !booting {
+                        break;
+                    }
+                    cx.background_executor().timer(POLL).await;
+                }
                 let probe = cx.background_executor().spawn(async { Probe::run() }).await;
                 if !probe.needs_onboarding() {
                     return;
