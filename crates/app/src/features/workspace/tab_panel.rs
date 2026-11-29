@@ -1509,7 +1509,10 @@ pub(super) mod tests {
     fn settings_syncs_live_panel_state_from_the_workspace(cx: &mut TestAppContext) {
         let captured = Rc::new(RefCell::new(None));
         let out = captured.clone();
+        let window = Rc::new(RefCell::new(None));
+        let window_out = window.clone();
         with_workspace(cx, vec![space_with("A", &[1])], 0, move |ws, window, cx| {
+            *window_out.borrow_mut() = Some(window.window_handle());
             ws.set_tab_layout(TabLayout::Vertical, cx);
             ws.sidebar_compact = true;
             ws.tabs_sidebar_hidden = false;
@@ -1522,6 +1525,7 @@ pub(super) mod tests {
             *out.borrow_mut() = Some((cx.entity(), view.clone()));
         });
         let (workspace, view) = captured.borrow_mut().take().unwrap();
+        let window = window.borrow_mut().take().unwrap();
         let initial = cx.update(|cx| {
             (
                 view.read(cx).files_sidebar(),
@@ -1535,7 +1539,10 @@ pub(super) mod tests {
 
         // The title bar toggles Files while the screen is open; the screen's
         // cached flags must follow the workspace.
-        workspace.update(cx, |ws, cx| ws.toggle_sidebar(cx));
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |ws, cx| ws.toggle_sidebar(window, cx))
+        })
+        .unwrap();
         let after = cx.update(|cx| {
             (
                 view.read(cx).files_sidebar(),

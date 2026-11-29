@@ -979,11 +979,15 @@ fn drop_overlay(zone: DropZone) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::rc::Rc;
 
     use gpui_kit::component::input::InputState;
-    use gpui_kit::{AppContext as _, TestAppContext, WindowOptions};
+    use gpui_kit::{AppContext as _, Focusable as _, TestAppContext, WindowOptions};
 
-    use super::super::{DevicePanel, Music, Notices, PaneFactories, Space, TabLayout, Workspace};
+    use super::super::{
+        DevicePanel, Invisible, Music, Notices, Pane, PaneFactories, PaneItem, PaneKind, PaneTree,
+        Space, Tab, TabLayout, TabState, Workspace,
+    };
 
     /// The workspace's own root focus handle keeps the window-level
     /// shortcuts (⌘T / ⌘⇧T / ⌘O) reachable when there is no pane to own the
@@ -1096,6 +1100,148 @@ mod tests {
             assert!(window.is_action_available_in(&super::super::NewTab, &focus));
             assert!(window.is_action_available_in(&super::super::NewTerminalTab, &focus));
             assert!(window.is_action_available_in(&super::super::OpenExplorer, &focus));
+        });
+    }
+
+    /// Hiding the Files sidebar must hand the keyboard back to the active
+    /// pane when the sidebar (its tree or its docked Git panel) had focus.
+    /// Before the fix, focus stayed on a focus handle that was no longer
+    /// rendered, the dispatch path left the workspace, and every shortcut died.
+    #[gpui::test]
+    fn hiding_the_files_sidebar_returns_focus_to_the_active_pane(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            crate::shared::themes::init(cx);
+            crate::shared::backdrop::init(cx);
+            crate::features::browser::init(cx);
+            crate::features::app_update::init(cx);
+            crate::features::hydration::init(cx);
+            crate::features::files::init(cx);
+            cx.set_global(PaneFactories::default());
+        });
+        let root = std::env::temp_dir().join(format!("gs-sidebar-focus-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+
+        let (window_handle, workspace) = cx
+            .update(|cx| {
+                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                    let tree = cx.new(|cx| {
+                        crate::features::files::FileTreeView::new(root.clone(), window, cx)
+                    });
+                    cx.new(|cx| {
+                        let mut ws = Workspace {
+                            spaces: vec![Space::new("A".into(), root.clone())],
+                            current: 0,
+                            panes: HashMap::new(),
+                            next_id: 1,
+                            overlay: None,
+                            web_shown: Default::default(),
+                            sidebar: Some(tree),
+                            sidebar_memory_active: false,
+                            sidebar_memory: None,
+                            sidebar_history_active: false,
+                            sidebar_history: None,
+                            sidebar_visible: true,
+                            layout_profiles: crate::features::workspaces::LayoutProfiles::default(),
+                            tab_layout: TabLayout::Horizontal,
+                            tabs_sidebar_motion: Default::default(),
+                            files_sidebar_motion: Default::default(),
+                            tabs_sidebar_width: gentle_core::workspaces::SIDEBAR_DEFAULT_WIDTH,
+                            files_sidebar_width: gentle_core::workspaces::SIDEBAR_DEFAULT_WIDTH,
+                            sidebar_compact: false,
+                            tabs_sidebar_hidden: false,
+                            badge_picker: None,
+                            open_menu: None,
+                            workspace_rename: None,
+                            tab_selection: None,
+                            tab_search: cx.new(|cx| InputState::new(window, cx)),
+                            save_task: Some(gpui_kit::Task::ready(())),
+                            _title_poll: gpui_kit::Task::ready(()),
+                            _lifecycle: Vec::new(),
+                            notices: cx.new(|_| Notices::default()),
+                            renaming: None,
+                            surge: None,
+                            surge_runs: 0,
+                            _surge_end: None,
+                            stages: Vec::new(),
+                            next_stage: 1,
+                            opened_outside: Default::default(),
+                            canvas_outside: Default::default(),
+                            browser_dock_drag: None,
+                            browser_dock_room: Default::default(),
+                            resume_welcome: None,
+                            drop_hint: None,
+                            closed: Vec::new(),
+                            music: cx.new(|cx| Music::new(window, cx)),
+                            devices: cx.new(DevicePanel::new),
+                            focus: cx.focus_handle(),
+                        };
+                        ws.panes.insert(
+                            1,
+                            Pane {
+                                item: PaneItem {
+                                    kind: PaneKind::Terminal,
+                                    view: cx.new(|_| Invisible).into(),
+                                    focus: cx.focus_handle(),
+                                    title: Rc::new(|_| "Terminal".into()),
+                                    unsaved: None,
+                                },
+                                session: None,
+                                cwd: root.clone(),
+                                path: None,
+                                session_file: None,
+                                conversation: 0,
+                                title: "Terminal".into(),
+                                running: false,
+                                needs_you: false,
+                                _subscriptions: Vec::new(),
+                            },
+                        );
+                        ws.spaces[0].tabs.push(Tab {
+                            id: 1,
+                            pinned: false,
+                            state: TabState::Built {
+                                tree: PaneTree::Leaf(1),
+                                focused: 1,
+                            },
+                        });
+                        ws
+                    })
+                })
+            })
+            .unwrap();
+        let mut cx = gpui_kit::VisualTestContext::from_window(window_handle, cx);
+        cx.run_until_parked();
+
+        // Focus the Files tree, then draw so the dispatch tree is current.
+        cx.update(|window, cx| {
+            let tree = workspace.read(cx).sidebar.clone().unwrap();
+            let tree_focus = tree.read(cx).focus_handle(cx);
+            tree_focus.focus(window, cx);
+            let _ = window.draw(cx);
+            assert!(tree_focus.is_focused(window));
+        });
+
+        // ⌘B hides the sidebar while its tree owns the keyboard.
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| ws.toggle_sidebar(window, cx));
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+
+        // Focus is back on the active pane, not the now-hidden tree.
+        cx.update(|window, cx| {
+            let pane_focus = workspace.read(cx).panes[&1].item.focus.clone();
+            assert!(!workspace.read(cx).sidebar_visible);
+            assert!(pane_focus.is_focused(window));
         });
     }
 }
