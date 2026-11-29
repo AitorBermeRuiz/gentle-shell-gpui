@@ -43,6 +43,7 @@ mod theme;
 mod tower;
 mod upgrade;
 mod view;
+mod workspaces;
 
 pub use claude::forget_claude_auth;
 pub use events::SettingsEvent;

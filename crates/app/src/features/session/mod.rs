@@ -92,6 +92,10 @@ pub enum SessionEvent {
     /// A second Ctrl+C on the idle agent: close its pane, as ⌘W does (its
     /// confirmations included).
     CloseRequested,
+    /// The tab's folder is gone and the person chose a new conversation in
+    /// the workspace's folder: the window moves the tab there
+    /// ([`SessionView::change_cwd`]), leaving its saved one behind.
+    NewInWorkspace,
 }
 
 /// What the window reads from a tab, to emit [`SessionEvent::ChromeChanged`]
@@ -239,6 +243,11 @@ pub struct SessionView {
     drop_over: bool,
     focus_handle: FocusHandle,
     _io: Task<()>,
+    /// Reads the resumed session file while the backend starts; a restart
+    /// drops it with the read.
+    _preload: Task<()>,
+    /// Starts the backend once setup stops installing (`start_after_setup`).
+    _after_setup: Task<()>,
     _subscriptions: Vec<Subscription>,
     /// View-only state: live timers, the prompt in flight, picker highlights.
     live: view::Live,
@@ -434,6 +443,8 @@ impl SessionView {
             chrome: None,
             focus_handle: cx.focus_handle(),
             _io: Task::ready(()),
+            _preload: Task::ready(()),
+            _after_setup: Task::ready(()),
             _subscriptions: subscriptions,
             live: view::Live::default(),
             model_search,
@@ -477,6 +488,31 @@ impl SessionView {
 
     pub fn is_running(&self) -> bool {
         self.transcript.running
+    }
+
+    /// The backend answered (its model list came back), or it isn't coming
+    /// up: it failed to start, exited, or its folder is gone. The window
+    /// holds its startup checks until one tab's is, so they don't compete
+    /// with that boot.
+    pub fn backend_settled(&self) -> bool {
+        match self.backend.status {
+            state::BackendStatus::Starting => false,
+            state::BackendStatus::Ready(_) => self.models.loaded,
+            state::BackendStatus::Failed(_)
+            | state::BackendStatus::Exited(_)
+            | state::BackendStatus::FolderMissing => true,
+        }
+    }
+
+    /// Its backend was started and hasn't settled yet
+    /// ([`Self::backend_settled`]): the window's startup checks wait on it.
+    pub fn backend_booting(&self) -> bool {
+        self.backend.started && !self.backend_settled()
+    }
+
+    /// A `!command` runs in its backend.
+    pub fn is_running_shell(&self) -> bool {
+        self.active_shell.is_some()
     }
 
     /// Something was said here, a turn is running or a saved conversation

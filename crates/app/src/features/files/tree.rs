@@ -330,6 +330,17 @@ impl FileTreeView {
         self.refresh_git(cx);
     }
 
+    /// The window's workspace: removing a worktree from Branches closes the
+    /// tabs working in it first.
+    pub fn set_workspace(
+        &mut self,
+        workspace: WeakEntity<crate::features::workspace::Workspace>,
+        cx: &mut Context<Self>,
+    ) {
+        self.refs
+            .update(cx, |refs, _| refs.set_workspace(workspace));
+    }
+
     /// Pause polling while the sidebar is hidden; showing it refreshes.
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         let shown = visible && !self.visible;

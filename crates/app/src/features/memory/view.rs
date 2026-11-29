@@ -120,7 +120,7 @@ impl Render for MemoryView {
                         .text_center()
                         .text_sm()
                         .text_color(ui::muted())
-                        .child(if self.query.read(cx).value().is_empty() {
+                        .child(if self.listed.is_empty() {
                             "Nothing remembered for this project yet. el Gentleman saves decisions, bugs and discoveries here as you work."
                         } else {
                             "No memories match."
@@ -150,7 +150,20 @@ impl Render for MemoryView {
                         .flex_col()
                         .gap_0p5()
                         .p_2()
-                        .children(rows),
+                        .children(rows)
+                        .when(self.more, |d| {
+                            d.child(
+                                h_flex().pt_1().child(
+                                    Button::new("memory-more")
+                                        .small()
+                                        .ghost()
+                                        .icon(Icon::new(IconName::ChevronDown))
+                                        .label("Load older memories")
+                                        .loading(self.loading)
+                                        .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
+                                ),
+                            )
+                        }),
                 )
                 .child(
                     v_flex()
