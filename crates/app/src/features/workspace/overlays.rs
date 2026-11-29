@@ -343,7 +343,18 @@ impl Workspace {
                     }
                 }
                 match screen {
-                    Screen::Settings | Screen::Status => self.open_settings(window, cx),
+                    Screen::Settings => self.open_settings(window, cx),
+                    Screen::Status => {
+                        if let Some(session) = self.active_session()
+                            && session.read(cx).read_support(pi_rpc::desktop_rpc::DesktopMethod::GetStatus)
+                                == crate::features::session::ReadSupport::Legacy
+                        {
+                            self.close_overlay(window, cx);
+                            session.update(cx, |session, cx| session.run_extension_command("/gentle:status".into(), cx, |_, _| {}));
+                        } else {
+                            self.open_settings(window, cx);
+                        }
+                    }
                     Screen::Persona => {
                         self.open_settings(window, cx);
                         if let Some((Overlay::Settings(view), _)) = &self.overlay {
@@ -642,6 +653,12 @@ impl Workspace {
                     this.apply_presentation(profiles.clone(), window, cx)
                 }
                 SettingsEvent::OpenProfiles => this.open_profiles(window, cx),
+                SettingsEvent::OpenPersonaPicker => {
+                    this.close_overlay(window, cx);
+                    if let Some(session) = this.active_session() {
+                        session.update(cx, |session, cx| session.run_extension_command("/gentle:persona".into(), cx, |_, _| {}));
+                    }
+                }
                 SettingsEvent::Changed => {
                     for tab in this.sessions() {
                         tab.update(cx, |session, cx| session.reload_models(window, cx));

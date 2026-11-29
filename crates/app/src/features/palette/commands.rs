@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(action("gentle:guide"), None);
         assert_eq!(action("gentle:panel"), None);
         assert_eq!(
-            command_row(command("history", "Pending", false)).unwrap().meta,
+            command_row(command("tree", "Pending", false)).unwrap().meta,
             "SOON"
         );
         let mut future = command("future:terminal", "Future", false);
