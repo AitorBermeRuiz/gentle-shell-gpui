@@ -356,13 +356,9 @@ impl FileView {
     }
 
     /// Bind ⌘S (Ctrl+S elsewhere) to saving the focused file pane.
-    pub fn bind_keys(cx: &mut App) {
-        let key = if cfg!(target_os = "macos") {
-            "cmd-s"
-        } else {
-            "ctrl-s"
-        };
-        cx.bind_keys([KeyBinding::new(key, Save, Some(CONTEXT))]);
+    crate::app::shortcuts::define_shortcuts! {
+        bind_keys, shortcut_catalog;
+        ("File editor", "Save file", if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, Save, Some(CONTEXT)),
     }
 
     /// Show `git diff HEAD -- path` for a file in the repository at `root`

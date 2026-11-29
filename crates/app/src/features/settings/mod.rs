@@ -73,6 +73,8 @@ pub struct SettingsView {
     body_scroll: ScrollHandle,
     settings_search: Entity<InputState>,
     _settings_search: Subscription,
+    shortcut_search: Entity<InputState>,
+    _shortcut_search: Subscription,
     compact_categories_open: bool,
     snapshot: Option<Snapshot>,
     /// Package input, progress, output and event subscription.
@@ -165,6 +167,16 @@ impl SettingsView {
                 _ => {}
             },
         );
+        let shortcut_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search shortcuts…"));
+        let shortcut_search_subscription = cx.subscribe(
+            &shortcut_search,
+            |_: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
         let setup = cx.new(crate::features::onboarding::OnboardingView::embedded);
         let setup_sub = cx.subscribe(&setup, |_, _, event, cx| {
             cx.emit(SettingsEvent::Setup(event.clone()));
@@ -180,6 +192,8 @@ impl SettingsView {
             body_scroll: ScrollHandle::new(),
             settings_search,
             _settings_search: settings_search_subscription,
+            shortcut_search,
+            _shortcut_search: shortcut_search_subscription,
             _workspace_sub: cx.observe(&workspace, |this, workspace, cx| {
                 this.sync_workspace(workspace, cx);
             }),
@@ -281,6 +295,11 @@ impl SettingsView {
     /// Open on the Updates page, where this app's update is installed.
     pub fn show_updates(&mut self, cx: &mut Context<Self>) {
         self.navigate_to(SettingsPage::Updates, cx);
+    }
+
+    /// `/hotkeys` opens the same page as the Configuration category.
+    pub(crate) fn show_hotkeys(&mut self, cx: &mut Context<Self>) {
+        self.navigate_to(SettingsPage::Hotkeys, cx);
     }
 
     /// Reuse a single navigation path for the sidebar, compact picker and search.

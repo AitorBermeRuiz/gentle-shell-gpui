@@ -3990,6 +3990,7 @@ fn native_pi_screens_are_visible_and_open_from_the_slash_menu(cx: &mut TestAppCo
         ("/logout", "logout", Screen::Logout),
         ("/session", "session", Screen::SessionInfo),
         ("/fork", "fork", Screen::Fork),
+        ("/hotkeys", "hotkeys", Screen::Hotkeys),
     ] {
         tab.view.read_with(cx, |view, _| {
             let commands = view.commands();
@@ -4017,6 +4018,7 @@ fn native_pi_screens_are_visible_and_open_from_the_slash_menu(cx: &mut TestAppCo
             Screen::Logout,
             Screen::SessionInfo,
             Screen::Fork,
+            Screen::Hotkeys,
         ]
     );
 }

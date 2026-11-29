@@ -18,6 +18,7 @@ pub(super) const BUILTINS: &[(&str, &str)] = &[
     ("logout", "Sign out of a model provider"),
     ("session", "Show this conversation's information and statistics"),
     ("fork", "Fork a conversation from an earlier user message"),
+    ("hotkeys", "Show keyboard shortcuts in Configuration"),
     (
         "compact",
         "Compact the conversation context (optional: what to keep)",
@@ -198,6 +199,7 @@ mod tests {
         assert_eq!(classify("/logout"), Submit::Open(Screen::Logout));
         assert_eq!(classify("/session"), Submit::Open(Screen::SessionInfo));
         assert_eq!(classify("/fork"), Submit::Open(Screen::Fork));
+        assert_eq!(classify("/hotkeys"), Submit::Open(Screen::Hotkeys));
         assert_eq!(classify("/logout extra"), Submit::Prompt);
         assert_eq!(classify("/resume extra"), Submit::Prompt);
         assert_eq!(classify("/gentle:usage"), Submit::Open(Screen::Usage));

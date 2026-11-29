@@ -373,6 +373,12 @@ impl Workspace {
                     }
                 }
             }
+            Screen::Hotkeys => {
+                self.open_settings(window, cx);
+                if let Some((Overlay::Settings(view), _)) = &self.overlay {
+                    view.update(cx, |view, cx| view.show_hotkeys(cx));
+                }
+            }
             Screen::Usage => self.open_usage(window, cx),
             Screen::Stats => {
                 self.open_usage(window, cx);

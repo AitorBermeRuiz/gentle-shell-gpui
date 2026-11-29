@@ -2,6 +2,7 @@
 //! and opens the window around the workspace.
 
 pub mod integration;
+pub(crate) mod shortcuts;
 
 use std::path::PathBuf;
 
@@ -175,88 +176,46 @@ fn step_interface_size(step: fn(u16) -> u16, cx: &mut App) {
     themes::set_interface_size(step(now), cx);
 }
 
+crate::app::shortcuts::define_shortcuts! {
+    bind_app_shortcuts, shortcut_catalog;
+    ("Workspaces & tabs", "New agent tab", if cfg!(target_os = "macos") { "cmd-t" } else { "ctrl-t" }, NewTab, None),
+    ("Workspaces & tabs", "New terminal tab", if cfg!(target_os = "macos") { "cmd-shift-t" } else { "ctrl-shift-t" }, NewTerminalTab, None),
+    ("Workspaces & tabs", "New canvas tab", if cfg!(target_os = "macos") { "cmd-shift-e" } else { "ctrl-alt-shift-e" }, NewCanvasTab, None),
+    ("Workspaces & tabs", "Close pane", if cfg!(target_os = "macos") { "cmd-w" } else { "ctrl-w" }, ClosePane, None),
+    ("Workspaces & tabs", "Close tab", if cfg!(target_os = "macos") { "cmd-shift-w" } else { "ctrl-shift-w" }, CloseTab, None),
+    ("Workspaces & tabs", "Reopen closed pane or tab", if cfg!(target_os = "macos") { "cmd-alt-t" } else { "ctrl-alt-shift-t" }, ReopenClosed, None),
+    ("Workspaces & tabs", "Next tab", "ctrl-tab", NextTab, None),
+    ("Workspaces & tabs", "Previous tab", "ctrl-shift-tab", PrevTab, None),
+    ("Workspaces & tabs", "Tile pane", if cfg!(target_os = "macos") { "cmd-d" } else { "ctrl-shift-d" }, TilePane, None),
+    ("Workspaces & tabs", "Split down", if cfg!(target_os = "macos") { "cmd-shift-d" } else { "ctrl-shift-e" }, SplitDown, None),
+    ("Workspaces & tabs", "Focus next pane", if cfg!(target_os = "macos") { "cmd-]" } else { "ctrl-]" }, FocusNextPane, None),
+    ("Workspaces & tabs", "Focus previous pane", if cfg!(target_os = "macos") { "cmd-[" } else { "ctrl-[" }, FocusPrevPane, None),
+    #[cfg(not(target_os = "macos"))]
+    ("Workspaces & tabs", "Focus next pane (alternative)", "f6", FocusNextPane, None),
+    #[cfg(not(target_os = "macos"))]
+    ("Workspaces & tabs", "Focus previous pane (alternative)", "shift-f6", FocusPrevPane, None),
+    ("Navigation", "Toggle Files sidebar", if cfg!(target_os = "macos") { "cmd-b" } else { "ctrl-b" }, ToggleSidebar, None),
+    ("Navigation", "Quit application", if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None),
+    ("Navigation", "Close overlay", "escape", workspace::CloseOverlay, Some("GentleWorkspace")),
+    ("Navigation", "Restore maximized browser card", "escape", crate::features::browser::RestoreCard, Some(crate::features::browser::CONTEXT)),
+    ("Agents", "Abort or dismiss", "escape", session::Abort, Some(session::CONTEXT)),
+    ("Agents", "Stop response", if cfg!(target_os = "macos") { "cmd-." } else { "ctrl-." }, session::Stop, Some(session::CONTEXT)),
+    ("Agents", "Toggle Agents panel", if cfg!(target_os = "macos") { "cmd-shift-a" } else { "ctrl-shift-a" }, session::ToggleAgents, Some(session::CONTEXT)),
+    ("Agents", "New session", if cfg!(target_os = "macos") { "cmd-n" } else { "ctrl-n" }, session::NewSession, Some(session::CONTEXT)),
+    ("Navigation", "Command palette", if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" }, workspace::OpenPalette, None),
+    ("Navigation", "Open folder", if cfg!(target_os = "macos") { "cmd-o" } else { "ctrl-o" }, workspace::OpenExplorer, None),
+    ("Navigation", "Switch workspace", if cfg!(target_os = "macos") { "ctrl-cmd-k" } else { "ctrl-alt-k" }, workspace::OpenWorkspaces, None),
+    ("Navigation", "Sessions", if cfg!(target_os = "macos") { "cmd-shift-o" } else { "ctrl-shift-o" }, workspace::OpenSessions, None),
+    ("Navigation", "Configuration", if cfg!(target_os = "macos") { "cmd-," } else { "ctrl-," }, workspace::OpenSettings, None),
+    ("Interface", "", if cfg!(target_os = "macos") { "cmd-=" } else { "ctrl-=" }, ZoomIn, None),
+    ("Interface", "Zoom in", if cfg!(target_os = "macos") { "cmd-+" } else { "ctrl-+" }, ZoomIn, None),
+    ("Interface", "", if cfg!(target_os = "macos") { "cmd-shift-=" } else { "ctrl-shift-=" }, ZoomIn, None),
+    ("Interface", "Zoom out", if cfg!(target_os = "macos") { "cmd--" } else { "ctrl--" }, ZoomOut, None),
+    ("Interface", "Reset zoom", if cfg!(target_os = "macos") { "cmd-0" } else { "ctrl-0" }, ActualSize, None),
+}
+
 fn bind_keys(cx: &mut App) {
-    // Cmd on macOS, Ctrl elsewhere.
-    macro_rules! key {
-        ($k:literal) => {
-            if cfg!(target_os = "macos") {
-                concat!("cmd-", $k)
-            } else {
-                concat!("ctrl-", $k)
-            }
-        };
-    }
-    // A new tiled pane is ctrl-shift-d off macOS: ctrl-d belongs to terminals.
-    // ⌘⇧T is a new terminal tab, so reopening takes ⌥⌘T; off macOS
-    // ctrl-alt-t opens the desktop's terminal, hence the extra shift.
-    let (tile, split_down, workspaces, reopen) = if cfg!(target_os = "macos") {
-        ("cmd-d", "cmd-shift-d", "ctrl-cmd-k", "cmd-alt-t")
-    } else {
-        (
-            "ctrl-shift-d",
-            "ctrl-shift-e",
-            "ctrl-alt-k",
-            "ctrl-alt-shift-t",
-        )
-    };
-    cx.bind_keys([
-        KeyBinding::new(key!("t"), NewTab, None),
-        KeyBinding::new(key!("shift-t"), NewTerminalTab, None),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-shift-e"
-            } else {
-                "ctrl-alt-shift-e"
-            },
-            NewCanvasTab,
-            None,
-        ),
-        KeyBinding::new(key!("w"), ClosePane, None),
-        KeyBinding::new(key!("shift-w"), CloseTab, None),
-        KeyBinding::new(reopen, ReopenClosed, None),
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", PrevTab, None),
-        KeyBinding::new(tile, TilePane, None),
-        KeyBinding::new(split_down, SplitDown, None),
-        KeyBinding::new(key!("]"), FocusNextPane, None),
-        KeyBinding::new(key!("["), FocusPrevPane, None),
-        // Off macOS also F6, the Windows convention for the next pane: on
-        // layouts such as Spanish, [ and ] need AltGr. Terminals don't keep
-        // it, so it is also the keyboard's way out of a terminal pane.
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("f6", FocusNextPane, None),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("shift-f6", FocusPrevPane, None),
-        KeyBinding::new(key!("b"), ToggleSidebar, None),
-        KeyBinding::new(key!("q"), Quit, None),
-        KeyBinding::new("escape", workspace::CloseOverlay, Some("GentleWorkspace")),
-        // A maximized browser card first; otherwise Esc goes on to the window.
-        KeyBinding::new(
-            "escape",
-            crate::features::browser::RestoreCard,
-            Some(crate::features::browser::CONTEXT),
-        ),
-        KeyBinding::new("escape", session::Abort, Some(session::CONTEXT)),
-        KeyBinding::new(key!("."), session::Stop, Some(session::CONTEXT)),
-        KeyBinding::new(
-            key!("shift-a"),
-            session::ToggleAgents,
-            Some(session::CONTEXT),
-        ),
-        KeyBinding::new(key!("n"), session::NewSession, Some(session::CONTEXT)),
-        KeyBinding::new(key!("k"), workspace::OpenPalette, None),
-        KeyBinding::new(key!("o"), workspace::OpenExplorer, None),
-        KeyBinding::new(workspaces, workspace::OpenWorkspaces, None),
-        KeyBinding::new(key!("shift-o"), workspace::OpenSessions, None),
-        KeyBinding::new(key!(","), workspace::OpenSettings, None),
-        // Interface size. Bindings run before a terminal sees the keys. ⌘+
-        // is shift-= on most layouts; the platforms report it either way.
-        KeyBinding::new(key!("="), ZoomIn, None),
-        KeyBinding::new(key!("+"), ZoomIn, None),
-        KeyBinding::new(key!("shift-="), ZoomIn, None),
-        KeyBinding::new(key!("-"), ZoomOut, None),
-        KeyBinding::new(key!("0"), ActualSize, None),
-    ]);
+    bind_app_shortcuts(cx);
     // Off macOS these global chords are control keys a shell or vim needs
     // (Ctrl+W deletes a word, Ctrl+[ is Escape): a focused terminal gets
     // them, every other view keeps the command.

@@ -16,6 +16,7 @@ pub(super) enum SettingsPage {
     #[default]
     General,
     Appearance,
+    Hotkeys,
     Agents,
     Models,
     Devices,
@@ -27,9 +28,10 @@ pub(super) enum SettingsPage {
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::General,
         Self::Appearance,
+        Self::Hotkeys,
         Self::Agents,
         Self::Models,
         Self::Devices,
@@ -44,6 +46,7 @@ impl SettingsPage {
         match self {
             Self::General => "settings-nav-general",
             Self::Appearance => "settings-nav-appearance",
+            Self::Hotkeys => "settings-nav-hotkeys",
             Self::Agents => "settings-nav-agents",
             Self::Models => "settings-nav-models",
             Self::Devices => "settings-nav-devices",
@@ -59,6 +62,7 @@ impl SettingsPage {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
+            Self::Hotkeys => "Keyboard Shortcuts",
             Self::Agents => "Agents",
             Self::Models => "Models",
             Self::Devices => "Devices",
@@ -74,6 +78,7 @@ impl SettingsPage {
         match self {
             Self::General => "Environment and setup",
             Self::Appearance => "Theme and window appearance",
+            Self::Hotkeys => "Find keyboard shortcuts for this platform",
             Self::Agents => "Agent behavior and background work",
             Self::Models => "Model and profile defaults",
             Self::Devices => "Development devices and the browser",
@@ -89,6 +94,7 @@ impl SettingsPage {
         match self {
             Self::General => IconName::Settings,
             Self::Appearance => IconName::Sparkles,
+            Self::Hotkeys => IconName::Command,
             Self::Agents => IconName::ShieldCheck,
             Self::Models => IconName::Cpu,
             Self::Devices => IconName::Smartphone,
@@ -110,6 +116,7 @@ impl SettingsPage {
             Self::Appearance => {
                 "theme color dark light import share transparency window opacity blur glass contrast readable readability accessibility interface zoom size font fonts family typeface nerd monospace code scene motion background picture animated library terminal banner rose text layout presets minimal expanded custom tools title bar reorder tabs vertical horizontal placement sidebar panels icon rail files expand compact hidden show hide visibility typing kisses hearts particles composer input style card bar prompt pill soft"
             }
+            Self::Hotkeys => "keyboard hotkeys shortcuts keybindings key bindings commands",
             Self::Agents => {
                 "background subagents gentle ai persona permissions helpers agent ui generative proactive when asked"
             }
@@ -331,10 +338,12 @@ mod tests {
                 "settings page without description"
             );
         }
-        assert_eq!(ids.len(), 10);
-        assert_eq!(SettingsPage::ALL[7], SettingsPage::Extensions);
-        assert_eq!(SettingsPage::ALL[8], SettingsPage::Updates);
-        assert_eq!(SettingsPage::ALL[9], SettingsPage::About);
+        assert_eq!(ids.len(), 11);
+        assert_eq!(SettingsPage::ALL[2], SettingsPage::Hotkeys);
+        assert_eq!(SettingsPage::ALL[8], SettingsPage::Extensions);
+        assert_eq!(SettingsPage::ALL[9], SettingsPage::Updates);
+        assert_eq!(SettingsPage::ALL[10], SettingsPage::About);
+        assert!(SettingsPage::Hotkeys.matches_query("hotkeys"));
     }
 
     #[test]

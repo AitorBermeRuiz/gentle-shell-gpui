@@ -22,6 +22,8 @@ pub enum Screen {
     SessionInfo,
     /// Choose a previous user message to fork the conversation.
     Fork,
+    /// Keyboard shortcuts in Configuration.
+    Hotkeys,
     /// Usage, Subscription tab.
     Usage,
     /// Usage, Local stats tab.
@@ -58,6 +60,7 @@ pub fn route(text: &str) -> Option<Screen> {
         "logout" if args.is_empty() => Screen::Logout,
         "session" if args.is_empty() => Screen::SessionInfo,
         "fork" if args.is_empty() => Screen::Fork,
+        "hotkeys" if args.is_empty() => Screen::Hotkeys,
         "gentle:usage" => Screen::Usage,
         "gentle:stats" => Screen::Stats,
         "gentle:agents" => Screen::Agents,
@@ -94,7 +97,6 @@ pub fn hidden(name: &str) -> bool {
 const SOON: &[(&str, &str)] = &[
     ("tree", "Navigate session tree (switch branches)"),
     ("scoped-models", "Enable or disable models for cycling"),
-    ("hotkeys", "Show keyboard shortcuts"),
     ("import", "Import a JSONL session"),
     ("share", "Share a session"),
     ("changelog", "Show changelog entries"),
@@ -241,7 +243,7 @@ mod tests {
         }
         for name in [
             "model", "thinking", "settings", "resume", "login", "logout", "session", "fork", "new",
-            "clone", "compact",
+            "clone", "compact", "hotkeys",
         ] {
             assert!(!soon(name));
         }
@@ -295,6 +297,13 @@ mod tests {
     fn session_info_routes_only_without_arguments() {
         assert_eq!(route("/session"), Some(Screen::SessionInfo));
         assert_eq!(route("session extra"), None);
+    }
+
+    #[test]
+    fn hotkeys_routes_only_without_arguments() {
+        assert_eq!(route("/hotkeys"), Some(Screen::Hotkeys));
+        assert_eq!(route("hotkeys extra"), None);
+        assert!(!soon("hotkeys"));
     }
 
     #[test]

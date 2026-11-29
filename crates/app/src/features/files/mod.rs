@@ -19,6 +19,7 @@ pub use mermaid::{
     renderer as diagram_renderer,
 };
 pub use tree::{FileTreeEvent, FileTreeView, REVEAL};
+pub(crate) use tree::shortcut_catalog as tree_shortcuts;
 pub use viewer::{EmbeddedImages, FileView, offline_image};
 
 use std::path::{Path, PathBuf};
