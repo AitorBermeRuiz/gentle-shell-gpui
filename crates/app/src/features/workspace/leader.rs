@@ -4,7 +4,7 @@
 //! view. Esc cancels and gives focus back exactly as it was.
 
 use super::*;
-use crate::app::LEADER;
+use crate::app::leader;
 
 /// Holds the leader's keystrokes and the key context they were started in,
 /// independently of GPUI's timed pending input (which would replay the prefix
@@ -28,41 +28,19 @@ pub(super) fn watch_leader_keys(weak: WeakEntity<Workspace>, cx: &mut App) -> Su
     })
 }
 
-/// A keystroke as the binding string the keymap is written in.
+/// A keystroke as the binding string the keymap is written in. GPUI's own
+/// `unparse` writes every modifier the platform reports (`ctrl`, `alt`,
+/// `shift`, `fn`, `cmd`/`super`), so a configured prefix spelled differently
+/// still matches through `gentle_core::keymap::same_keys`.
 fn keystroke_string(stroke: &Keystroke) -> String {
-    let mut parts = Vec::new();
-    if stroke.modifiers.control {
-        parts.push("ctrl");
-    }
-    if stroke.modifiers.platform {
-        parts.push(if cfg!(target_os = "macos") {
-            "cmd"
-        } else {
-            "super"
-        });
-    }
-    if stroke.modifiers.alt {
-        parts.push("alt");
-    }
-    if stroke.modifiers.shift {
-        parts.push("shift");
-    }
-    parts.push(stroke.key.as_str());
-    parts.join("-")
-}
-
-/// Two binding strings press the same keys, modifier order aside, so the
-/// prefix matches however the platform reports it (`ctrl-space` vs `space`).
-fn same_keys(a: &str, b: &str) -> bool {
-    let mut a = a.split('-');
-    let mut b = b.split('-');
-    loop {
-        match (a.next(), b.next()) {
-            (None, None) => return true,
-            (Some(x), Some(y)) if x == y => {}
-            _ => return false,
-        }
-    }
+    let os = if cfg!(target_os = "macos") {
+        gpui_kit::OperatingSystem::Mac
+    } else if cfg!(target_os = "windows") {
+        gpui_kit::OperatingSystem::Windows
+    } else {
+        gpui_kit::OperatingSystem::Linux
+    };
+    stroke.unparse(os)
 }
 
 impl LeaderSelection {
@@ -72,7 +50,7 @@ impl LeaderSelection {
         context: Vec<KeyContext>,
         map: &Keymap,
     ) -> Option<Self> {
-        if !same_keys(&keystroke_string(key), leader) {
+        if !gentle_core::keymap::same_keys(&keystroke_string(key), leader) {
             return None;
         }
         let input = vec![key.clone()];
@@ -142,7 +120,7 @@ impl Workspace {
         }
         let Some(selection) = LeaderSelection::start(
             key,
-            LEADER,
+            &leader(cx),
             window.context_stack(),
             &cx.key_bindings().borrow(),
         ) else {
@@ -157,7 +135,8 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Choice, LEADER, LeaderSelection};
+    use super::{Choice, LeaderSelection};
+    use gentle_core::keymap::DEFAULT_LEADER;
     use gpui_kit::{Action as _, KeyBinding, Keymap, Keystroke, TestAppContext};
 
     /// The guide ignores GPUI's elapsed pending timeout: a choice after three
@@ -170,7 +149,7 @@ mod tests {
             None,
         )]);
         let prefix = Keystroke::parse("ctrl-a").unwrap();
-        assert!(LeaderSelection::start(&prefix, LEADER, vec![], &map).is_none());
+        assert!(LeaderSelection::start(&prefix, DEFAULT_LEADER, vec![], &map).is_none());
         let mut selection = LeaderSelection::start(&prefix, "ctrl-a", vec![], &map).unwrap();
         let Choice::Dispatch(action) = selection.choose(&Keystroke::parse("f").unwrap(), &map)
         else {
@@ -188,15 +167,52 @@ mod tests {
             None,
         )]);
         let prefix = Keystroke::parse("ctrl-space").unwrap();
-        let mut selection = LeaderSelection::start(&prefix, LEADER, vec![], &map).unwrap();
+        let mut selection = LeaderSelection::start(&prefix, DEFAULT_LEADER, vec![], &map).unwrap();
         assert!(matches!(
             selection.choose(&Keystroke::parse("z").unwrap(), &map),
             Choice::Keep
         ));
-        let mut selection = LeaderSelection::start(&prefix, LEADER, vec![], &map).unwrap();
+        let mut selection = LeaderSelection::start(&prefix, DEFAULT_LEADER, vec![], &map).unwrap();
         assert!(matches!(
             selection.choose(&Keystroke::parse("escape").unwrap(), &map),
             Choice::Cancel
         ));
+    }
+
+    /// A configured leader matches however the platform reports the modifier
+    /// order: `alt-ctrl-a` in the file starts from a keystroke reported
+    /// `ctrl-alt-a`, and a function modifier is spelled `fn-` on both sides.
+    #[gpui::test]
+    fn configured_leader_matches_reordered_modifiers(_cx: &mut TestAppContext) {
+        let map = Keymap::new(vec![KeyBinding::new(
+            "ctrl-alt-a f",
+            crate::features::workspace::FocusFiles,
+            None,
+        )]);
+        // `Keystroke::unparse` reports ctrl before alt; the file wrote alt
+        // first. The two spell the same chord.
+        let prefix = Keystroke::parse("ctrl-alt-a").unwrap();
+        assert!(
+            LeaderSelection::start(&prefix, "alt-ctrl-a", vec![], &map).is_some(),
+            "a reordered configured prefix must start the guide"
+        );
+        // The `fn` modifier is part of the keystroke, not dropped.
+        let fn_prefix = Keystroke {
+            modifiers: gpui_kit::Modifiers {
+                function: true,
+                ..Default::default()
+            },
+            key: "a".into(),
+            key_char: None,
+        };
+        let fn_map = Keymap::new(vec![KeyBinding::new(
+            "fn-a f",
+            crate::features::workspace::FocusFiles,
+            None,
+        )]);
+        assert!(
+            LeaderSelection::start(&fn_prefix, "fn-a", vec![], &fn_map).is_some(),
+            "a function modifier must be formatted and matched"
+        );
     }
 }

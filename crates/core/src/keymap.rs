@@ -67,7 +67,16 @@ pub fn parse(text: &str) -> Keymap {
     if text.trim().is_empty() {
         return keymap;
     }
-    let root: Value = match serde_json::from_str(&strip_jsonc(text)) {
+    let sanitized = match strip_jsonc(text) {
+        Ok(s) => s,
+        Err(e) => {
+            keymap
+                .errors
+                .push(file_issue(format!("not valid JSON ({e})")));
+            return keymap;
+        }
+    };
+    let root: Value = match serde_json::from_str(&sanitized) {
         Ok(v) => v,
         Err(e) => {
             keymap
@@ -121,11 +130,11 @@ fn file_issue(message: String) -> Issue {
 /// comments removed, and a comma before a closing `]` or `}` dropped. Both are
 /// replaced with spaces (newlines kept), so the parser's line and column still
 /// point at the original place.
-fn strip_jsonc(text: &str) -> String {
-    drop_trailing_commas(&strip_comments(text))
+fn strip_jsonc(text: &str) -> Result<String, String> {
+    Ok(drop_trailing_commas(&strip_comments(text)?))
 }
 
-fn strip_comments(text: &str) -> String {
+fn strip_comments(text: &str) -> Result<String, String> {
     let bytes = text.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -164,14 +173,19 @@ fn strip_comments(text: &str) -> String {
             b'/' if bytes.get(i + 1) == Some(&b'*') => {
                 i += 2;
                 out.extend_from_slice(b"  ");
+                let mut closed = false;
                 while i < bytes.len() {
                     if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
                         i += 2;
                         out.extend_from_slice(b"  ");
+                        closed = true;
                         break;
                     }
                     out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
                     i += 1;
+                }
+                if !closed {
+                    return Err("unterminated block comment".into());
                 }
             }
             _ => {
@@ -180,7 +194,7 @@ fn strip_comments(text: &str) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 fn drop_trailing_commas(text: &str) -> String {
@@ -217,7 +231,15 @@ fn drop_trailing_commas(text: &str) -> String {
                     next += 1;
                 }
                 if matches!(bytes.get(next), Some(b']') | Some(b'}')) {
-                    out.push(b' ');
+                    // A comma directly inside an empty container (`[,]` or
+                    // `{,}`) is not a trailing comma: keep it so it becomes
+                    // one file-level JSON error instead of silently
+                    // disappearing.
+                    if matches!(previous_non_whitespace(bytes, i), Some(b'[') | Some(b'{')) {
+                        out.push(byte);
+                    } else {
+                        out.push(b' ');
+                    }
                 } else {
                     out.push(byte);
                 }
@@ -227,6 +249,18 @@ fn drop_trailing_commas(text: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The nearest non-whitespace byte before `index`, scanning backwards.
+fn previous_non_whitespace(bytes: &[u8], index: usize) -> Option<u8> {
+    let mut j = index;
+    while j > 0 {
+        j -= 1;
+        if !bytes[j].is_ascii_whitespace() {
+            return Some(bytes[j]);
+        }
+    }
+    None
 }
 
 fn leader_ok(value: &Value) -> Result<String, String> {
@@ -606,6 +640,33 @@ mod tests {
         assert!(same_keys("control-space h", "ctrl-space h"));
         assert!(!same_keys("ctrl-a", "ctrl-b"));
         assert!(!same_keys("ctrl-space h", "ctrl-space"));
+    }
+
+    #[test]
+    fn empty_object_with_a_dangling_comma_is_one_file_error() {
+        let k = parse("{,}");
+        assert_eq!(k.leader, DEFAULT_LEADER);
+        assert!(k.bindings.is_empty());
+        assert_eq!(k.errors.len(), 1);
+        assert_eq!(k.errors[0].index, None);
+    }
+
+    #[test]
+    fn empty_bindings_array_with_a_dangling_comma_is_one_file_error() {
+        let k = parse(r#"{"bindings":[,]}"#);
+        assert_eq!(k.leader, DEFAULT_LEADER);
+        assert!(k.bindings.is_empty());
+        assert_eq!(k.errors.len(), 1);
+        assert_eq!(k.errors[0].index, None);
+    }
+
+    #[test]
+    fn unterminated_block_comment_after_valid_json_is_one_file_error() {
+        let k = parse(r#"{"leader":"ctrl-a"} /* unfinished"#);
+        assert_eq!(k.leader, DEFAULT_LEADER);
+        assert!(k.bindings.is_empty());
+        assert_eq!(k.errors.len(), 1);
+        assert_eq!(k.errors[0].index, None);
     }
 
     #[test]
