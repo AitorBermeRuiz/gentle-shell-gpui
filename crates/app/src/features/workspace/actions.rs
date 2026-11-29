@@ -229,18 +229,10 @@ impl Workspace {
     }
 
     /// When the right sidebar closes, move focus out of it (if it was inside
-    /// a Files tree or the docked Git panel) to the active pane.
+    /// any view the sidebar shows) to the active pane. The container's own
+    /// focus handle covers every focusable child, present and future.
     fn refocus_after_sidebar_hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui_kit::Focusable as _;
-        let tree_focused = self
-            .sidebar
-            .as_ref()
-            .is_some_and(|view| view.read(cx).focus_handle(cx).contains_focused(window, cx));
-        let history_focused = self
-            .sidebar_history
-            .as_ref()
-            .is_some_and(|(_, view)| view.read(cx).focus_handle(cx).contains_focused(window, cx));
-        if tree_focused || history_focused {
+        if self.right_sidebar_focus.contains_focused(window, cx) {
             self.focus_active(window, cx);
         }
     }

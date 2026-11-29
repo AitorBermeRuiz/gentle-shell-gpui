@@ -503,6 +503,10 @@ pub struct Workspace {
     /// has no actions. Focusing this handle on the root puts the window-level
     /// key bindings back in reach until a pane or an overlay takes over.
     focus: gpui_kit::FocusHandle,
+    /// Tracks the right sidebar's whole container (docked and floating), so
+    /// hiding it can hand focus back to the active pane whatever view inside
+    /// it held the keyboard.
+    right_sidebar_focus: gpui_kit::FocusHandle,
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -640,6 +644,7 @@ impl Workspace {
             music,
             devices,
             focus: cx.focus_handle(),
+            right_sidebar_focus: cx.focus_handle(),
             _surge_end: None,
             _title_poll: cx.spawn(async move |this, cx| {
                 loop {

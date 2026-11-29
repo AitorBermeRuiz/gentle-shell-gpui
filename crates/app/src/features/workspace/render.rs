@@ -626,6 +626,7 @@ impl Render for Workspace {
                             div()
                                 .id("files-sidebar-panel")
                                 .debug_selector(|| "files-sidebar-panel".into())
+                                .track_focus(&self.right_sidebar_focus)
                                 .w(rems(files_width / 16.))
                                 .max_w(rems(files_width / 16.))
                                 .min_w_0()
@@ -683,6 +684,7 @@ impl Render for Workspace {
                 root.child(
                     div()
                         .id("responsive-tool-overlay")
+                        .track_focus(&self.right_sidebar_focus)
                         .absolute()
                         .top(rems((TITLE_BAR_HEIGHT + responsive::ROW_GAP) / 16.))
                         .bottom(rems(responsive::ROW_GAP / 16.))
