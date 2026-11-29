@@ -18,6 +18,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::git::{self, RefEntry, RefsSnapshot, StashAction, Worktree};
+use crate::features::workspace::Workspace;
 use crate::shared::ui;
 
 const POLL: Duration = Duration::from_secs(5);
@@ -100,6 +101,9 @@ pub struct RefsView {
     busy: bool,
     error: Option<String>,
     visible: bool,
+    /// The window's workspace, for the tabs working in a worktree about to
+    /// be removed ([`Self::set_workspace`]).
+    workspace: Option<WeakEntity<Workspace>>,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -126,6 +130,7 @@ impl RefsView {
             busy: false,
             error: None,
             visible: true,
+            workspace: None,
             _poll: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -377,8 +382,16 @@ impl RefsView {
         cx.notify();
     }
 
+    /// The workspace whose tabs a removed worktree's folder takes along.
+    pub fn set_workspace(&mut self, workspace: WeakEntity<Workspace>) {
+        self.workspace = Some(workspace);
+    }
+
     /// Ask before removing the worktree at `path`, saying what its folder
-    /// holds: what makes git refuse and the ignored files that go with it.
+    /// holds (what makes git refuse, the ignored files that go with it) and
+    /// which open tabs work in it. On Remove those tabs close first, asking
+    /// as any close does about agents at work; cancelling that keeps the
+    /// worktree.
     fn confirm_remove_worktree(
         &mut self,
         path: PathBuf,
@@ -405,24 +418,59 @@ impl RefsView {
                     },
                     |contents| contents.removal_note(),
                 );
+                let workspace = this.workspace.clone();
+                let tabs = workspace
+                    .as_ref()
+                    .and_then(WeakEntity::upgrade)
+                    .map(|workspace| workspace.read(cx).tab_titles_in_folder(&path, cx))
+                    .unwrap_or_default();
+                let names = tabs
+                    .iter()
+                    .map(|t| format!("\u{201c}{t}\u{201d}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let tabs_note = match tabs.len() {
+                    0 => String::new(),
+                    1 => format!(" The tab working in it, {names}, closes first."),
+                    n => format!(" The {n} tabs working in it close first: {names}."),
+                };
                 let description = format!(
-                    "Its folder {} is deleted; the branch stays. {note}",
+                    "Its folder {} is deleted; the branch stays. {note}{tabs_note}",
                     path.display()
                 );
                 let this = cx.entity().downgrade();
                 window.open_alert_dialog(cx, move |alert, _, _| {
-                    let (this, path) = (this.clone(), path.clone());
+                    let (this, path, workspace) = (this.clone(), path.clone(), workspace.clone());
                     alert
                         .title(format!("Remove the \u{201c}{title}\u{201d} worktree?"))
                         .description(description.clone())
                         .ok_text("Remove")
                         .ok_variant(ButtonVariant::Danger)
                         .show_cancel(true)
-                        .on_ok(move |_, _, cx| {
-                            let path = path.clone();
-                            let _ = this.update(cx, |this, cx| {
-                                this.git_op(move |top| git::remove_worktree(top, &path), cx)
-                            });
+                        .on_ok(move |_, window, cx| {
+                            let remove = {
+                                let (this, path) = (this.clone(), path.clone());
+                                move |_: &mut Window, cx: &mut App| {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.git_op(move |top| git::remove_worktree(top, &path), cx)
+                                    });
+                                }
+                            };
+                            match workspace.as_ref().and_then(WeakEntity::upgrade) {
+                                // After this dialog closes: closing a busy
+                                // agent asks in a dialog of its own.
+                                Some(workspace) => {
+                                    let path = path.clone();
+                                    window.defer(cx, move |window, cx| {
+                                        workspace.update(cx, |workspace, cx| {
+                                            workspace.close_tabs_in_folder_then(
+                                                &path, remove, window, cx,
+                                            )
+                                        });
+                                    });
+                                }
+                                None => remove(window, cx),
+                            }
                             true
                         })
                 });
@@ -701,7 +749,8 @@ impl RefsView {
     fn render_worktree(&self, w: &Worktree, cx: &mut Context<Self>) -> AnyElement {
         let title = match (&w.branch, &w.head) {
             (Some(branch), _) => branch.clone(),
-            (None, Some(head)) => format!("detached at {}", &head[..head.len().min(7)]),
+            // The commit first: it survives the title's truncation.
+            (None, Some(head)) => format!("{} (detached)", &head[..head.len().min(7)]),
             (None, None) => "bare".to_string(),
         };
         let mut chips: Vec<AnyElement> = Vec::new();
@@ -802,23 +851,47 @@ impl RefsView {
         .into_any_element()
     }
 
-    /// "New worktree on branch “name”", for a filter no branch matches.
+    /// "New worktree “name” from HEAD", for a filter no branch matches. In a
+    /// narrow sidebar "from HEAD" gives way first, then the typed name;
+    /// hovering shows it all.
     fn render_new_worktree(&self, cx: &mut Context<Self>) -> AnyElement {
         let name = self.filter.read(cx).value().trim().to_string();
         let branch = name.clone();
-        row(
-            SharedString::from("refs-new-worktree"),
-            IconName::Plus,
-            ui::accent(),
-            format!("New worktree on branch \u{201c}{name}\u{201d}"),
-            ui::fg(),
-            Some(detail("from HEAD".into())),
-        )
-        .cursor_pointer()
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.new_worktree(branch.clone(), true, window, cx)
-        }))
-        .into_any_element()
+        let tip = format!("New worktree on branch \u{201c}{name}\u{201d}, from HEAD");
+        h_flex()
+            .id("refs-new-worktree")
+            .w_full()
+            .h(rems(ROW_HEIGHT / 16.))
+            .pl(rems(24. / 16.))
+            .pr_1p5()
+            .gap_2()
+            .rounded_md()
+            .hover(|s| s.bg(ui::surface_hover()))
+            .text_size(rems(13. / 16.))
+            .text_color(ui::fg())
+            .child(Icon::new(IconName::Plus).xsmall().text_color(ui::accent()))
+            .child(div().flex_none().child("New worktree"))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(format!("\u{201c}{name}\u{201d}")),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(rems(11.5 / 16.))
+                    .text_color(ui::faint())
+                    .child("from HEAD"),
+            )
+            .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.new_worktree(branch.clone(), true, window, cx)
+            }))
+            .into_any_element()
     }
 
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
