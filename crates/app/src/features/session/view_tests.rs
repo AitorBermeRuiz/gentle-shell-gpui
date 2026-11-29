@@ -1641,6 +1641,28 @@ fn post_compaction_estimate_preserves_normal_stats(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn session_info_opens_existing_context_popover(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    view.update_in(cx, |view, window, cx| {
+        view.apply_stats(
+            Ok(json!({"tokens": {"total": 1234}, "contextUsage": {"percent": 25.0}})),
+            cx,
+        );
+        view.open_session_info(window, cx);
+    });
+    assert!(drawn(cx, "context-compact-control"));
+    assert!(drawn(cx, "context-session-details"));
+    assert!(drawn(cx, "context-session-detail-Total tokens-1234"));
+    view.update(cx, |view, cx| {
+        view.reset_conversation();
+        assert!(view.usage.session_stats.is_none());
+        assert!(!view.usage.session_details_expanded);
+        cx.notify();
+    });
+    assert!(!drawn(cx, "context-session-details"));
+}
+
+#[gpui::test]
 fn context_ring_failed_stats_then_refresh(cx: &mut TestAppContext) {
     let (view, cx) = tab(cx);
     view.update(cx, |view, cx| {

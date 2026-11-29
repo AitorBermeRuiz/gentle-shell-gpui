@@ -31,9 +31,7 @@ use crate::features::palette::{
 use crate::features::profiles::{ModelChoice, ProfilesEvent, ProfilesView};
 use crate::features::providers::{ProvidersEvent, ProvidersView};
 use crate::features::review::{ReviewEvent, ReviewView};
-use crate::features::session::{
-    AgentsTab, SessionEvent, SessionInfoEvent, SessionInfoView, SessionView,
-};
+use crate::features::session::{AgentsTab, SessionEvent, SessionView};
 use crate::features::sessions::{SessionsEvent, SessionsView};
 use crate::features::settings::{SettingsEvent, SettingsView};
 use crate::features::tower::TowerView;
@@ -127,7 +125,6 @@ enum Overlay {
     Palette(Entity<PaletteView>),
     Explorer(Entity<ExplorerView>),
     Usage(Entity<UsageView>),
-    SessionInfo(Entity<SessionInfoView>),
     Memory(Entity<MemoryView>),
     Docs(Entity<DocsView>),
     Settings(Entity<SettingsView>),

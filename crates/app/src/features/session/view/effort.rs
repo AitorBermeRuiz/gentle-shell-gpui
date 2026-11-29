@@ -26,6 +26,8 @@ impl SessionView {
         }
         self.set_model_picker(false, window, cx);
         self.focus_composer(window, cx);
+        self.usage.context_details_open = false;
+        self.usage.session_details_expanded = false;
         self.live.effort_picker = true;
         cx.notify();
     }
@@ -69,6 +71,8 @@ impl SessionView {
                     this.live.effort_picker = *open;
                     if *open {
                         this.live.model_picker = false;
+                        this.usage.context_details_open = false;
+                        this.usage.session_details_expanded = false;
                     } else {
                         this.live.escape_closed = Some(Instant::now());
                     }

@@ -907,11 +907,17 @@ impl SessionView {
     pub(super) fn refresh_stats(&mut self, cx: &mut Context<Self>) {
         self.usage.context_revision = self.usage.context_revision.wrapping_add(1);
         let revision = self.usage.context_revision;
+        let generation = self.usage.session_stats_generation;
+        let conversation = self.conversation();
         self.request(
             json!({"type": "get_session_stats"}),
             cx,
             move |this, result, cx| {
-                this.apply_stats_at(revision, result, cx);
+                if this.usage.session_stats_generation == generation
+                    && this.conversation() == conversation
+                {
+                    this.apply_stats_at(revision, result, cx);
+                }
             },
         );
     }
@@ -928,6 +934,11 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         self.usage.context_stats_received = true;
+        if self.usage.session_stats_revision.is_none_or(|last| revision >= last) {
+            self.usage.session_stats_revision = Some(revision);
+            self.usage.session_stats_failed = result.is_err();
+            self.usage.session_stats = result.as_ref().ok().map(gentle_core::session_stats::rows);
+        }
         if let Ok(stats) = result {
             self.usage.cost = stats["cost"].as_f64().unwrap_or(0.0);
             let percent = stats["contextUsage"]["percent"].as_f64();

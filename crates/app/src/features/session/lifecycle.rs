@@ -606,6 +606,7 @@ impl SessionView {
         self.activity.agents = None;
         self.live = view::Live::default();
         self.capture = None;
+        self.usage.reset_session_stats();
         self.usage.context_latch.rearm();
     }
 }

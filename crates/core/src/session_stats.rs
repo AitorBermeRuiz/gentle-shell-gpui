@@ -1,5 +1,6 @@
 //! Pi's get_session_stats response, scoped to a single conversation.
 //! Missing fields stay unknown rather than being represented as zero.
+//! Context usage is shown separately by the existing live context meter.
 
 use serde_json::Value;
 
@@ -24,15 +25,10 @@ pub fn rows(data: &Value) -> Vec<(&'static str, String)> {
         ("Cache read", &data["tokens"]["cacheRead"]),
         ("Cache write", &data["tokens"]["cacheWrite"]),
         ("Total tokens", &data["tokens"]["total"]),
-        ("Context tokens", &data["contextUsage"]["tokens"]),
-        ("Context window", &data["contextUsage"]["contextWindow"]),
     ] {
         if let Some(value) = value.as_u64() {
             rows.push((label, value.to_string()));
         }
-    }
-    if let Some(value) = data["contextUsage"]["percent"].as_f64() {
-        rows.push(("Context usage", format!("{value:.1}%")));
     }
     if let Some(value) = data["cost"].as_f64() {
         rows.push(("Reported cost (USD)", format!("${value:.4}")));
@@ -60,16 +56,11 @@ mod tests {
     }
 
     #[test]
-    fn uses_reported_total_and_context_independently() {
+    fn uses_reported_total_without_duplicating_live_context() {
         assert_eq!(
             rows(&json!({"tokens": {"total": 1000},
                 "contextUsage": {"tokens": 50, "contextWindow": 200, "percent": 25}})),
-            vec![
-                ("Total tokens", "1000".to_owned()),
-                ("Context tokens", "50".to_owned()),
-                ("Context window", "200".to_owned()),
-                ("Context usage", "25.0%".to_owned()),
-            ]
+            vec![("Total tokens", "1000".to_owned())]
         );
     }
 }

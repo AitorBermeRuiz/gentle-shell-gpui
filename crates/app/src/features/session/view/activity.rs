@@ -851,6 +851,10 @@ pub(super) fn chip_popover(
             popover.open(open).on_open_change(move |open, _, cx| {
                 let _ = session.update(cx, |session, cx| {
                     session.usage.context_details_open = *open && !session.usage.compacting;
+                    if !session.usage.context_details_open {
+                        session.usage.session_details_expanded = false;
+                        session.live.escape_closed = Some(std::time::Instant::now());
+                    }
                     cx.notify();
                 });
             })

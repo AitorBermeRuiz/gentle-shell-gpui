@@ -28,6 +28,23 @@ use crate::shared::ui;
 use gentle_core::input_style::InputStyle;
 use gentle_core::transcript::format_tokens;
 
+fn session_detail_row(label: &'static str, value: &str) -> Div {
+    let selector = format!("context-session-detail-{label}-{value}");
+    v_flex()
+        .min_w_0()
+        .gap_0p5()
+        .child(ui::section_label(label))
+        .child(
+            div()
+                .debug_selector(move || selector.clone())
+                .min_w_0()
+                .whitespace_normal()
+                .text_xs()
+                .text_color(ui::fg())
+                .child(value.to_owned()),
+        )
+}
+
 impl SessionView {
     /// While the agent works a light runs round the composer's action
     /// button (stop, or send while you steer), just outside it, on the live
@@ -64,6 +81,24 @@ impl SessionView {
                 .map(|model| model.context_window)
                 .filter(|window| *window > 0)
         })
+    }
+
+    /// /session opens the same popover as the context ring, with its
+    /// conversation statistics section expanded.
+    pub(crate) fn open_session_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.usage.compacting
+            || (!self.backend.is_ready() && !self.usage.context_visible(false))
+        {
+            self.note("Session information is available when the agent is ready and not compacting.".into(), cx);
+            return;
+        }
+        self.set_model_picker(false, window, cx);
+        self.live.effort_picker = false;
+        self.focus_composer(window, cx);
+        self.usage.context_details_open = true;
+        self.usage.session_details_expanded = true;
+        self.refresh_stats(cx);
+        cx.notify();
     }
 
     fn render_context_control(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -113,6 +148,20 @@ impl SessionView {
         } else {
             ui::success()
         };
+        let expanded = self.usage.session_details_expanded;
+        let stats = self.usage.session_stats.clone();
+        let stats_failed = self.usage.session_stats_failed;
+        let mut details = vec![
+            ("Conversation", self.title()),
+            ("Project", self.cwd().display().to_string()),
+            ("Backend", self.credential_backend().label()),
+        ];
+        if let Some(model) = &self.models.current {
+            details.push(("Model", format!("{} / {}", model.provider, model.name)));
+            if model.reasoning {
+                details.push(("Reasoning effort", self.models.thinking.clone()));
+            }
+        }
         let weak = cx.entity().downgrade();
         let options = ChipPopoverOptions::new("context-ring", IconName::Gauge, color, label)
             .title("Context")
@@ -240,6 +289,56 @@ impl SessionView {
                     })
                     .into_any_element(),
             ]);
+            let toggle_details = weak.clone();
+            rows.push(
+                Button::new("context-session-details-toggle")
+                    .debug_selector(|| "context-session-details-toggle".into())
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    }))
+                    .label("Session information")
+                    .on_click(move |_, _, cx| {
+                        let _ = toggle_details.update(cx, |this, cx| {
+                            this.usage.session_details_expanded = !expanded;
+                            if !expanded {
+                                this.refresh_stats(cx);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .into_any_element(),
+            );
+            if expanded {
+                let mut summary = v_flex()
+                    .debug_selector(|| "context-session-details".into())
+                    .gap_2()
+                    .children(details.iter().map(|(label, value)| session_detail_row(label, value)))
+                    .child(ui::section_label("Session totals"));
+                match &stats {
+                    Some(values) if !values.is_empty() => {
+                        summary = summary.children(
+                            values.iter().map(|(label, value)| session_detail_row(label, value)),
+                        );
+                    }
+                    _ => {
+                        let message = if stats_failed {
+                            "Session statistics unavailable."
+                        } else if stats.is_some() {
+                            "No statistics reported."
+                        } else {
+                            "Loading session statistics…"
+                        };
+                        summary = summary.child(
+                            div().text_xs().text_color(ui::muted()).child(message),
+                        );
+                    }
+                }
+                rows.push(summary.into_any_element());
+            }
             rows
         })
     }
@@ -588,7 +687,9 @@ impl SessionView {
                     .flex_shrink_0()
                     .child(chip)
             });
-        let ring = self.usage.context_visible(ready).then(|| {
+        let ring = (self.usage.context_visible(ready)
+            || (ready && self.usage.context_details_open))
+            .then(|| {
             div()
                 .id("context-ring")
                 .debug_selector(|| "context-ring".into())

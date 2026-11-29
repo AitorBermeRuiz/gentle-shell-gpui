@@ -23,7 +23,6 @@ pub mod input_style;
 mod lifecycle;
 mod reads;
 mod rpc;
-mod session_info;
 mod state;
 mod submit;
 mod view;
@@ -31,7 +30,6 @@ mod view;
 mod view_tests;
 
 pub use agents::{AgentsPanel, AgentsTab};
-pub(crate) use session_info::{SessionInfoEvent, SessionInfoView};
 pub(crate) use reads::READ_DECIDE_WAIT;
 pub(crate) use state::desktop::reads::{
     ReadFailure, ReadOutcome, ReadRequest, ReadSupport, ReadTicket,
@@ -728,7 +726,13 @@ impl SessionView {
     /// agent by accident.
     fn abort(&mut self, _: &Abort, window: &mut Window, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
-        let closed = if self.live.effort_picker {
+        let closed = if self.usage.context_details_open {
+            self.usage.context_details_open = false;
+            self.usage.session_details_expanded = false;
+            self.focus_composer(window, cx);
+            cx.notify();
+            true
+        } else if self.live.effort_picker {
             self.live.effort_picker = false;
             self.focus_composer(window, cx);
             cx.notify();
