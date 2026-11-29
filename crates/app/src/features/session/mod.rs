@@ -354,6 +354,7 @@ impl SessionView {
             cx.subscribe(&history_search, |this, _, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
                     this.live.history_cursor = 0;
+                    this.live.history_scroll.scroll_to_item(0);
                     cx.notify();
                 }
             }),
@@ -598,6 +599,24 @@ impl SessionView {
         matches!(name, "gentle:guide" | "gentle:panel")
             || gentle_core::commands::soon(name)
             || self.commands().iter().any(|command| command.name == name && command.is_soon())
+    }
+
+    /// Legacy native-screen fallback: only dispatch a command the backend registered.
+    pub(crate) fn run_registered_extension(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.commands.iter().any(|(command, _)| command == name)
+            && !self.desktop.sections().extension_commands().iter().any(|command| command.name == name)
+        {
+            self.note(format!("/{name} is not available on this agent's backend."), cx);
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        self.run_extension_command(format!("/{name}"), cx, move |result, cx| {
+            if let Err(error) = result {
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |this, cx| this.note(error, cx));
+                });
+            }
+        });
     }
 
     /// Where skill `name` lives, if this tab's Gentle Shell has it.

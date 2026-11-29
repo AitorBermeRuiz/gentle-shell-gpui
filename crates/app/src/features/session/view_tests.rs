@@ -4069,6 +4069,29 @@ fn native_pi_screens_are_visible_and_open_from_the_slash_menu(cx: &mut TestAppCo
     );
 }
 
+/// Searching and selecting history restores a prompt without sending it.
+#[gpui::test]
+fn history_picker_searches_this_tab_and_recalls_without_sending(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    tab.view.update_in(cx, |view, window, cx| {
+        view.prompt_history.record("Fix old tests");
+        view.prompt_history.record("Unrelated prompt");
+        view.prompt_history.record("Fix new tests");
+        view.open_history_picker(window, cx);
+        view.history_search.update(cx, |state, cx| {
+            state.set_value("fix", window, cx);
+            state.focus(window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(drawn(cx, "prompt-history-picker"));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&tab.view, cx), "Fix new tests");
+    assert!(!drawn(cx, "prompt-history-picker"));
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
+}
+
 /// Music arguments reach the window's existing player instead of Pi.
 #[gpui::test]
 fn music_controls_and_mood_are_dispatched_locally(cx: &mut TestAppContext) {

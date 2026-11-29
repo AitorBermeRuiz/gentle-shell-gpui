@@ -45,7 +45,7 @@ impl SessionView {
         }
         if self.pasted.is_empty()
             && let Some((name, _)) = builtins::split_command(&typed)
-            && matches!(name, "bug" | "gentle:music")
+            && matches!(name, "bug" | "gentle:music" | "history" | "gentle:customize")
         {
             self.open_screen_command(typed.trim_start_matches('/'), window, cx);
             return;
@@ -270,6 +270,13 @@ impl SessionView {
     /// Run `text` here instead of sending it when it is a Pi built-in or a
     /// Gentle Shell command the app shows natively; false: send it.
     fn intercept(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        if let Some((name, args)) = builtins::split_command(text)
+            && matches!(name, "history" | "gentle:customize")
+            && !args.is_empty()
+        {
+            self.note(format!("Use /{name} without arguments to open its native interface."), cx);
+            return true;
+        }
         match builtins::classify(text) {
             builtins::Submit::Builtin(builtin) => {
                 self.run_builtin(builtin, cx);
@@ -674,7 +681,7 @@ impl SessionView {
     /// skills' references marked and the cursor at byte `cursor`. Setting the
     /// value clears the undo history, so undo can't bring back the token of a
     /// paste that is gone.
-    fn set_composer_text(
+    pub(super) fn set_composer_text(
         &mut self,
         text: String,
         cursor: usize,

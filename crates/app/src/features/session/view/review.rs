@@ -29,7 +29,7 @@ impl SessionView {
     /// Open the existing review card; older backends retain their command.
     pub(crate) fn open_review_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.desktop.review().mode().is_none() {
-            self.run_extension_command("/gentle:review-mode".into(), cx, |_, _| {});
+            self.run_registered_extension("gentle:review-mode", cx);
             return;
         }
         self.set_model_picker(false, window, cx);
@@ -53,7 +53,7 @@ impl SessionView {
             review_chip(
                 &mode,
                 changing,
-                self.live.review_picker,
+                Some(self.live.review_picker),
                 Rc::new(move |open, _, cx| {
                     let _ = opened.update(cx, |this, cx| {
                         this.live.review_picker = open;
@@ -99,7 +99,7 @@ impl SessionView {
 pub(super) fn review_chip(
     mode: &ReviewMode,
     changing: bool,
-    open: bool,
+    open: Option<bool>,
     on_open: Opened,
     on_pick: Pick,
 ) -> Popover {
@@ -119,7 +119,7 @@ pub(super) fn review_chip(
     Popover::new("review-mode-popover")
         .anchor(Anchor::BottomRight)
         .trigger(trigger)
-        .open(open)
+        .when_some(open, |popover, open| popover.open(open))
         .w(rems(340. / 16.))
         .appearance(false)
         .on_open_change(move |open, window, cx| {
@@ -459,11 +459,14 @@ mod tests {
                 review_chip(
                     mode,
                     self.review.changing(),
-                    Rc::new(move |_, cx| {
-                        let _ = opened.update(cx, |host: &mut Host, cx| {
-                            host.review.refresh();
-                            cx.notify();
-                        });
+                    None,
+                    Rc::new(move |open, _, cx| {
+                        if open {
+                            let _ = opened.update(cx, |host: &mut Host, cx| {
+                                host.review.refresh();
+                                cx.notify();
+                            });
+                        }
                     }),
                     Rc::new(move |enabled, scope, _, cx| {
                         let _ = picked.update(cx, |host: &mut Host, cx| {

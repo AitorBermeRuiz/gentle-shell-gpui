@@ -239,6 +239,7 @@ impl SettingsView {
                 session.take_config_changes(),
             )
         });
+        let changed = !outcomes.is_empty() || !changes.is_empty();
         let mut adopted = false;
         let mut reread = Vec::new();
         for (ticket, outcome) in outcomes {
@@ -293,8 +294,9 @@ impl SettingsView {
         }
         if adopted {
             self.adopt_shell(cx);
+        } else if changed {
+            cx.notify();
         }
-        cx.notify();
     }
 
     /// Use the same guarded settings RPC as notifications; do not write local files for remote agents.

@@ -4,7 +4,9 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
 use crate::features::session::SessionView;
 use crate::shared::ui;
 
@@ -18,6 +20,7 @@ impl SessionView {
         self.usage.session_details_expanded = false;
         self.live.history_picker = true;
         self.live.history_cursor = 0;
+        self.live.history_scroll.scroll_to_item(0);
         self.history_search.update(cx, |state, cx| {
             state.set_value("", window, cx);
             state.focus(window, cx);
@@ -34,9 +37,8 @@ impl SessionView {
     fn pick_history_prompt(&mut self, prompt: String, window: &mut Window, cx: &mut Context<Self>) {
         self.prompt_history.leave();
         self.pasted.clear();
-        self.composer.update(cx, |state, cx| {
-            state.set_value(prompt, window, cx);
-        });
+        let end = prompt.len();
+        self.set_composer_text(prompt, end, window, cx);
         self.close_history_picker(window, cx);
     }
 
@@ -61,10 +63,12 @@ impl SessionView {
             }
             "up" if !matches.is_empty() => {
                 self.live.history_cursor = self.live.history_cursor.saturating_sub(1);
+                self.live.history_scroll.scroll_to_item(self.live.history_cursor);
                 cx.notify();
             }
             "down" if !matches.is_empty() => {
                 self.live.history_cursor = (self.live.history_cursor + 1).min(matches.len() - 1);
+                self.live.history_scroll.scroll_to_item(self.live.history_cursor);
                 cx.notify();
             }
             "enter" => {
@@ -93,7 +97,7 @@ impl SessionView {
                 .py_2()
                 .rounded_lg()
                 .cursor_pointer()
-                .bg(if index == self.live.history_cursor { ui::surface_hover() } else { transparent_black() })
+                .when(index == self.live.history_cursor, |row| row.bg(ui::surface_hover()))
                 .hover(|s| s.bg(ui::surface_hover()))
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -108,6 +112,7 @@ impl SessionView {
         Some(
             v_flex()
                 .id("prompt-history-picker")
+                .debug_selector(|| "prompt-history-picker".into())
                 .w_full()
                 .gap_2()
                 .p_2()
@@ -127,6 +132,7 @@ impl SessionView {
                 .child(v_flex().id("prompt-history-results")
                     .max_h(rems(240. / 16.))
                     .overflow_y_scroll()
+                    .track_scroll(&self.live.history_scroll)
                     .children(rows))
                 .children(empty.then(|| div().p_2().text_sm().text_color(ui::muted()).child("No matching prompts.")))
                 .into_any_element(),
