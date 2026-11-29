@@ -1,0 +1,135 @@
+//! Search the current agent's existing prompt history without sending a turn.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::*;
+use crate::features::session::SessionView;
+use crate::shared::ui;
+
+impl SessionView {
+    pub(crate) fn open_history_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_model_picker(false, window, cx);
+        self.live.effort_picker = false;
+        self.live.permission_picker = false;
+        self.live.review_picker = false;
+        self.usage.context_details_open = false;
+        self.usage.session_details_expanded = false;
+        self.live.history_picker = true;
+        self.live.history_cursor = 0;
+        self.history_search.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn close_history_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.live.history_picker = false;
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    fn pick_history_prompt(&mut self, prompt: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt_history.leave();
+        self.pasted.clear();
+        self.composer.update(cx, |state, cx| {
+            state.set_value(prompt, window, cx);
+        });
+        self.close_history_picker(window, cx);
+    }
+
+    pub(in crate::features::session) fn history_picker_key(
+        &mut self,
+        key: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.live.history_picker || !self.history_search.focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
+            return false;
+        }
+        let query = self.history_search.read(cx).value().to_string();
+        let matches = self.prompt_history.search(&query);
+        match key.key.as_str() {
+            "escape" => {
+                self.live.escape_closed = Some(std::time::Instant::now());
+                self.close_history_picker(window, cx);
+            }
+            "up" if !matches.is_empty() => {
+                self.live.history_cursor = self.live.history_cursor.saturating_sub(1);
+                cx.notify();
+            }
+            "down" if !matches.is_empty() => {
+                self.live.history_cursor = (self.live.history_cursor + 1).min(matches.len() - 1);
+                cx.notify();
+            }
+            "enter" => {
+                if let Some(prompt) = matches.get(self.live.history_cursor).map(|p| p.to_string()) {
+                    self.pick_history_prompt(prompt, window, cx);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn render_history_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.live.history_picker {
+            return None;
+        }
+        let query = self.history_search.read(cx).value().to_string();
+        let matches = self.prompt_history.search(&query);
+        let empty = matches.is_empty();
+        let rows = matches.into_iter().enumerate().map(|(index, prompt)| {
+            let prompt = prompt.to_string();
+            let picked = prompt.clone();
+            div()
+                .id(("prompt-history-row", index))
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .cursor_pointer()
+                .bg(if index == self.live.history_cursor { ui::surface_hover() } else { transparent_black() })
+                .hover(|s| s.bg(ui::surface_hover()))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_sm()
+                .text_color(ui::fg())
+                .child(prompt)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pick_history_prompt(picked.clone(), window, cx);
+                }))
+        });
+        Some(
+            v_flex()
+                .id("prompt-history-picker")
+                .w_full()
+                .gap_2()
+                .p_2()
+                .rounded_xl()
+                .border_1()
+                .border_color(ui::border_strong())
+                .bg(ui::surface())
+                .shadow_lg()
+                .child(h_flex().justify_between()
+                    .child(ui::section_label("Prompt history · this agent"))
+                    .child(Button::new("close-prompt-history").ghost().xsmall()
+                        .icon(Icon::new(IconName::X))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_history_picker(window, cx);
+                        }))))
+                .child(Input::new(&self.history_search))
+                .child(v_flex().id("prompt-history-results")
+                    .max_h(rems(240. / 16.))
+                    .overflow_y_scroll()
+                    .children(rows))
+                .children(empty.then(|| div().p_2().text_sm().text_color(ui::muted()).child("No matching prompts.")))
+                .into_any_element(),
+        )
+    }
+}

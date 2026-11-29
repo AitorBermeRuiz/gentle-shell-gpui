@@ -308,6 +308,11 @@ impl SettingsView {
         self.navigate_to(SettingsPage::Hotkeys, cx);
     }
 
+    /// `/gentle:persona` opens the existing Agents category.
+    pub(crate) fn show_persona(&mut self, cx: &mut Context<Self>) {
+        self.navigate_to(SettingsPage::Agents, cx);
+    }
+
     /// `/gentle:music` when the player is not installed or usable.
     pub(crate) fn show_music(&mut self, cx: &mut Context<Self>) {
         self.navigate_to(SettingsPage::Integrations, cx);

@@ -261,6 +261,7 @@ pub struct SessionView {
     /// View-only state: live timers, the prompt in flight, picker highlights.
     live: view::Live,
     model_search: Entity<InputState>,
+    history_search: Entity<InputState>,
     /// The `notify` output of the extension command last sent.
     capture: Option<builtins::Capture>,
     /// Numbers [`builtins::Capture`]s, to match Pi's replies.
@@ -297,6 +298,7 @@ impl SessionView {
         });
         let dialog_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8));
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models…"));
+        let history_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search prompts…"));
         // GPUI keeps decoded images until told to drop them.
         cx.on_release(|this, cx| {
             this.image_cache.release_all(cx);
@@ -349,6 +351,12 @@ impl SessionView {
                     }
                 },
             ),
+            cx.subscribe(&history_search, |this, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    this.live.history_cursor = 0;
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&model_search, |this, _, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
                     this.model_query_changed(cx);
@@ -363,6 +371,7 @@ impl SessionView {
                 let consumed = weak
                     .update(cx, |this, cx| {
                         this.interrupt_key(&event.keystroke, window, cx)
+                            || this.history_picker_key(&event.keystroke, window, cx)
                             || this.model_picker_key(&event.keystroke, window, cx)
                             || this.path_menu_key(&event.keystroke, window, cx)
                             || this.history_key(&event.keystroke, window, cx)
@@ -458,6 +467,7 @@ impl SessionView {
             _subscriptions: subscriptions,
             live: view::Live::default(),
             model_search,
+            history_search,
             capture: None,
             capture_seq: 0,
             window_handle: window.window_handle(),

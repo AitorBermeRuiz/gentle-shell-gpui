@@ -55,6 +55,8 @@ impl SessionView {
             && matches!(
                 name,
                 "model" | "thinking" | "settings" | "resume" | "login" | "logout" | "session" | "fork" | "hotkeys" | "changelog" | "bug"
+                    | "gentle:customize" | "history" | "gentle:persona" | "gentle:status"
+                    | "gentle:mode" | "gentle:yolo" | "gentle:review-mode"
             )
         {
             self.open_screen_command(name, window, cx);

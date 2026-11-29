@@ -258,7 +258,9 @@ impl SessionView {
             )
             // The review switch sits with the permission chip: both are this
             // workspace's rules for the agent (Gentle Shell `main`).
-            .when(!collapse, |this| this.children(self.render_review_chip(cx)))
+            .when(!collapse || self.live.review_picker, |this| {
+                this.children(self.render_review_chip(cx))
+            })
             .child(self.render_mode_picker(cx));
 
         h_flex()

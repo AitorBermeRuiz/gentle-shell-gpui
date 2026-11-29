@@ -21,6 +21,13 @@ pub(super) const BUILTINS: &[(&str, &str)] = &[
     ("hotkeys", "Show keyboard shortcuts in Configuration"),
     ("changelog", "Browse release notes in Configuration"),
     ("bug", "Prepare a bug report (optional description)"),
+    ("gentle:customize", "Open Desktop Configuration"),
+    ("history", "Search this agent's prompt history"),
+    ("gentle:persona", "Configure the Gentle AI persona"),
+    ("gentle:status", "Show Gentle Shell status"),
+    ("gentle:mode", "Select permission mode"),
+    ("gentle:yolo", "Select permission mode"),
+    ("gentle:review-mode", "Show review mode and its controls"),
     ("gentle:music", "Open the music player (play, pause, next, stop, status or mood)"),
     (
         "compact",

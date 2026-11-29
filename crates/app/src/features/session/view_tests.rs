@@ -4020,6 +4020,13 @@ fn native_pi_screens_are_visible_and_open_from_the_slash_menu(cx: &mut TestAppCo
         ("/changelog", "changelog", Screen::Changelog),
         ("/bug", "bug", Screen::Bug),
         ("/gentle:music", "gentle:music", Screen::Music),
+        ("/gentle:customize", "gentle:customize", Screen::Settings),
+        ("/history", "history", Screen::PromptHistory),
+        ("/gentle:persona", "gentle:persona", Screen::Persona),
+        ("/gentle:status", "gentle:status", Screen::Status),
+        ("/gentle:mode", "gentle:mode", Screen::Permission),
+        ("/gentle:yolo", "gentle:yolo", Screen::Permission),
+        ("/gentle:review-mode", "gentle:review-mode", Screen::ReviewMode),
     ] {
         tab.view.read_with(cx, |view, _| {
             let commands = view.commands();
@@ -4051,6 +4058,13 @@ fn native_pi_screens_are_visible_and_open_from_the_slash_menu(cx: &mut TestAppCo
             Screen::Changelog,
             Screen::Bug,
             Screen::Music,
+            Screen::Settings,
+            Screen::PromptHistory,
+            Screen::Persona,
+            Screen::Status,
+            Screen::Permission,
+            Screen::Permission,
+            Screen::ReviewMode,
         ]
     );
 }

@@ -45,6 +45,16 @@ pub enum Screen {
     Tower,
     /// The existing gentle-stream player.
     Music,
+    /// Search the originating agent's prompt history.
+    PromptHistory,
+    /// Configuration's Agents page.
+    Persona,
+    /// Configuration's General page and Shell status.
+    Status,
+    /// The existing permission mode picker.
+    Permission,
+    /// The existing review-mode picker.
+    ReviewMode,
 }
 
 /// The native screen for a typed or picked slash command. `text` is what
@@ -78,6 +88,12 @@ pub fn route(text: &str) -> Option<Screen> {
         "gentle:changes" => Screen::Changes,
         "gentle:tower" => Screen::Tower,
         "gentle:music" => Screen::Music,
+        "gentle:customize" if args.is_empty() => Screen::Settings,
+        "history" if args.is_empty() => Screen::PromptHistory,
+        "gentle:persona" if args.is_empty() => Screen::Persona,
+        "gentle:status" if args.is_empty() => Screen::Status,
+        "gentle:mode" | "gentle:yolo" if args.is_empty() => Screen::Permission,
+        "gentle:review-mode" if args.is_empty() => Screen::ReviewMode,
         _ => return None,
     })
 }
@@ -99,9 +115,7 @@ const SOON: &[(&str, &str)] = &[
     ("import", "Import a JSONL session"),
     ("share", "Share a session"),
     ("trust", "Save project trust decision"),
-    ("gentle:customize", "Customize Gentle Shell"),
     ("gentle:voice", "Local voice dictation"),
-    ("history", "Search prompt history"),
     ("gentle:images", "List cached draft image paths"),
     ("gentle:review-session-permission", "Manage terminal review session permission"),
 ];
@@ -245,7 +259,7 @@ mod tests {
         let feed = [pi("new", false), pi("compact", true), pi("model", true)];
         let backend = vec![
             ("gentle:doctor".to_string(), "Doctor".to_string()),
-            ("history".to_string(), "hidden".to_string()),
+            ("tree".to_string(), "pending".to_string()),
         ];
         let menu = menu(&app, &feed, &[], &backend);
         let rows: Vec<(&str, &str, bool)> = menu
@@ -420,6 +434,19 @@ mod tests {
         assert_eq!(route("/gentle:music pause"), Some(Screen::Music));
         assert!(!extension_pending("gentle:music", Some(false)));
         assert!(!soon("gentle:music"));
+        for (name, screen) in [
+            ("gentle:customize", Screen::Settings),
+            ("history", Screen::PromptHistory),
+            ("gentle:persona", Screen::Persona),
+            ("gentle:status", Screen::Status),
+            ("gentle:mode", Screen::Permission),
+            ("gentle:yolo", Screen::Permission),
+            ("gentle:review-mode", Screen::ReviewMode),
+        ] {
+            assert_eq!(route(name), Some(screen));
+            assert!(!soon(name));
+            assert_eq!(route(&format!("{name} status")), None);
+        }
     }
 
     #[test]
@@ -497,11 +524,9 @@ mod tests {
             assert!(!hidden(name), "{name}");
         }
         for name in [
-            "gentle:customize",
             "gentle:guide",
             "gentle:voice",
             "gentle:panel",
-            "history",
         ] {
             assert_eq!(route(name), None, "{name}");
         }

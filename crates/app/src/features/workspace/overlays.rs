@@ -301,7 +301,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match screen {
-            Screen::Model | Screen::Thinking | Screen::SessionInfo => {
+            Screen::Model | Screen::Thinking | Screen::SessionInfo | Screen::PromptHistory
+            | Screen::Permission | Screen::ReviewMode => {
                 if let Some(session) = session.or_else(|| self.active_session()) {
                     let pane = self
                         .panes
@@ -314,11 +315,15 @@ impl Workspace {
                     session.update(cx, |s, cx| match screen {
                         Screen::Model => s.set_model_picker(true, window, cx),
                         Screen::Thinking => s.open_effort_picker(window, cx),
+                        Screen::PromptHistory => s.open_history_picker(window, cx),
+                        Screen::Permission => s.open_permission_picker(window, cx),
+                        Screen::ReviewMode => s.open_review_picker(window, cx),
                         _ => s.open_session_info(window, cx),
                     });
                 }
             }
-            Screen::Settings | Screen::Resume | Screen::Login | Screen::Logout => {
+            Screen::Settings | Screen::Resume | Screen::Login | Screen::Logout
+            | Screen::Persona | Screen::Status => {
                 if let Some(session) = session {
                     // These screens concern the active agent. Reveal the
                     // originating pane before opening one.
@@ -338,7 +343,13 @@ impl Workspace {
                     }
                 }
                 match screen {
-                    Screen::Settings => self.open_settings(window, cx),
+                    Screen::Settings | Screen::Status => self.open_settings(window, cx),
+                    Screen::Persona => {
+                        self.open_settings(window, cx);
+                        if let Some((Overlay::Settings(view), _)) = &self.overlay {
+                            view.update(cx, |view, cx| view.show_persona(cx));
+                        }
+                    }
                     Screen::Resume => self.open_sessions(window, cx),
                     Screen::Login | Screen::Logout => {
                         if let Some(session) = self.active_session() {

@@ -30,6 +30,7 @@ mod cards;
 mod composer;
 mod dialogs;
 mod effort;
+mod history_picker;
 mod live;
 mod model_picker;
 mod path_menu;

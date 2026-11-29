@@ -467,6 +467,13 @@ mod tests {
             ("changelog", Screen::Changelog),
             ("bug", Screen::Bug),
             ("gentle:music", Screen::Music),
+            ("gentle:customize", Screen::Settings),
+            ("history", Screen::PromptHistory),
+            ("gentle:persona", Screen::Persona),
+            ("gentle:status", Screen::Status),
+            ("gentle:mode", Screen::Permission),
+            ("gentle:yolo", Screen::Permission),
+            ("gentle:review-mode", Screen::ReviewMode),
         ] {
             let row = command_row(command(name, "Picker", true)).unwrap();
             assert!(row.meta.is_empty());
