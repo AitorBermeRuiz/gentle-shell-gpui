@@ -743,6 +743,7 @@ impl Render for Workspace {
                     Overlay::Palette(view) => (view.clone().into_any_element(), false),
                     Overlay::Explorer(view) => (view.clone().into_any_element(), false),
                     Overlay::Usage(view) => (view.clone().into_any_element(), false),
+                    Overlay::SessionInfo(view) => (view.clone().into_any_element(), false),
                     Overlay::Memory(view) => (view.clone().into_any_element(), false),
                     Overlay::Docs(view) => (view.clone().into_any_element(), false),
                     Overlay::Settings(view) => (view.clone().into_any_element(), false),

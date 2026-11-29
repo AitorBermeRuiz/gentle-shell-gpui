@@ -23,6 +23,7 @@ pub mod input_style;
 mod lifecycle;
 mod reads;
 mod rpc;
+mod session_info;
 mod state;
 mod submit;
 mod view;
@@ -30,6 +31,7 @@ mod view;
 mod view_tests;
 
 pub use agents::{AgentsPanel, AgentsTab};
+pub(crate) use session_info::{SessionInfoEvent, SessionInfoView};
 pub(crate) use reads::READ_DECIDE_WAIT;
 pub(crate) use state::desktop::reads::{
     ReadFailure, ReadOutcome, ReadRequest, ReadSupport, ReadTicket,

@@ -36,7 +36,7 @@ impl SessionView {
             && let Some((name, "")) = builtins::split_command(&typed)
             && matches!(
                 name,
-                "model" | "thinking" | "settings" | "resume" | "login" | "logout"
+                "model" | "thinking" | "settings" | "resume" | "login" | "logout" | "session"
             )
         {
             self.open_screen_command(name, window, cx);

@@ -359,6 +359,21 @@ impl Workspace {
                     _ => unreachable!(),
                 }
             }
+            Screen::SessionInfo => {
+                if let Some(session) = session.or_else(|| self.active_session()) {
+                    let view = cx.new(|cx| SessionInfoView::new(&session.read(cx)));
+                    let subscription = cx.subscribe_in(
+                        &view,
+                        window,
+                        |this, _, _: &SessionInfoEvent, window, cx| {
+                            this.close_overlay(window, cx);
+                        },
+                    );
+                    SessionInfoView::load(&view, &session, cx);
+                    self.overlay = Some((Overlay::SessionInfo(view), subscription));
+                    cx.notify();
+                }
+            }
             Screen::Usage => self.open_usage(window, cx),
             Screen::Stats => {
                 self.open_usage(window, cx);

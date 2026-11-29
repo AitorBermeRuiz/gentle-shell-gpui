@@ -18,6 +18,8 @@ pub enum Screen {
     Login,
     /// Select a provider to sign out of, with confirmation.
     Logout,
+    /// Information and statistics for the originating conversation.
+    SessionInfo,
     /// Usage, Subscription tab.
     Usage,
     /// Usage, Local stats tab.
@@ -52,6 +54,7 @@ pub fn route(text: &str) -> Option<Screen> {
         "resume" if args.is_empty() => Screen::Resume,
         "login" if args.is_empty() => Screen::Login,
         "logout" if args.is_empty() => Screen::Logout,
+        "session" if args.is_empty() => Screen::SessionInfo,
         "gentle:usage" => Screen::Usage,
         "gentle:stats" => Screen::Stats,
         "gentle:agents" => Screen::Agents,
@@ -234,6 +237,12 @@ mod tests {
         assert_eq!(route(" /logout  "), Some(Screen::Logout));
         assert_eq!(route("login extra"), None);
         assert_eq!(route("logout extra"), None);
+    }
+
+    #[test]
+    fn session_info_routes_only_without_arguments() {
+        assert_eq!(route("/session"), Some(Screen::SessionInfo));
+        assert_eq!(route("session extra"), None);
     }
 
     #[test]
