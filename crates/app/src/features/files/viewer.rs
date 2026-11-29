@@ -355,7 +355,7 @@ impl FileView {
         self.draw_diagrams(drawing, cx);
     }
 
-    /// Bind ⌘S (Ctrl+S elsewhere) to saving the focused file pane.
+    // Bind ⌘S (Ctrl+S elsewhere) to saving the focused file pane.
     crate::app::shortcuts::define_shortcuts! {
         bind_keys, shortcut_catalog;
         ("File editor", "Save file", if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, Save, Some(CONTEXT)),
