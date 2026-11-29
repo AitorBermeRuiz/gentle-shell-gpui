@@ -1183,4 +1183,30 @@ mod tests {
         stop(&view, cx);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// The same card's Try again, on a backend that could not start: once
+    /// what was missing is back, the tab starts.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_tab_whose_backend_could_not_start_tries_again(cx: &mut gpui::TestAppContext) {
+        use super::BackendStatus;
+
+        let dir = temp_dir("failed");
+        let program = args_launcher(&dir);
+
+        cx.executor().allow_parking();
+        let (view, cx) = tab_on(&program, cx);
+        view.update_in(cx, |view, window, cx| {
+            view.backend.status = BackendStatus::Failed("not installed".into());
+            view.restart_stopped(window, cx);
+        });
+        let started = within(|| {
+            cx.run_until_parked();
+            log(&dir).iter().any(|line| line.starts_with("rpc "))
+        });
+        assert!(started, "Try again did not start the backend");
+        view.read_with(cx, |view, _| assert!(view.backend.is_ready()));
+        stop(&view, cx);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
