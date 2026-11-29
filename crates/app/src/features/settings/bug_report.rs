@@ -103,7 +103,7 @@ impl SettingsView {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Project, report};
 
     #[test]
     fn draft_contains_only_explicit_description_and_environment() {
