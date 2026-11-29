@@ -10,16 +10,16 @@ const TEMPLATE: &str = include_str!("../../../../../packaging/linux/gentle-shell
 const ICON_BYTES: &[u8] = include_bytes!("../../../../../packaging/icons/icon-512.png");
 const MARKER: &str = "# Gentle Shell launcher: ";
 
-fn launcher(exe: &Path) -> io::Result<String> {
+fn launcher(template: &str, exe: &Path) -> io::Result<String> {
     let path = exe
         .to_str()
         .filter(|p| exe.is_absolute() && !p.contains(['\n', '\r']));
     let path =
         path.ok_or_else(|| io::Error::other("Unsupported executable path for a desktop entry"))?;
-    Ok(render_launcher(path, true))
+    Ok(render_launcher(template, path, true))
 }
 
-fn render_launcher(path: &str, wrap: bool) -> String {
+fn render_launcher(template: &str, path: &str, wrap: bool) -> String {
     // GIO checks the executable token before expanding %% escapes. Put a literal
     // program first and let GIO expand the app path as an argument instead.
     let prefix = if wrap && path.contains(['%', '=']) {
@@ -43,7 +43,7 @@ fn render_launcher(path: &str, wrap: bool) -> String {
         quoted.push(c);
     }
     format!("{MARKER}{path}\n")
-        + &TEMPLATE.replace(
+        + &template.replace(
             "Exec=gentle-shell-gpui %f",
             &format!("Exec={prefix}\"{}\" %f", quoted.replace('\\', "\\\\")),
         )
@@ -89,10 +89,20 @@ enum Change {
 }
 
 fn change(data: &Path, exe: Option<&Path>, install: bool) -> io::Result<Change> {
+    change_with_template(data, exe, install, TEMPLATE)
+}
+
+fn change_with_template(
+    data: &Path,
+    exe: Option<&Path>,
+    install: bool,
+    template: &str,
+) -> io::Result<Change> {
     let generated = if install {
-        Some(launcher(exe.ok_or_else(|| {
-            io::Error::other("Missing executable path")
-        })?)?)
+        Some(launcher(
+            template,
+            exe.ok_or_else(|| io::Error::other("Missing executable path"))?,
+        )?)
     } else {
         None
     };
@@ -103,14 +113,17 @@ fn change(data: &Path, exe: Option<&Path>, install: bool) -> io::Result<Change> 
     let previous_icon = existing(&icon_path)?;
 
     let mut outcome = Change::Applied;
-    if let Some(previous) = previous_entry.as_deref().filter(|p| !managed_entry(p)) {
+    if let Some(previous) = previous_entry
+        .as_deref()
+        .filter(|p| !managed_entry(template, p))
+    {
         // Match the historical unmarked output for this executable only. It
         // may belong to the user: leave it unchanged on both install and remove.
         let matches_unmarked = exe
             .filter(|p| p.is_absolute())
             .and_then(Path::to_str)
             .filter(|p| !p.contains(['%', '\n', '\r']))
-            .map(|p| render_launcher(p, false))
+            .map(|p| render_launcher(template, p, false))
             .is_some_and(|entry| entry.split_once('\n').unwrap().1.as_bytes() == previous);
         if !matches_unmarked {
             return Err(conflict(&entry_path));
@@ -151,15 +164,20 @@ fn change(data: &Path, exe: Option<&Path>, install: bool) -> io::Result<Change> 
     Ok(outcome)
 }
 
-fn managed_entry(bytes: &[u8]) -> bool {
+fn managed_entry(template: &str, bytes: &[u8]) -> bool {
     std::str::from_utf8(bytes)
         .ok()
         .and_then(|content| content.lines().next())
         .and_then(|line| line.strip_prefix(MARKER))
         .is_some_and(|p| {
-            launcher(Path::new(p)).is_ok_and(|entry| {
-                entry.as_bytes() == bytes || render_launcher(p, false).as_bytes() == bytes
-            })
+            [template, include_str!("launcher-v1.desktop")]
+                .into_iter()
+                .any(|known| {
+                    launcher(known, Path::new(p)).is_ok_and(|entry| {
+                        entry.as_bytes() == bytes
+                            || render_launcher(known, p, false).as_bytes() == bytes
+                    })
+                })
         })
 }
 

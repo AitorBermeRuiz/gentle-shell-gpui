@@ -45,12 +45,15 @@ fn install_relocate_and_remove_without_using_fixed_staging_paths() {
         fs::write(path.with_extension("gentle-install"), "unrelated file").unwrap();
     }
     change(&root.0, Some(&exe), true).unwrap();
-    assert_eq!(fs::read_to_string(&entry).unwrap(), launcher(&exe).unwrap());
+    assert_eq!(
+        fs::read_to_string(&entry).unwrap(),
+        launcher(TEMPLATE, &exe).unwrap()
+    );
     assert!(icon.is_file());
     change(&root.0, Some(&moved), true).unwrap();
     assert_eq!(
         fs::read_to_string(&entry).unwrap(),
-        launcher(&moved).unwrap()
+        launcher(TEMPLATE, &moved).unwrap()
     );
     change(&root.0, None, false).unwrap();
     assert!(!entry.exists() && !icon.exists());
@@ -82,7 +85,7 @@ fn preserves_unmarked_legacy_launcher_and_identical_preexisting_icon() {
     let exe = root.exe("Gentle = Shell");
     let entry = root.0.join(ENTRY);
     let icon = root.0.join(ICON);
-    let generated = render_launcher(exe.to_str().unwrap(), false);
+    let generated = render_launcher(TEMPLATE, exe.to_str().unwrap(), false);
     let (_, legacy) = generated.split_once('\n').unwrap();
     fs::create_dir_all(entry.parent().unwrap()).unwrap();
     fs::create_dir_all(icon.parent().unwrap()).unwrap();
@@ -107,7 +110,7 @@ fn edited_launcher_refuses_install_and_remove_without_touching_icon() {
     let icon = root.0.join(ICON);
     change(&root.0, Some(&exe), true).unwrap();
     let original_icon = fs::read(&icon).unwrap();
-    let edited = launcher(&exe)
+    let edited = launcher(TEMPLATE, &exe)
         .unwrap()
         .replace("Name=Gentle Shell", "Name=Custom Shell");
     fs::write(&entry, &edited).unwrap();
@@ -166,4 +169,45 @@ fn refresh_skips_a_missing_applications_directory() {
     let applications = root.0.join("applications");
     assert_eq!(refresh_database(&applications), Ok(()));
     assert!(!applications.exists());
+}
+
+#[test]
+fn a_new_template_can_update_or_remove_the_original_launcher() {
+    let root = DataHome::new();
+    let exe = root.exe("Gentle Shell");
+    let entry = root.0.join(ENTRY);
+    let icon = root.0.join(ICON);
+    let original = include_str!("launcher-v1.desktop");
+    let next = original.replace("Name=Gentle Shell", "Name=Gentle Shell Desktop");
+    assert_ne!(next, original);
+    change_with_template(&root.0, Some(&exe), true, original).unwrap();
+    let installed = fs::read_to_string(&entry).unwrap();
+    let installed_icon = fs::read(&icon).unwrap();
+    let edited = format!("{installed}Keywords=custom;\n");
+    fs::write(&entry, &edited).unwrap();
+    for install in [true, false] {
+        assert!(change_with_template(&root.0, Some(&exe), install, &next).is_err());
+        assert_eq!(fs::read_to_string(&entry).unwrap(), edited);
+        assert_eq!(fs::read(&icon).unwrap(), installed_icon);
+    }
+    fs::write(&entry, &installed).unwrap();
+    change_with_template(&root.0, Some(&exe), true, &next).unwrap();
+    assert_eq!(
+        fs::read_to_string(&entry).unwrap(),
+        installed.replace("Name=Gentle Shell", "Name=Gentle Shell Desktop")
+    );
+    assert_eq!(fs::read(&icon).unwrap(), installed_icon);
+    fs::write(&entry, installed).unwrap();
+    change_with_template(&root.0, None, false, &next).unwrap();
+    assert!(!entry.exists() && !icon.exists());
+}
+
+#[test]
+fn quotes_reserved_exec_characters() {
+    let entry = render_launcher(TEMPLATE, r#"/opt/"\$`"#, true);
+    assert!(
+        entry
+            .lines()
+            .any(|line| line == r#"Exec="/opt/\\"\\\\\\$\\`" %f"#)
+    );
 }
