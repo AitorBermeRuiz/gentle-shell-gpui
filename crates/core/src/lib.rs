@@ -29,6 +29,7 @@ pub mod hydration;
 pub mod ides;
 pub mod input_style;
 pub mod interface_size;
+pub mod keymap;
 pub mod list_nav;
 pub mod markdown;
 pub mod music;
