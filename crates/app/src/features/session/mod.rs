@@ -583,7 +583,8 @@ impl SessionView {
 
     /// The same availability policy used by the menus and direct submission.
     fn command_pending(&self, name: &str) -> bool {
-        gentle_core::commands::soon(name)
+        matches!(name, "gentle:guide" | "gentle:panel")
+            || gentle_core::commands::soon(name)
             || self.commands().iter().any(|command| command.name == name && command.is_soon())
     }
 

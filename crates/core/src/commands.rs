@@ -79,11 +79,14 @@ pub fn route(text: &str) -> Option<Screen> {
     })
 }
 
-/// Internal transport commands, not user-facing actions.
+/// Internal transport commands and terminal surfaces intentionally omitted from Desktop.
 pub fn hidden(name: &str) -> bool {
     let name = name.trim().trim_start_matches('/');
     let name = name.split_whitespace().next().unwrap_or_default();
-    matches!(name, "gentle:desktop" | "gentle-ui:event")
+    matches!(
+        name,
+        "gentle:desktop" | "gentle-ui:event" | "gentle:guide" | "gentle:panel"
+    )
 }
 
 /// Known commands without a Desktop implementation, also on older peers.
@@ -94,10 +97,8 @@ const SOON: &[(&str, &str)] = &[
     ("share", "Share a session"),
     ("trust", "Save project trust decision"),
     ("gentle:customize", "Customize Gentle Shell"),
-    ("gentle:guide", "Guided tour of Gentle Shell"),
     ("gentle:voice", "Local voice dictation"),
     ("gentle:music", "Control the terminal music player"),
-    ("gentle:panel", "Open the terminal sidebar panel"),
     ("history", "Search prompt history"),
     ("gentle:images", "List cached draft image paths"),
     ("gentle:review-session-permission", "Manage terminal review session permission"),
@@ -322,6 +323,8 @@ mod tests {
         }
         assert_eq!(rows.iter().filter(|row| row.name == "future:terminal").count(), 1);
         assert!(!rows.iter().any(|row| row.name == "gentle:desktop"));
+        let excluded = [("gentle:guide".into(), "Guide".into()), ("gentle:panel".into(), "Panel".into())];
+        assert!(menu(&[], &[], &[], &excluded).iter().all(|row| !hidden(&row.name)));
         for (name, _) in SOON {
             assert!(pending(name));
             assert!(!hidden(name));
@@ -451,10 +454,12 @@ mod tests {
     }
 
     #[test]
-    fn hides_internal_commands_only() {
+    fn hides_internal_and_excluded_terminal_commands() {
         for name in [
             "gentle:desktop",
             "/gentle:desktop request",
+            "gentle:guide",
+            "gentle:panel",
             "gentle-ui:event",
             "/gentle-ui:event {\"id\":\"ui-1\"}",
         ] {

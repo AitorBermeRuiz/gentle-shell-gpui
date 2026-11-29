@@ -387,9 +387,12 @@ mod tests {
     fn backend_commands_skip_dead_ones_and_open_native_screens() {
         assert_eq!(action("gentle:desktop"), None);
         assert_eq!(action("gentle-ui:event"), None);
-        for name in ["gentle:guide", "history", "gentle:panel"] {
-            assert_eq!(command_row(command(name, "Pending", false)).unwrap().meta, "SOON");
-        }
+        assert_eq!(action("gentle:guide"), None);
+        assert_eq!(action("gentle:panel"), None);
+        assert_eq!(
+            command_row(command("history", "Pending", false)).unwrap().meta,
+            "SOON"
+        );
         let mut future = command("future:terminal", "Future", false);
         future.pending = true;
         assert_eq!(command_row(future).unwrap().meta, "SOON");
