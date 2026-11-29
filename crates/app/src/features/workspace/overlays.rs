@@ -194,6 +194,7 @@ impl Workspace {
             } => self.pick_workspace_folder(Some(name), window, cx),
             PaletteAction::OpenFile(path) => self.open_file(path, window, cx),
             PaletteAction::SwitchBranch(branch) => self.confirm_switch_branch(branch, window, cx),
+            PaletteAction::OpenWorktree(folder) => self.open_agent_tab(folder, window, cx),
             PaletteAction::BrowserCard { stage, command } => {
                 self.run_card_command(stage, command, window, cx)
             }

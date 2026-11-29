@@ -157,9 +157,10 @@ impl Workspace {
             .children(space.tabs.iter().enumerate().map(|(i, tab)| {
                 let active = i == space.active;
                 let running = self.tab_running(tab);
-                let needs_you = tab.leaves().iter().any(|id| {
-                    self.panes.get(id).is_some_and(|pane| pane.needs_you)
-                });
+                let needs_you = tab
+                    .leaves()
+                    .iter()
+                    .any(|id| self.panes.get(id).is_some_and(|pane| pane.needs_you));
                 let focused = tab.focused();
                 let saved = tab.state.saved_focused();
                 let kind = match (&focused, &saved) {

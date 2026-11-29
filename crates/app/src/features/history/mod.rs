@@ -419,7 +419,8 @@ impl HistoryView {
         let dirty = history.dirty;
         let total = history.total;
         let (indices, graph, counts) = if self.mode == GraphMode::Smart && !filtering {
-            let folded = gentle_core::git::log::folded_history(&self.commits, &self.expanded_merges);
+            let folded =
+                gentle_core::git::log::folded_history(&self.commits, &self.expanded_merges);
             (folded.indices, folded.graph, folded.counts)
         } else {
             let graph = if self.mode == GraphMode::FirstParent {

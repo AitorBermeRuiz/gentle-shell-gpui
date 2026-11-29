@@ -452,7 +452,9 @@ mod tests {
         p.place(LayoutTool::Providers, ToolPlacement::Left);
         p.place(LayoutTool::Profiles, ToolPlacement::Hidden);
 
-        let top = p.rail_tools(ToolPlacement::Right, false).collect::<Vec<_>>();
+        let top = p
+            .rail_tools(ToolPlacement::Right, false)
+            .collect::<Vec<_>>();
         assert_eq!(top.first(), Some(&LayoutTool::Files));
         assert!(top.iter().all(|tool| !tool.rail_footer()));
         assert_eq!(
@@ -463,23 +465,43 @@ mod tests {
             p.rail_tools(ToolPlacement::Left, true).collect::<Vec<_>>(),
             vec![LayoutTool::Providers]
         );
-        assert!(!p.rail_tools(ToolPlacement::Right, true).any(|tool| tool == LayoutTool::Profiles));
+        assert!(
+            !p.rail_tools(ToolPlacement::Right, true)
+                .any(|tool| tool == LayoutTool::Profiles)
+        );
     }
 
     #[test]
     fn expanded_history_is_part_of_git_without_a_second_shortcut() {
         let mut profiles = LayoutProfiles::default();
-        profiles.expanded.place(LayoutTool::History, ToolPlacement::Right);
+        profiles
+            .expanded
+            .place(LayoutTool::History, ToolPlacement::Right);
         profiles.expanded.dock = LayoutTool::History;
-        profiles.minimal.place(LayoutTool::History, ToolPlacement::Title);
+        profiles
+            .minimal
+            .place(LayoutTool::History, ToolPlacement::Title);
         profiles.normalize();
-        assert!(!profiles.expanded.rail_tools(ToolPlacement::Right, false)
-            .any(|tool| tool == LayoutTool::History));
-        assert!(profiles.expanded.rail_tools(ToolPlacement::Right, false)
-            .any(|tool| tool == LayoutTool::Git));
+        assert!(
+            !profiles
+                .expanded
+                .rail_tools(ToolPlacement::Right, false)
+                .any(|tool| tool == LayoutTool::History)
+        );
+        assert!(
+            profiles
+                .expanded
+                .rail_tools(ToolPlacement::Right, false)
+                .any(|tool| tool == LayoutTool::Git)
+        );
         assert_eq!(profiles.expanded.dock, LayoutTool::History);
-        assert!(profiles.minimal.shortcuts.iter().any(|s|
-            s.tool == LayoutTool::History && s.placement == ToolPlacement::Title));
+        assert!(
+            profiles
+                .minimal
+                .shortcuts
+                .iter()
+                .any(|s| s.tool == LayoutTool::History && s.placement == ToolPlacement::Title)
+        );
     }
 
     #[test]

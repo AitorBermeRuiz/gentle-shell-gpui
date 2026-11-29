@@ -1,7 +1,8 @@
 //! What the switcher reads from disk: files under the workspace root and
-//! local git branches; plus `git switch` for the branch rows.
+//! local git branches (with the worktree each is checked out in); plus
+//! `git switch` for the branch rows.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Files under `root`, relative, honoring `.gitignore`; at most `cap`. The
@@ -32,10 +33,26 @@ fn git_command(root: &Path) -> Command {
     command
 }
 
-/// Local branches, `(name, is_current)`; empty outside a repository.
-pub(super) fn list_branches(root: &Path) -> Vec<(String, bool)> {
+/// A local branch as the switcher lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Branch {
+    pub name: String,
+    /// Checked out here.
+    pub current: bool,
+    /// The folder of the other worktree it is checked out in (git keeps a
+    /// branch in one at a time): choosing it opens an agent tab there.
+    pub worktree: Option<PathBuf>,
+    /// That worktree's folder is gone.
+    pub missing: bool,
+}
+
+/// Local branches; empty outside a repository.
+pub(super) fn list_branches(root: &Path) -> Vec<Branch> {
     let Ok(out) = git_command(root)
-        .args(["branch", "--format=%(HEAD)%(refname:short)"])
+        .args([
+            "branch",
+            "--format=%(HEAD)%00%(worktreepath)%00%(refname:short)",
+        ])
         .output()
     else {
         return Vec::new();
@@ -43,15 +60,34 @@ pub(super) fn list_branches(root: &Path) -> Vec<(String, bool)> {
     if !out.status.success() {
         return Vec::new();
     }
-    parse_branches(&String::from_utf8_lossy(&out.stdout))
+    let mut branches = parse_branches(&String::from_utf8_lossy(&out.stdout));
+    for branch in &mut branches {
+        if let Some(folder) = &branch.worktree {
+            let folder = crate::features::backend::host_path(root, &folder.to_string_lossy());
+            branch.missing = !folder.exists();
+            branch.worktree = Some(folder);
+        }
+    }
+    branches
 }
 
-fn parse_branches(raw: &str) -> Vec<(String, bool)> {
+/// `git branch --format=%(HEAD)%00%(worktreepath)%00%(refname:short)`; a
+/// detached HEAD's `(HEAD detached at …)` line is skipped.
+fn parse_branches(raw: &str) -> Vec<Branch> {
     raw.lines()
         .filter_map(|line| {
-            let (head, name) = line.split_at_checked(1)?;
-            let name = name.trim();
-            (!name.is_empty() && !name.starts_with('(')).then(|| (name.to_string(), head == "*"))
+            let mut fields = line.split('\0');
+            let (head, folder, name) = (fields.next()?, fields.next()?, fields.next()?.trim());
+            if name.is_empty() || name.starts_with('(') {
+                return None;
+            }
+            let current = head == "*";
+            Some(Branch {
+                name: name.to_string(),
+                current,
+                worktree: (!current && !folder.is_empty()).then(|| PathBuf::from(folder)),
+                missing: false,
+            })
         })
         .collect()
 }
@@ -71,14 +107,72 @@ pub fn switch_branch(root: &Path, branch: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_branches;
+    use std::path::PathBuf;
+
+    use super::{Branch, list_branches, parse_branches};
 
     #[test]
-    fn branches_parse_with_the_current_one_marked() {
-        let raw = "*main\n feature/x\n (HEAD detached at 1234)\n\n";
+    fn branches_parse_with_the_current_one_and_worktrees_marked() {
+        let raw = "*\0/code/shop\0main\n \0/code/shop.worktrees/login\0feature/login\n \0\0feature/x\n*\0/code/shop\0(HEAD detached at 1234)\n\n";
+        let branch = |name: &str, current: bool, worktree: Option<&str>| Branch {
+            name: name.to_string(),
+            current,
+            worktree: worktree.map(PathBuf::from),
+            missing: false,
+        };
         assert_eq!(
             parse_branches(raw),
-            vec![("main".to_string(), true), ("feature/x".to_string(), false)]
+            vec![
+                branch("main", true, None),
+                branch("feature/login", false, Some("/code/shop.worktrees/login")),
+                branch("feature/x", false, None),
+            ]
         );
+    }
+
+    /// Against a real repository: a branch in another worktree names its
+    /// folder, and says when that folder is gone.
+    #[test]
+    fn branches_in_other_worktrees_against_temp_repo() {
+        use crate::features::git::{add_worktree, run, toplevel};
+        if pi_rpc::command("git").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "gs-palette-branches-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |args: &[&str]| run(&dir, args).unwrap();
+        sh(&["init", "-q", "-b", "main"]);
+        sh(&["config", "user.email", "t@example.com"]);
+        sh(&["config", "user.name", "T"]);
+        sh(&["config", "commit.gpgsign", "false"]);
+        sh(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        sh(&["branch", "plain"]);
+        let top = toplevel(&dir).unwrap();
+        let login = add_worktree(&top, "login", true).unwrap();
+        let gone = add_worktree(&top, "gone", true).unwrap();
+        std::fs::remove_dir_all(&gone).unwrap();
+
+        let branches = list_branches(&top);
+        let find = |name: &str| branches.iter().find(|b| b.name == name).unwrap();
+        assert!(find("main").current && find("main").worktree.is_none());
+        assert_eq!(find("plain").worktree, None);
+        assert_eq!(find("login").worktree.as_deref(), Some(login.as_path()));
+        assert!(!find("login").missing);
+        assert_eq!(find("gone").worktree.as_deref(), Some(gone.as_path()));
+        assert!(find("gone").missing);
+        // From the linked worktree, the main one's branch is the one elsewhere.
+        let from_login = list_branches(&login);
+        let main = from_login.iter().find(|b| b.name == "main").unwrap();
+        assert_eq!(main.worktree.as_deref(), Some(top.as_path()));
+
+        let _ = std::fs::remove_dir_all(login.parent().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

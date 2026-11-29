@@ -7,7 +7,7 @@ use gpui_kit::assets::IconName;
 use crate::shared::ui;
 use gentle_core::fuzzy::{Needle, fuzzy_score, rank_files};
 
-use super::{Category, Line, PaletteAction, PaletteView, Row, WorkspaceRow};
+use super::{Branch, Category, Line, PaletteAction, PaletteView, Row, WorkspaceRow};
 
 impl PaletteView {
     /// Re-match the rows against the current query and category.
@@ -178,35 +178,57 @@ impl PaletteView {
             .collect()
     }
 
+    /// Local branches, the current one first. One checked out in another
+    /// worktree names that folder and opens an agent tab there (a switch
+    /// would fail); a folder that is gone says so and opens nothing.
     fn branch_rows(&self, cap: usize) -> Vec<Row> {
         let Some(branches) = &self.branches else {
             return Vec::new();
         };
-        let mut scored: Vec<(usize, &(String, bool))> = branches
+        let mut scored: Vec<(usize, &Branch)> = branches
             .iter()
-            .filter_map(|b| Some((fuzzy_score(&self.needle.lower, &b.0)?, b)))
+            .filter_map(|b| Some((fuzzy_score(&self.needle.lower, &b.name)?, b)))
             .collect();
-        scored.sort_by_key(|(score, (_, current))| (!*current, *score));
+        scored.sort_by_key(|(score, b)| (!b.current, *score));
         scored
             .into_iter()
             .take(cap)
-            .map(|(_, (name, current))| Row {
-                icon: if *current {
-                    IconName::Check
-                } else {
-                    IconName::GitBranch
-                },
-                title: name.clone(),
-                meta: if *current {
-                    "current".into()
-                } else {
-                    String::new()
-                },
-                detail: String::new(),
-                group: "Branches",
-                action: PaletteAction::SwitchBranch(name.clone()),
-                workspace: None,
-                current: *current,
+            .map(|(_, b)| {
+                let (icon, meta, detail, action) = match &b.worktree {
+                    Some(folder) => {
+                        let (prefix, leaf) = ui::split_path(folder);
+                        (
+                            IconName::FolderGit,
+                            if b.missing {
+                                "worktree folder missing"
+                            } else {
+                                "in worktree"
+                            },
+                            format!("{prefix}{leaf}"),
+                            PaletteAction::OpenWorktree(folder.clone()),
+                        )
+                    }
+                    None => (
+                        if b.current {
+                            IconName::Check
+                        } else {
+                            IconName::GitBranch
+                        },
+                        if b.current { "current" } else { "" },
+                        String::new(),
+                        PaletteAction::SwitchBranch(b.name.clone()),
+                    ),
+                };
+                Row {
+                    icon,
+                    title: b.name.clone(),
+                    meta: meta.into(),
+                    detail,
+                    group: "Branches",
+                    action,
+                    workspace: None,
+                    current: b.current,
+                }
             })
             .collect()
     }

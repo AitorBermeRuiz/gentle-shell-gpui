@@ -237,7 +237,12 @@ impl HistoryView {
                 ui::sidebar_section_tab(IconName::GitBranch, "Branches", 0, false)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(GitSection::Branches))),
             )
-            .child(ui::sidebar_section_tab(IconName::GitGraph, "History", 0, true))
+            .child(ui::sidebar_section_tab(
+                IconName::GitGraph,
+                "History",
+                0,
+                true,
+            ))
     }
 
     fn render_graph_modes(&self, cx: &mut Context<Self>) -> Div {
@@ -257,24 +262,30 @@ impl HistoryView {
                     .dropdown_menu(move |menu, _, _| {
                         GraphMode::ALL.into_iter().fold(menu, |menu, target| {
                             let weak = weak.clone();
-                            menu.item(PopupMenuItem::new(target.label()).checked(mode == target)
-                                .on_click(move |_, _, cx| {
-                                    let _ = weak.update(cx, |this, cx| this.set_mode(target, cx));
-                                }))
+                            menu.item(
+                                PopupMenuItem::new(target.label())
+                                    .checked(mode == target)
+                                    .on_click(move |_, _, cx| {
+                                        let _ =
+                                            weak.update(cx, |this, cx| this.set_mode(target, cx));
+                                    }),
+                            )
                         })
                     }),
             )
             .child(div().flex_1())
-            .when(self.docked, |d| d.child(
-                Button::new("git-open-full")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::Maximize2))
-                    .tooltip("Open full Git history in a tab")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.emit(OpenFullHistory(this.toplevel.clone(), this.scope.clone()));
-                    })),
-            ))
+            .when(self.docked, |d| {
+                d.child(
+                    Button::new("git-open-full")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::Maximize2))
+                        .tooltip("Open full Git history in a tab")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.emit(OpenFullHistory(this.toplevel.clone(), this.scope.clone()));
+                        })),
+                )
+            })
     }
 
     /// The scope picker, the filter and the actions. Only in a repository.
@@ -706,8 +717,8 @@ impl HistoryView {
 
     fn pan_graph(&mut self, direction: f32, cx: &mut Context<Self>) {
         let (layout, viewport, pan) = self.sidebar_graph_geometry();
-        self.graph_pan = (pan + direction * layout.pan_step(viewport))
-            .clamp(0., layout.max_pan(viewport));
+        self.graph_pan =
+            (pan + direction * layout.pan_step(viewport)).clamp(0., layout.max_pan(viewport));
         cx.notify();
     }
 
@@ -808,16 +819,20 @@ impl HistoryView {
             .child(self.render_row(ix, line, lanes, window, cx))
             // UniformList also calls its processor to measure a single row.
             // Publish the actual visible batch only when its first row paints.
-            .when(first, |d| d.child(
-                canvas(
-                    |_, _, _| (),
-                    move |_, _, _, cx| {
-                        if measured.replace(count) != count {
-                            cx.notify(view);
-                        }
-                    },
-                ).absolute().size_full()
-            ))
+            .when(first, |d| {
+                d.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, _, _, cx| {
+                            if measured.replace(count) != count {
+                                cx.notify(view);
+                            }
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
             .into_any_element()
     }
 
@@ -877,32 +892,35 @@ impl HistoryView {
                 .hover(|s| s.bg(ui::surface_hover()))
                 .on_click(cx.listener(|this, _, _, cx| this.load_earlier(cx)))
                 .child(
-                    self.graph_cell(RowGraph::earlier(), lanes).when(!self.docked, |d| d.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .w(px(graph::PAD * 2.))
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
+                    self.graph_cell(RowGraph::earlier(), lanes)
+                        .when(!self.docked, |d| {
+                            d.child(
                                 div()
-                                    .h(rems(18. / 16.))
-                                    .min_w(rems(18. / 16.))
-                                    .px_1()
-                                    .rounded_full()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .w(px(graph::PAD * 2.))
+                                    .h_full()
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .bg(ui::info().opacity(0.16))
-                                    .font_family(ui::mono())
-                                    .text_size(ui::code_rems(10.))
-                                    .text_color(ui::info())
-                                    .child(count.to_string()),
-                            ),
-                    )),
+                                    .child(
+                                        div()
+                                            .h(rems(18. / 16.))
+                                            .min_w(rems(18. / 16.))
+                                            .px_1()
+                                            .rounded_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .bg(ui::info().opacity(0.16))
+                                            .font_family(ui::mono())
+                                            .text_size(ui::code_rems(10.))
+                                            .text_color(ui::info())
+                                            .child(count.to_string()),
+                                    ),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -924,7 +942,9 @@ impl HistoryView {
                     d.child(Spinner::new().xsmall().color(ui::muted()))
                 })
                 .into_any_element(),
-            Line::Commit(i, graph_index) => self.render_commit(row, i, graph_index, lanes, window, cx),
+            Line::Commit(i, graph_index) => {
+                self.render_commit(row, i, graph_index, lanes, window, cx)
+            }
         }
     }
 
@@ -1053,7 +1073,11 @@ impl HistoryView {
             .when(self.docked, |d| {
                 d.text_size(rems(ui::SIDEBAR_TEXT_SIZE / 16.))
             })
-            .text_color(if graph_row.mainline || filtering { ui::fg() } else { ui::muted() })
+            .text_color(if graph_row.mainline || filtering {
+                ui::fg()
+            } else {
+                ui::muted()
+            })
             .child(commit.subject.clone());
         let refs = h_flex()
             .id(("history-refs", i))
@@ -1073,9 +1097,21 @@ impl HistoryView {
                 .child(refs.max_w(relative(0.55)).flex_shrink_0())
                 .into_any_element()
         } else if fit == Fit::Wide {
-            h_flex().flex_1().min_w_0().gap_1().child(subject).child(refs.max_w(relative(0.40))).into_any_element()
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(subject)
+                .child(refs.max_w(relative(0.40)))
+                .into_any_element()
         } else {
-            v_flex().flex_1().min_w_0().gap_0p5().child(subject).child(refs).into_any_element()
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(subject)
+                .child(refs)
+                .into_any_element()
         };
         row.cursor_pointer()
             .when(selected, |d| d.bg(ui::raised()))
@@ -1089,8 +1125,15 @@ impl HistoryView {
                     Button::new(("git-fold-merge", i))
                         .ghost()
                         .xsmall()
-                        .icon(Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }))
-                        .tooltip(format!("{} {count} loaded merged commits", if expanded { "Hide" } else { "Show" }))
+                        .icon(Icon::new(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        }))
+                        .tooltip(format!(
+                            "{} {count} loaded merged commits",
+                            if expanded { "Hide" } else { "Show" }
+                        ))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.toggle_merge(merge_hash.clone(), cx);
@@ -1378,7 +1421,9 @@ impl HistoryView {
                         };
                         let first = range.start;
                         range
-                            .map(|ix| this.render_line(ix, lines[ix], &lanes, ix == first, window, cx))
+                            .map(|ix| {
+                                this.render_line(ix, lines[ix], &lanes, ix == first, window, cx)
+                            })
                             .collect::<Vec<_>>()
                     }),
                 )
@@ -1881,8 +1926,12 @@ impl HistoryView {
                 let text = if self.filtering() {
                     format!("{shown} of {} loaded commits match", self.commits.len())
                 } else if self.mode == GraphMode::Smart {
-                    format!("{shown} visible · {} folded · {} of {} loaded",
-                        self.commits.len().saturating_sub(shown), self.commits.len(), history.total)
+                    format!(
+                        "{shown} visible · {} folded · {} of {} loaded",
+                        self.commits.len().saturating_sub(shown),
+                        self.commits.len(),
+                        history.total
+                    )
                 } else {
                     format!(
                         "Showing {} of {} commits",
@@ -1929,7 +1978,9 @@ impl Render for HistoryView {
                 .size_full(),
             )
             .child(self.render_header(window, cx))
-            .when(self.integrated_git, |d| d.child(self.render_git_sections(cx)))
+            .when(self.integrated_git, |d| {
+                d.child(self.render_git_sections(cx))
+            })
             .children(self.render_toolbar(window, cx))
             .child(self.render_graph_modes(cx))
             .children(self.render_graph_navigation(cx))

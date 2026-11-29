@@ -372,7 +372,10 @@ mod tests {
         assert!(!main.commits.iter().any(|c| c.subject == "f1"));
         let first = history_mode(&repo.0, &Scope::Head, 2, true).unwrap();
         let page = earlier(&repo.0, &Scope::Head, &first.commits[0].hash, 2, 3, true).unwrap();
-        assert_eq!(append_page(&first.commits, 2, page).unwrap(), main.commits[..5]);
+        assert_eq!(
+            append_page(&first.commits, 2, page).unwrap(),
+            main.commits[..5]
+        );
     }
 
     #[test]
