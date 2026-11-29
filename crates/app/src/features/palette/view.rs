@@ -77,7 +77,7 @@ impl PaletteView {
             .when(!selected, |d| d.hover(|s| s.bg(ui::surface_hover())))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.renaming.is_none() {
-                    cx.emit(PaletteEvent::Run(action.clone()));
+                    Self::run(&action, cx);
                 }
             }))
             .when(selected, |d| {

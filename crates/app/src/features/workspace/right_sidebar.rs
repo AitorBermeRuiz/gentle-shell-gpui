@@ -68,7 +68,8 @@ impl Workspace {
             return;
         }
         let view = cx.new(|cx| {
-            let mut view = crate::features::history::HistoryView::new_docked(cwd.clone(), window, cx);
+            let mut view =
+                crate::features::history::HistoryView::new_docked(cwd.clone(), window, cx);
             view.set_integrated_git(integrated, cx);
             view
         });
@@ -76,11 +77,17 @@ impl Workspace {
             &view,
             window,
             |this, _, event: &crate::features::history::OpenFullHistory, window, cx| {
-                let Some(id) = this.new_factory_pane(PaneKind::History, event.0.clone(), window, cx) else {
+                let Some(id) =
+                    this.new_factory_pane(PaneKind::History, event.0.clone(), window, cx)
+                else {
                     return;
                 };
                 if let Some(view) = this.panes.get(&id).and_then(|pane| {
-                    pane.item.view.clone().downcast::<crate::features::history::HistoryView>().ok()
+                    pane.item
+                        .view
+                        .clone()
+                        .downcast::<crate::features::history::HistoryView>()
+                        .ok()
                 }) {
                     view.update(cx, |view, cx| view.show(event.1.clone(), cx));
                 }
@@ -89,7 +96,8 @@ impl Workspace {
                     this.toggle_sidebar(cx);
                 }
             },
-        ).detach();
+        )
+        .detach();
         cx.subscribe_in(
             &view,
             window,

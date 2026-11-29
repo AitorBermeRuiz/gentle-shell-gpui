@@ -74,14 +74,13 @@ fn expanded_agent_status(running: bool, needs_you: bool, reduce_motion: bool) ->
         .items_center()
         .justify_center();
     Some(if needs_you {
-        slot.child(
-            div()
-                .size(rems(6. / 16.))
-                .rounded_full()
-                .bg(ui::warning()),
-        )
+        slot.child(div().size(rems(6. / 16.)).rounded_full().bg(ui::warning()))
     } else if reduce_motion {
-        slot.child(Icon::new(IconName::Loader).xsmall().text_color(ui::accent()))
+        slot.child(
+            Icon::new(IconName::Loader)
+                .xsmall()
+                .text_color(ui::accent()),
+        )
     } else {
         slot.child(ui::spinner(gpui_kit::component::Size::XSmall, ui::accent()))
     })
@@ -147,11 +146,7 @@ pub(super) fn saved_title(pane: &SavedPane) -> SharedString {
 
 impl Workspace {
     /// The left sidebar's content.
-    pub(super) fn render_tab_sidebar(
-        &self,
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn render_tab_sidebar(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         if compact {
             self.render_compact_sidebar(self.sidebar_compact, cx)
         } else {

@@ -74,7 +74,10 @@ impl LaneLayout {
     pub fn visible_range(self, pan: f32, viewport: f32, lanes: usize) -> (usize, usize) {
         let first = ((pan - PAD) / self.step).ceil().max(0.) as usize;
         let last = ((pan + viewport - PAD) / self.step).floor().max(0.) as usize;
-        (first.min(lanes.saturating_sub(1)) + 1, last.min(lanes.saturating_sub(1)) + 1)
+        (
+            first.min(lanes.saturating_sub(1)) + 1,
+            last.min(lanes.saturating_sub(1)) + 1,
+        )
     }
 
     fn x(self, lane: usize) -> f32 {
@@ -261,24 +264,58 @@ impl RowGraph {
         for edge in &self.top {
             let dashed = self.dashed_top && edge.from == 0 && edge.to == 0;
             let end = point(x(edge.to), into(edge.to));
-            line(window, point(x(edge.from), top), end, edge.color, dashed, stroke);
+            line(
+                window,
+                point(x(edge.from), top),
+                end,
+                edge.color,
+                dashed,
+                stroke,
+            );
         }
         if self.dashed_top && !self.top.iter().any(|e| e.to == 0) {
-            line(window, point(x(0), top), point(x(0), into(0)), 0, true, stroke);
+            line(
+                window,
+                point(x(0), top),
+                point(x(0), into(0)),
+                0,
+                true,
+                stroke,
+            );
         }
         for edge in &self.bottom {
             let start = point(x(edge.from), out_of(edge.from));
-            line(window, start, point(x(edge.to), bottom), edge.color, false, stroke);
+            line(
+                window,
+                start,
+                point(x(edge.to), bottom),
+                edge.color,
+                false,
+                stroke,
+            );
         }
         if self.dashed_bottom {
-            line(window, point(x(0), out_of(0)), point(x(0), bottom), 0, true, stroke);
+            line(
+                window,
+                point(x(0), out_of(0)),
+                point(x(0), bottom),
+                0,
+                true,
+                stroke,
+            );
         }
 
         let color = lane_color(self.color);
         let center = point(x(self.lane), mid);
         match self.node {
             Node::Commit => {
-                circle(window, center, (NODE - 1.5) * scale, color.opacity(0.22), None);
+                circle(
+                    window,
+                    center,
+                    (NODE - 1.5) * scale,
+                    color.opacity(0.22),
+                    None,
+                );
                 circle(window, center, 3.5 * scale, color, None);
             }
             Node::Head => circle(
@@ -374,8 +411,16 @@ mod tests {
         let row = GraphRow {
             lane: 8,
             color: 1,
-            top: vec![Edge { from: 3, to: 3, color: 1 }],
-            bottom: vec![Edge { from: 8, to: 12, color: 1 }],
+            top: vec![Edge {
+                from: 3,
+                to: 3,
+                color: 1,
+            }],
+            bottom: vec![Edge {
+                from: 8,
+                to: 12,
+                color: 1,
+            }],
             mainline: false,
             branch: None,
             lane_tip: false,

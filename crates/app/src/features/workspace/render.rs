@@ -132,12 +132,8 @@ impl Workspace {
         };
         let pointer = f32::from(distance) / scale - 6. - rail;
         let window_width = f32::from(window.viewport_size().width) / scale;
-        let effective = self.responsive_geometry(
-            window_width,
-            scale,
-            std::time::Instant::now(),
-            cx,
-        );
+        let effective =
+            self.responsive_geometry(window_width, scale, std::time::Instant::now(), cx);
         let side = drag.side;
         let rendered_width = match side {
             Side::Tabs if effective.compact => return,
@@ -239,10 +235,8 @@ impl Render for Workspace {
         self.files_sidebar_motion.suspended =
             self.sidebar_visible && files_width == 0. && !right_overlay;
         let rail_width = responsive::ROW_GAP + right_sidebar::ACTIVITY_BAR_WIDTH;
-        let floating_left = responsive::ROW_GAP
-            + if left_rail { rail_width } else { 0. }
-            + tabs_width
-            + tabs_gap;
+        let floating_left =
+            responsive::ROW_GAP + if left_rail { rail_width } else { 0. } + tabs_width + tabs_gap;
         let floating_right = responsive::ROW_GAP + if right_rail { rail_width } else { 0. };
         let floating_width = (window_px_at_100 - floating_left - floating_right).max(0.);
         self.apply_responsive_docks(
@@ -389,6 +383,11 @@ impl Render for Workspace {
             .children(crate::shared::backdrop::layer(window, cx))
             .child(
                 TitleBar::new()
+                    // Linux draws its own close button, which would remove
+                    // the window without the platform's should-close check.
+                    .on_close_window(
+                        cx.listener(|this, _, window, cx| this.request_quit(window, cx)),
+                    )
                     .h(rems(TITLE_BAR_HEIGHT / 16.))
                     .bg(gpui_kit::transparent_black())
                     .child(
@@ -573,13 +572,15 @@ impl Render for Workspace {
                                             Button::new("toggle-sidebar")
                                                 .ghost()
                                                 .xsmall()
-                                                .icon(Icon::new(if self.sidebar_visible
-                                                    && !self.files_sidebar_motion.suspended
-                                                {
-                                                    IconName::PanelRightClose
-                                                } else {
-                                                    IconName::PanelRightOpen
-                                                }))
+                                                .icon(Icon::new(
+                                                    if self.sidebar_visible
+                                                        && !self.files_sidebar_motion.suspended
+                                                    {
+                                                        IconName::PanelRightClose
+                                                    } else {
+                                                        IconName::PanelRightOpen
+                                                    },
+                                                ))
                                                 .tooltip(format!(
                                                     "{} Files sidebar ({})",
                                                     if self.sidebar_visible
@@ -732,8 +733,9 @@ impl Render for Workspace {
                         .absolute()
                         .top(rems((TITLE_BAR_HEIGHT + responsive::ROW_GAP) / 16.))
                         .bottom(rems(responsive::ROW_GAP / 16.))
-                        .right(rems((responsive::ROW_GAP
-                            + if right_rail { rail_width } else { 0. }) / 16.))
+                        .right(rems(
+                            (responsive::ROW_GAP + if right_rail { rail_width } else { 0. }) / 16.,
+                        ))
                         .w(rems(overlay_width / 16.))
                         .min_w_0()
                         .occlude()
@@ -743,20 +745,16 @@ impl Render for Workspace {
                             v_flex()
                                 .size_full()
                                 .child(
-                                    h_flex()
-                                        .flex_none()
-                                        .justify_end()
-                                        .px_1()
-                                        .child(
-                                            Button::new("close-responsive-tool")
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(Icon::new(IconName::X))
-                                                .tooltip("Hide tool")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.toggle_sidebar(cx);
-                                                })),
-                                        ),
+                                    h_flex().flex_none().justify_end().px_1().child(
+                                        Button::new("close-responsive-tool")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::X))
+                                            .tooltip("Hide tool")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.toggle_sidebar(cx);
+                                            })),
+                                    ),
                                 )
                                 .child(
                                     div()
