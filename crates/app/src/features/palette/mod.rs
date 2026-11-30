@@ -18,6 +18,8 @@ mod commands;
 mod keyboard;
 mod rows;
 mod sources;
+#[cfg(test)]
+mod tests;
 mod view;
 
 use commands::{card_rows, command_row, screen_rows};

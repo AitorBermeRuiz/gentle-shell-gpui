@@ -725,6 +725,31 @@ pub fn key_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> St
         .hover(|d| d.text_color(fg()).border_color(petal().opacity(0.6)))
 }
 
+/// A footer legend entry: its key caps ([`kbd`] or [`key_button`]) and what
+/// they do, in `text_xs` `muted`.
+pub fn hint(keys: impl IntoIterator<Item = impl IntoElement>, label: &'static str) -> Div {
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .children(keys)
+        .child(div().pl_0p5().text_xs().text_color(muted()).child(label))
+}
+
+/// The flexible part of a footer legend: [`hint`]s in order of priority,
+/// one key cap tall. When the row is too narrow the last ones wrap onto a
+/// clipped second line, so a hint shows whole or not at all, and whatever
+/// follows the row (the footer's `esc` close) keeps its place.
+pub fn hint_row(hints: impl IntoIterator<Item = impl IntoElement>) -> Div {
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .h(rems(20. / 16.))
+        .flex_wrap()
+        .gap_4()
+        .overflow_hidden()
+        .children(hints)
+}
+
 /// Uppercase micro heading for sections.
 pub fn section_label(text: impl Into<SharedString>) -> Div {
     div()
