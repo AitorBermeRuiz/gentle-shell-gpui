@@ -10,8 +10,8 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{SettingsView, layout::section, navigation::SettingsPage};
 use super::services::changelog::{self, Note, Project};
+use super::{SettingsView, layout::section, navigation::SettingsPage};
 use crate::shared::ui;
 
 #[derive(Default)]
@@ -43,13 +43,18 @@ impl SettingsView {
         self.changelog.request = self.changelog.request.wrapping_add(1);
         let request = self.changelog.request;
         self.changelog._task = Some(cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move {
-                changelog::fetch(project)
-            }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move { changelog::fetch(project) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if this.changelog.request == request {
                     this.changelog.loading = false;
-                    this.changelog.expanded = result.as_ref().ok().filter(|rows| !rows.is_empty()).map(|_| 0);
+                    this.changelog.expanded = result
+                        .as_ref()
+                        .ok()
+                        .filter(|rows| !rows.is_empty())
+                        .map(|_| 0);
                     this.changelog.result = Some(result);
                     cx.notify();
                 }
@@ -62,44 +67,105 @@ impl SettingsView {
         let state = &self.changelog;
         let project = state.project;
         let source = project.notes_url();
-        let header = h_flex().flex_wrap().gap_1()
-            .children(Project::ALL.into_iter().enumerate().map(|(index, target)| {
-                Button::new(("changelog-project", index))
-                    .small()
-                    .map(|button| if target == project { button.primary() } else { button.ghost() })
-                    .label(target.name())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.changelog.project != target {
-                            this.changelog.project = target;
-                            this.load_changelog(cx);
-                        }
-                    }))
-            }));
+        let header =
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .children(Project::ALL.into_iter().enumerate().map(|(index, target)| {
+                    Button::new(("changelog-project", index))
+                        .small()
+                        .map(|button| {
+                            if target == project {
+                                button.primary()
+                            } else {
+                                button.ghost()
+                            }
+                        })
+                        .label(target.name())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.changelog.project != target {
+                                this.changelog.project = target;
+                                this.load_changelog(cx);
+                            }
+                        }))
+                }));
         let body: AnyElement = if state.loading {
-            h_flex().gap_2().py_3().text_xs().text_color(ui::muted())
+            h_flex()
+                .gap_2()
+                .py_3()
+                .text_xs()
+                .text_color(ui::muted())
                 .child(Spinner::new().small().color(ui::accent()))
-                .child("Loading public release notes…").into_any_element()
+                .child("Loading public release notes…")
+                .into_any_element()
         } else {
             match &state.result {
-                None => div().text_xs().text_color(ui::muted()).child("Load release notes to see what's new.").into_any_element(),
-                Some(Err(error)) => div().text_xs().text_color(ui::warning()).child(error.clone()).into_any_element(),
-                Some(Ok(notes)) if notes.is_empty() => div().text_xs().text_color(ui::muted()).child("No published notes found.").into_any_element(),
-                Some(Ok(notes)) => v_flex().gap_2().children(notes.iter().enumerate().map(|(index, note)| {
-                    let expanded = state.expanded == Some(index);
-                    v_flex().min_w_0().gap_2().p_2().rounded_md()
-                        .border_1().border_color(ui::border())
-                        .child(h_flex().id(("changelog-version", index)).gap_2().cursor_pointer()
-                            .child(Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }).small().text_color(ui::muted()))
-                            .child(div().flex_1().min_w_0().text_sm().text_color(ui::fg()).child(note.title.clone()))
-                            .child(div().flex_shrink_0().text_xs().text_color(ui::muted()).child(note.date.clone()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.changelog.expanded = if expanded { None } else { Some(index) };
-                                cx.notify();
-                            })))
-                        .when(expanded, |card| {
-                            card.child(render_notes(project, state.request, index, &note.body))
-                        })
-                })).into_any_element(),
+                None => div()
+                    .text_xs()
+                    .text_color(ui::muted())
+                    .child("Load release notes to see what's new.")
+                    .into_any_element(),
+                Some(Err(error)) => div()
+                    .text_xs()
+                    .text_color(ui::warning())
+                    .child(error.clone())
+                    .into_any_element(),
+                Some(Ok(notes)) if notes.is_empty() => div()
+                    .text_xs()
+                    .text_color(ui::muted())
+                    .child("No published notes found.")
+                    .into_any_element(),
+                Some(Ok(notes)) => v_flex()
+                    .gap_2()
+                    .children(notes.iter().enumerate().map(|(index, note)| {
+                        let expanded = state.expanded == Some(index);
+                        v_flex()
+                            .min_w_0()
+                            .gap_2()
+                            .p_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(ui::border())
+                            .child(
+                                h_flex()
+                                    .id(("changelog-version", index))
+                                    .gap_2()
+                                    .cursor_pointer()
+                                    .child(
+                                        Icon::new(if expanded {
+                                            IconName::ChevronDown
+                                        } else {
+                                            IconName::ChevronRight
+                                        })
+                                        .small()
+                                        .text_color(ui::muted()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_sm()
+                                            .text_color(ui::fg())
+                                            .child(note.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .text_color(ui::muted())
+                                            .child(note.date.clone()),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.changelog.expanded =
+                                            if expanded { None } else { Some(index) };
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(expanded, |card| {
+                                card.child(render_notes(project, state.request, index, &note.body))
+                            })
+                    }))
+                    .into_any_element(),
             }
         };
         section(IconName::FileText, "What's new")
@@ -107,18 +173,31 @@ impl SettingsView {
             .child(div().text_xs().text_color(ui::muted()).child(
                 "Recent public releases, not limited to the version installed on this computer.",
             ))
-            .child(h_flex().gap_2().flex_wrap()
-                .child(Button::new("changelog-refresh").ghost().small()
-                    .icon(Icon::new(IconName::RefreshCw))
-                    .label("Refresh notes").disabled(state.loading)
-                    .on_click(cx.listener(|this, _, _, cx| this.load_changelog(cx))))
-                .child(Button::new("changelog-source").ghost().small()
-                    .icon(Icon::new(IconName::ExternalLink)).label("Open full history")
-                    .on_click(move |_, _, cx| cx.open_url(&source))))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        Button::new("changelog-refresh")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::RefreshCw))
+                            .label("Refresh notes")
+                            .disabled(state.loading)
+                            .on_click(cx.listener(|this, _, _, cx| this.load_changelog(cx))),
+                    )
+                    .child(
+                        Button::new("changelog-source")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::ExternalLink))
+                            .label("Open full history")
+                            .on_click(move |_, _, cx| cx.open_url(&source)),
+                    ),
+            )
             .child(body)
     }
 }
-
 
 /// Use the same themed Markdown as the conversation, without fetching
 /// images or opening local files from external release notes.
@@ -184,13 +263,20 @@ mod tests {
     fn release_notes_only_open_web_links() {
         assert_eq!(
             note_link(Project::Pi, "docs/settings.md#models").as_deref(),
-            Some("https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md#models")
+            Some(
+                "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md#models"
+            )
         );
         assert_eq!(
             note_link(Project::Desktop, "https://github.com/example/repo").as_deref(),
             Some("https://github.com/example/repo")
         );
-        for url in ["file:///etc/passwd", "C:\\secret", "javascript:alert(1)", "//host/path"] {
+        for url in [
+            "file:///etc/passwd",
+            "C:\\secret",
+            "javascript:alert(1)",
+            "//host/path",
+        ] {
             assert!(note_link(Project::Pi, url).is_none());
         }
         assert!(note_link(Project::Desktop, "README.md").is_none());

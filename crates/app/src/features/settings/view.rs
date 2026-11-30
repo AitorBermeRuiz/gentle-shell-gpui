@@ -32,7 +32,12 @@ impl Render for SettingsView {
                 .gap_3()
                 .child(self.bug_report_section(cx))
                 .child(self.diagnostics_section(cx))
-                .child(div().text_xs().text_color(ui::muted()).child("Reading configuration…"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child("Reading configuration…"),
+                )
                 .into_any_element(),
             (_, None) => h_flex()
                 .p_6()

@@ -117,7 +117,10 @@ const SOON: &[(&str, &str)] = &[
     ("trust", "Save project trust decision"),
     ("gentle:voice", "Local voice dictation"),
     ("gentle:images", "List cached draft image paths"),
-    ("gentle:review-session-permission", "Manage terminal review session permission"),
+    (
+        "gentle:review-session-permission",
+        "Manage terminal review session permission",
+    ),
 ];
 
 pub fn soon(name: &str) -> bool {
@@ -130,9 +133,7 @@ pub fn extension_pending(name: &str, rpc: Option<bool>) -> bool {
     if soon(name) {
         return true;
     }
-    if route(name).is_some()
-        || matches!(name, "gentle:doctor" | "gentle:mode" | "gentle:yolo")
-    {
+    if route(name).is_some() || matches!(name, "gentle:doctor" | "gentle:mode" | "gentle:yolo") {
         return false;
     }
     // No declaration is a legacy peer: retain get_commands behavior.
@@ -323,7 +324,8 @@ mod tests {
             ("gentle:yolo", Some(false)),
             ("gentle:usage", Some(false)),
             ("gentle:desktop", Some(false)),
-        ].map(|(name, rpc)| SlashCommand {
+        ]
+        .map(|(name, rpc)| SlashCommand {
             name: name.into(),
             description: String::new(),
             terminal: false,
@@ -334,13 +336,32 @@ mod tests {
         let pending = |name: &str| rows.iter().find(|row| row.name == name).unwrap().is_soon();
         assert!(pending("future:terminal"));
         assert!(pending("future-builtin"));
-        for name in ["future:rpc", "legacy:extension", "gentle:doctor", "gentle:mode", "gentle:yolo", "gentle:usage"] {
+        for name in [
+            "future:rpc",
+            "legacy:extension",
+            "gentle:doctor",
+            "gentle:mode",
+            "gentle:yolo",
+            "gentle:usage",
+        ] {
             assert!(!pending(name), "{name}");
         }
-        assert_eq!(rows.iter().filter(|row| row.name == "future:terminal").count(), 1);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.name == "future:terminal")
+                .count(),
+            1
+        );
         assert!(!rows.iter().any(|row| row.name == "gentle:desktop"));
-        let excluded = [("gentle:guide".into(), "Guide".into()), ("gentle:panel".into(), "Panel".into())];
-        assert!(menu(&[], &[], &[], &excluded).iter().all(|row| !hidden(&row.name)));
+        let excluded = [
+            ("gentle:guide".into(), "Guide".into()),
+            ("gentle:panel".into(), "Panel".into()),
+        ];
+        assert!(
+            menu(&[], &[], &[], &excluded)
+                .iter()
+                .all(|row| !hidden(&row.name))
+        );
         for (name, _) in SOON {
             assert!(pending(name));
             assert!(!hidden(name));
@@ -523,11 +544,7 @@ mod tests {
         ] {
             assert!(!hidden(name), "{name}");
         }
-        for name in [
-            "gentle:guide",
-            "gentle:voice",
-            "gentle:panel",
-        ] {
+        for name in ["gentle:guide", "gentle:voice", "gentle:panel"] {
             assert_eq!(route(name), None, "{name}");
         }
     }

@@ -42,7 +42,10 @@ impl Project {
 
     pub fn notes_url(self) -> String {
         if self == Self::Pi {
-            format!("https://github.com/{}/blob/main/packages/coding-agent/CHANGELOG.md", self.repo())
+            format!(
+                "https://github.com/{}/blob/main/packages/coding-agent/CHANGELOG.md",
+                self.repo()
+            )
         } else {
             format!("https://github.com/{}/releases", self.repo())
         }
@@ -54,9 +57,15 @@ impl Project {
 
     fn api_url(self) -> String {
         if self == Self::Pi {
-            format!("https://raw.githubusercontent.com/{}/main/packages/coding-agent/CHANGELOG.md", self.repo())
+            format!(
+                "https://raw.githubusercontent.com/{}/main/packages/coding-agent/CHANGELOG.md",
+                self.repo()
+            )
         } else {
-            format!("https://api.github.com/repos/{}/releases?per_page=15", self.repo())
+            format!(
+                "https://api.github.com/repos/{}/releases?per_page=15",
+                self.repo()
+            )
         }
     }
 }
@@ -78,7 +87,8 @@ fn bounded(text: &str) -> String {
 }
 
 fn parse_releases(text: &str) -> Result<Vec<Note>, String> {
-    let json: Value = serde_json::from_str(text).map_err(|e| format!("Invalid release list: {e}"))?;
+    let json: Value =
+        serde_json::from_str(text).map_err(|e| format!("Invalid release list: {e}"))?;
     let releases = json.as_array().ok_or("Invalid release list.")?;
     Ok(releases
         .iter()
@@ -116,7 +126,11 @@ fn parse_pi(text: &str) -> Vec<Note> {
         let (heading, body) = part.split_once('\n').unwrap_or((part, ""));
         let (title, date) = heading.split_once(" - ").unwrap_or((heading, ""));
         notes.push(Note {
-            title: title.trim().trim_start_matches('[').trim_end_matches(']').to_string(),
+            title: title
+                .trim()
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_string(),
             date: date.trim().to_string(),
             body: bounded(body.trim()),
         });
@@ -132,11 +146,16 @@ pub(in crate::features::settings) fn fetch(project: Project) -> Result<Vec<Note>
     let url = project.api_url();
     let mut response = agent
         .get(&url)
-        .header("User-Agent", concat!("gentle-shell-gpui/", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            concat!("gentle-shell-gpui/", env!("CARGO_PKG_VERSION")),
+        )
         .call()
         .map_err(|e| format!("Couldn't fetch release notes: {e}"))?;
     let mut body = String::new();
-    let count = response.body_mut().as_reader()
+    let count = response
+        .body_mut()
+        .as_reader()
         .take(MAX_BYTES + 1)
         .read_to_string(&mut body)
         .map_err(|e| format!("Couldn't read release notes: {e}"))?;
@@ -156,21 +175,29 @@ mod tests {
 
     #[test]
     fn releases_preserve_version_and_date_but_hide_drafts() {
-        let notes = parse_releases(r#"[
+        let notes = parse_releases(
+            r#"[
             {"tag_name":"v1","name":"First","published_at":"2026-01-01T00:00:00Z","body":"Changes"},
             {"tag_name":"draft","draft":true}
-        ]"#).unwrap();
-        assert_eq!(notes, [Note {
-            title: "v1 · First".into(),
-            date: "2026-01-01".into(),
-            body: "Changes".into(),
-        }]);
+        ]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            notes,
+            [Note {
+                title: "v1 · First".into(),
+                date: "2026-01-01".into(),
+                body: "Changes".into(),
+            }]
+        );
         assert!(parse_releases("{}").is_err());
     }
 
     #[test]
     fn pi_changelog_splits_versions_not_subheadings() {
-        let notes = parse_pi("# Changelog\n\n## [Unreleased]\n\n### Added\n\n- feature\n\n## [1.0] - 2026-01-01\n\n- fix");
+        let notes = parse_pi(
+            "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- feature\n\n## [1.0] - 2026-01-01\n\n- fix",
+        );
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[0].title, "Unreleased");
         assert_eq!(notes[1].date, "2026-01-01");

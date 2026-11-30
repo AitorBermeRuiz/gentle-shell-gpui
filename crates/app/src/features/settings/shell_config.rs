@@ -243,14 +243,17 @@ impl SettingsView {
         let mut adopted = false;
         let mut reread = Vec::new();
         for (ticket, outcome) in outcomes {
-            let persona_write = self.shell_config.tickets.get(&ticket)
-                == Some(&Asked::Write(ConfigStore::Persona));
+            let persona_write =
+                self.shell_config.tickets.get(&ticket) == Some(&Asked::Write(ConfigStore::Persona));
             match land(&mut self.shell_config, ticket, outcome) {
                 Landed::Ignored | Landed::ReadFailed => {}
                 Landed::Adopted => {
                     adopted = true;
                     if persona_write {
-                        self.shell_config.persona_note = Some("Saved. Reload or start a new session for the persona to take effect.".into());
+                        self.shell_config.persona_note = Some(
+                            "Saved. Reload or start a new session for the persona to take effect."
+                                .into(),
+                        );
                     } else {
                         self.notifications.note = None;
                     }
@@ -305,20 +308,31 @@ impl SettingsView {
         if self.shell_config.writing(store) {
             return;
         }
-        let (Some(session), Some(state)) = (self.session.clone(), self.shell_config.state(store)) else {
+        let (Some(session), Some(state)) = (self.session.clone(), self.shell_config.state(store))
+        else {
             return;
         };
-        let Some(revision) = state.write_revision(ConfigWriteTarget::Global).map(str::to_string) else {
-            self.shell_config.persona_note = Some("Gentle Shell offered no way to save this.".into());
+        let Some(revision) = state
+            .write_revision(ConfigWriteTarget::Global)
+            .map(str::to_string)
+        else {
+            self.shell_config.persona_note =
+                Some("Gentle Shell offered no way to save this.".into());
             cx.notify();
             return;
         };
-        match session.update(cx, |session, cx| session.config_set(ConfigWrite::Persona(mode), revision, cx)) {
+        match session.update(cx, |session, cx| {
+            session.config_set(ConfigWrite::Persona(mode), revision, cx)
+        }) {
             Ok(ticket) => {
-                self.shell_config.tickets.insert(ticket, Asked::Write(store));
+                self.shell_config
+                    .tickets
+                    .insert(ticket, Asked::Write(store));
                 self.shell_config.persona_note = None;
             }
-            Err(error) => self.shell_config.persona_note = Some(format!("Not saved: {}", error.message())),
+            Err(error) => {
+                self.shell_config.persona_note = Some(format!("Not saved: {}", error.message()))
+            }
         }
         cx.notify();
     }

@@ -448,7 +448,7 @@ impl Workspace {
                                 "Same kind, to the right",
                                 "",
                                 |this, window, cx| {
-                                    this.split(SplitAxis::Horizontal, None, window, cx)
+                                    this.split(SplitAxis::Horizontal, None, false, window, cx)
                                 },
                             ))
                             .item(entry(
@@ -649,8 +649,12 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(horizontal, |d| d.w(px(6.)).h_full().cursor_col_resize())
-                            .when(!horizontal, |d| d.h(px(6.)).w_full().cursor_row_resize())
+                            .when(horizontal, |d| {
+                                d.w(px(DIVIDER)).h_full().cursor_col_resize()
+                            })
+                            .when(!horizontal, |d| {
+                                d.h(px(DIVIDER)).w_full().cursor_row_resize()
+                            })
                             .on_drag(drag, |_, _, _, cx| cx.new(|_| Invisible))
                             .child(crate::shared::floating::divider_handle(
                                 "divider", horizontal,
@@ -685,13 +689,14 @@ impl Workspace {
             .min_h_0()
             .rounded_xl()
             .bg(ui::panel())
-            // Panes read as glass on their own; only a split's focused pane gets
-            // an edge. The width stays so focus changes don't shift content.
+            // The edge Panel borders chose (neutral by default, clear when
+            // Off); a split's focused pane shows the petal instead. The width
+            // stays so focus and setting changes don't shift content.
             .border_1()
             .border_color(if focused {
                 ui::petal().opacity(0.45)
             } else {
-                gpui_kit::transparent_black()
+                crate::shared::panel_borders::edge(cx)
             })
             .overflow_hidden()
             .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
@@ -1044,6 +1049,7 @@ mod tests {
                         save_task: Some(gpui_kit::Task::ready(())),
                         _title_poll: gpui_kit::Task::ready(()),
                         _lifecycle: Vec::new(),
+                        shell_check: Default::default(),
                         notices: cx.new(|_| Notices::default()),
                         renaming: None,
                         surge: None,
@@ -1057,6 +1063,8 @@ mod tests {
                         browser_dock_room: Default::default(),
                         resume_welcome: None,
                         drop_hint: None,
+                        pane_mode: false,
+                        pane_mode_focus: cx.focus_handle(),
                         closed: Vec::new(),
                         music: cx.new(|cx| Music::new(window, cx)),
                         devices: cx.new(DevicePanel::new),

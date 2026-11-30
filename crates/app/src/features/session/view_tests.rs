@@ -381,12 +381,39 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
         let compact = commands.iter().find(|c| c.name == "compact").unwrap();
         assert!(!compact.terminal, "the app's own /compact wins");
         let model = commands.iter().find(|c| c.name == "model").unwrap();
-        assert!(!model.terminal, "the native model picker wins over the feed");
+        assert!(
+            !model.terminal,
+            "the native model picker wins over the feed"
+        );
         assert_eq!(commands.iter().filter(|c| c.name == "model").count(), 1);
-        assert!(commands.iter().find(|c| c.name == "tree").unwrap().is_soon());
-        assert!(commands.iter().find(|c| c.name == "future:terminal").unwrap().is_soon());
-        assert!(!commands.iter().find(|c| c.name == "future:rpc").unwrap().is_soon());
-        assert!(!commands.iter().find(|c| c.name == "gentle:doctor").unwrap().is_soon());
+        assert!(
+            commands
+                .iter()
+                .find(|c| c.name == "tree")
+                .unwrap()
+                .is_soon()
+        );
+        assert!(
+            commands
+                .iter()
+                .find(|c| c.name == "future:terminal")
+                .unwrap()
+                .is_soon()
+        );
+        assert!(
+            !commands
+                .iter()
+                .find(|c| c.name == "future:rpc")
+                .unwrap()
+                .is_soon()
+        );
+        assert!(
+            !commands
+                .iter()
+                .find(|c| c.name == "gentle:doctor")
+                .unwrap()
+                .is_soon()
+        );
         assert!(view.command_pending("future:terminal"));
 
         let before = view.transcript.items.len();
@@ -4026,7 +4053,11 @@ fn native_pi_screens_are_visible_and_open_from_the_slash_menu(cx: &mut TestAppCo
         ("/gentle:status", "gentle:status", Screen::Status),
         ("/gentle:mode", "gentle:mode", Screen::Permission),
         ("/gentle:yolo", "gentle:yolo", Screen::Permission),
-        ("/gentle:review-mode", "gentle:review-mode", Screen::ReviewMode),
+        (
+            "/gentle:review-mode",
+            "gentle:review-mode",
+            Screen::ReviewMode,
+        ),
     ] {
         tab.view.read_with(cx, |view, _| {
             let commands = view.commands();
@@ -4129,7 +4160,8 @@ fn soon_commands_are_visible_but_not_sent(cx: &mut TestAppContext) {
     assert!(tab.opened().is_empty());
     click(cx, "slash-command-0");
     assert_eq!(sent_prompts(&tab.view, cx), 0);
-    tab.view.update(cx, |view, cx| view.run_prompt("/tree".into(), cx));
+    tab.view
+        .update(cx, |view, cx| view.run_prompt("/tree".into(), cx));
     assert_eq!(sent_prompts(&tab.view, cx), 0);
 }
 

@@ -1176,6 +1176,8 @@ impl Render for BrowserPanel {
                 .size_full()
                 .rounded_xl()
                 .bg(ui::panel())
+                .border_1()
+                .border_color(crate::shared::panel_borders::edge(cx))
                 .overflow_hidden()
                 .child(self.header(cx))
                 .child(self.body(cx))

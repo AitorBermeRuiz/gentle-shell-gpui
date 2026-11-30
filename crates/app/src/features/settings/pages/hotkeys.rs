@@ -19,26 +19,43 @@ pub(super) fn render(view: &SettingsView, cx: &App) -> Div {
         .child(
             ui::field()
                 .child(Icon::new(IconName::Search).small().text_color(ui::faint()))
-                .child(div().flex_1().min_w_0().child(
-                    Input::new(&view.shortcut_search).appearance(false).small(),
-                )),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&view.shortcut_search).appearance(false).small()),
+                ),
         )
         .child(
             h_flex()
                 .gap_2()
-                .child(div().flex_1().min_w_0().text_xs().text_color(ui::muted()).child(
-                    if cfg!(target_os = "macos") {
-                        "macOS · Current application shortcuts"
-                    } else if cfg!(target_os = "windows") {
-                        "Windows · Current application shortcuts"
-                    } else {
-                        "Linux · Current application shortcuts"
-                    },
-                ))
-                .child(ui::chip(format!("{} shortcuts", matches.len()), ui::muted())),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child(if cfg!(target_os = "macos") {
+                            "macOS · Current application shortcuts"
+                        } else if cfg!(target_os = "windows") {
+                            "Windows · Current application shortcuts"
+                        } else {
+                            "Linux · Current application shortcuts"
+                        }),
+                )
+                .child(ui::chip(
+                    format!("{} shortcuts", matches.len()),
+                    ui::muted(),
+                )),
         );
     if matches.is_empty() {
-        return body.child(div().py_6().text_sm().text_color(ui::muted()).child("No matching shortcuts."));
+        return body.child(
+            div()
+                .py_6()
+                .text_sm()
+                .text_color(ui::muted())
+                .child("No matching shortcuts."),
+        );
     }
     for (group, icon) in [
         ("Workspaces & tabs", IconName::Layers),
@@ -49,9 +66,14 @@ pub(super) fn render(view: &SettingsView, cx: &App) -> Div {
         ("File editor", IconName::FileText),
         ("Canvas", IconName::PenTool),
     ] {
-        let group_rows: Vec<_> = matches.iter().copied().filter(|row| row.group == group).collect();
+        let group_rows: Vec<_> = matches
+            .iter()
+            .copied()
+            .filter(|row| row.group == group)
+            .collect();
         if !group_rows.is_empty() {
-            body = body.child(section(icon, group).children(group_rows.into_iter().map(shortcut_row)));
+            body =
+                body.child(section(icon, group).children(group_rows.into_iter().map(shortcut_row)));
         }
     }
     body.child(

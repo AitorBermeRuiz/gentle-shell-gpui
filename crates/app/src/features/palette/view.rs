@@ -75,7 +75,9 @@ impl PaletteView {
             .rounded_lg()
             .when(!pending, |d| d.cursor_pointer())
             .when(selected, |d| d.bg(ui::raised()))
-            .when(!selected && !pending, |d| d.hover(|s| s.bg(ui::surface_hover())))
+            .when(!selected && !pending, |d| {
+                d.hover(|s| s.bg(ui::surface_hover()))
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.renaming.is_none() {
                     Self::run(&action, pending, cx);

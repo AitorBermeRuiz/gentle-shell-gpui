@@ -115,8 +115,21 @@ impl Workspace {
             PaletteAction::NewTerminalTab => self.on_new_terminal_tab(&NewTerminalTab, window, cx),
             PaletteAction::NewCanvasTab => self.on_new_canvas_tab(&NewCanvasTab, window, cx),
             PaletteAction::TilePane => self.tile(None, window, cx),
-            PaletteAction::SplitRight => self.split(SplitAxis::Horizontal, None, window, cx),
-            PaletteAction::SplitDown => self.split(SplitAxis::Vertical, None, window, cx),
+            PaletteAction::SplitRight => self.split(SplitAxis::Horizontal, None, false, window, cx),
+            PaletteAction::SplitDown => self.split(SplitAxis::Vertical, None, false, window, cx),
+            PaletteAction::SplitLeft => self.on_split_left(&SplitLeft, window, cx),
+            PaletteAction::SplitUp => self.on_split_up(&SplitUp, window, cx),
+            PaletteAction::FocusPaneLeft => self.on_focus_pane_left(&FocusPaneLeft, window, cx),
+            PaletteAction::FocusPaneRight => self.on_focus_pane_right(&FocusPaneRight, window, cx),
+            PaletteAction::FocusPaneUp => self.on_focus_pane_up(&FocusPaneUp, window, cx),
+            PaletteAction::FocusPaneDown => self.on_focus_pane_down(&FocusPaneDown, window, cx),
+            PaletteAction::ResizePaneLeft => self.on_resize_pane_left(&ResizePaneLeft, window, cx),
+            PaletteAction::ResizePaneRight => {
+                self.on_resize_pane_right(&ResizePaneRight, window, cx)
+            }
+            PaletteAction::ResizePaneUp => self.on_resize_pane_up(&ResizePaneUp, window, cx),
+            PaletteAction::ResizePaneDown => self.on_resize_pane_down(&ResizePaneDown, window, cx),
+            PaletteAction::TogglePaneMode => self.on_toggle_pane_mode(&TogglePaneMode, window, cx),
             PaletteAction::NewAgentPane => self.split_with_kind(PaneKind::Agent, window, cx),
             PaletteAction::NewTerminalPane => self.split_with_kind(PaneKind::Terminal, window, cx),
             PaletteAction::ClosePane => self.on_close_pane(&ClosePane, window, cx),
@@ -301,8 +314,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match screen {
-            Screen::Model | Screen::Thinking | Screen::SessionInfo | Screen::PromptHistory
-            | Screen::Permission | Screen::ReviewMode => {
+            Screen::Model
+            | Screen::Thinking
+            | Screen::SessionInfo
+            | Screen::PromptHistory
+            | Screen::Permission
+            | Screen::ReviewMode => {
                 if let Some(session) = session.or_else(|| self.active_session()) {
                     let pane = self
                         .panes
@@ -322,8 +339,12 @@ impl Workspace {
                     });
                 }
             }
-            Screen::Settings | Screen::Resume | Screen::Login | Screen::Logout
-            | Screen::Persona | Screen::Status => {
+            Screen::Settings
+            | Screen::Resume
+            | Screen::Login
+            | Screen::Logout
+            | Screen::Persona
+            | Screen::Status => {
                 if let Some(session) = session {
                     // These screens concern the active agent. Reveal the
                     // originating pane before opening one.
@@ -346,11 +367,15 @@ impl Workspace {
                     Screen::Settings => self.open_settings(window, cx),
                     Screen::Status => {
                         if let Some(session) = self.active_session()
-                            && session.read(cx).read_support(pi_rpc::desktop_rpc::DesktopMethod::GetStatus)
+                            && session
+                                .read(cx)
+                                .read_support(pi_rpc::desktop_rpc::DesktopMethod::GetStatus)
                                 == crate::features::session::ReadSupport::Legacy
                         {
                             self.close_overlay(window, cx);
-                            session.update(cx, |session, cx| session.run_registered_extension("gentle:status", cx));
+                            session.update(cx, |session, cx| {
+                                session.run_registered_extension("gentle:status", cx)
+                            });
                         } else {
                             self.open_settings(window, cx);
                         }
@@ -545,11 +570,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let view = cx.new(|cx| ForkView::new(session, window, cx));
-        let subscription = cx.subscribe_in(
-            &view,
-            window,
-            |this, _, _: &ForkEvent, window, cx| this.close_overlay(window, cx),
-        );
+        let subscription = cx.subscribe_in(&view, window, |this, _, _: &ForkEvent, window, cx| {
+            this.close_overlay(window, cx)
+        });
         self.overlay = Some((Overlay::Fork(view.clone()), subscription));
         view.update(cx, |view, cx| view.load(cx));
         cx.notify();
@@ -656,7 +679,9 @@ impl Workspace {
                 SettingsEvent::OpenPersonaPicker => {
                     this.close_overlay(window, cx);
                     if let Some(session) = this.active_session() {
-                        session.update(cx, |session, cx| session.run_registered_extension("gentle:persona", cx));
+                        session.update(cx, |session, cx| {
+                            session.run_registered_extension("gentle:persona", cx)
+                        });
                     }
                 }
                 SettingsEvent::Changed => {

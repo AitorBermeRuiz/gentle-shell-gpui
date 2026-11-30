@@ -1137,6 +1137,51 @@ impl SessionView {
         });
     }
 
+    /// The first prompt of a conversation without a name: ask the tab's
+    /// model, once, for a short title (as Tern names its tabs), and name the
+    /// session with it, unless a name arrived meanwhile or the conversation
+    /// changed. Commands and `!shell` lines are not prompts to title.
+    fn ask_title(&mut self, text: &str, cx: &mut Context<Self>) {
+        let text = text.trim();
+        let first = !self
+            .transcript
+            .items
+            .iter()
+            .any(|item| matches!(item, gentle_core::transcript::Item::User { .. }));
+        if text.is_empty()
+            || text.starts_with('/')
+            || text.starts_with('!')
+            || !first
+            || self.session_name.is_some()
+            || self.title_asked == Some(self.conversation)
+        {
+            return;
+        }
+        let conversation = self.conversation;
+        self.title_asked = Some(conversation);
+        let cwd = self.cwd.clone();
+        let model = self
+            .models
+            .current
+            .as_ref()
+            .map(|m| format!("{}/{}", m.provider, m.id));
+        let asked = gentle_core::session_title::prompt(text);
+        self._title_task = cx.spawn(async move |this, cx| {
+            let reply = cx
+                .background_executor()
+                .spawn(async move { title_reply(&cwd, model.as_deref(), &asked) })
+                .await;
+            let Some(title) = reply.as_deref().and_then(gentle_core::session_title::parse) else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.conversation == conversation && this.session_name.is_none() {
+                    this.rename(title, cx);
+                }
+            });
+        });
+    }
+
     /// `/compact [instructions]`: RPC `compact`. Pi reports progress and the
     /// result (or failure) as compaction events, shown in the conversation.
     pub(super) fn compact(&mut self, instructions: Option<String>, cx: &mut Context<Self>) {
@@ -1242,6 +1287,7 @@ impl SessionView {
         // skill invocation: with another prompt pending, its position is not
         // known.
         if !steer {
+            self.ask_title(&text, cx);
             let shown = images.iter().map(|a| a.image.clone()).collect();
             let idle = !self.busy();
             self.live
@@ -1382,6 +1428,27 @@ fn export_file_stem(title: &str) -> String {
     } else {
         stem.to_string()
     }
+}
+
+/// How long a title may take before the tab keeps its first-prompt title.
+const TITLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Run the user's Gentle Shell once, in print mode without a session, tools
+/// or thinking, on `asked`, with the tab's `model` when known; its stdout.
+/// Blocking; call off the UI thread.
+fn title_reply(cwd: &std::path::Path, model: Option<&str>, asked: &str) -> Option<String> {
+    let spec = crate::features::backend::shell_spec(cwd).ok()?;
+    let mut args = vec!["--print", "--no-session", "--no-tools", "--thinking", "off"];
+    if let Some(model) = model {
+        args.extend(["--model", model]);
+    }
+    let mut command = spec.print_command(args);
+    command
+        .arg(asked)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let (ok, out) = pi_rpc::output_within(&mut command, TITLE_TIMEOUT)?;
+    ok.then_some(out)
 }
 
 #[cfg(test)]

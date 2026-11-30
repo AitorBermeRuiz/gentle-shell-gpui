@@ -8,8 +8,8 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{SettingsView, layout::section, navigation::SettingsPage};
 use super::services::changelog::Project;
+use super::{SettingsView, layout::section, navigation::SettingsPage};
 use crate::shared::ui;
 
 pub(super) struct BugReport {
@@ -44,12 +44,21 @@ impl BugReport {
 fn report(target: Project, description: &str, desktop_version: &str) -> String {
     format!(
         "## Component\n{}\n\n## Description\n{}\n\n## Environment\n- Desktop: {}\n- OS: {} ({})\n",
-        target.name(), description.trim(), desktop_version, std::env::consts::OS, std::env::consts::ARCH,
+        target.name(),
+        description.trim(),
+        desktop_version,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
     )
 }
 
 impl SettingsView {
-    pub(crate) fn show_bug_report(&mut self, hint: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_bug_report(
+        &mut self,
+        hint: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.navigate_to(SettingsPage::General, cx);
         self.bug_report.description.update(cx, |state, cx| {
             state.set_value(hint, window, cx);

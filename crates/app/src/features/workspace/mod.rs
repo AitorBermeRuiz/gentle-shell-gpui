@@ -42,8 +42,8 @@ use crate::features::workspaces::{
     SavedWorkspace, TabLayout, ToolPlacement,
 };
 use crate::shared::pane::{
-    AskAgent, CloseViewer, OpenCommitDiff, OpenTerminalAt, PaneFactories, PaneId, PaneItem,
-    PaneKind, PaneTree, ShowInPane, SplitAxis,
+    AskAgent, CloseViewer, OpenCommitDiff, OpenTerminalAt, PaneDirection, PaneFactories, PaneId,
+    PaneItem, PaneKind, PaneTree, ShowInPane, SplitAxis,
 };
 use crate::shared::ui;
 use gentle_core::commands::Screen;
@@ -62,6 +62,7 @@ mod quit;
 mod render;
 mod responsive;
 mod right_sidebar;
+mod shell_watch;
 mod sidebar_motion;
 mod sidebars;
 mod spaces;
@@ -103,7 +104,19 @@ actions!(
         OpenSettings,
         OpenExplorer,
         CloseOverlay,
-        Quit
+        Quit,
+        FocusPaneLeft,
+        FocusPaneRight,
+        FocusPaneUp,
+        FocusPaneDown,
+        ResizePaneLeft,
+        ResizePaneRight,
+        ResizePaneUp,
+        ResizePaneDown,
+        SplitLeft,
+        SplitUp,
+        TogglePaneMode,
+        ExitPaneMode
     ]
 );
 
@@ -492,6 +505,13 @@ pub struct Workspace {
     /// While a pane is dragged: the pane under the pointer and where it would
     /// land there.
     drop_hint: Option<(PaneId, DropZone)>,
+    /// Sticky pane mode: hjkl/HJKL/v/s/x act on panes and other keys are
+    /// swallowed until Esc or Enter.
+    pane_mode: bool,
+    /// Holds keyboard focus during pane mode: it has no input handler (no IME)
+    /// and no deeper key contexts, so the pane-mode keys and the swallow of
+    /// everything else apply wherever focus was before.
+    pane_mode_focus: FocusHandle,
     /// Panes and tabs closed, most recent last, to reopen.
     closed: Vec<closed::Closed>,
     /// gentle-stream, behind the title bar's ♪ button.
@@ -504,6 +524,8 @@ pub struct Workspace {
     /// has no actions. Focusing this handle on the root puts the window-level
     /// key bindings back in reach until a pane or an overlay takes over.
     focus: gpui_kit::FocusHandle,
+    /// Gentle Shell updated outside the app ([`shell_watch`]).
+    shell_check: shell_watch::ShellCheck,
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -588,6 +610,8 @@ impl Workspace {
                     DevicePanelEvent::OpenSettings => this.open_settings(window, cx),
                 },
             ),
+            // Back from a terminal where Gentle Shell may have been updated.
+            cx.observe_window_activation(window, |this, window, cx| this.check_shell(window, cx)),
         ];
         lifecycle.push(
             cx.subscribe_in(&tab_search, window, |_, _, _: &InputEvent, _, cx| {
@@ -637,10 +661,13 @@ impl Workspace {
             browser_dock_room: Default::default(),
             resume_welcome: None,
             drop_hint: None,
+            pane_mode: false,
+            pane_mode_focus: cx.focus_handle(),
             closed: Vec::new(),
             music,
             devices,
             focus: cx.focus_handle(),
+            shell_check: Default::default(),
             _surge_end: None,
             _title_poll: cx.spawn(async move |this, cx| {
                 loop {
@@ -653,6 +680,7 @@ impl Workspace {
             }),
             _lifecycle: lifecycle,
         };
+        this.shell_check.watch = Some(Self::watch_shell(window, cx));
         // Restore every workspace's tab list as cheap unbuilt placeholders now,
         // so the sidebar, counts, search and menus see one model everywhere.
         for (index, (tabs, active)) in restored.into_iter().enumerate() {
@@ -892,6 +920,7 @@ impl Workspace {
         self.split(
             SplitAxis::Horizontal,
             Some((PaneKind::File, path)),
+            false,
             window,
             cx,
         );

@@ -16,7 +16,10 @@ pub(super) const BUILTINS: &[(&str, &str)] = &[
     ("resume", "Resume a previous conversation"),
     ("login", "Sign in to a model provider"),
     ("logout", "Sign out of a model provider"),
-    ("session", "Show this conversation's information and statistics"),
+    (
+        "session",
+        "Show this conversation's information and statistics",
+    ),
     ("fork", "Fork a conversation from an earlier user message"),
     ("hotkeys", "Show keyboard shortcuts in Configuration"),
     ("changelog", "Browse release notes in Configuration"),
@@ -28,7 +31,10 @@ pub(super) const BUILTINS: &[(&str, &str)] = &[
     ("gentle:mode", "Select permission mode"),
     ("gentle:yolo", "Select permission mode"),
     ("gentle:review-mode", "Show review mode and its controls"),
-    ("gentle:music", "Open the music player (play, pause, next, stop, status or mood)"),
+    (
+        "gentle:music",
+        "Open the music player (play, pause, next, stop, status or mood)",
+    ),
     (
         "compact",
         "Compact the conversation context (optional: what to keep)",

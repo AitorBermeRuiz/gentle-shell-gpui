@@ -68,8 +68,11 @@ mod tests {
         assert!(candidates(&json!({})).is_none());
         assert!(candidates(&json!({"messages":[{"text":"x"}]})).is_none());
         assert_eq!(candidates(&json!({"messages":[]})), Some(vec![]));
-        assert!(candidates(&json!({"messages":[
-            {"entryId":"a","text":"x"},{"entryId":"a","text":"y"}
-        ]})).is_none());
+        assert!(
+            candidates(&json!({"messages":[
+                {"entryId":"a","text":"x"},{"entryId":"a","text":"y"}
+            ]}))
+            .is_none()
+        );
     }
 }

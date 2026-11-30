@@ -70,11 +70,11 @@ impl SessionView {
     /// /session opens the same popover as the context ring, with its
     /// conversation statistics section expanded.
     pub(crate) fn open_session_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.usage.compacting
-            || (!self.backend.is_ready() && !self.usage.context_visible(false))
+        if self.usage.compacting || (!self.backend.is_ready() && !self.usage.context_visible(false))
         {
             self.note(
-                "Session information is available when the agent is ready and not compacting.".into(),
+                "Session information is available when the agent is ready and not compacting."
+                    .into(),
                 cx,
             );
             return;
@@ -293,7 +293,11 @@ impl SessionView {
                     .into_any_element(),
             );
             if expanded {
-                rows.push(render_session_details(&details, stats.as_deref(), stats_failed));
+                rows.push(render_session_details(
+                    &details,
+                    stats.as_deref(),
+                    stats_failed,
+                ));
             }
             rows
         })

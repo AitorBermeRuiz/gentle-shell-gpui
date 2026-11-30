@@ -63,12 +63,16 @@ impl SessionView {
             }
             "up" if !matches.is_empty() => {
                 self.live.history_cursor = self.live.history_cursor.saturating_sub(1);
-                self.live.history_scroll.scroll_to_item(self.live.history_cursor);
+                self.live
+                    .history_scroll
+                    .scroll_to_item(self.live.history_cursor);
                 cx.notify();
             }
             "down" if !matches.is_empty() => {
                 self.live.history_cursor = (self.live.history_cursor + 1).min(matches.len() - 1);
-                self.live.history_scroll.scroll_to_item(self.live.history_cursor);
+                self.live
+                    .history_scroll
+                    .scroll_to_item(self.live.history_cursor);
                 cx.notify();
             }
             "enter" => {
@@ -97,7 +101,9 @@ impl SessionView {
                 .py_2()
                 .rounded_lg()
                 .cursor_pointer()
-                .when(index == self.live.history_cursor, |row| row.bg(ui::surface_hover()))
+                .when(index == self.live.history_cursor, |row| {
+                    row.bg(ui::surface_hover())
+                })
                 .hover(|s| s.bg(ui::surface_hover()))
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -121,20 +127,36 @@ impl SessionView {
                 .border_color(ui::border_strong())
                 .bg(ui::surface())
                 .shadow_lg()
-                .child(h_flex().justify_between()
-                    .child(ui::section_label("Prompt history · this agent"))
-                    .child(Button::new("close-prompt-history").ghost().xsmall()
-                        .icon(Icon::new(IconName::X))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_history_picker(window, cx);
-                        }))))
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(ui::section_label("Prompt history · this agent"))
+                        .child(
+                            Button::new("close-prompt-history")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::X))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_history_picker(window, cx);
+                                })),
+                        ),
+                )
                 .child(Input::new(&self.history_search))
-                .child(v_flex().id("prompt-history-results")
-                    .max_h(rems(240. / 16.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.live.history_scroll)
-                    .children(rows))
-                .children(empty.then(|| div().p_2().text_sm().text_color(ui::muted()).child("No matching prompts.")))
+                .child(
+                    v_flex()
+                        .id("prompt-history-results")
+                        .max_h(rems(240. / 16.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.live.history_scroll)
+                        .children(rows),
+                )
+                .children(empty.then(|| {
+                    div()
+                        .p_2()
+                        .text_sm()
+                        .text_color(ui::muted())
+                        .child("No matching prompts.")
+                }))
                 .into_any_element(),
         )
     }

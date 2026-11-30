@@ -77,9 +77,7 @@ impl PromptHistory {
         self.entries
             .iter()
             .rev()
-            .filter(|entry| {
-                entry.as_str() != "/history" && entry.to_lowercase().contains(&query)
-            })
+            .filter(|entry| entry.as_str() != "/history" && entry.to_lowercase().contains(&query))
             .map(String::as_str)
             .collect()
     }

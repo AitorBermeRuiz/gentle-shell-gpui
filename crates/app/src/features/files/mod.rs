@@ -18,8 +18,8 @@ pub use mermaid::{
     draw as draw_mermaid, install as install_diagram_renderer, ready_cli as diagram_renderer_cli,
     renderer as diagram_renderer,
 };
-pub use tree::{FileTreeEvent, FileTreeView, REVEAL};
 pub(crate) use tree::shortcut_catalog as tree_shortcuts;
+pub use tree::{FileTreeEvent, FileTreeView, REVEAL};
 pub use viewer::{EmbeddedImages, FileView, offline_image};
 
 use std::path::{Path, PathBuf};
@@ -87,6 +87,13 @@ impl Render for FileDrag {
 pub fn init(cx: &mut App) {
     tree::init(cx);
     mermaid::init(cx);
+}
+
+/// Every key binding of this feature (the app rebinds them on keymap reload).
+pub fn bind_keys(cx: &mut App) {
+    tree::bind_keys(cx);
+    changes::bind_keys(cx);
+    FileView::bind_keys(cx);
 }
 
 /// The icon and tint for a file name in the tree, and in the composer's `@`

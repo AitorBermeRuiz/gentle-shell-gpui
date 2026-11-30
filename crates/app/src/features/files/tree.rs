@@ -27,7 +27,6 @@ use crate::features::git::GitSnapshot;
 use crate::platform::ides;
 use crate::shared::{themes, ui};
 
-const CONTEXT: &str = "FileTree";
 const ROW_HEIGHT: f32 = 26.;
 const INDENT: f32 = 14.;
 const POLL: Duration = Duration::from_secs(3);
@@ -69,39 +68,52 @@ actions!(
         MoveToTrash,
         SelectPrev,
         SelectNext,
+        SelectFirst,
+        SelectLast,
         CollapseSelected,
         ExpandSelected,
     ]
 );
 
-/// The tree's shortcuts, live while it has focus (the context menu shows them).
+/// The tree's persisted "show ignored" state.
 pub fn init(cx: &mut App) {
     let path = themes::store_path();
     let value = path.as_deref().is_some_and(read_show_ignored);
     cx.set_global(ShowIgnored { value, path });
+}
 
+/// The tree's shortcuts, live while it has focus.
+pub fn bind_keys(cx: &mut App) {
     bind_tree_shortcuts(cx);
 }
 
-
 crate::app::shortcuts::define_shortcuts! {
     bind_tree_shortcuts, shortcut_catalog;
-    ("File explorer", "Open", "enter", Open, Some(CONTEXT)),
-    ("File explorer", "Open to side", if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" }, OpenToSide, Some(CONTEXT)),
-    ("File explorer", "Open in new tab", if cfg!(target_os = "macos") { "alt-cmd-enter" } else { "alt-ctrl-enter" }, OpenInNewTab, Some(CONTEXT)),
-    ("File explorer", "Insert path in prompt", "alt-enter", InsertPath, Some(CONTEXT)),
-    ("File explorer", "Copy path", if cfg!(target_os = "macos") { "alt-cmd-c" } else { "alt-ctrl-c" }, CopyPath, Some(CONTEXT)),
-    ("File explorer", "Copy relative path", if cfg!(target_os = "macos") { "alt-shift-cmd-c" } else { "alt-shift-ctrl-c" }, CopyRelativePath, Some(CONTEXT)),
-    ("File explorer", "Reveal in file manager", if cfg!(target_os = "macos") { "alt-cmd-r" } else { "alt-ctrl-r" }, RevealInFinder, Some(CONTEXT)),
-    ("File explorer", "Rename", "f2", Rename, Some(CONTEXT)),
-    ("File explorer", "Cut entry", if cfg!(target_os = "macos") { "cmd-x" } else { "ctrl-x" }, CutEntry, Some(CONTEXT)),
-    ("File explorer", "Copy entry", if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" }, CopyEntry, Some(CONTEXT)),
-    ("File explorer", "Paste entry", if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }, PasteEntry, Some(CONTEXT)),
-    ("File explorer", "Move to trash", if cfg!(target_os = "macos") { "cmd-backspace" } else { "delete" }, MoveToTrash, Some(CONTEXT)),
-    ("File explorer", "Previous entry", "up", SelectPrev, Some(CONTEXT)),
-    ("File explorer", "Next entry", "down", SelectNext, Some(CONTEXT)),
-    ("File explorer", "Collapse folder", "left", CollapseSelected, Some(CONTEXT)),
-    ("File explorer", "Expand folder", "right", ExpandSelected, Some(CONTEXT)),
+    ("File explorer", "Open", "enter", Open, Some("FileTree && !Input")),
+    ("File explorer", "Open to side", if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" }, OpenToSide, Some("FileTree && !Input")),
+    ("File explorer", "Open in new tab", if cfg!(target_os = "macos") { "alt-cmd-enter" } else { "alt-ctrl-enter" }, OpenInNewTab, Some("FileTree && !Input")),
+    ("File explorer", "Insert path in prompt", "alt-enter", InsertPath, Some("FileTree && !Input")),
+    ("File explorer", "Copy path", if cfg!(target_os = "macos") { "alt-cmd-c" } else { "alt-ctrl-c" }, CopyPath, Some("FileTree && !Input")),
+    ("File explorer", "Copy relative path", if cfg!(target_os = "macos") { "alt-shift-cmd-c" } else { "alt-shift-ctrl-c" }, CopyRelativePath, Some("FileTree && !Input")),
+    ("File explorer", "Reveal in file manager", if cfg!(target_os = "macos") { "alt-cmd-r" } else { "alt-ctrl-r" }, RevealInFinder, Some("FileTree && !Input")),
+    ("File explorer", "Rename", "f2", Rename, Some("FileTree && !Input")),
+    ("File explorer", "Cut entry", if cfg!(target_os = "macos") { "cmd-x" } else { "ctrl-x" }, CutEntry, Some("FileTree && !Input")),
+    ("File explorer", "Copy entry", if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" }, CopyEntry, Some("FileTree && !Input")),
+    ("File explorer", "Paste entry", if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }, PasteEntry, Some("FileTree && !Input")),
+    ("File explorer", "Move to trash", if cfg!(target_os = "macos") { "cmd-backspace" } else { "delete" }, MoveToTrash, Some("FileTree && !Input")),
+    ("File explorer", "Previous entry", "up", SelectPrev, Some("FileTree && !Input")),
+    ("File explorer", "Next entry", "down", SelectNext, Some("FileTree && !Input")),
+    ("File explorer", "Collapse folder", "left", CollapseSelected, Some("FileTree && !Input")),
+    ("File explorer", "Expand folder", "right", ExpandSelected, Some("FileTree && !Input")),
+
+    // Vim-style navigation, gated by the opt-in setting.
+    ("File explorer (Vim)", "Next entry", "j", SelectNext, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "Previous entry", "k", SelectPrev, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "Collapse folder", "h", CollapseSelected, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "Expand folder", "l", ExpandSelected, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "Open", "o", Open, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "First entry", "g g", SelectFirst, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "Last entry", "shift-g", SelectLast, Some("FileTree && vim && !Input")),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,6 +241,7 @@ impl FileTreeView {
                 let value = cx.global::<ShowIgnored>().value;
                 this.apply_show_ignored(value, cx);
             }),
+            crate::shared::vim_keys::follow(cx),
             cx.subscribe_in(
                 &changes,
                 window,
@@ -569,22 +582,37 @@ impl FileTreeView {
         }
     }
 
+    fn selectable_rows(&self) -> Vec<bool> {
+        self.rows
+            .iter()
+            .map(|r| matches!(r.item, Item::Entry(_)))
+            .collect()
+    }
+
     fn select_prev(&mut self, _: &SelectPrev, _: &mut Window, cx: &mut Context<Self>) {
         let current = self.selected.as_deref().and_then(|p| self.row_index(p));
-        let ix = match current {
-            Some(ix) => ix.saturating_sub(1),
-            None => self.rows.len().saturating_sub(1),
-        };
-        self.select_row(ix, cx);
+        if let Some(ix) = gentle_core::list_nav::prev(current, &self.selectable_rows()) {
+            self.select_row(ix, cx);
+        }
     }
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
         let current = self.selected.as_deref().and_then(|p| self.row_index(p));
-        let ix = match current {
-            Some(ix) => (ix + 1).min(self.rows.len().saturating_sub(1)),
-            None => 0,
-        };
-        self.select_row(ix, cx);
+        if let Some(ix) = gentle_core::list_nav::next(current, &self.selectable_rows()) {
+            self.select_row(ix, cx);
+        }
+    }
+
+    fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = gentle_core::list_nav::first(&self.selectable_rows()) {
+            self.select_row(ix, cx);
+        }
+    }
+
+    fn select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = gentle_core::list_nav::last(&self.selectable_rows()) {
+            self.select_row(ix, cx);
+        }
     }
 
     /// ←: fold an open folder, else go to the parent folder.
@@ -1301,7 +1329,14 @@ impl FileTreeView {
             .id("file-tree-files")
             .track_focus(&self.focus)
             // Not while a name field is open: its keys are its own.
-            .when(self.editing.is_none(), |d| d.key_context(CONTEXT))
+            .when(self.editing.is_none(), |d| {
+                let ctx = if crate::shared::vim_keys::enabled(cx) {
+                    "FileTree vim"
+                } else {
+                    "FileTree"
+                };
+                d.key_context(ctx)
+            })
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::open_to_side))
             .on_action(cx.listener(Self::open_in_new_tab))
@@ -1320,6 +1355,8 @@ impl FileTreeView {
             .on_action(cx.listener(Self::move_to_trash))
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::select_first))
+            .on_action(cx.listener(Self::select_last))
             .on_action(cx.listener(Self::collapse_selected))
             .on_action(cx.listener(Self::expand_selected))
             .relative()
@@ -1724,8 +1761,18 @@ fn row_shell(id: SharedString, depth: usize, highlighted: bool) -> Stateful<Div>
         .pr_2()
         .gap_1p5()
         .rounded_md()
-        .when(highlighted, |d| d.bg(ui::raised()))
-        .when(!highlighted, |d| d.hover(|s| s.bg(ui::surface_hover())))
+        // The keyboard cursor, as the palette marks its choice: a tint and a
+        // hairline that stay readable on any theme (the border is always there
+        // so the row never shifts).
+        .border_1()
+        .when(highlighted, |d| {
+            d.bg(ui::accent().opacity(0.14))
+                .border_color(ui::accent().opacity(0.45))
+        })
+        .when(!highlighted, |d| {
+            d.border_color(gpui_kit::transparent_black())
+                .hover(|s| s.bg(ui::surface_hover()))
+        })
 }
 
 fn empty_state(icon: IconName, text: &'static str) -> Div {

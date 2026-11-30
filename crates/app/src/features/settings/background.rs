@@ -397,27 +397,55 @@ impl SettingsView {
     }
 
     fn persona_controls(&self, s: &Snapshot, cx: &mut Context<Self>) -> Div {
-        let writable = self.shell_config.state(ConfigStore::Persona)
-            .is_some_and(|state| !state.read_only && state.write_revision(ConfigWriteTarget::Global).is_some());
+        let writable = self
+            .shell_config
+            .state(ConfigStore::Persona)
+            .is_some_and(|state| {
+                !state.read_only && state.write_revision(ConfigWriteTarget::Global).is_some()
+            });
         let pending = self.shell_config.writing(ConfigStore::Persona);
         let selected = match s.persona.as_deref().unwrap_or("gentleman") {
             "gentleman" => Some(0),
             "neutral" => Some(1),
             _ => None,
         };
-        v_flex().gap_1p5()
+        v_flex()
+            .gap_1p5()
             .when(writable && !pending, |d| {
-                d.child(ui::segmented("persona-mode", &["Gentleman", "Neutral"], selected,
+                d.child(ui::segmented(
+                    "persona-mode",
+                    &["Gentleman", "Neutral"],
+                    selected,
                     cx.listener(|this, index: &usize, _, cx| {
-                        this.set_persona(if *index == 0 { PersonaMode::Gentleman } else { PersonaMode::Neutral }, cx);
-                    })))
+                        this.set_persona(
+                            if *index == 0 {
+                                PersonaMode::Gentleman
+                            } else {
+                                PersonaMode::Neutral
+                            },
+                            cx,
+                        );
+                    }),
+                ))
             })
             .when(pending, |d| d.child(Spinner::new().xsmall()))
             .when(!writable && self.session.is_some(), |d| {
-                d.child(Button::new("persona-legacy-picker").ghost().small().label("Choose persona in agent…")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenPersonaPicker))))
+                d.child(
+                    Button::new("persona-legacy-picker")
+                        .ghost()
+                        .small()
+                        .label("Choose persona in agent…")
+                        .on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenPersonaPicker)),
+                        ),
+                )
             })
-            .children(self.shell_config.persona_note.as_ref().map(|note| div().text_xs().text_color(ui::muted()).child(note.clone())))
+            .children(
+                self.shell_config
+                    .persona_note
+                    .as_ref()
+                    .map(|note| div().text_xs().text_color(ui::muted()).child(note.clone())),
+            )
     }
 
     /// Gentle Shell's agent behavior: permissions, persona and background

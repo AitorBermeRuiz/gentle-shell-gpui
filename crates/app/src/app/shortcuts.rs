@@ -39,9 +39,17 @@ impl Shortcut {
     }
 
     pub fn matches(self, query: &str) -> bool {
-        let text = format!("{} {} {} {}", self.group, self.label, self.keys, self.display())
-            .to_lowercase();
-        query.split_whitespace().all(|word| text.contains(&word.to_lowercase()))
+        let text = format!(
+            "{} {} {} {}",
+            self.group,
+            self.label,
+            self.keys,
+            self.display()
+        )
+        .to_lowercase();
+        query
+            .split_whitespace()
+            .all(|word| text.contains(&word.to_lowercase()))
     }
 }
 
@@ -96,10 +104,17 @@ mod tests {
     #[test]
     fn display_and_search_use_the_actual_platform_binding() {
         let rows = catalog();
-        let row = rows.iter().find(|row| row.label == "New agent tab").unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.label == "New agent tab")
+            .unwrap();
         assert_eq!(
             row.display(),
-            if cfg!(target_os = "macos") { "Cmd+T" } else { "Ctrl+T" }
+            if cfg!(target_os = "macos") {
+                "Cmd+T"
+            } else {
+                "Ctrl+T"
+            }
         );
         assert!(row.matches("agent tab"));
         assert!(row.matches(&row.display()));

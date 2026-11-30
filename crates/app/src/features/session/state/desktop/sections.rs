@@ -185,7 +185,10 @@ impl Sections {
                         name: command.name.clone(),
                         description: command.description.clone().unwrap_or_default(),
                         terminal: false,
-                        pending: gentle_core::commands::extension_pending(&command.name, command.rpc),
+                        pending: gentle_core::commands::extension_pending(
+                            &command.name,
+                            command.rpc,
+                        ),
                     })
                     .collect()
             })

@@ -45,6 +45,9 @@ pub const CONTEXT: &str = "GentleSession";
 /// close things and never stop the turn.
 const ESCAPE_SETTLE: std::time::Duration = std::time::Duration::from_millis(600);
 
+/// How much of the first prompt a tab shows while the session has no name.
+const TITLE_CHARS: usize = 48;
+
 /// Requests a tab makes of its window.
 pub enum SessionEvent {
     OpenProviders,
@@ -70,7 +73,9 @@ pub enum SessionEvent {
     /// Explicit music controls or mood text, handled by the window's player.
     MusicCommand(String),
     /// Pi forked this process; restore the original in its old layout.
-    ForkCreated { original: PathBuf },
+    ForkCreated {
+        original: PathBuf,
+    },
     /// The session's Engram status was clicked: the Memory screen on the
     /// project and memory it names.
     OpenMemory(gentle_core::engram::MemoryTarget),
@@ -230,6 +235,14 @@ pub struct SessionView {
     /// another session); a restart or resume on the same one keeps it.
     conversation: u64,
     title: Option<String>,
+    /// The title the tab had when the window last saved it: shown from the
+    /// first frame of a restored tab, so it doesn't step through the folder
+    /// and the first prompt while the conversation loads.
+    restored_title: Option<String>,
+    /// The conversation a model was asked to title ([`Self::conversation`]),
+    /// so each one is asked once.
+    title_asked: Option<u64>,
+    _title_task: Task<()>,
     active_shell: Option<usize>,
     banner: crate::shared::banner::BannerConfig,
     banner_reveal: f32,
@@ -298,7 +311,8 @@ impl SessionView {
         });
         let dialog_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8));
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models…"));
-        let history_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search prompts…"));
+        let history_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search prompts…"));
         // GPUI keeps decoded images until told to drop them.
         cx.on_release(|this, cx| {
             this.image_cache.release_all(cx);
@@ -452,6 +466,9 @@ impl SessionView {
             fork_pending: false,
             conversation: 0,
             title: None,
+            restored_title: None,
+            title_asked: None,
+            _title_task: Task::ready(()),
             active_shell: None,
             credentials_reload: None,
             banner: crate::shared::banner::read_config(&pi_rpc::resolve_homes().config),
@@ -491,11 +508,35 @@ impl SessionView {
         self.live_layer.clone()
     }
 
+    /// What the tab is called: [`Self::named_title`], else the folder.
     pub fn title(&self) -> String {
+        self.named_title()
+            .unwrap_or_else(|| ui::split_path(&self.cwd).1)
+    }
+
+    /// What the conversation is about, when something says so: the session's
+    /// name (`/name`, the one a model wrote from the first prompt, or the one
+    /// Gentle Shell gives it from the task the agent declared), the title an
+    /// extension set, the title a restored tab had, else the first prompt's
+    /// first line until one of those arrives.
+    pub fn named_title(&self) -> Option<String> {
         self.session_name
             .clone()
             .or_else(|| self.title.clone())
-            .unwrap_or_else(|| ui::split_path(&self.cwd).1)
+            .or_else(|| self.restored_title.clone())
+            .or_else(|| {
+                self.transcript.items.iter().find_map(|item| match item {
+                    gentle_core::transcript::Item::User { text, .. } if !text.trim().is_empty() => {
+                        Some(gentle_core::text::first_line(text.trim(), TITLE_CHARS))
+                    }
+                    _ => None,
+                })
+            })
+    }
+
+    /// The title a restored tab had; see [`Self::named_title`].
+    pub fn set_restored_title(&mut self, title: Option<String>) {
+        self.restored_title = title;
     }
 
     pub fn cwd(&self) -> &PathBuf {
@@ -598,15 +639,26 @@ impl SessionView {
     fn command_pending(&self, name: &str) -> bool {
         matches!(name, "gentle:guide" | "gentle:panel")
             || gentle_core::commands::soon(name)
-            || self.commands().iter().any(|command| command.name == name && command.is_soon())
+            || self
+                .commands()
+                .iter()
+                .any(|command| command.name == name && command.is_soon())
     }
 
     /// Legacy native-screen fallback: only dispatch a command the backend registered.
     pub(crate) fn run_registered_extension(&mut self, name: &str, cx: &mut Context<Self>) {
         if !self.commands.iter().any(|(command, _)| command == name)
-            && !self.desktop.sections().extension_commands().iter().any(|command| command.name == name)
+            && !self
+                .desktop
+                .sections()
+                .extension_commands()
+                .iter()
+                .any(|command| command.name == name)
         {
-            self.note(format!("/{name} is not available on this agent's backend."), cx);
+            self.note(
+                format!("/{name} is not available on this agent's backend."),
+                cx,
+            );
             return;
         }
         let weak = cx.entity().downgrade();

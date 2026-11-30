@@ -45,7 +45,10 @@ impl SessionView {
         }
         if self.pasted.is_empty()
             && let Some((name, _)) = builtins::split_command(&typed)
-            && matches!(name, "bug" | "gentle:music" | "history" | "gentle:customize")
+            && matches!(
+                name,
+                "bug" | "gentle:music" | "history" | "gentle:customize"
+            )
         {
             self.open_screen_command(typed.trim_start_matches('/'), window, cx);
             return;
@@ -54,9 +57,24 @@ impl SessionView {
             && let Some((name, "")) = builtins::split_command(&typed)
             && matches!(
                 name,
-                "model" | "thinking" | "settings" | "resume" | "login" | "logout" | "session" | "fork" | "hotkeys" | "changelog" | "bug"
-                    | "gentle:customize" | "history" | "gentle:persona" | "gentle:status"
-                    | "gentle:mode" | "gentle:yolo" | "gentle:review-mode"
+                "model"
+                    | "thinking"
+                    | "settings"
+                    | "resume"
+                    | "login"
+                    | "logout"
+                    | "session"
+                    | "fork"
+                    | "hotkeys"
+                    | "changelog"
+                    | "bug"
+                    | "gentle:customize"
+                    | "history"
+                    | "gentle:persona"
+                    | "gentle:status"
+                    | "gentle:mode"
+                    | "gentle:yolo"
+                    | "gentle:review-mode"
             )
         {
             self.open_screen_command(name, window, cx);
@@ -274,7 +292,10 @@ impl SessionView {
             && matches!(name, "history" | "gentle:customize")
             && !args.is_empty()
         {
-            self.note(format!("Use /{name} without arguments to open its native interface."), cx);
+            self.note(
+                format!("Use /{name} without arguments to open its native interface."),
+                cx,
+            );
             return true;
         }
         match builtins::classify(text) {

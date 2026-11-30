@@ -168,7 +168,9 @@ impl SessionView {
                             .track_scroll(&self.live.slash_scroll)
                             .children(matches.into_iter().enumerate().map(|(i, command)| {
                                 let pending = command.is_soon();
-                                let SlashCommand { name, description, .. } = command;
+                                let SlashCommand {
+                                    name, description, ..
+                                } = command;
                                 h_flex()
                                     .id(("command", i))
                                     .debug_selector(move || format!("slash-command-{i}"))
@@ -214,10 +216,7 @@ impl SessionView {
                                         row.child(
                                             div()
                                                 .flex_shrink_0()
-                                                .child(ui::chip(
-                                                    "SOON",
-                                                    ui::faint(),
-                                                )),
+                                                .child(ui::chip("SOON", ui::faint())),
                                         )
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {

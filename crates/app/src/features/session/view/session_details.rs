@@ -131,19 +131,21 @@ fn breakdown(rows: &[Row], title: &'static str, labels: &[&'static str]) -> Opti
             )
     };
     Some(
-        v_flex()
-            .gap_1p5()
-            .child(ui::section_label(title))
-            .child(ui::well_box().p_2().gap_2().children(values.chunks(2).map(|pair| {
-                let mut line = h_flex().w_full().gap_2();
-                for &(label, value) in pair {
-                    line = line.child(cell(label, value));
-                }
-                if pair.len() == 1 {
-                    line = line.child(div().flex_1().min_w_0());
-                }
-                line
-            }))),
+        v_flex().gap_1p5().child(ui::section_label(title)).child(
+            ui::well_box()
+                .p_2()
+                .gap_2()
+                .children(values.chunks(2).map(|pair| {
+                    let mut line = h_flex().w_full().gap_2();
+                    for &(label, value) in pair {
+                        line = line.child(cell(label, value));
+                    }
+                    if pair.len() == 1 {
+                        line = line.child(div().flex_1().min_w_0());
+                    }
+                    line
+                })),
+        ),
     )
 }
 
@@ -203,7 +205,12 @@ pub(super) fn render_session_details(
             .child(ui::section_label("Session totals"))
             .child(metrics(
                 values,
-                &["Total tokens", "Reported cost (USD)", "Total messages", "Tool calls"],
+                &[
+                    "Total tokens",
+                    "Reported cost (USD)",
+                    "Total messages",
+                    "Tool calls",
+                ],
             ))
             .children(breakdown(
                 values,
@@ -233,7 +240,11 @@ pub(super) fn render_session_details(
                 ui::card()
                     .p_2()
                     .gap_2()
-                    .children(details.iter().map(|(label, value)| metadata_row(label, value)))
+                    .children(
+                        details
+                            .iter()
+                            .map(|(label, value)| metadata_row(label, value)),
+                    )
                     .children(
                         ["Session ID", "Session file"]
                             .into_iter()

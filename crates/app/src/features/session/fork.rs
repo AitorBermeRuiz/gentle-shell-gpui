@@ -52,7 +52,10 @@ impl ForkView {
                 |this: &mut Self, _, event: &InputEvent, _, cx| {
                     let query = this.filter.read(cx).value().trim().to_string();
                     if this.selected.as_ref().is_some_and(|id| {
-                        !this.messages.iter().any(|row| &row.entry_id == id && row.matches(&query))
+                        !this
+                            .messages
+                            .iter()
+                            .any(|row| &row.entry_id == id && row.matches(&query))
                     }) {
                         this.selected = None;
                     }
@@ -60,7 +63,10 @@ impl ForkView {
                         && !this.creating
                         && this.selected.is_none()
                     {
-                        this.selected = this.messages.iter().rev()
+                        this.selected = this
+                            .messages
+                            .iter()
+                            .rev()
                             .find(|row| row.matches(&query))
                             .map(|row| row.entry_id.clone());
                     }
@@ -73,7 +79,8 @@ impl ForkView {
                     this.messages.clear();
                     this.selected = None;
                     this.error = Some(
-                        "The backend disconnected during the fork. Check Sessions before retrying.".into(),
+                        "The backend disconnected during the fork. Check Sessions before retrying."
+                            .into(),
                     );
                     cx.notify();
                 }
@@ -122,9 +129,12 @@ impl ForkView {
                     {
                         Err("The conversation changed. Reopen /fork.".into())
                     } else {
-                        result.map_err(|error| format!("{error:#}")).and_then(|data| {
-                            candidates(&data).ok_or_else(|| "Invalid fork message response.".into())
-                        })
+                        result
+                            .map_err(|error| format!("{error:#}"))
+                            .and_then(|data| {
+                                candidates(&data)
+                                    .ok_or_else(|| "Invalid fork message response.".into())
+                            })
                     };
                     let _ = target.update(cx, |view, cx| {
                         if !view.loading {
@@ -146,11 +156,14 @@ impl ForkView {
             self.error = Some("The agent is not ready to list fork messages.".into());
         } else {
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_secs(15)).await;
+                cx.background_executor()
+                    .timer(Duration::from_secs(15))
+                    .await;
                 let _ = this.update(cx, |view, cx| {
                     if view.loading {
                         view.loading = false;
-                        view.error = Some("No response from the agent. Reopen /fork to retry.".into());
+                        view.error =
+                            Some("No response from the agent. Reopen /fork to retry.".into());
                         cx.notify();
                     }
                 });
@@ -164,11 +177,15 @@ impl ForkView {
         if self.creating || self.loading {
             return;
         }
-        let Some(id) = self.selected.clone() else { return };
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
         if !self.messages.iter().any(|row| row.entry_id == id) {
             return;
         }
-        let Some(original) = self.original.clone() else { return };
+        let Some(original) = self.original.clone() else {
+            return;
+        };
         let conversation = self.conversation;
         let target = cx.entity().downgrade();
         self.error = None;
@@ -202,7 +219,9 @@ impl ForkView {
                     agent.fork_pending = false;
                     let response = match result {
                         Ok(data) if data["cancelled"].as_bool() == Some(false) => Ok(data),
-                        Ok(_) => Err("The backend cancelled or did not confirm the fork.".to_string()),
+                        Ok(_) => {
+                            Err("The backend cancelled or did not confirm the fork.".to_string())
+                        }
                         Err(error) => Err(format!("{error:#}")),
                     };
                     match response {
@@ -260,8 +279,13 @@ impl ForkView {
                     .child("Reading user messages…"),
             );
         }
-        let matching: Vec<_> = self.messages.iter().enumerate().rev()
-            .filter(|(_, row)| row.matches(&query)).collect();
+        let matching: Vec<_> = self
+            .messages
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, row)| row.matches(&query))
+            .collect();
         if matching.is_empty() {
             return list.child(
                 v_flex()
@@ -274,7 +298,7 @@ impl ForkView {
                             "No messages to fork from"
                         } else {
                             "No matching messages"
-                        }
+                        },
                     )),
             );
         }
@@ -290,23 +314,44 @@ impl ForkView {
                 .py_2()
                 .rounded_lg()
                 .when(selected, |d| d.bg(ui::raised()))
-                .when(!selected && !creating, |d| d.hover(|d| d.bg(ui::surface_hover())))
-                .when(!creating, |d| {
-                    d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some(id.clone());
-                        cx.notify();
-                    }))
+                .when(!selected && !creating, |d| {
+                    d.hover(|d| d.bg(ui::surface_hover()))
                 })
-                .child(Icon::new(IconName::MessageSquare).small().text_color(ui::muted()))
+                .when(!creating, |d| {
+                    d.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.selected = Some(id.clone());
+                            cx.notify();
+                        }))
+                })
+                .child(
+                    Icon::new(IconName::MessageSquare)
+                        .small()
+                        .text_color(ui::muted()),
+                )
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
                         .gap_0p5()
-                        .child(div().text_xs().text_color(ui::muted()).child(format!("Message {}", index + 1)))
-                        .child(div().text_sm().text_color(ui::fg()).min_w_0().whitespace_normal().child(row.preview())),
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(ui::muted())
+                                .child(format!("Message {}", index + 1)),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(ui::fg())
+                                .min_w_0()
+                                .whitespace_normal()
+                                .child(row.preview()),
+                        ),
                 )
-                .when(selected, |d| d.child(Icon::new(IconName::Check).small().text_color(ui::success())))
+                .when(selected, |d| {
+                    d.child(Icon::new(IconName::Check).small().text_color(ui::success()))
+                })
         }));
         list
     }
@@ -315,7 +360,11 @@ impl ForkView {
 impl Render for ForkView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.filter.read(cx).value().trim().to_string();
-        let count = self.messages.iter().filter(|row| row.matches(&query)).count();
+        let count = self
+            .messages
+            .iter()
+            .filter(|row| row.matches(&query))
+            .count();
         let creating = self.creating;
         let list = self.render_messages(cx);
         let (backdrop, panel) = ui::workspace_screen(Some(640.));
