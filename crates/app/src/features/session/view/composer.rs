@@ -873,7 +873,8 @@ impl SessionView {
                 .cursor_pointer()
                 .hover(|s| s.bg(ui::surface_hover()))
                 .tooltip(move |window, cx| {
-                    Tooltip::new(format!("Stop (esc · {})", ui::shortcut("."))).build(window, cx)
+                    Tooltip::new(format!("Stop (esc esc · {})", ui::shortcut(".")))
+                        .build(window, cx)
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
                 .child(div().size(rems(8. / 16.)).rounded_sm().bg(ui::fg()))

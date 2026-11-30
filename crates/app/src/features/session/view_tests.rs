@@ -3537,34 +3537,132 @@ fn arrows_recall_sent_prompts_and_return_to_the_draft(cx: &mut TestAppContext) {
     assert_eq!(composer(cx), "draft");
 }
 
-/// Esc closes what is open first; with nothing open it stops the running
-/// turn, unless it comes right after an Esc that closed something.
-#[gpui::test]
-fn escape_closes_first_then_stops_the_turn(cx: &mut TestAppContext) {
+/// The tab with the app's Esc binding (`session::Abort`), the composer
+/// focused, and a turn running: what Esc stops.
+fn running_tab_with_escape(
+    cx: &mut TestAppContext,
+) -> (Entity<SessionView>, &mut VisualTestContext) {
     let (view, cx) = tab(cx);
-    let escape = |cx: &mut VisualTestContext| {
-        cx.update(|window, cx| {
-            view.update(cx, |view, cx| view.abort(&super::Abort, window, cx));
-        });
-    };
-    let stopping = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.live.stopping);
+    cx.update(|_, cx| {
+        cx.bind_keys([gpui_kit::KeyBinding::new(
+            "escape",
+            super::Abort,
+            Some(super::CONTEXT),
+        )])
+    });
+    type_in_composer(&view, cx, "draft");
     view.update(cx, |view, cx| {
         view.transcript.running = true;
         view.sync_view(cx);
-        view.agents_panel.open = true;
     });
     assert!(view.read_with(cx, |view, _| view.turn_since().is_some()));
+    (view, cx)
+}
 
-    escape(cx);
+/// Lets go of Esc: the next press is a new one, not a key repeat.
+fn release_escape(cx: &mut VisualTestContext) {
+    cx.simulate_event(gpui_kit::KeyUpEvent {
+        keystroke: gpui_kit::Keystroke::parse("escape").unwrap(),
+    });
+}
+
+/// One Esc, pressed and let go.
+fn press_escape(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("escape");
+    release_escape(cx);
+}
+
+/// Esc closes what is open first, and never arms the stop doing so; with
+/// nothing open it takes two to stop the running turn, and not right after
+/// an Esc that closed something.
+#[gpui::test]
+fn escape_closes_first_then_stops_the_turn(cx: &mut TestAppContext) {
+    let (view, cx) = running_tab_with_escape(cx);
+    let stopping = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.live.stopping);
+    view.update(cx, |view, _| view.agents_panel.open = true);
+
+    press_escape(cx);
     assert!(view.read_with(cx, |view, _| !view.agents_panel.open));
     assert_eq!(stopping(cx), None, "the first Esc only closed the panel");
-    escape(cx);
-    assert_eq!(stopping(cx), None, "a quick second Esc doesn't stop");
+    assert!(
+        !drawn(cx, "escape-stop-hint"),
+        "closing never arms the stop"
+    );
+    press_escape(cx);
+    press_escape(cx);
+    assert_eq!(stopping(cx), None, "quick Esc presses after it don't stop");
 
     view.update(cx, |view, _| view.live.escape_closed = None);
-    escape(cx);
+    press_escape(cx);
+    assert_eq!(stopping(cx), None, "with nothing open, one Esc only arms");
+    press_escape(cx);
     let turn = view.read_with(cx, |view, _| view.turn_since());
-    assert_eq!(stopping(cx), turn, "with nothing open, Esc stops the turn");
+    assert_eq!(stopping(cx), turn, "and a second stops the turn");
+}
+
+/// With a turn running and nothing to close, the first Esc only arms the
+/// stop and shows "Press Esc again to stop"; a second within the window
+/// stops. Another key, a held key or the window passing disarm it, and ⌘.
+/// still stops at once. The draft stays.
+#[gpui::test]
+fn double_escape_stops_the_running_turn(cx: &mut TestAppContext) {
+    let (view, cx) = running_tab_with_escape(cx);
+    let turn = view.read_with(cx, |view, _| view.turn_since());
+    let stopping = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.live.stopping);
+    let hint = |cx: &mut VisualTestContext| drawn(cx, "escape-stop-hint");
+    let start_over = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, _| view.live.stopping = None);
+        cx.simulate_keystrokes("left");
+    };
+
+    press_escape(cx);
+    assert_eq!(stopping(cx), None, "the first Esc only arms the stop");
+    assert!(hint(cx), "and says to press it again");
+    press_escape(cx);
+    assert_eq!(stopping(cx), turn, "the second stops the turn");
+    assert!(!hint(cx), "the hint goes with it");
+    assert_eq!(composer_text(&view, cx), "draft");
+
+    start_over(cx);
+    press_escape(cx);
+    cx.simulate_keystrokes("left");
+    assert!(!hint(cx), "another key disarms");
+    press_escape(cx);
+    assert_eq!(stopping(cx), None, "so the next Esc only arms again");
+    assert!(hint(cx));
+
+    start_over(cx);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(stopping(cx), None, "a held Esc never stops");
+    assert!(!hint(cx), "and drops the first press");
+    release_escape(cx);
+
+    start_over(cx);
+    press_escape(cx);
+    assert!(hint(cx));
+    cx.executor().advance_clock(
+        gentle_core::double_interrupt::WINDOW + std::time::Duration::from_millis(10),
+    );
+    assert!(!hint(cx), "the window passing disarms");
+    press_escape(cx);
+    assert_eq!(stopping(cx), None, "so the next Esc only arms again");
+
+    start_over(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.on_stop(&super::Stop, window, cx));
+    });
+    assert_eq!(stopping(cx), turn, "⌘. stops at once");
+
+    view.update(cx, |view, cx| {
+        view.live.stopping = None;
+        view.transcript.running = false;
+        view.sync_view(cx);
+    });
+    cx.simulate_keystrokes("left");
+    press_escape(cx);
+    assert!(!hint(cx), "with nothing running Esc arms nothing");
+    assert_eq!(stopping(cx), None);
 }
 
 /// Counts the tab's requests to close its pane; they count while the
