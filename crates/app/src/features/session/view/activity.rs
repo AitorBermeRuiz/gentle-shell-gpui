@@ -258,7 +258,9 @@ impl SessionView {
             )
             // The review switch sits with the permission chip: both are this
             // workspace's rules for the agent (Gentle Shell `main`).
-            .when(!collapse, |this| this.children(self.render_review_chip(cx)))
+            .when(!collapse || self.live.review_picker, |this| {
+                this.children(self.render_review_chip(cx))
+            })
             .child(self.render_mode_picker(cx));
 
         h_flex()
@@ -916,6 +918,10 @@ pub(super) fn chip_popover(
             popover.open(open).on_open_change(move |open, _, cx| {
                 let _ = session.update(cx, |session, cx| {
                     session.usage.context_details_open = *open && !session.usage.compacting;
+                    if !session.usage.context_details_open {
+                        session.usage.session_details_expanded = false;
+                        session.live.escape_closed = Some(std::time::Instant::now());
+                    }
                     cx.notify();
                 });
             })
