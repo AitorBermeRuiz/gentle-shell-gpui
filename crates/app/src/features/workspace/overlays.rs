@@ -7,6 +7,29 @@ use super::*;
 impl Workspace {
     // ── Screens ─────────────────────────────────────────────────────────────
 
+    /// Show `overlay` and take the keyboard from the pane beneath it, so Esc
+    /// (and typing) reach the screen and the workspace's CloseOverlay, never
+    /// an agent's Abort or a terminal. `close_overlay` gives it back.
+    fn show_overlay(
+        &mut self,
+        overlay: Overlay,
+        subscription: Subscription,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &overlay {
+            // Their query took the keyboard as they were built.
+            Overlay::Palette(_) | Overlay::Explorer(_) => {}
+            Overlay::Review(view) => view.focus_handle(cx).focus(window, cx),
+            Overlay::Welcome(view) => view.read(cx).focus_handle().clone().focus(window, cx),
+            // No focusable root of their own: the workspace's, which the
+            // root tracks while an overlay is shown.
+            _ => self.focus.focus(window, cx),
+        }
+        self.overlay = Some((overlay, subscription));
+        cx.notify();
+    }
+
     /// Open the switcher on `category`; the same shortcut again closes it, the
     /// other one changes category.
     pub(super) fn open_palette(
@@ -55,8 +78,7 @@ impl Workspace {
                 }
             },
         );
-        self.overlay = Some((Overlay::Palette(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Palette(view), subscription, window, cx);
     }
 
     /// Every workspace as the switcher lists it, with what its agents do.
@@ -232,8 +254,7 @@ impl Workspace {
                 }
             },
         );
-        self.overlay = Some((Overlay::Explorer(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Explorer(view), subscription, window, cx);
     }
 
     /// Show the workspace rooted at `folder`, creating it (a new workspace
@@ -383,10 +404,7 @@ impl Workspace {
                 }
             },
         );
-        // Focused, so Esc reaches the workspace's CloseOverlay through it.
-        view.focus_handle(cx).focus(window, cx);
-        self.overlay = Some((Overlay::Review(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Review(view), subscription, window, cx);
     }
 
     /// The window's active agent tab (`active_session`) is the one the
@@ -422,8 +440,7 @@ impl Workspace {
                 }
             },
         );
-        self.overlay = Some((Overlay::Sessions(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Sessions(view), subscription, window, cx);
     }
 
     pub(super) fn open_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -483,8 +500,7 @@ impl Workspace {
                 }
             }
         });
-        self.overlay = Some((Overlay::Profiles(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Profiles(view), subscription, window, cx);
     }
 
     /// Configuration on its Updates page, for the title-bar update pill.
@@ -559,8 +575,7 @@ impl Workspace {
                 }
             },
         );
-        self.overlay = Some((Overlay::Settings(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Settings(view), subscription, window, cx);
     }
 
     /// Where an open agent tab found the docs skill, if any did.
@@ -597,8 +612,7 @@ impl Workspace {
                 }
             },
         );
-        self.overlay = Some((Overlay::Docs(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Docs(view), subscription, window, cx);
     }
 
     /// The Memory screen for `cwd`'s project, or on `target`'s project and
@@ -618,8 +632,7 @@ impl Workspace {
                 MemoryEvent::Close => this.close_overlay(window, cx),
             },
         );
-        self.overlay = Some((Overlay::Memory(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Memory(view), subscription, window, cx);
     }
 
     pub(super) fn open_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -635,8 +648,7 @@ impl Workspace {
                 UsageEvent::Close => this.close_overlay(window, cx),
             },
         );
-        self.overlay = Some((Overlay::Usage(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Usage(view), subscription, window, cx);
     }
 
     pub(super) fn open_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -664,8 +676,7 @@ impl Workspace {
                 }
             },
         );
-        self.overlay = Some((Overlay::Providers(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Providers(view), subscription, window, cx);
     }
 
     /// The onboarding screen; `probe` is a look at the machine already taken.
@@ -684,8 +695,7 @@ impl Workspace {
                 this.on_setup_event(event, usable, window, cx);
             },
         );
-        self.overlay = Some((Overlay::Onboarding(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Onboarding(view), subscription, window, cx);
     }
 
     /// The first-run welcome screen; `probe` is a look at the machine already
@@ -725,9 +735,7 @@ impl Workspace {
                 }
             },
         );
-        view.read(cx).focus_handle().clone().focus(window, cx);
-        self.overlay = Some((Overlay::Welcome(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Welcome(view), subscription, window, cx);
     }
 
     /// An action from the setup checklist, on the onboarding screen or in
@@ -804,5 +812,39 @@ impl Workspace {
         for tab in self.sessions() {
             tab.update(cx, |session, cx| session.retry_start(window, cx));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use super::super::tab_panel::tests::with_workspace;
+    use super::{PaneKind, Space};
+
+    /// A screen over the workspace takes the keyboard from the pane beneath
+    /// it, so Esc reaches the workspace's CloseOverlay and never an agent's
+    /// Abort (or a terminal); closing it gives the keyboard back to the pane.
+    /// The explorer keeps its filter, which took the keyboard as it was built.
+    #[gpui::test]
+    fn an_overlay_takes_the_keyboard_from_the_pane(cx: &mut TestAppContext) {
+        let root = std::env::temp_dir().join(format!("gs-overlay-focus-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let space = Space::new("A".into(), root.clone());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            ws.open_workspace_tab(0, PaneKind::Terminal, window, cx);
+            let pane = ws.panes[&ws.focused_pane().unwrap()].item.focus.clone();
+            assert!(pane.is_focused(window));
+
+            ws.open_docs(window, cx);
+            assert!(ws.focus.is_focused(window), "the overlay took the keyboard");
+
+            ws.close_overlay(window, cx);
+            assert!(pane.is_focused(window), "closing gave it back to the pane");
+
+            ws.open_explorer(window, cx);
+            assert!(!ws.focus.is_focused(window) && !pane.is_focused(window));
+        });
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
