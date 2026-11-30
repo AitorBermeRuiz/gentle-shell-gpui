@@ -106,7 +106,7 @@ pub(super) const DROP_VEIL: &str = "drop-veil";
 /// conversation shows it, with `drawn` Mermaid diagrams as images),
 /// appending when it only grew (streaming). Blocks not drawn yet have no
 /// state: it is made when they first show ([`ensure_markdown_block`]).
-fn sync_markdown_block(
+pub(super) fn sync_markdown_block(
     markdown: &mut HashMap<(usize, usize), (Entity<TextViewState>, usize, usize)>,
     key: (usize, usize),
     (shown, drawn): (&str, usize),
@@ -131,7 +131,7 @@ fn sync_markdown_block(
 }
 
 /// The Markdown for `key`, made from `shown` the first time it shows.
-fn ensure_markdown_block(
+pub(super) fn ensure_markdown_block(
     markdown: &mut HashMap<(usize, usize), (Entity<TextViewState>, usize, usize)>,
     key: (usize, usize),
     (shown, drawn): (&str, usize),
@@ -153,13 +153,13 @@ fn has_mermaid(text: &str) -> bool {
 }
 
 /// What the renderer needs to know from the app, read once per sync.
-struct DiagramEnv {
+pub(super) struct DiagramEnv {
     dark: bool,
     cli: Option<std::path::PathBuf>,
 }
 
 impl DiagramEnv {
-    fn read(cx: &App) -> Self {
+    pub(super) fn read(cx: &App) -> Self {
         Self {
             dark: crate::features::files::mermaid_dark(cx),
             cli: crate::features::files::diagram_renderer_cli(cx),
@@ -170,7 +170,7 @@ impl DiagramEnv {
 /// `text` as the conversation shows it: Mermaid blocks drawn as images once
 /// the renderer has drawn them (the others as their source), how many are
 /// drawn, and the diagrams still to draw, added to `jobs`.
-fn shown_markdown<'a>(
+pub(super) fn shown_markdown<'a>(
     diagrams: &crate::features::files::MermaidDiagrams,
     env: &DiagramEnv,
     text: &'a str,
@@ -358,8 +358,8 @@ impl SessionView {
     }
 
     /// Draw `jobs` off the UI thread, then show what they drew.
-    fn draw_diagrams(
-        &mut self,
+    pub(super) fn draw_diagrams(
+        &self,
         jobs: Vec<crate::features::files::MermaidJob>,
         cx: &mut Context<Self>,
     ) {
@@ -1459,15 +1459,7 @@ impl SessionView {
                 }
                 .map(|cell| cell.get_or_init(|| text.trim().to_string().into()).clone())
                 .unwrap_or_else(|| text.trim().to_string().into());
-                this.child(
-                    div()
-                        .ml(rems(5. / 16.))
-                        .pl_3()
-                        .text_size(rems(13. / 16.))
-                        .italic()
-                        .text_color(ui::muted())
-                        .child(shown),
-                )
+                this.child(thought_text(shown))
             })
     }
 
@@ -3594,6 +3586,18 @@ fn code_preview(code: &str, language: Option<&str>) -> Option<(String, usize)> {
         ),
         lines.len(),
     ))
+}
+
+/// A thought's text as the conversation shows it: plain, set in under its
+/// header, italic and muted.
+pub(super) fn thought_text(text: SharedString) -> Div {
+    div()
+        .ml(rems(5. / 16.))
+        .pl_3()
+        .text_size(rems(13. / 16.))
+        .italic()
+        .text_color(ui::muted())
+        .child(text)
 }
 
 /// Along the top of a fenced block in an answer, after Tern's: its

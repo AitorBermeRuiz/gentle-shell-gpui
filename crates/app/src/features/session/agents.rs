@@ -1,11 +1,13 @@
 //! The Agents panel: Gentle Agents subagents for this session, Tern-style.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -15,6 +17,9 @@ use pi_rpc::desktop_rpc::{DesktopAgent, DesktopJob, JobExitCode};
 use super::SessionView;
 use super::state::desktop;
 use super::state::desktop::output::{Failure, JobWatch, ThreadWatch};
+use super::view::{
+    DiagramEnv, ensure_markdown_block, shown_markdown, sync_markdown_block, thought_text,
+};
 use crate::shared::ui;
 use gentle_core::activity::{
     AgentTask, Progress, ProjectedProgress, Thread, ThreadItem, helper_progress,
@@ -24,6 +29,11 @@ use gentle_core::transcript::format_tokens;
 
 /// How often the job output on screen is read again while the job runs.
 const JOB_OUTPUT_POLL: Duration = Duration::from_secs(1);
+
+/// The block index the Activity thread's answers take in the session's
+/// Markdown caches (segment plans, open code cards), whose keys are the
+/// transcript's `(item, block)` otherwise: no transcript block reaches it.
+const THREAD_BLOCK: usize = usize::MAX;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum AgentsTab {
@@ -204,6 +214,21 @@ pub struct AgentsPanel {
     pub filter: AgentsFilter,
     pub selected: Option<String>,
     pub expanded_tools: std::collections::HashSet<(String, usize)>,
+    /// The Markdown of the thread on screen (drawn from `&self`).
+    pub(super) thread_markdown: RefCell<ThreadMarkdown>,
+}
+
+/// The rendered Markdown of the thread the Activity tab shows: one state
+/// per text item, kept while the thread updates live and released when
+/// another thread shows or the tab closes.
+#[derive(Default)]
+pub(super) struct ThreadMarkdown {
+    /// The helper whose thread this is.
+    pub(super) id: String,
+    /// Keyed `(item, 0)`, the item counted from the thread's start
+    /// (`dropped` + its index in the window), so it keeps its state as
+    /// older items leave the window.
+    pub(super) blocks: HashMap<(usize, usize), (Entity<TextViewState>, usize, usize)>,
 }
 
 pub fn status_color(status: &str) -> Hsla {
@@ -421,13 +446,22 @@ impl SessionView {
     /// `gentle-agents` widget has none for it (the widget wins when it has
     /// one), and stop reading it otherwise.
     pub(super) fn sync_subagent_thread(&mut self, cx: &mut Context<Self>) {
-        let wanted = (self.agents_panel.open && self.agents_panel.tab == AgentsTab::Activity)
+        let shown = (self.agents_panel.open && self.agents_panel.tab == AgentsTab::Activity)
             .then(|| self.selected_helper())
-            .flatten()
-            .and_then(|helper| match helper {
-                Helper::Structured(agent, None) => Some(agent.id.clone()),
-                _ => None,
-            });
+            .flatten();
+        let shown_id = shown
+            .map(|helper| helper.id().to_string())
+            .unwrap_or_default();
+        let wanted = shown.and_then(|helper| match helper {
+            Helper::Structured(agent, None) => Some(agent.id.clone()),
+            _ => None,
+        });
+        // Another thread shows, or none: the last one's Markdown goes.
+        if self.agents_panel.thread_markdown.get_mut().id != shown_id {
+            self.reset_thread_markdown("");
+            self.expanded_code
+                .retain(|&(_, block, _)| block != THREAD_BLOCK);
+        }
         match wanted {
             Some(id) => self.desktop.output_mut().watch_thread(&id),
             None => self.desktop.output_mut().unwatch_thread(),
@@ -1467,8 +1501,22 @@ impl SessionView {
         .into_any_element()
     }
 
+    /// Start the thread Markdown over for helper `id` (empty: none shows):
+    /// the last thread's states and segment plans go.
+    fn reset_thread_markdown(&self, id: &str) {
+        *self.agents_panel.thread_markdown.borrow_mut() = ThreadMarkdown {
+            id: id.to_string(),
+            blocks: HashMap::new(),
+        };
+        self.segment_plans
+            .borrow_mut()
+            .retain(|&(_, block), _| block != THREAD_BLOCK);
+    }
+
     /// A helper's thread, from the widget or `get_subagent_thread`.
     /// `truncated`: the store holds older items than the window carries.
+    /// Its answers read like the transcript's ([`Self::markdown_view`]), each
+    /// in a state kept while the thread updates.
     fn render_thread(
         &self,
         id: &str,
@@ -1477,6 +1525,18 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = id.to_string();
+        let first = thread.dropped as usize;
+        if self.agents_panel.thread_markdown.borrow().id != id {
+            self.reset_thread_markdown(&id);
+        }
+        let window = first..first + thread.items.len();
+        self.agents_panel
+            .thread_markdown
+            .borrow_mut()
+            .blocks
+            .retain(|(ix, _), _| window.contains(ix));
+        let env = DiagramEnv::read(cx);
+        let mut jobs = Vec::new();
         let mut column = v_flex()
             .debug_selector(|| "agent-thread".into())
             .gap_2()
@@ -1492,17 +1552,30 @@ impl SessionView {
         for (ix, item) in thread.items.iter().enumerate() {
             column =
                 column.child(match item {
-                    ThreadItem::Text { text } => div()
-                        .text_sm()
-                        .text_color(ui::fg())
-                        .child(text.clone())
-                        .into_any_element(),
-                    ThreadItem::Thinking { text } => div()
-                        .text_xs()
-                        .italic()
-                        .text_color(ui::faint())
-                        .child(text.clone())
-                        .into_any_element(),
+                    ThreadItem::Text { text } => {
+                        let key = (first + ix, 0);
+                        let (shown, drawn) = shown_markdown(&self.diagrams, &env, text, &mut jobs);
+                        let state = {
+                            let mut cache = self.agents_panel.thread_markdown.borrow_mut();
+                            ensure_markdown_block(&mut cache.blocks, key, (&shown, drawn), cx);
+                            sync_markdown_block(&mut cache.blocks, key, (&shown, drawn), cx);
+                            cache.blocks[&key].0.clone()
+                        };
+                        div()
+                            .text_size(rems(14. / 16.))
+                            .text_color(ui::fg())
+                            .child(self.markdown_view(
+                                &state,
+                                text,
+                                ("thread-mermaid-install", key.0),
+                                (key.0, THREAD_BLOCK),
+                                cx,
+                            ))
+                            .into_any_element()
+                    }
+                    ThreadItem::Thinking { text } => {
+                        thought_text(text.trim().to_string().into()).into_any_element()
+                    }
                     ThreadItem::Note { text } => div()
                         .text_xs()
                         .text_color(ui::muted())
@@ -1608,6 +1681,7 @@ impl SessionView {
                     ThreadItem::Other => div().into_any_element(),
                 });
         }
+        self.draw_diagrams(jobs, cx);
         column.into_any_element()
     }
 }

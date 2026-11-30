@@ -316,6 +316,130 @@ fn the_activity_tab_reads_a_thread_the_widget_did_not_publish(cx: &mut TestAppCo
     });
 }
 
+/// A helper's answer reads like the transcript's: Markdown, its code in the
+/// transcript's card (S14).
+#[gpui::test]
+fn the_activity_tab_draws_a_helpers_answer_as_markdown(cx: &mut TestAppContext) {
+    let (view, cx) = open(&["get_subagent_thread"], cx);
+    view.update(cx, |view, cx| {
+        view.open_agents_panel(AgentsTab::Activity, cx)
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, _| view.desktop.output_mut().refresh_thread());
+    answer(
+        &view,
+        cx,
+        json!({
+            "id": "agent-1", "version": 3, "dropped": 0, "truncated": false,
+            "items": [{"kind": "text", "text": "Found the entry point:\n\n```rust\nfn main() {}\n```"}],
+        }),
+    );
+    assert!(drawn(cx, "agent-thread"));
+    assert!(drawn(cx, "code-language"));
+}
+
+/// The state an answer's Markdown lives in (its selection, its layout)
+/// stays while the polled thread updates, and goes when the tab closes.
+#[gpui::test]
+fn a_helpers_answer_keeps_its_markdown_while_the_thread_updates(cx: &mut TestAppContext) {
+    let (view, cx) = open(&["get_subagent_thread"], cx);
+    view.update(cx, |view, cx| {
+        view.open_agents_panel(AgentsTab::Activity, cx)
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, _| view.desktop.output_mut().refresh_thread());
+    let first = "Mapping the **repository**";
+    answer(
+        &view,
+        cx,
+        json!({
+            "id": "agent-1", "version": 3, "dropped": 0, "truncated": false,
+            "items": [{"kind": "text", "text": first}],
+        }),
+    );
+    assert!(drawn(cx, "agent-thread"));
+    let state = view.read_with(cx, |view, _| {
+        let cache = view.agents_panel.thread_markdown.borrow();
+        assert_eq!(cache.id, "agent-1");
+        assert_eq!(cache.blocks.len(), 1);
+        let (state, pushed, _) = &cache.blocks[&(0, 0)];
+        assert_eq!(*pushed, first.len());
+        state.clone()
+    });
+
+    // The next poll (`sinceVersion` 3) brings the text grown and a new item.
+    view.update(cx, |view, _| view.desktop.output_mut().refresh_thread());
+    let grown = "Mapping the **repository** layout.";
+    answer(
+        &view,
+        cx,
+        json!({
+            "id": "agent-1", "version": 4, "dropped": 0, "truncated": false,
+            "items": [
+                {"kind": "text", "text": grown},
+                {"kind": "note", "text": "Reading Cargo.toml"},
+            ],
+        }),
+    );
+    assert!(drawn(cx, "agent-thread"));
+    view.read_with(cx, |view, _| {
+        let cache = view.agents_panel.thread_markdown.borrow();
+        assert_eq!(cache.blocks.len(), 1);
+        let (kept, pushed, _) = &cache.blocks[&(0, 0)];
+        assert_eq!(kept.entity_id(), state.entity_id(), "the same state");
+        assert_eq!(*pushed, grown.len());
+    });
+
+    let weak = state.downgrade();
+    drop(state);
+    view.update(cx, |view, cx| view.close_agents(cx));
+    assert!(!drawn(cx, "agent-thread"));
+    view.read_with(cx, |view, _| {
+        let cache = view.agents_panel.thread_markdown.borrow();
+        assert!(cache.blocks.is_empty() && cache.id.is_empty());
+    });
+    assert!(weak.upgrade().is_none(), "released when the tab closes");
+}
+
+/// Showing another helper's thread lets the last one's Markdown go.
+#[gpui::test]
+fn another_helpers_thread_releases_the_last_ones_markdown(cx: &mut TestAppContext) {
+    let (view, cx) = agents_host(cx);
+    view.update(cx, |view, cx| {
+        let activity = json!({
+            "schema": gentle_core::activity::SCHEMA,
+            "tasks": [
+                {"summary": {"id": "t1", "agent": "scout", "status": "done"},
+                 "thread": {"items": [{"kind": "text", "text": "First **answer**"}]}},
+                {"summary": {"id": "t2", "agent": "worker", "status": "done"},
+                 "thread": {"items": [
+                     {"kind": "text", "text": "Second"},
+                     {"kind": "text", "text": "answer"},
+                 ]}},
+            ],
+        });
+        view.activity.agents = gentle_core::activity::parse(&[activity.to_string()]);
+        view.open_agents_panel(AgentsTab::Activity, cx);
+    });
+    assert!(drawn(cx, "agent-thread"));
+    let first = view.read_with(cx, |view, _| {
+        let cache = view.agents_panel.thread_markdown.borrow();
+        assert_eq!(cache.id, "t1");
+        cache.blocks[&(0, 0)].0.downgrade()
+    });
+
+    view.update(cx, |view, cx| view.open_agents(Some("t2".into()), cx));
+    assert!(drawn(cx, "agent-thread"));
+    view.read_with(cx, |view, _| {
+        let cache = view.agents_panel.thread_markdown.borrow();
+        assert_eq!(cache.id, "t2");
+        let mut keys: Vec<_> = cache.blocks.keys().copied().collect();
+        keys.sort();
+        assert_eq!(keys, [(0, 0), (1, 0)]);
+    });
+    assert!(first.upgrade().is_none(), "t1's state is released");
+}
+
 #[gpui::test]
 fn without_get_subagent_thread_the_activity_tab_keeps_its_empty_state(cx: &mut TestAppContext) {
     let (view, cx) = open(&[], cx);
