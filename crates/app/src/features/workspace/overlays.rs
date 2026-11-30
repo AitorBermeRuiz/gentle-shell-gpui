@@ -186,10 +186,7 @@ impl Workspace {
     ) {
         let needs_agent = matches!(
             action,
-            PaletteAction::Agents
-                | PaletteAction::NewSession
-                | PaletteAction::Command(_)
-                | PaletteAction::Screen(_)
+            PaletteAction::Agents | PaletteAction::Command(_) | PaletteAction::Screen(_)
         );
         if needs_agent {
             self.ensure_agent_built(window, cx);
@@ -287,11 +284,6 @@ impl Workspace {
                         Notification::info("Open an agent tab first to view its agents and jobs."),
                         cx,
                     );
-                }
-            }
-            PaletteAction::NewSession => {
-                if let Some(tab) = tab {
-                    tab.update(cx, |s, cx| s.new_session(window, cx));
                 }
             }
             PaletteAction::Command(name) => {
@@ -924,7 +916,7 @@ mod tests {
     use gpui_kit::TestAppContext;
 
     use super::super::tab_panel::tests::with_workspace;
-    use super::{PaneKind, Space};
+    use super::{PaletteAction, PaneKind, SavedPane, Space};
 
     /// A screen over the workspace takes the keyboard from the pane beneath
     /// it, so Esc reaches the workspace's CloseOverlay and never an agent's
@@ -948,6 +940,50 @@ mod tests {
 
             ws.open_explorer(window, cx);
             assert!(!ws.focus.is_focused(window) && !pane.is_focused(window));
+        });
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A new session (⌘N, the palette's "New session") opens a new agent tab
+    /// in the same workspace and folder, shown and focused; the tab that was
+    /// shown keeps its agent on the same conversation.
+    #[gpui::test]
+    fn a_new_session_opens_in_a_new_agent_tab(cx: &mut TestAppContext) {
+        let root = std::env::temp_dir().join(format!("gs-new-session-tab-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // A folder that's gone, so neither agent starts a backend.
+        let saved = SavedPane {
+            kind: PaneKind::Agent,
+            cwd: root.join("gone"),
+            path: None,
+            session: None,
+            title: None,
+        };
+        let space = Space::new("A".into(), root.clone());
+        with_workspace(cx, vec![space], 0, move |ws, window, cx| {
+            let first = ws.restore_pane_in_space(0, &saved, window, cx).unwrap();
+            ws.push_pane_tab(first, window, cx);
+            let shown = ws.active_session().unwrap();
+            let conversation = shown.read(cx).conversation();
+
+            ws.run_palette_action(PaletteAction::NewTab, window, cx);
+
+            assert_eq!(ws.current, 0, "same workspace");
+            assert_eq!(ws.space().unwrap().tabs.len(), 2);
+            assert_eq!(ws.space().unwrap().active, 1, "the new tab is shown");
+            let new = ws.focused_pane().unwrap();
+            assert_ne!(new, first);
+            assert!(ws.panes[&new].item.focus.is_focused(window));
+            assert_eq!(ws.panes[&new].item.kind, PaneKind::Agent);
+            let opened = ws.panes[&new].session.clone().unwrap();
+            assert_ne!(opened.entity_id(), shown.entity_id());
+            assert_eq!(opened.read(cx).cwd(), &saved.cwd, "same folder");
+
+            assert_eq!(ws.space().unwrap().tabs[0].leaves(), [first]);
+            let kept = ws.panes[&first].session.clone().unwrap();
+            assert_eq!(kept.entity_id(), shown.entity_id());
+            assert_eq!(shown.read(cx).conversation(), conversation);
+            assert_eq!(shown.read(cx).session_file(), None);
         });
         std::fs::remove_dir_all(&root).unwrap();
     }

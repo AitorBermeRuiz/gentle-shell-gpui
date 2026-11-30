@@ -383,7 +383,7 @@ The app-level live check `live_review_changes_and_external_config` (`session/sta
 | `get_session_stats` | — | `refresh_stats` | Cost and `contextUsage.percent` |
 | `set_model` | `provider`, `modelId` | `set_model`, `workspace/overlays.rs` | Change model |
 | `set_thinking_level` | `level` | `view/effort.rs`, `workspace/overlays.rs` | Effort |
-| `new_session` | — | `new_session` | ⌘N |
+| `new_session` | — | `new_session` | `/new` and the Sessions screen's **New session**, in the active tab (⌘N and the palette's **New session** open a new agent tab instead) |
 | `switch_session` | `sessionPath` | `open_session` | Open a saved session in a live backend |
 | `set_session_name` | `name` | `rename` | `/name`, double-click on the tab |
 | `compact` | `customInstructions?` | `compact` | `/compact` |

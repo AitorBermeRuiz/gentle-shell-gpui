@@ -51,7 +51,6 @@ pub enum PaletteAction {
     /// The folder explorer: pick a folder and open Gentle Shell there.
     OpenExplorer,
     Agents,
-    NewSession,
     /// A new tab with an agent pane.
     NewTab,
     NewTerminalTab,

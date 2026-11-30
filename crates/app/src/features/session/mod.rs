@@ -35,7 +35,7 @@ pub(crate) use state::desktop::reads::{
     ReadFailure, ReadOutcome, ReadRequest, ReadSupport, ReadTicket,
 };
 
-actions!(session, [Abort, Stop, ToggleAgents, NewSession]);
+actions!(session, [Abort, Stop, ToggleAgents]);
 
 pub const CONTEXT: &str = "GentleSession";
 
@@ -221,7 +221,7 @@ pub struct SessionView {
     session_name: Option<String>,
     session_file: Option<PathBuf>,
     /// Which conversation the tab shows, counting each time another one
-    /// replaces it on this backend (⌘N, `/new`, `/clone`, switching to
+    /// replaces it on this backend (`/new`, `/clone`, switching to
     /// another session); a restart or resume on the same one keeps it.
     conversation: u64,
     title: Option<String>,
@@ -734,10 +734,6 @@ impl SessionView {
     fn window_active(&self, cx: &mut App) -> bool {
         cx.update_window(self.window_handle, |_, window, _| window.is_window_active())
             .unwrap_or(false)
-    }
-
-    fn on_new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_session(window, cx);
     }
 
     fn toggle_agents(&mut self, _: &ToggleAgents, _: &mut Window, cx: &mut Context<Self>) {
