@@ -117,7 +117,7 @@ impl SettingsPage {
                 "theme color dark light import share transparency window opacity blur glass contrast readable readability accessibility interface zoom size font fonts family typeface nerd monospace code scene motion background picture animated library terminal banner rose text layout presets minimal expanded custom tools title bar reorder tabs vertical horizontal placement sidebar panels icon rail files expand compact hidden show hide visibility typing kisses hearts particles panel borders border outline edge lines composer input style card bar prompt pill soft"
             }
             Self::Keyboard => {
-                "keyboard shortcuts shortcut keys keymap keybindings key bindings hotkeys commands leader ctrl space reload vim keys navigation lists changes"
+                "keyboard shortcuts shortcut keys keymap keybindings key bindings hotkeys commands leader ctrl space reload vim keys navigation lists changes change rebind unbind reset actions"
             }
             Self::Agents => {
                 "background subagents gentle ai persona permissions helpers agent ui generative proactive when asked"

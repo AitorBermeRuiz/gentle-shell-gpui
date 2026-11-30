@@ -118,6 +118,8 @@ pub struct SettingsView {
     theme_share: theme::ThemeShare,
     /// Fonts: the open picker, its search and cursor.
     fonts: fonts::FontsUi,
+    /// Keyboard: the shortcuts list's search and key capture.
+    keymap: keyboard::KeymapUi,
     /// Active agent tab, if available, for the new Desktop RPC update status.
     session: Option<Entity<crate::features::session::SessionView>>,
     _session_sub: Option<Subscription>,
@@ -227,6 +229,7 @@ impl SettingsView {
             engram: upgrade::EngramUpdate::default(),
             theme_share: theme::ThemeShare::new(window, cx),
             fonts: fonts::FontsUi::new(window, cx),
+            keymap: keyboard::KeymapUi::new(window, cx),
             _session_sub: session
                 .as_ref()
                 .map(|session| cx.observe(session, |this, _, cx| this.session_changed(cx))),
@@ -307,7 +310,8 @@ impl SettingsView {
         self.navigate_to(SettingsPage::Updates, cx);
     }
 
-    /// `/hotkeys` opens the Keyboard category, with the shortcut reference.
+    /// `/hotkeys` opens the Keyboard category: the editable shortcuts and
+    /// the default shortcut reference.
     pub(crate) fn show_hotkeys(&mut self, cx: &mut Context<Self>) {
         self.navigate_to(SettingsPage::Keyboard, cx);
     }
@@ -325,6 +329,7 @@ impl SettingsView {
     /// Reuse a single navigation path for the sidebar, compact picker and search.
     fn navigate_to(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.compact_categories_open = false;
+        self.keymap.cancel_capture();
         if self.page != page {
             self.page = page;
             self.body_scroll.scroll_to_item(0);
