@@ -347,6 +347,8 @@ ui::island(cx).p(px(6.)).child(
 
 A gpui-component menu that should look like the island is opened with `Popover::appearance(false)` and its content wrapped in `ui::island(cx)` (see `chip_popover` below).
 
+A popover with a simple choice is driven from the keyboard through `ui::PopoverKeys`: its content takes focus when it opens; a list (`.list(n, current)`) moves a highlight with ↑/↓ starting on the current value and wrapping at the ends, and Enter does what a click on the highlighted row does; a slider (`.slider(..)`, the thinking effort) steps with ←/→ and ↑/↓ and stops at the ends. Esc stays the popover's own Cancel: it closes only the popover and focus goes back where it was. gpui-component `PopupMenu`s already take arrows and need none of this.
+
 Presentation utilities in the same module: `split_path` (prefix `~/a/b/` and leaf, to show the prefix dimmed), `tail` (last N lines and how many were hidden) and `format_duration`.
 
 ## Motion

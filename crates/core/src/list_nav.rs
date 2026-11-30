@@ -44,6 +44,22 @@ pub fn prev(current: Option<usize>, selectable: &[bool]) -> Option<usize> {
         .or_else(|| first(selectable))
 }
 
+/// Move one row through a list of `len` rows that wraps around, as the
+/// popover pickers do: down from the last row lands on the first, up from
+/// the first on the last. A `cursor` past the end counts as the last row;
+/// an empty list stays at 0.
+pub fn cycle(cursor: usize, len: usize, down: bool) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let cursor = cursor.min(len - 1);
+    if down {
+        (cursor + 1) % len
+    } else {
+        (cursor + len - 1) % len
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,6 +110,30 @@ mod tests {
         assert_eq!(next(Some(0), rows), Some(2));
         assert_eq!(next(Some(2), rows), Some(4));
         assert_eq!(next(Some(4), rows), Some(4));
+    }
+
+    #[test]
+    fn cycle_wraps_around_both_ends() {
+        assert_eq!(cycle(0, 3, true), 1);
+        assert_eq!(cycle(2, 3, true), 0);
+        assert_eq!(cycle(0, 3, false), 2);
+        assert_eq!(cycle(1, 3, false), 0);
+    }
+
+    #[test]
+    fn cycle_on_a_short_list() {
+        // An empty list has nowhere to go; a single row stays put.
+        assert_eq!(cycle(0, 0, true), 0);
+        assert_eq!(cycle(0, 0, false), 0);
+        assert_eq!(cycle(0, 1, true), 0);
+        assert_eq!(cycle(0, 1, false), 0);
+    }
+
+    #[test]
+    fn cycle_from_past_the_end_counts_as_the_last_row() {
+        // The list shrank under the highlight (a search narrowed it).
+        assert_eq!(cycle(7, 3, true), 0);
+        assert_eq!(cycle(7, 3, false), 1);
     }
 
     #[test]
