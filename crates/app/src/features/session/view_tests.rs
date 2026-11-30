@@ -164,6 +164,21 @@ fn open<'a>(
 /// Probe the tab's channel with `methods` and list one running job
 /// (`job-1`) and one helper (`agent-1`).
 fn seed(view: &Entity<SessionView>, methods: &[&str], cx: &mut VisualTestContext) {
+    seed_jobs(
+        view,
+        methods,
+        json!([{"id": "job-1", "label": "npm test", "status": "running", "startedAt": 1}]),
+        cx,
+    );
+}
+
+/// [`seed`] with `jobs` as the job list.
+fn seed_jobs(
+    view: &Entity<SessionView>,
+    methods: &[&str],
+    jobs: Value,
+    cx: &mut VisualTestContext,
+) {
     let mut all = vec![
         "capabilities",
         "get_snapshot",
@@ -197,10 +212,10 @@ fn seed(view: &Entity<SessionView>, methods: &[&str], cx: &mut VisualTestContext
                 "usage": {"total": 100, "cost": 0.01},
             }]}),
         ));
-        let jobs = desktop.supervision_seed().sends.remove(0);
+        let list = desktop.supervision_seed().sends.remove(0);
         desktop.supervision_apply(&response(
-            jobs.request.request_id(),
-            json!({"jobs": [{"id": "job-1", "label": "npm test", "status": "running", "startedAt": 1}]}),
+            list.request.request_id(),
+            json!({ "jobs": jobs }),
         ));
         assert!(desktop.jobs_ready() && desktop.subagents_ready());
     });
@@ -719,6 +734,128 @@ fn a_helpers_card_row_asks_for_that_helpers_activity(cx: &mut TestAppContext) {
     assert_eq!(*asked.borrow(), ["agent-1"]);
     assert!(!drawn(cx, "helper-row-agent-1"), "the card closed");
     view.read_with(cx, |view, _| assert!(!view.agents_panel.open));
+}
+
+/// A tab whose channel lists three jobs, started in this order: `job-old`
+/// (done), `job-mid` (failed, exit 2) and `job-new` (running).
+fn three_jobs(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
+    let (view, cx) = agents_host(cx);
+    seed_jobs(
+        &view,
+        &["get_job_output"],
+        json!([
+            {"id": "job-old", "label": "cargo build", "status": "exited", "startedAt": 1_000,
+             "endedAt": 5_000, "exitCode": 0},
+            {"id": "job-new", "label": "npm run dev", "status": "running", "startedAt": 30_000},
+            {"id": "job-mid", "label": "cargo test", "status": "exited", "startedAt": 10_000,
+             "endedAt": 20_000, "exitCode": 2},
+        ]),
+        cx,
+    );
+    // The seeded list reaches the composer on its next draw.
+    view.update(cx, |_, cx| cx.notify());
+    (view, cx)
+}
+
+/// The composer's Jobs chip sits right after Helpers while the session has
+/// jobs, its label the running count (S27).
+#[gpui::test]
+fn the_jobs_chip_shows_the_running_count_after_helpers(cx: &mut TestAppContext) {
+    let (view, cx) = three_jobs(cx);
+    assert!(drawn(cx, "jobs-chip"));
+    let tally = view.read_with(cx, |view, _| view.job_tally());
+    assert_eq!(
+        tally,
+        gentle_core::gentle_state::JobTally {
+            running: 1,
+            total: 3
+        }
+    );
+    assert_eq!(tally.label(), "1");
+    let helpers = cx.debug_bounds("helpers-chip").expect("helpers drawn");
+    let jobs = cx.debug_bounds("jobs-chip").expect("jobs drawn");
+    assert!(jobs.left() > helpers.left(), "jobs follows helpers");
+}
+
+#[gpui::test]
+fn the_jobs_chip_hides_while_the_session_has_no_jobs(cx: &mut TestAppContext) {
+    let (view, cx) = agents_host(cx);
+    seed_jobs(&view, &[], json!([]), cx);
+    view.update(cx, |_, cx| cx.notify());
+    assert!(drawn(cx, "helpers-chip"), "the row is drawn");
+    assert!(!drawn(cx, "jobs-chip"));
+}
+
+/// The card lists jobs newest first, each with its status and the exit code
+/// of a failure.
+#[gpui::test]
+fn the_jobs_card_lists_jobs_newest_first_with_their_status(cx: &mut TestAppContext) {
+    let (view, cx) = three_jobs(cx);
+    let rows: Vec<(String, String)> = view.read_with(cx, |view, _| {
+        view.job_rows()
+            .iter()
+            .map(|row| (row.id().to_string(), row.status()))
+            .collect()
+    });
+    assert_eq!(
+        rows,
+        [
+            ("job-new".to_string(), "running".to_string()),
+            ("job-mid".to_string(), "failed · exit 2".to_string()),
+            ("job-old".to_string(), "done".to_string()),
+        ]
+    );
+    click(cx, "jobs-chip");
+    let top = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("nothing drawn as {selector}"))
+            .top()
+    };
+    let (new, mid, old) = (
+        top(cx, "jobs-card-row-job-new"),
+        top(cx, "jobs-card-row-job-mid"),
+        top(cx, "jobs-card-row-job-old"),
+    );
+    assert!(new < mid && mid < old, "newest first");
+}
+
+/// A row of the Jobs card opens the Agents window on its Jobs tab with that
+/// job's output open, and the card closes.
+#[gpui::test]
+fn a_jobs_card_row_opens_that_jobs_output_in_the_jobs_tab(cx: &mut TestAppContext) {
+    let (view, cx) = three_jobs(cx);
+    click(cx, "jobs-chip");
+    click(cx, "jobs-card-row-job-mid");
+    assert!(!drawn(cx, "jobs-card-row-job-mid"), "the card closed");
+    view.read_with(cx, |view, _| {
+        assert!(view.agents_panel.open);
+        assert!(view.agents_panel.tab == AgentsTab::Jobs);
+        assert_eq!(
+            view.desktop.output().job().map(|job| job.id.as_str()),
+            Some("job-mid")
+        );
+    });
+    assert!(drawn(cx, "job-row-job-mid"));
+    assert!(drawn(cx, "job-output"));
+}
+
+/// ↑/↓ move through the Jobs card and Enter opens the highlighted job.
+#[gpui::test]
+fn the_jobs_card_takes_arrows_and_enter(cx: &mut TestAppContext) {
+    let (view, cx) = three_jobs(cx);
+    click(cx, "jobs-chip");
+    cx.simulate_keystrokes("down down");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!drawn(cx, "jobs-card-row-job-old"), "the card closed");
+    view.read_with(cx, |view, _| {
+        assert!(view.agents_panel.open);
+        assert!(view.agents_panel.tab == AgentsTab::Jobs);
+        assert_eq!(
+            view.desktop.output().job().map(|job| job.id.as_str()),
+            Some("job-old")
+        );
+    });
 }
 
 /// The session feed's sections drive the todo island and the command menu;
