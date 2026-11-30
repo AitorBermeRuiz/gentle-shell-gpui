@@ -323,7 +323,7 @@ Attaching types nothing into the composer: each attachment waits as a tile, and 
 
 ### Session chips — What the session tracks, above the composer
 
-As in Tern, what a session tracks sits in chips over the composer instead of a side panel, so every pane keeps its full width: background **Jobs**, **Helpers 1/3** (each subagent's status, task and last step, with a button to the full Agents window) and extension widgets. The row only spells out what needs you: extension statuses fold into one ⓘ (their text in its tooltip), plan limits show once one runs high, and Normal permissions and Review on are an icon each (any other mode keeps its name and tint). A context ring in the composer shows usage; hover for an overview or click for details and compaction controls. Under the composer, the folder shows by name (the full path in its tooltip), and what the session spent opens the last response's tokens; the key hints show until the first message.
+As in Tern, what a session tracks sits in chips over the composer instead of a side panel, so every pane keeps its full width: background **Jobs**, **Helpers 1/3** (each subagent's status, task and last step, with a button to the full Agents window; click a helper to see its activity, in the docked Agents panel when it is open, else in the Agents window's Activity tab) and extension widgets. The row only spells out what needs you: extension statuses fold into one ⓘ (their text in its tooltip), plan limits show once one runs high, and Normal permissions and Review on are an icon each (any other mode keeps its name and tint). A context ring in the composer shows usage; hover for an overview or click for details and compaction controls. Under the composer, the folder shows by name (the full path in its tooltip), and what the session spent opens the last response's tokens; the key hints show until the first message.
 
 <details>
 <summary><kbd>More</kbd> <strong>Jobs, helpers and the Todos island</strong></summary>
@@ -487,6 +487,8 @@ Never for short answers, small edits or when you want text only; an open surface
 ### Agents (⌘⇧A) — Every helper, live
 
 Gentle Agents helpers: status, last step and the thread (Activity tab). With Gentle Shell 4.8+ the list comes from its Desktop channel (`list_subagents` and live `agents_update`), with each helper's model, tokens and cost, and **Stop** cancels it host-side (`cancel_subagent`); the thread, prompt and live progress still come from Shell's `gentle-agents` activity widget, joined by task id.
+
+The activity rail's **Agents** tool docks the same list in the right sidebar, beside Files and Engram: a live header (`N active · N done` and what they spent) and one row per helper of the shown tab's agent (status, agent and label, `model · effort`, tokens, cost, time). Click a row to read that helper's activity right there; the arrow goes back to the list.
 
 <details>
 <summary><kbd>More</kbd> <strong>Desktop channel, jobs and background subagents</strong></summary>

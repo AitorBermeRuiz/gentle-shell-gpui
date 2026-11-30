@@ -85,7 +85,7 @@ crates/
 │       ├── features/            # one folder per feature; its entry point is mod.rs
 │       │   ├── session/  workspace/  workspaces/  sessions/  palette/  profiles/  settings/  usage/  setup/
 │       │   ├── browser/  devices/  music/  files/  terminal/  git/  history/  providers/  memory/  onboarding/  notices/  alerts/  hydration/  docs/
-│       │   └── app_update/  updates/  welcome/  genui/  diagnostics/  canvas/  tower/  review/
+│       │   └── app_update/  updates/  welcome/  genui/  diagnostics/  canvas/  tower/  review/  agents_dock/
 │       ├── platform/            # OS integration: single instance, agent command shims, Dock and window icons, installed editors, power state, whether a terminal's shell is idle
 │       └── shared/              # pieces used by several features, with no logic of their own:
 │                                # ui, overlay (live indicators' layer), floating, themes, backdrop (theme scenes), assets, banner, surge, pane, gentle_state
@@ -125,6 +125,7 @@ session/
 ├── lifecycle.rs    # startup, restart (now or at end of turn), resume and conversation reset
 ├── submit.rs       # composer submission: `!` shell, built-ins, native screens and attachments
 ├── agents.rs       # agents panel
+├── agents_dock.rs  # the docked Agents panel's body: helper list, one helper's activity (`features/agents_dock` draws the frame and follows the shown tab's agent)
 ├── builtins.rs     # command classification and capture of extension output (pure)
 ├── attachments.rs  # image validation, payload and decode cache; reading a dropped or picked path (the pure rules live in `core`'s `attachments`)
 └── view.rs, view/  # render (see below)

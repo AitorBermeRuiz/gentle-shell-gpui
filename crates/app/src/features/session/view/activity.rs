@@ -386,29 +386,29 @@ impl SessionView {
 
     /// Helpers (subagents): "1/3" active of total; the card lists each with
     /// its status, task (or, from the structured list, its model) and last
-    /// step, and opens the full Agents window.
+    /// step, and opens the full Agents window. A row opens that helper's
+    /// activity ([`super::super::SessionEvent::OpenAgentActivity`]).
     fn render_helpers_chip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (active, rows) = if self.desktop.subagents_ready() {
             let agents = self.desktop.subagents();
             (
                 agents
                     .iter()
-                    .filter(|agent| {
-                        matches!(agent.status.as_str(), "running" | "queued" | "waiting")
-                    })
+                    .filter(|agent| gentle_core::activity::is_active_status(&agent.status))
                     .count(),
                 agents
                     .iter()
                     .take(20)
                     .map(|agent| {
                         (
+                            agent.id.clone(),
                             agent.agent.clone(),
                             agent.status.clone(),
                             crate::features::session::agents::status_color(&agent.status),
-                            agent.model.as_ref().map(|model| match &agent.thinking {
-                                Some(thinking) => format!("{model} · {thinking}"),
-                                None => model.clone(),
-                            }),
+                            gentle_core::activity::model_effort(
+                                agent.model.as_deref(),
+                                agent.thinking.as_deref(),
+                            ),
                             Some(agent.last_step.to_string()),
                         )
                     })
@@ -426,6 +426,7 @@ impl SessionView {
                         .map(|task| {
                             let s = &task.summary;
                             (
+                                s.id.clone(),
                                 s.agent.clone(),
                                 s.status.clone(),
                                 crate::features::session::agents::status_color(&s.status),
@@ -448,6 +449,7 @@ impl SessionView {
         };
         let weak = cx.entity().downgrade();
         let open_agents = weak.clone();
+        let ids: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
         chip_popover(
             ChipPopoverOptions::new(
                 "helpers",
@@ -457,6 +459,13 @@ impl SessionView {
             )
             .title("Helpers")
             .count(format!("{active} active"))
+            .row_click(std::rc::Rc::new(move |ix, _, cx| {
+                if let Some(id) = ids.get(ix).cloned() {
+                    let _ = weak.update(cx, |_, cx| {
+                        cx.emit(super::super::SessionEvent::OpenAgentActivity(id));
+                    });
+                }
+            }))
             .footer_action(Box::new(move |_window, cx| {
                 h_flex()
                     .pt_1()
@@ -479,8 +488,10 @@ impl SessionView {
             })),
             move || {
                 rows.iter()
-                    .map(|(agent, status, color, label, step)| {
+                    .map(|(id, agent, status, color, label, step)| {
+                        let selector = format!("helper-row-{id}");
                         v_flex()
+                            .debug_selector(move || selector.clone())
                             .gap_0p5()
                             .child(
                                 h_flex()
@@ -679,6 +690,9 @@ pub(super) type ChipHeaderAction =
 /// popover from its click handler.
 pub(super) type ChipFooterAction = ChipHeaderAction;
 
+/// What a click on the card's row at this index does; the card closes first.
+pub(super) type ChipRowClick = std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
 /// The slots of a chip card's header, shared by every chip popover: the
 /// trigger's id, icon and color, its label, the card's title, and either a
 /// count in `ui::mono()` or a header action where the count would sit.
@@ -691,6 +705,7 @@ pub(super) struct ChipPopoverOptions {
     count: SharedString,
     action: Option<ChipHeaderAction>,
     footer_action: Option<ChipFooterAction>,
+    row_click: Option<ChipRowClick>,
     mono: bool,
     ring: Option<(
         f32,
@@ -718,6 +733,7 @@ impl ChipPopoverOptions {
             count: "".into(),
             action: None,
             footer_action: None,
+            row_click: None,
             mono: false,
             ring: None,
         }
@@ -767,6 +783,12 @@ impl ChipPopoverOptions {
         self
     }
 
+    /// Rows that act on click (see [`ChipRowClick`]).
+    pub(super) fn row_click(mut self, click: ChipRowClick) -> Self {
+        self.row_click = Some(click);
+        self
+    }
+
     /// The trigger's label in `ui::mono()`, for figures.
     pub(super) fn mono(mut self) -> Self {
         self.mono = true;
@@ -790,6 +812,7 @@ pub(super) fn chip_popover(
         count,
         action,
         footer_action,
+        row_click,
         mono,
         ring,
     } = options;
@@ -834,7 +857,9 @@ pub(super) fn chip_popover(
                     .child(context_ring(percent, color, hovered && !compacting)),
             )
     } else {
-        Button::new(SharedString::from(format!("{id}-chip")))
+        let selector = format!("{id}-chip");
+        Button::new(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
             .ghost()
             .xsmall()
             .text_color(color)
@@ -902,7 +927,26 @@ pub(super) fn chip_popover(
                                 .max_h(rems(380. / 16.))
                                 .overflow_y_scroll()
                                 .gap_1p5()
-                                .children(body())
+                                .children(body().into_iter().enumerate().map(|(ix, row)| {
+                                    let Some(click) = row_click.clone() else {
+                                        return row;
+                                    };
+                                    div()
+                                        .id((SharedString::from(format!("{id}-row")), ix))
+                                        .px_1()
+                                        .py_0p5()
+                                        .rounded(px(ui::ISLAND_ROW))
+                                        .cursor_pointer()
+                                        .hover(|d| d.bg(ui::surface_hover()))
+                                        .on_click(cx.listener(
+                                            move |state: &mut PopoverState, _, window, cx| {
+                                                state.dismiss(window, cx);
+                                                click(ix, window, cx);
+                                            },
+                                        ))
+                                        .child(row)
+                                        .into_any_element()
+                                }))
                                 .when_some(footer_action.as_ref(), |d, build| {
                                     d.child(build(window, cx))
                                 }),
