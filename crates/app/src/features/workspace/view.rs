@@ -1044,6 +1044,7 @@ mod tests {
                         save_task: Some(gpui_kit::Task::ready(())),
                         _title_poll: gpui_kit::Task::ready(()),
                         _lifecycle: Vec::new(),
+                        shell_check: Default::default(),
                         notices: cx.new(|_| Notices::default()),
                         renaming: None,
                         surge: None,
