@@ -681,30 +681,6 @@ impl Workspace {
         }
     }
 
-    /// Pane mode lasts while its handle holds the keyboard. `away` (something
-    /// covers the panes, or the window went to the background) ends it and
-    /// hands the keyboard back to the active pane; focus leaving the handle
-    /// (a click in a pane, Tab) ends it too, and whatever took the focus
-    /// keeps it. Called on every render.
-    pub(super) fn sync_pane_mode(
-        &mut self,
-        away: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.pane_mode {
-            return;
-        }
-        let parked = self.pane_mode_focus.is_focused(window);
-        if away || !parked {
-            self.pane_mode = false;
-            if parked {
-                self.focus_active(window, cx);
-            }
-            cx.notify();
-        }
-    }
-
     pub(super) fn focus_pane(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tab_mut()
             && tab.state.contains(&pane)
