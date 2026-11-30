@@ -108,6 +108,14 @@ impl Workspace {
             },
         )
         .detach();
+        cx.subscribe_in(
+            &view,
+            window,
+            |this, _, _: &crate::features::history::ChooseGitFolder, window, cx| {
+                this.choose_root(window, cx);
+            },
+        )
+        .detach();
         self.sidebar_history = Some((cwd, view));
     }
 
