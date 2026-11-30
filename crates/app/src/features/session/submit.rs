@@ -32,7 +32,68 @@ impl SessionView {
     /// user's own attachments are judged first, then the disk (off the UI
     /// thread), then the backend.
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fork_pending {
+            self.note("Wait for the conversation fork to finish.".into(), cx);
+            return;
+        }
         let typed = self.composer.read(cx).value().trim().to_string();
+        if self.pasted.is_empty()
+            && let Some((name, _)) = builtins::split_command(&typed)
+            && self.command_pending(name)
+        {
+            self.note(format!("/{name} is coming soon to Gentle Desktop."), cx);
+            return;
+        }
+        // Refuse invalid native commands before clearing or recording the draft.
+        if self.pasted.is_empty()
+            && let Some((name, args)) = builtins::split_command(&typed)
+            && matches!(name, "history" | "gentle:customize")
+            && !args.is_empty()
+        {
+            self.note(
+                format!("Use /{name} without arguments to open its native interface."),
+                cx,
+            );
+            return;
+        }
+        // Opening a screen clears the composer: only when it holds the
+        // command alone, as `send` intercepts, so no paste, image or file
+        // is dropped with its token or left without one.
+        let alone = self.pasted.is_empty() && self.attachments.is_empty() && self.files.is_empty();
+        if alone
+            && let Some((name, _)) = builtins::split_command(&typed)
+            && matches!(name, "bug" | "gentle:music")
+        {
+            self.open_screen_command(typed.trim_start_matches('/'), window, cx);
+            return;
+        }
+        if alone
+            && let Some((name, "")) = builtins::split_command(&typed)
+            && matches!(
+                name,
+                "model"
+                    | "thinking"
+                    | "settings"
+                    | "resume"
+                    | "login"
+                    | "logout"
+                    | "session"
+                    | "fork"
+                    | "hotkeys"
+                    | "changelog"
+                    | "bug"
+                    | "gentle:customize"
+                    | "history"
+                    | "gentle:persona"
+                    | "gentle:status"
+                    | "gentle:mode"
+                    | "gentle:yolo"
+                    | "gentle:review-mode"
+            )
+        {
+            self.open_screen_command(name, window, cx);
+            return;
+        }
         // Told apart as typed: a paste that starts with `!` or `/` is
         // content, not a command.
         let shell = typed.starts_with('!');
@@ -228,6 +289,10 @@ impl SessionView {
     /// Run a slash command the way typing it would: built-ins and natively
     /// shown commands run here, the rest goes to Pi.
     pub fn run_prompt(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.fork_pending {
+            self.note("Wait for the conversation fork to finish.".into(), cx);
+            return;
+        }
         if !self.intercept(&text, cx) {
             self.send_prompt(text, cx);
         }
@@ -237,13 +302,35 @@ impl SessionView {
     /// Run `text` here instead of sending it when it is a Pi built-in or a
     /// Gentle Shell command the app shows natively; false: send it.
     fn intercept(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        if let Some((name, args)) = builtins::split_command(text)
+            && matches!(name, "history" | "gentle:customize")
+            && !args.is_empty()
+        {
+            self.note(
+                format!("Use /{name} without arguments to open its native interface."),
+                cx,
+            );
+            return true;
+        }
         match builtins::classify(text) {
             builtins::Submit::Builtin(builtin) => {
                 self.run_builtin(builtin, cx);
                 true
             }
             builtins::Submit::Open(screen) => {
-                cx.emit(SessionEvent::OpenScreen(screen));
+                if screen == gentle_core::commands::Screen::Music
+                    && let Some((_, args)) = builtins::split_command(text)
+                    && !args.is_empty()
+                {
+                    cx.emit(SessionEvent::MusicCommand(args.to_string()));
+                } else if screen == gentle_core::commands::Screen::Bug
+                    && let Some((_, hint)) = builtins::split_command(text)
+                    && !hint.is_empty()
+                {
+                    cx.emit(SessionEvent::BugReport(hint.to_string()));
+                } else {
+                    cx.emit(SessionEvent::OpenScreen(screen));
+                }
                 true
             }
             builtins::Submit::Prompt => self.intercept_pi_builtin(text, cx),
@@ -258,6 +345,10 @@ impl SessionView {
         let Some((name, _)) = builtins::split_command(text) else {
             return false;
         };
+        if self.command_pending(name) {
+            self.note(format!("/{name} is coming soon to Gentle Desktop."), cx);
+            return true;
+        }
         let Some(command) = self
             .desktop
             .sections()
@@ -645,7 +736,7 @@ impl SessionView {
     /// chips, the known skills' references marked and the cursor at byte
     /// `cursor`. Setting the value clears the undo history, so undo can't
     /// bring back the token of a paste or an image that is gone.
-    fn set_composer_text(
+    pub(super) fn set_composer_text(
         &mut self,
         text: String,
         cursor: usize,

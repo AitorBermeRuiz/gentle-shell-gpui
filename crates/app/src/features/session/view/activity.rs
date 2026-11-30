@@ -1,5 +1,5 @@
 //! The activity line over the composer: turn timer, phase, current tool and
-//! the session's status chips (jobs, widgets, usage, helpers, rate limits).
+//! the session's status chips (widgets, usage, helpers, jobs, rate limits).
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -11,8 +11,9 @@ use gpui_kit::*;
 
 use super::{TINY, clock};
 use crate::features::session::SessionView;
-use crate::features::session::agents::{JobRow, JobTail, job_row};
+use crate::features::session::agents::now_ms;
 use crate::shared::ui;
+use gentle_core::gentle_state::JobOutcome;
 use gentle_core::tools;
 use gentle_core::transcript::{Item, ToolStatus, format_tokens};
 
@@ -209,9 +210,6 @@ impl SessionView {
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
                 )
             })
-            .when(self.jobs_visible(), |this| {
-                this.child(self.render_jobs_chip(cx))
-            })
             // The working tree has changes: `±` and the count; a click
             // opens the review.
             .when(!collapse, |this| {
@@ -235,6 +233,8 @@ impl SessionView {
             .when(self.helpers_visible(), |this| {
                 this.child(self.render_helpers_chip(cx))
             })
+            // Background jobs right after the helpers: how many run.
+            .children(self.render_jobs_chip(cx))
             .children(
                 self.extension
                     .rate_limits
@@ -258,7 +258,9 @@ impl SessionView {
             )
             // The review switch sits with the permission chip: both are this
             // workspace's rules for the agent (Gentle Shell `main`).
-            .when(!collapse, |this| this.children(self.render_review_chip(cx)))
+            .when(!collapse || self.live.review_picker, |this| {
+                this.children(self.render_review_chip(cx))
+            })
             .child(self.render_mode_picker(cx));
 
         h_flex()
@@ -276,15 +278,6 @@ impl SessionView {
     // ── Status chips (Tern-style: everything that used to sit in a side
     //    panel lives in small chips over the composer, each opening a card) ──
 
-    /// Whether the jobs chip has anything to show (structured or legacy).
-    fn jobs_visible(&self) -> bool {
-        if self.desktop.jobs_ready() {
-            !self.desktop.jobs().is_empty()
-        } else {
-            !self.activity.jobs.is_empty()
-        }
-    }
-
     /// Whether the helpers chip has anything to show (structured or legacy).
     fn helpers_visible(&self) -> bool {
         if self.desktop.subagents_ready() {
@@ -297,53 +290,102 @@ impl SessionView {
         }
     }
 
-    /// Background jobs: a spinner and "2 running" or "Jobs 3", with the
-    /// latest 20 on click (the Agents window's Jobs tab lists all), a cancel
-    /// action for running jobs once the peer offers `cancel_job`, and each
-    /// job's output on click once it offers `get_job_output`.
-    fn render_jobs_chip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Background jobs, while the session has any: the running count, in
+    /// accent while one runs and muted at rest. The card lists the latest
+    /// 20 newest first (label, status, elapsed); a row opens that job's
+    /// output in the Agents window's Jobs tab, which lists them all.
+    fn render_jobs_chip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         // Counts use the full list, never the truncated display rows, so a
         // >20-job session still reports its real running/total.
-        let all = self.job_rows();
-        let running = all.iter().filter(|row| row.is_running()).count();
-        let total = all.len();
-        let rows: Vec<(JobRow, JobTail)> = all
-            .into_iter()
+        let tally = self.job_tally();
+        if !tally.shows() {
+            return None;
+        }
+        let now = now_ms();
+        let rows: Vec<(String, String, String, Hsla, Option<String>)> = self
+            .job_rows()
+            .iter()
             .take(20)
             .map(|row| {
-                let tail = self.job_tail(row.id());
-                (row, tail)
+                let color = match row.outcome() {
+                    JobOutcome::Running => ui::accent(),
+                    JobOutcome::Succeeded => ui::success(),
+                    JobOutcome::Failed => ui::danger(),
+                };
+                (
+                    row.id().to_string(),
+                    row.label().to_string(),
+                    row.status(),
+                    color,
+                    row.elapsed(now),
+                )
             })
             .collect();
-        let cancel = self.desktop.cancel_job_supported();
-        let color = if running > 0 {
+        let color = if tally.running > 0 {
             ui::accent()
         } else {
             ui::muted()
         };
-        let label = if running > 0 {
-            format!("{running} running")
-        } else {
-            format!("Jobs {total}")
-        };
         let weak = cx.entity().downgrade();
-        let closing = weak.clone();
-        chip_popover(
-            ChipPopoverOptions::new("jobs", IconName::Activity, color, label)
+        let ids: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
+        Some(chip_popover(
+            ChipPopoverOptions::new("jobs", IconName::Activity, color, tally.label())
                 .title("Background jobs")
-                .count(format!("{running}/{total}")),
+                .count(format!("{}/{}", tally.running, tally.total))
+                .row_click(std::rc::Rc::new(move |ix, _, cx| {
+                    if let Some(id) = ids.get(ix) {
+                        let _ = weak.update(cx, |this, cx| this.show_job(id, cx));
+                    }
+                })),
             move || {
                 rows.iter()
-                    .map(|(row, tail)| job_row(row, cancel, tail.clone(), &weak))
+                    .map(|(id, label, status, color, elapsed)| {
+                        let selector = format!("jobs-card-row-{id}");
+                        v_flex()
+                            .debug_selector(move || selector.clone())
+                            .gap_0p5()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .text_size(rems(12. / 16.))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .size(rems(6. / 16.))
+                                            .rounded_full()
+                                            .bg(*color),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(ui::mono())
+                                            .text_size(ui::code_rems(12.))
+                                            .text_color(ui::fg())
+                                            .child(label.clone()),
+                                    )
+                                    .child(
+                                        div().flex_none().text_color(*color).child(status.clone()),
+                                    ),
+                            )
+                            .when_some(elapsed.clone(), |d, elapsed| {
+                                d.child(
+                                    div()
+                                        .pl_4()
+                                        .min_w_0()
+                                        .text_size(ui::code_rems(11.))
+                                        .font_family(ui::mono())
+                                        .text_color(ui::faint())
+                                        .child(elapsed),
+                                )
+                            })
+                            .into_any_element()
+                    })
                     .collect()
             },
-        )
-        // A closed card shows no output: stop reading it.
-        .on_open_change(move |open, _, cx| {
-            if !*open {
-                let _ = closing.update(cx, |this, cx| this.stop_job_output(cx));
-            }
-        })
+        ))
     }
 
     /// Extension widgets (`setWidget`): one chip each, its lines on click.
@@ -881,11 +923,63 @@ pub(super) fn chip_popover(
             popover.open(open).on_open_change(move |open, _, cx| {
                 let _ = session.update(cx, |session, cx| {
                     session.usage.context_details_open = *open && !session.usage.compacting;
+                    if !session.usage.context_details_open {
+                        session.usage.session_details_expanded = false;
+                        session.live.escape_closed = Some(std::time::Instant::now());
+                    }
                     cx.notify();
                 });
             })
         })
         .content(move |_, window, cx| {
+            let rows = body();
+            // Rows that act on click take the keyboard too: ↑/↓ move a
+            // highlight, Enter does what a click on it does.
+            let keys = row_click.as_ref().map(|click| {
+                let keys =
+                    ui::PopoverKeys::new(SharedString::from(format!("{id}-keys")), 0, window, cx);
+                (keys, click.clone())
+            });
+            let cursor = keys.as_ref().map(|(keys, _)| keys.cursor(cx));
+            let len = rows.len();
+            let list = v_flex()
+                .id(SharedString::from(format!("{id}-popover-list")))
+                .max_h(rems(380. / 16.))
+                .overflow_y_scroll()
+                .gap_1p5()
+                .children(rows.into_iter().enumerate().map(|(ix, row)| {
+                    let Some(click) = row_click.clone() else {
+                        return row;
+                    };
+                    div()
+                        .id((SharedString::from(format!("{id}-row")), ix))
+                        .px_1()
+                        .py_0p5()
+                        .rounded(px(ui::ISLAND_ROW))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(ui::surface_hover()))
+                        .when(cursor == Some(ix), |d| d.bg(ui::surface_hover()))
+                        .on_click(cx.listener(move |state: &mut PopoverState, _, window, cx| {
+                            state.dismiss(window, cx);
+                            click(ix, window, cx);
+                        }))
+                        .child(row)
+                        .into_any_element()
+                }))
+                .when_some(footer_action.as_ref(), |d, build| {
+                    d.child(build(window, cx))
+                });
+            let list = match keys {
+                Some((keys, click)) => keys.list(
+                    list.track_scroll(&keys.scroll(cx)),
+                    len,
+                    move |ix, state, window, cx| {
+                        state.dismiss(window, cx);
+                        click(ix, window, cx);
+                    },
+                ),
+                None => list,
+            };
             ui::island(cx)
                 .w_full()
                 .child(ui::popover_in(
@@ -926,36 +1020,7 @@ pub(super) fn chip_popover(
                                 })
                                 .when_some(action.as_ref(), |d, build| d.child(build(window, cx))),
                         )
-                        .child(
-                            v_flex()
-                                .id(SharedString::from(format!("{id}-popover-list")))
-                                .max_h(rems(380. / 16.))
-                                .overflow_y_scroll()
-                                .gap_1p5()
-                                .children(body().into_iter().enumerate().map(|(ix, row)| {
-                                    let Some(click) = row_click.clone() else {
-                                        return row;
-                                    };
-                                    div()
-                                        .id((SharedString::from(format!("{id}-row")), ix))
-                                        .px_1()
-                                        .py_0p5()
-                                        .rounded(px(ui::ISLAND_ROW))
-                                        .cursor_pointer()
-                                        .hover(|d| d.bg(ui::surface_hover()))
-                                        .on_click(cx.listener(
-                                            move |state: &mut PopoverState, _, window, cx| {
-                                                state.dismiss(window, cx);
-                                                click(ix, window, cx);
-                                            },
-                                        ))
-                                        .child(row)
-                                        .into_any_element()
-                                }))
-                                .when_some(footer_action.as_ref(), |d, build| {
-                                    d.child(build(window, cx))
-                                }),
-                        ),
+                        .child(list),
                 ))
                 .into_any_element()
         })

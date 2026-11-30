@@ -2,6 +2,7 @@
 //! and opens the window around the workspace.
 
 pub mod integration;
+pub(crate) mod shortcuts;
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -13,8 +14,10 @@ use gpui_kit::*;
 use crate::features::workspace::{
     ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
     ActivateTab7, ActivateTab8, ActivateTab9, ClosePane, CloseTab, FocusChanges, FocusComposer,
-    FocusFiles, FocusNextPane, FocusPrevPane, NewCanvasTab, NewTab, NewTerminalTab, NextTab,
-    PrevTab, Quit, ReopenClosed, SplitDown, SplitRight, TilePane, ToggleCompactSidebar,
+    FocusFiles, FocusNextPane, FocusPrevPane, GoToWorkspace1, GoToWorkspace2, GoToWorkspace3,
+    GoToWorkspace4, GoToWorkspace5, GoToWorkspace6, GoToWorkspace7, GoToWorkspace8, GoToWorkspace9,
+    NewCanvasTab, NewTab, NewTerminalTab, NextAgent, NextTab, NextWorkspace, PrevAgent, PrevTab,
+    PrevWorkspace, Quit, ReopenClosed, SplitDown, SplitRight, TilePane, ToggleCompactSidebar,
     ToggleSidebar, Workspace,
 };
 use crate::features::workspace::{
@@ -71,6 +74,13 @@ fn leader_bindings(prefix: &str) -> Vec<(String, Box<dyn Action>)> {
         entry(p, ":", workspace::OpenPalette),
         entry(p, "shift-;", workspace::OpenPalette),
         entry(p, "shift-w", workspace::OpenWorkspaces),
+        entry(p, "]", NextAgent),
+        entry(p, "[", PrevAgent),
+        // `}` / `{` are shift-] / shift-[; platforms report them either way.
+        entry(p, "}", NextWorkspace),
+        entry(p, "shift-]", NextWorkspace),
+        entry(p, "{", PrevWorkspace),
+        entry(p, "shift-[", PrevWorkspace),
         entry(p, "space", TogglePaneMode),
     ]
 }
@@ -439,133 +449,81 @@ pub fn keymap_template(leader: &Option<String>, cx: &App) -> String {
     keymap::template(leader.as_deref(), &actions, &defaults)
 }
 
+crate::app::shortcuts::define_shortcuts! {
+    bind_app_shortcuts, shortcut_catalog;
+    ("Workspaces & tabs", "New agent tab", if cfg!(target_os = "macos") { "cmd-t" } else { "ctrl-t" }, NewTab, None),
+    ("Workspaces & tabs", "New terminal tab", if cfg!(target_os = "macos") { "cmd-shift-t" } else { "ctrl-shift-t" }, NewTerminalTab, None),
+    ("Workspaces & tabs", "New canvas tab", if cfg!(target_os = "macos") { "cmd-shift-e" } else { "ctrl-alt-shift-e" }, NewCanvasTab, None),
+    ("Workspaces & tabs", "Close pane", if cfg!(target_os = "macos") { "cmd-w" } else { "ctrl-w" }, ClosePane, None),
+    ("Workspaces & tabs", "Close tab", if cfg!(target_os = "macos") { "cmd-shift-w" } else { "ctrl-shift-w" }, CloseTab, None),
+    ("Workspaces & tabs", "Reopen closed pane or tab", if cfg!(target_os = "macos") { "cmd-alt-t" } else { "ctrl-alt-shift-t" }, ReopenClosed, None),
+    ("Workspaces & tabs", "Next tab", "ctrl-tab", NextTab, None),
+    ("Workspaces & tabs", "Previous tab", "ctrl-shift-tab", PrevTab, None),
+    ("Workspaces & tabs", "Tile pane", if cfg!(target_os = "macos") { "cmd-d" } else { "ctrl-shift-d" }, TilePane, None),
+    ("Workspaces & tabs", "Split down", if cfg!(target_os = "macos") { "cmd-shift-d" } else { "ctrl-shift-e" }, SplitDown, None),
+    ("Workspaces & tabs", "Focus next pane", if cfg!(target_os = "macos") { "cmd-]" } else { "ctrl-]" }, FocusNextPane, None),
+    ("Workspaces & tabs", "Focus previous pane", if cfg!(target_os = "macos") { "cmd-[" } else { "ctrl-[" }, FocusPrevPane, None),
+    #[cfg(not(target_os = "macos"))]
+    ("Workspaces & tabs", "Focus next pane (alternative)", "f6", FocusNextPane, None),
+    #[cfg(not(target_os = "macos"))]
+    ("Workspaces & tabs", "Focus previous pane (alternative)", "shift-f6", FocusPrevPane, None),
+    ("Navigation", "Toggle Files sidebar", if cfg!(target_os = "macos") { "cmd-b" } else { "ctrl-b" }, ToggleSidebar, None),
+    ("Workspaces & tabs", "Go to tab 1", if cfg!(target_os = "macos") { "cmd-1" } else { "ctrl-1" }, ActivateTab1, None),
+    ("Workspaces & tabs", "Go to tab 2", if cfg!(target_os = "macos") { "cmd-2" } else { "ctrl-2" }, ActivateTab2, None),
+    ("Workspaces & tabs", "Go to tab 3", if cfg!(target_os = "macos") { "cmd-3" } else { "ctrl-3" }, ActivateTab3, None),
+    ("Workspaces & tabs", "Go to tab 4", if cfg!(target_os = "macos") { "cmd-4" } else { "ctrl-4" }, ActivateTab4, None),
+    ("Workspaces & tabs", "Go to tab 5", if cfg!(target_os = "macos") { "cmd-5" } else { "ctrl-5" }, ActivateTab5, None),
+    ("Workspaces & tabs", "Go to tab 6", if cfg!(target_os = "macos") { "cmd-6" } else { "ctrl-6" }, ActivateTab6, None),
+    ("Workspaces & tabs", "Go to tab 7", if cfg!(target_os = "macos") { "cmd-7" } else { "ctrl-7" }, ActivateTab7, None),
+    ("Workspaces & tabs", "Go to tab 8", if cfg!(target_os = "macos") { "cmd-8" } else { "ctrl-8" }, ActivateTab8, None),
+    ("Workspaces & tabs", "Go to last tab", if cfg!(target_os = "macos") { "cmd-9" } else { "ctrl-9" }, ActivateTab9, None),
+    // Beside the panes' ⌘] / ⌘[: ⌃⌘ moves between workspaces (like ⌃⌘K, the
+    // switcher) and ⌥⌘ between agent tabs; ⌘⌥↑/↓ add a text field's cursors.
+    // Off macOS Page Down / Up: Ctrl+Alt+[ is AltGr+[ on Windows (a character
+    // on Spanish and German layouts) and Ctrl+Alt+↑/↓ switch desktops on Linux.
+    ("Workspaces & tabs", "Next workspace", if cfg!(target_os = "macos") { "ctrl-cmd-]" } else { "ctrl-alt-pagedown" }, NextWorkspace, None),
+    ("Workspaces & tabs", "Previous workspace", if cfg!(target_os = "macos") { "ctrl-cmd-[" } else { "ctrl-alt-pageup" }, PrevWorkspace, None),
+    ("Workspaces & tabs", "Next agent", if cfg!(target_os = "macos") { "alt-cmd-]" } else { "ctrl-shift-pagedown" }, NextAgent, None),
+    ("Workspaces & tabs", "Previous agent", if cfg!(target_os = "macos") { "alt-cmd-[" } else { "ctrl-shift-pageup" }, PrevAgent, None),
+    // Workspace N: ⌃⌘1…9; off macOS Alt+1…9 (Ctrl+Alt+digit is AltGr, which
+    // types @ or # on many layouts).
+    ("Workspaces & tabs", "Go to workspace 1", if cfg!(target_os = "macos") { "ctrl-cmd-1" } else { "alt-1" }, GoToWorkspace1, None),
+    ("Workspaces & tabs", "Go to workspace 2", if cfg!(target_os = "macos") { "ctrl-cmd-2" } else { "alt-2" }, GoToWorkspace2, None),
+    ("Workspaces & tabs", "Go to workspace 3", if cfg!(target_os = "macos") { "ctrl-cmd-3" } else { "alt-3" }, GoToWorkspace3, None),
+    ("Workspaces & tabs", "Go to workspace 4", if cfg!(target_os = "macos") { "ctrl-cmd-4" } else { "alt-4" }, GoToWorkspace4, None),
+    ("Workspaces & tabs", "Go to workspace 5", if cfg!(target_os = "macos") { "ctrl-cmd-5" } else { "alt-5" }, GoToWorkspace5, None),
+    ("Workspaces & tabs", "Go to workspace 6", if cfg!(target_os = "macos") { "ctrl-cmd-6" } else { "alt-6" }, GoToWorkspace6, None),
+    ("Workspaces & tabs", "Go to workspace 7", if cfg!(target_os = "macos") { "ctrl-cmd-7" } else { "alt-7" }, GoToWorkspace7, None),
+    ("Workspaces & tabs", "Go to workspace 8", if cfg!(target_os = "macos") { "ctrl-cmd-8" } else { "alt-8" }, GoToWorkspace8, None),
+    ("Workspaces & tabs", "Go to last workspace", if cfg!(target_os = "macos") { "ctrl-cmd-9" } else { "alt-9" }, GoToWorkspace9, None),
+    // Focus chords. Off macOS never bind plain ctrl-letter globally:
+    // ctrl-l is the terminal's clear screen.
+    ("Navigation", "Focus composer", if cfg!(target_os = "macos") { "cmd-l" } else { "ctrl-shift-l" }, FocusComposer, None),
+    ("Navigation", "Focus Files", if cfg!(target_os = "macos") { "cmd-shift-b" } else { "ctrl-shift-b" }, FocusFiles, None),
+    ("Navigation", "Focus Changes", if cfg!(target_os = "macos") { "cmd-shift-g" } else { "ctrl-shift-g" }, FocusChanges, None),
+    ("Navigation", "Quit application", if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None),
+    ("Navigation", "Close overlay", "escape", workspace::CloseOverlay, Some("GentleWorkspace")),
+    ("Navigation", "Restore maximized browser card", "escape", crate::features::browser::RestoreCard, Some(crate::features::browser::CONTEXT)),
+    ("Agents", "Dismiss, or press twice to stop the response", "escape", session::Abort, Some("GentleSession && !pane_mode")),
+    ("Agents", "Stop response", if cfg!(target_os = "macos") { "cmd-." } else { "ctrl-." }, session::Stop, Some(session::CONTEXT)),
+    ("Agents", "Toggle Agents panel", if cfg!(target_os = "macos") { "cmd-shift-a" } else { "ctrl-shift-a" }, session::ToggleAgents, Some(session::CONTEXT)),
+    // ⌘N in an agent: a new session in a new agent tab, as ⌘T, never in
+    // place of the conversation it shows.
+    ("Agents", "New session (new tab)", if cfg!(target_os = "macos") { "cmd-n" } else { "ctrl-n" }, NewTab, Some(session::CONTEXT)),
+    ("Navigation", "Command palette", if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" }, workspace::OpenPalette, None),
+    ("Navigation", "Open folder", if cfg!(target_os = "macos") { "cmd-o" } else { "ctrl-o" }, workspace::OpenExplorer, None),
+    ("Navigation", "Switch workspace", if cfg!(target_os = "macos") { "ctrl-cmd-k" } else { "ctrl-alt-k" }, workspace::OpenWorkspaces, None),
+    ("Navigation", "Sessions", if cfg!(target_os = "macos") { "cmd-shift-o" } else { "ctrl-shift-o" }, workspace::OpenSessions, None),
+    ("Navigation", "Configuration", if cfg!(target_os = "macos") { "cmd-," } else { "ctrl-," }, workspace::OpenSettings, None),
+    ("Interface", "", if cfg!(target_os = "macos") { "cmd-=" } else { "ctrl-=" }, ZoomIn, None),
+    ("Interface", "Zoom in", if cfg!(target_os = "macos") { "cmd-+" } else { "ctrl-+" }, ZoomIn, None),
+    ("Interface", "", if cfg!(target_os = "macos") { "cmd-shift-=" } else { "ctrl-shift-=" }, ZoomIn, None),
+    ("Interface", "Zoom out", if cfg!(target_os = "macos") { "cmd--" } else { "ctrl--" }, ZoomOut, None),
+    ("Interface", "Reset zoom", if cfg!(target_os = "macos") { "cmd-0" } else { "ctrl-0" }, ActualSize, None),
+}
+
 fn bind_defaults(cx: &mut App) {
-    // Cmd on macOS, Ctrl elsewhere.
-    macro_rules! key {
-        ($k:literal) => {
-            if cfg!(target_os = "macos") {
-                concat!("cmd-", $k)
-            } else {
-                concat!("ctrl-", $k)
-            }
-        };
-    }
-    // A new tiled pane is ctrl-shift-d off macOS: ctrl-d belongs to terminals.
-    // ⌘⇧T is a new terminal tab, so reopening takes ⌥⌘T; off macOS
-    // ctrl-alt-t opens the desktop's terminal, hence the extra shift.
-    let (tile, split_down, workspaces, reopen) = if cfg!(target_os = "macos") {
-        ("cmd-d", "cmd-shift-d", "ctrl-cmd-k", "cmd-alt-t")
-    } else {
-        (
-            "ctrl-shift-d",
-            "ctrl-shift-e",
-            "ctrl-alt-k",
-            "ctrl-alt-shift-t",
-        )
-    };
-    cx.bind_keys([
-        KeyBinding::new(key!("t"), NewTab, None),
-        KeyBinding::new(key!("shift-t"), NewTerminalTab, None),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-shift-e"
-            } else {
-                "ctrl-alt-shift-e"
-            },
-            NewCanvasTab,
-            None,
-        ),
-        KeyBinding::new(key!("w"), ClosePane, None),
-        KeyBinding::new(key!("shift-w"), CloseTab, None),
-        KeyBinding::new(reopen, ReopenClosed, None),
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", PrevTab, None),
-        KeyBinding::new(tile, TilePane, None),
-        KeyBinding::new(split_down, SplitDown, None),
-        KeyBinding::new(key!("]"), FocusNextPane, None),
-        KeyBinding::new(key!("["), FocusPrevPane, None),
-        // Off macOS also F6, the Windows convention for the next pane: on
-        // layouts such as Spanish, [ and ] need AltGr. Terminals don't keep
-        // it, so it is also the keyboard's way out of a terminal pane.
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("f6", FocusNextPane, None),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("shift-f6", FocusPrevPane, None),
-        KeyBinding::new(key!("b"), ToggleSidebar, None),
-        // Go to tab N (9 = last tab).
-        KeyBinding::new(key!("1"), ActivateTab1, None),
-        KeyBinding::new(key!("2"), ActivateTab2, None),
-        KeyBinding::new(key!("3"), ActivateTab3, None),
-        KeyBinding::new(key!("4"), ActivateTab4, None),
-        KeyBinding::new(key!("5"), ActivateTab5, None),
-        KeyBinding::new(key!("6"), ActivateTab6, None),
-        KeyBinding::new(key!("7"), ActivateTab7, None),
-        KeyBinding::new(key!("8"), ActivateTab8, None),
-        KeyBinding::new(key!("9"), ActivateTab9, None),
-        // Focus chords. Off macOS never bind plain ctrl-letter globally:
-        // ctrl-l is the terminal's clear screen.
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-l"
-            } else {
-                "ctrl-shift-l"
-            },
-            FocusComposer,
-            None,
-        ),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-shift-b"
-            } else {
-                "ctrl-shift-b"
-            },
-            FocusFiles,
-            None,
-        ),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-shift-g"
-            } else {
-                "ctrl-shift-g"
-            },
-            FocusChanges,
-            None,
-        ),
-        KeyBinding::new(key!("q"), Quit, None),
-        KeyBinding::new("escape", workspace::CloseOverlay, Some("GentleWorkspace")),
-        // A maximized browser card first; otherwise Esc goes on to the window.
-        KeyBinding::new(
-            "escape",
-            crate::features::browser::RestoreCard,
-            Some(crate::features::browser::CONTEXT),
-        ),
-        KeyBinding::new(
-            "escape",
-            session::Abort,
-            Some("GentleSession && !pane_mode"),
-        ),
-        KeyBinding::new(key!("."), session::Stop, Some(session::CONTEXT)),
-        KeyBinding::new(
-            key!("shift-a"),
-            session::ToggleAgents,
-            Some(session::CONTEXT),
-        ),
-        // ⌘N in an agent: a new session in a new agent tab, as ⌘T, never in
-        // place of the conversation it shows.
-        KeyBinding::new(key!("n"), NewTab, Some(session::CONTEXT)),
-        KeyBinding::new(key!("k"), workspace::OpenPalette, None),
-        KeyBinding::new(key!("o"), workspace::OpenExplorer, None),
-        KeyBinding::new(workspaces, workspace::OpenWorkspaces, None),
-        KeyBinding::new(key!("shift-o"), workspace::OpenSessions, None),
-        KeyBinding::new(key!(","), workspace::OpenSettings, None),
-        // Interface size. Bindings run before a terminal sees the keys. ⌘+
-        // is shift-= on most layouts; the platforms report it either way.
-        KeyBinding::new(key!("="), ZoomIn, None),
-        KeyBinding::new(key!("+"), ZoomIn, None),
-        KeyBinding::new(key!("shift-="), ZoomIn, None),
-        KeyBinding::new(key!("-"), ZoomOut, None),
-        KeyBinding::new(key!("0"), ActualSize, None),
-    ]);
+    bind_app_shortcuts(cx);
     // Off macOS these global chords are control keys a shell or vim needs
     // (Ctrl+W deletes a word, Ctrl+[ is Escape): a focused terminal gets
     // them, every other view keeps the command. Bound before the user's
@@ -580,11 +538,13 @@ fn bind_defaults(cx: &mut App) {
 
 /// Global chords off macOS that a focused terminal receives instead.
 /// Ctrl+2…8 are terminal control codes and Ctrl+6 is Vim's alternate buffer,
-/// so the tab chords stay with the shell.
+/// so the tab chords stay with the shell; Alt+1…9 are a shell's digit
+/// argument (readline, Emacs), so the workspace N chords stay with it too.
 #[cfg(not(target_os = "macos"))]
-const TERMINAL_KEEPS: [&str; 17] = [
+const TERMINAL_KEEPS: [&str; 26] = [
     "ctrl-t", "ctrl-w", "ctrl-b", "ctrl-k", "ctrl-o", "ctrl-q", "ctrl-[", "ctrl-]", "ctrl-1",
-    "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9",
+    "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9", "alt-1",
+    "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
 ];
 
 fn set_menus(cx: &mut App) {
@@ -956,12 +916,130 @@ mod tests {
         let expected: Vec<String> = [
             "h", "j", "k", "l", "v", "s", "x", "u", "c", "t", "shift-c", "n", "p", "1", "2", "3",
             "4", "5", "6", "7", "8", "9", "i", "f", "g", "b", "shift-b", ":", "shift-;", "shift-w",
-            "space",
+            "]", "[", "}", "shift-]", "{", "shift-[", "space",
         ]
         .into_iter()
         .map(|key| format!("{DEFAULT_LEADER} {key}"))
         .collect();
         assert_eq!(got, expected);
+    }
+
+    /// Moving between workspaces and agent tabs has direct chords (⌃⌘ / ⌥⌘
+    /// with ] [ on macOS, Page Down / Up chords elsewhere), ⌃⌘1…9 / Alt+1…9
+    /// for workspace N, and leader keys. Each resolves to its action alone,
+    /// in a text field and in a terminal, so no default (a text field's
+    /// multi-cursor, the terminal's keys) shares it, and the keymap file's
+    /// template lists them with those keys. Off macOS a focused terminal
+    /// keeps Alt+1…9 (a shell's digit argument), like Ctrl+1…9.
+    #[gpui::test]
+    fn workspace_and_agent_keys_reach_their_actions(cx: &mut TestAppContext) {
+        use gpui::{KeyContext, Keystroke};
+
+        cx.update(gpui_kit::init);
+        let messages = cx.update(|cx| bind_keys_from(keymap::Keymap::default(), cx));
+        assert!(messages.is_empty(), "{messages:?}");
+        let mac = cfg!(target_os = "macos");
+        let (next_space, prev_space, next_agent, prev_agent) = if mac {
+            ("ctrl-cmd-]", "ctrl-cmd-[", "alt-cmd-]", "alt-cmd-[")
+        } else {
+            (
+                "ctrl-alt-pagedown",
+                "ctrl-alt-pageup",
+                "ctrl-shift-pagedown",
+                "ctrl-shift-pageup",
+            )
+        };
+        let space_n = |n: usize| {
+            if mac {
+                format!("ctrl-cmd-{n}")
+            } else {
+                format!("alt-{n}")
+            }
+        };
+        let mut expected: Vec<(String, String)> = vec![
+            (next_space.into(), "gentle::NextWorkspace".into()),
+            (prev_space.into(), "gentle::PrevWorkspace".into()),
+            (next_agent.into(), "gentle::NextAgent".into()),
+            (prev_agent.into(), "gentle::PrevAgent".into()),
+            (format!("{DEFAULT_LEADER} ]"), "gentle::NextAgent".into()),
+            (format!("{DEFAULT_LEADER} ["), "gentle::PrevAgent".into()),
+            (
+                format!("{DEFAULT_LEADER} }}"),
+                "gentle::NextWorkspace".into(),
+            ),
+            (
+                format!("{DEFAULT_LEADER} shift-]"),
+                "gentle::NextWorkspace".into(),
+            ),
+            (
+                format!("{DEFAULT_LEADER} {{"),
+                "gentle::PrevWorkspace".into(),
+            ),
+            (
+                format!("{DEFAULT_LEADER} shift-["),
+                "gentle::PrevWorkspace".into(),
+            ),
+        ];
+        for n in 1..=9 {
+            expected.push((space_n(n), format!("gentle::GoToWorkspace{n}")));
+        }
+        let stacks = [
+            vec![
+                KeyContext::parse("GentleWorkspace").unwrap(),
+                KeyContext::parse("GentleSession").unwrap(),
+                KeyContext::parse("Input").unwrap(),
+            ],
+            vec![
+                KeyContext::parse("GentleWorkspace").unwrap(),
+                KeyContext::parse("Terminal").unwrap(),
+            ],
+        ];
+        for (in_terminal, stack) in [false, true].into_iter().zip(&stacks) {
+            for (keys, action) in &expected {
+                let input: Vec<Keystroke> = keys
+                    .split(' ')
+                    .map(|k| Keystroke::parse_with_os(k, OperatingSystem::Mac).unwrap())
+                    .collect();
+                let (route, pending) = cx.update(|cx| {
+                    let (route, pending) =
+                        cx.key_bindings().borrow().bindings_for_input(&input, stack);
+                    let names: Vec<String> = route
+                        .iter()
+                        .map(|b| b.action().name().to_string())
+                        .collect();
+                    (names, pending)
+                });
+                assert!(!pending, "{keys} waits for more keys");
+                let kept = in_terminal && !mac && keys.starts_with("alt-");
+                let want: &[String] = if kept {
+                    &[]
+                } else {
+                    std::slice::from_ref(action)
+                };
+                assert_eq!(route, want, "{keys} in {stack:?}");
+            }
+        }
+        let text = cx.update(|cx| keymap_template(&Some(DEFAULT_LEADER.to_string()), cx));
+        for (name, keys) in [
+            ("gentle::NextWorkspace", next_space),
+            ("gentle::PrevWorkspace", prev_space),
+            ("gentle::NextAgent", next_agent),
+            ("gentle::PrevAgent", prev_agent),
+        ] {
+            let line = text
+                .lines()
+                .find(|l| l.starts_with("//   ") && l.split_whitespace().nth(1) == Some(name))
+                .unwrap_or_else(|| panic!("{name} is not in the template"));
+            assert!(line.contains(keys), "{line}");
+        }
+        let line = text
+            .lines()
+            .find(|l| {
+                l.starts_with("//   ")
+                    && l.split_whitespace().nth(1) == Some("gentle::GoToWorkspace9")
+            })
+            .expect("GoToWorkspace9 is in the template");
+        assert!(line.contains(&space_n(9)), "{line}");
     }
 
     /// A configured prefix leads every leader binding.

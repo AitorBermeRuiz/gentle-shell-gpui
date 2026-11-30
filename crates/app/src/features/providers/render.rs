@@ -8,7 +8,7 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{ProvidersEvent, ProvidersView};
+use super::{Mode, ProvidersEvent, ProvidersView};
 use crate::shared::ui;
 
 /// Rounded initial badge for a provider.
@@ -64,39 +64,90 @@ pub(super) fn notice(icon: IconName, color: Hsla, text: String) -> Div {
 
 impl Render for ProvidersView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let listing = self.flow.is_none() && !(self.error.is_some() && self.helper.is_none());
+        let listing = self.flow.is_none()
+            && self.pending_logout.is_none()
+            && !(self.error.is_some() && self.helper.is_none());
         let body: AnyElement = if let Some((cwd, label)) = &self.remote {
             let (cwd, label) = (cwd.clone(), label.clone());
+            let command = if self.mode == Mode::Logout {
+                "/logout"
+            } else {
+                "/login"
+            };
+            let message = if self.mode == Mode::Manage {
+                format!(
+                    "Agents here run on {label}, so they sign in there: open Gentle Shell \
+                     in a terminal on {label} and run /login. Credentials go to its auth.json."
+                )
+            } else {
+                format!(
+                    "This agent runs on {label}. Open Gentle Shell in a terminal on \
+                     {label} and run {command}. No local credentials will be changed."
+                )
+            };
             v_flex()
                 .gap_3()
-                .child(notice(
-                    IconName::SquareTerminal,
-                    ui::accent(),
-                    format!(
-                        "Agents here run on {label}, so they sign in there: open Gentle Shell \
-                         in a terminal on {label} and run /login. Credentials go to its auth.json."
-                    ),
-                ))
-                .child(
-                    h_flex().child(
-                        Button::new("providers-remote-login")
-                            .primary()
-                            .small()
-                            .icon(Icon::new(IconName::SquareTerminal))
-                            .label(format!("Open a terminal on {label}"))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(ProvidersEvent::Terminal(
-                                    cwd.clone(),
-                                    "gentle-shell".to_string(),
-                                ))
-                            })),
-                    ),
-                )
+                .child(notice(IconName::SquareTerminal, ui::accent(), message))
+                // The existing terminal launcher uses the current saved backend.
+                // A slash command may concern an older, differently bound agent.
+                .when(self.mode == Mode::Manage, |d| {
+                    d.child(
+                        h_flex().child(
+                            Button::new("providers-remote-login")
+                                .primary()
+                                .small()
+                                .icon(Icon::new(IconName::SquareTerminal))
+                                .label(format!("Open a terminal on {label}"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(ProvidersEvent::Terminal(
+                                        cwd.clone(),
+                                        "gentle-shell".to_string(),
+                                    ))
+                                })),
+                        ),
+                    )
+                })
                 .into_any_element()
         } else if let Some(error) = &self.error
             && self.helper.is_none()
         {
             notice(IconName::CircleAlert, ui::danger(), error.clone()).into_any_element()
+        } else if let Some(provider) = &self.pending_logout {
+            v_flex()
+                .gap_3()
+                .child(notice(
+                    IconName::LogOut,
+                    ui::danger(),
+                    format!(
+                        "Sign out of {}? This removes its stored credentials on this computer and may affect other agents.",
+                        provider.name
+                    ),
+                ))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("cancel-provider-logout")
+                                .ghost()
+                                .small()
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pending_logout = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("confirm-provider-logout")
+                                .primary()
+                                .small()
+                                .label("Sign out")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.confirm_logout(cx);
+                                })),
+                        ),
+                )
+                .into_any_element()
         } else if let Some(flow) = &self.flow {
             self.render_flow(flow, cx).into_any_element()
         } else if self.providers.is_empty() {
@@ -132,7 +183,11 @@ impl Render for ProvidersView {
                                 .text_base()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ui::fg())
-                                .child("Providers"),
+                                .child(match self.mode {
+                                    Mode::Manage => "Providers",
+                                    Mode::Login => "Sign in",
+                                    Mode::Logout => "Sign out",
+                                }),
                         )
                         .child(
                             div()
@@ -141,7 +196,10 @@ impl Render for ProvidersView {
                                 .truncate()
                                 .text_xs()
                                 .text_color(ui::muted())
-                                .child("Credentials go to Gentle Shell's auth.json, like /login."),
+                                .child(match self.mode {
+                                    Mode::Logout => "Choose a provider to sign out of.",
+                                    _ => "Credentials go to Gentle Shell's auth.json, like /login.",
+                                }),
                         )
                         .child(
                             Button::new("providers-close")

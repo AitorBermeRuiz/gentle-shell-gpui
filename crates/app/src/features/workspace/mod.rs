@@ -31,7 +31,7 @@ use crate::features::palette::{
 use crate::features::profiles::{ModelChoice, ProfilesEvent, ProfilesView};
 use crate::features::providers::{ProvidersEvent, ProvidersView};
 use crate::features::review::{ReviewEvent, ReviewView};
-use crate::features::session::{AgentsTab, SessionEvent, SessionView};
+use crate::features::session::{AgentsTab, ForkEvent, ForkView, SessionEvent, SessionView};
 use crate::features::sessions::{SessionsEvent, SessionsView};
 use crate::features::settings::{SettingsEvent, SettingsView};
 use crate::features::tower::TowerView;
@@ -118,6 +118,19 @@ actions!(
         ActivateTab7,
         ActivateTab8,
         ActivateTab9,
+        NextWorkspace,
+        PrevWorkspace,
+        GoToWorkspace1,
+        GoToWorkspace2,
+        GoToWorkspace3,
+        GoToWorkspace4,
+        GoToWorkspace5,
+        GoToWorkspace6,
+        GoToWorkspace7,
+        GoToWorkspace8,
+        GoToWorkspace9,
+        NextAgent,
+        PrevAgent,
         FocusComposer,
         FocusFiles,
         FocusChanges,
@@ -160,6 +173,7 @@ pub enum SidebarFocus {
 enum Overlay {
     Providers(Entity<ProvidersView>),
     Sessions(Entity<SessionsView>),
+    Fork(Entity<ForkView>),
     Palette(Entity<PaletteView>),
     Explorer(Entity<ExplorerView>),
     Usage(Entity<UsageView>),

@@ -94,6 +94,12 @@ pub enum PaletteAction {
     /// Switch to the next / previous tab in this workspace.
     NextTab,
     PrevTab,
+    /// Switch to the next / previous workspace in sidebar order.
+    NextWorkspace,
+    PrevWorkspace,
+    /// Switch to the next / previous agent tab in this workspace.
+    NextAgent,
+    PrevAgent,
     /// Move focus to the next / previous pane in this tab.
     FocusNextPane,
     FocusPrevPane,
@@ -326,7 +332,10 @@ impl PaletteView {
 
     /// Run a row's action. A branch's worktree whose folder is gone (its
     /// row says so) opens no agent tab.
-    fn run(action: &PaletteAction, cx: &mut Context<Self>) {
+    fn run(action: &PaletteAction, pending: bool, cx: &mut Context<Self>) {
+        if pending {
+            return;
+        }
         if let PaletteAction::OpenWorktree(folder) = action
             && !folder.exists()
         {

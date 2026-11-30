@@ -392,6 +392,42 @@ pub(super) fn screen_rows(tab_layout: TabLayout, cx: &App) -> Vec<Row> {
             PaletteAction::PrevTab,
         ),
         row(
+            IconName::ArrowRight,
+            "Next workspace",
+            &keyed(
+                "Switch to the next workspace in the sidebar",
+                &ws::NextWorkspace,
+            ),
+            PaletteAction::NextWorkspace,
+        ),
+        row(
+            IconName::ArrowLeft,
+            "Previous workspace",
+            &keyed(
+                "Switch to the previous workspace in the sidebar",
+                &ws::PrevWorkspace,
+            ),
+            PaletteAction::PrevWorkspace,
+        ),
+        row(
+            IconName::Bot,
+            "Next agent",
+            &keyed(
+                "Switch to the next agent tab in this workspace",
+                &ws::NextAgent,
+            ),
+            PaletteAction::NextAgent,
+        ),
+        row(
+            IconName::Bot,
+            "Previous agent",
+            &keyed(
+                "Switch to the previous agent tab in this workspace",
+                &ws::PrevAgent,
+            ),
+            PaletteAction::PrevAgent,
+        ),
+        row(
             IconName::ArrowDown,
             "Focus next pane",
             &keyed(
@@ -495,13 +531,14 @@ pub(super) fn card_rows(card: BrowserCard) -> Vec<Row> {
 }
 
 /// The row of a slash command: `None` for commands that do nothing over RPC;
-/// terminal-only Gentle Shell ones open their native screen instead of
-/// running, and Pi built-ins that only work in the terminal say so.
+/// terminal-only Gentle Shell ones open their native screen if available;
+/// unsupported commands stay visible as disabled SOON rows.
 pub(super) fn command_row(command: SlashCommand) -> Option<Row> {
+    let pending = command.is_soon();
     let SlashCommand {
         name,
         description: detail,
-        terminal,
+        ..
     } = command;
     if commands::hidden(&name) {
         return None;
@@ -520,8 +557,8 @@ pub(super) fn command_row(command: SlashCommand) -> Option<Row> {
     Some(Row {
         icon,
         title: format!("/{name}"),
-        meta: if terminal {
-            "terminal".to_string()
+        meta: if pending {
+            "SOON".to_string()
         } else {
             String::new()
         },
@@ -541,7 +578,9 @@ mod tests {
     use super::super::{BrowserCard, CardCommand, PaletteAction, TabLayout};
     use super::{card_rows, command_row, screen_rows};
     use crate::features::session;
-    use crate::features::workspace::{NewTab, ToggleCompactSidebar, ToggleSidebar};
+    use crate::features::workspace::{
+        NewTab, NextAgent, NextWorkspace, ToggleCompactSidebar, ToggleSidebar,
+    };
 
     /// A row's detail and action, from the rows for `layout` right now.
     fn row(
@@ -562,6 +601,7 @@ mod tests {
             name: name.into(),
             description: detail.into(),
             terminal,
+            pending: false,
         }
     }
 
@@ -593,11 +633,70 @@ mod tests {
         }
     }
 
+    /// The workspace and agent commands show the keys bound to them now
+    /// (read from the live keymap), and none when unbound.
+    #[gpui::test]
+    fn workspace_and_agent_commands_show_their_live_keys(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.bind_keys([
+                KeyBinding::new("ctrl-alt-]", NextWorkspace, None),
+                KeyBinding::new("ctrl-space ]", NextAgent, None),
+            ])
+        });
+        let (chord, sequence) = if cfg!(target_os = "macos") {
+            ("⌃⌥]", "⌃Space ]")
+        } else {
+            ("Ctrl+Alt+]", "Ctrl+Space ]")
+        };
+        let layout = TabLayout::Horizontal;
+        assert_eq!(
+            row(cx, layout, "Next workspace"),
+            Some((
+                format!("Switch to the next workspace in the sidebar ({chord})"),
+                PaletteAction::NextWorkspace
+            ))
+        );
+        assert_eq!(
+            row(cx, layout, "Previous workspace"),
+            Some((
+                "Switch to the previous workspace in the sidebar".to_string(),
+                PaletteAction::PrevWorkspace
+            ))
+        );
+        assert_eq!(
+            row(cx, layout, "Next agent"),
+            Some((
+                format!("Switch to the next agent tab in this workspace ({sequence})"),
+                PaletteAction::NextAgent
+            ))
+        );
+        assert_eq!(
+            row(cx, layout, "Previous agent"),
+            Some((
+                "Switch to the previous agent tab in this workspace".to_string(),
+                PaletteAction::PrevAgent
+            ))
+        );
+    }
+
     #[test]
     fn backend_commands_skip_dead_ones_and_open_native_screens() {
+        assert_eq!(action("gentle:desktop"), None);
+        assert_eq!(action("gentle-ui:event"), None);
         assert_eq!(action("gentle:guide"), None);
-        assert_eq!(action("history"), None);
         assert_eq!(action("gentle:panel"), None);
+        assert_eq!(
+            command_row(command("tree", "Pending", false)).unwrap().meta,
+            "SOON"
+        );
+        let mut future = command("gentle:future-terminal", "Future", false);
+        future.pending = gentle_core::commands::extension_pending(&future.name, Some(false));
+        assert_eq!(command_row(future).unwrap().meta, "SOON");
+        let mut external = command("custom:command", "Third-party command", false);
+        external.pending = gentle_core::commands::extension_pending(&external.name, Some(false));
+        let row = command_row(external).unwrap();
+        assert!(row.meta.is_empty());
+        assert_eq!(row.action, PaletteAction::Command("custom:command".into()));
         assert_eq!(
             action("gentle:usage"),
             Some(PaletteAction::Screen(Screen::Usage))
@@ -716,8 +815,41 @@ mod tests {
 
     #[test]
     fn terminal_only_pi_built_ins_are_marked() {
-        let row = command_row(command("model", "Select model", true)).unwrap();
-        assert_eq!(row.meta, "terminal");
-        assert_eq!(row.action, PaletteAction::Command("model".into()));
+        let row = command_row(command("tree", "Navigate session tree", true)).unwrap();
+        assert_eq!(row.meta, "SOON");
+        assert_eq!(row.action, PaletteAction::Command("tree".into()));
+        assert_eq!(
+            command_row(command("tree", "Tree", false)).unwrap().meta,
+            "SOON"
+        );
+    }
+
+    #[test]
+    fn native_pi_screens_are_not_marked_terminal() {
+        for (name, screen) in [
+            ("model", Screen::Model),
+            ("thinking", Screen::Thinking),
+            ("settings", Screen::Settings),
+            ("resume", Screen::Resume),
+            ("login", Screen::Login),
+            ("logout", Screen::Logout),
+            ("session", Screen::SessionInfo),
+            ("fork", Screen::Fork),
+            ("hotkeys", Screen::Hotkeys),
+            ("changelog", Screen::Changelog),
+            ("bug", Screen::Bug),
+            ("gentle:music", Screen::Music),
+            ("gentle:customize", Screen::Settings),
+            ("history", Screen::PromptHistory),
+            ("gentle:persona", Screen::Persona),
+            ("gentle:status", Screen::Status),
+            ("gentle:mode", Screen::Permission),
+            ("gentle:yolo", Screen::Permission),
+            ("gentle:review-mode", Screen::ReviewMode),
+        ] {
+            let row = command_row(command(name, "Picker", true)).unwrap();
+            assert!(row.meta.is_empty());
+            assert_eq!(row.action, PaletteAction::Screen(screen));
+        }
     }
 }

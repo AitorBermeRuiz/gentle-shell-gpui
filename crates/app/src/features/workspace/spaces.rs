@@ -110,6 +110,36 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Next / previous workspace in sidebar order, wrapping around; with
+    /// zero or one workspace nothing changes.
+    pub(super) fn step_workspace(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let all = vec![true; self.spaces.len()];
+        if let Some(index) = gentle_core::workspaces::step(&all, self.current, forward) {
+            self.switch_workspace(index, window, cx);
+        }
+    }
+
+    /// Workspace `n` (1-based) in sidebar order; 9 is the last one. Nothing
+    /// happens when there is no such workspace.
+    pub(super) fn go_to_workspace(
+        &mut self,
+        n: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = if n == 9 {
+            self.spaces.len().saturating_sub(1)
+        } else {
+            n.saturating_sub(1)
+        };
+        self.switch_workspace(index, window, cx);
+    }
+
     pub(super) fn create_workspace(
         &mut self,
         name: Option<String>,
@@ -460,8 +490,9 @@ mod tests {
 
     use super::super::tab_panel::tests::with_workspace;
     use super::{
-        ExplorerEvent, NewTab, NewTerminalTab, Overlay, PaneKind, Space, Workspace, WorkspaceEvent,
-        workspaces,
+        ExplorerEvent, NewTab, NewTerminalTab, NextAgent, NextWorkspace, Overlay, PaneKind,
+        PaneTree, PrevAgent, PrevWorkspace, SavedPane, SavedTab, Space, Tab, TabState, Workspace,
+        WorkspaceEvent, workspaces,
     };
 
     /// A folder of its own under the system temp dir, removed when dropped.
@@ -623,6 +654,131 @@ mod tests {
             assert_eq!(ws.spaces.len(), 1);
             assert_eq!(ws.spaces[ws.current].root, root);
             assert!(ws.overlay.is_none());
+        });
+    }
+
+    fn spaces(names: &[&str]) -> Vec<Space> {
+        names
+            .iter()
+            .map(|name| Space::new(name.to_string(), std::env::temp_dir()))
+            .collect()
+    }
+
+    /// Next / previous workspace follow the sidebar's order and wrap at
+    /// both ends; workspace N goes to the Nth (9: the last), and a number
+    /// past the last one changes nothing.
+    #[gpui::test]
+    fn moving_between_workspaces_wraps_in_sidebar_order(cx: &mut TestAppContext) {
+        with_workspace(cx, spaces(&["A", "B", "C"]), 0, |ws, window, cx| {
+            let mut seen = Vec::new();
+            for _ in 0..3 {
+                ws.on_next_workspace(&NextWorkspace, window, cx);
+                seen.push(ws.current);
+            }
+            assert_eq!(seen, [1, 2, 0]);
+            seen.clear();
+            for _ in 0..3 {
+                ws.on_prev_workspace(&PrevWorkspace, window, cx);
+                seen.push(ws.current);
+            }
+            assert_eq!(seen, [2, 1, 0]);
+            ws.go_to_workspace(2, window, cx);
+            assert_eq!(ws.current, 1);
+            ws.go_to_workspace(9, window, cx);
+            assert_eq!(ws.current, 2);
+            ws.go_to_workspace(5, window, cx);
+            assert_eq!(ws.current, 2, "there is no fifth workspace");
+            assert_eq!(ws.spaces.len(), 3);
+            assert!(ws.overlay.is_none());
+        });
+    }
+
+    /// With one workspace, or none, moving between workspaces does nothing:
+    /// no switch, no explorer, nothing created.
+    #[gpui::test]
+    fn moving_between_workspaces_needs_two(cx: &mut TestAppContext) {
+        with_workspace(cx, spaces(&["A"]), 0, |ws, window, cx| {
+            ws.on_next_workspace(&NextWorkspace, window, cx);
+            ws.on_prev_workspace(&PrevWorkspace, window, cx);
+            ws.go_to_workspace(9, window, cx);
+            assert_eq!((ws.current, ws.spaces.len()), (0, 1));
+            assert!(ws.overlay.is_none());
+        });
+        with_workspace(cx, Vec::new(), 0, |ws, window, cx| {
+            ws.on_next_workspace(&NextWorkspace, window, cx);
+            ws.on_prev_workspace(&PrevWorkspace, window, cx);
+            ws.on_next_agent(&NextAgent, window, cx);
+            ws.on_prev_agent(&PrevAgent, window, cx);
+            for n in 1..=9 {
+                ws.go_to_workspace(n, window, cx);
+            }
+            assert!(ws.spaces.is_empty());
+            assert!(ws.overlay.is_none(), "no explorer opens");
+            assert!(ws.panes.is_empty());
+        });
+    }
+
+    /// The agent tabs of the shown workspace are the ones whose focused pane
+    /// is an agent, as the sidebar marks them, built or not: terminals,
+    /// files, canvases and a split whose focused pane is a terminal are not.
+    /// With no agent besides the shown tab, next / previous agent stay.
+    #[gpui::test]
+    fn agent_tabs_are_the_ones_showing_an_agent(cx: &mut TestAppContext) {
+        let pane = |kind| SavedPane {
+            kind,
+            cwd: std::env::temp_dir(),
+            path: None,
+            session: None,
+            title: None,
+        };
+        let tab = |id, layout: PaneTree<SavedPane>, focused| Tab {
+            id,
+            pinned: false,
+            state: TabState::Unbuilt(SavedTab {
+                layout,
+                pinned: false,
+                focused,
+            }),
+        };
+        let split = || PaneTree::Split {
+            axis: crate::shared::pane::SplitAxis::Horizontal,
+            ratio: 0.5,
+            first: Box::new(PaneTree::Leaf(pane(PaneKind::Agent))),
+            second: Box::new(PaneTree::Leaf(pane(PaneKind::Terminal))),
+        };
+        let mut space = Space::new("A".into(), std::env::temp_dir());
+        space.tabs = vec![
+            tab(1, PaneTree::Leaf(pane(PaneKind::Agent)), 0),
+            tab(2, PaneTree::Leaf(pane(PaneKind::Terminal)), 0),
+            tab(3, PaneTree::Leaf(pane(PaneKind::Canvas)), 0),
+            tab(4, PaneTree::Leaf(pane(PaneKind::File)), 0),
+            tab(5, split(), 1),
+            tab(6, split(), 0),
+        ];
+        let mut other = Space::new("B".into(), std::env::temp_dir());
+        other.tabs = vec![tab(7, PaneTree::Leaf(pane(PaneKind::Agent)), 0)];
+        with_workspace(cx, vec![space, other], 0, |ws, window, cx| {
+            assert_eq!(ws.agent_tabs(), [true, false, false, false, false, true]);
+            // A built terminal tab is not one either.
+            ws.open_tab(
+                PaneKind::Terminal,
+                std::env::temp_dir(),
+                None,
+                None,
+                window,
+                cx,
+            );
+            assert_eq!(
+                ws.agent_tabs(),
+                [true, false, false, false, false, true, false]
+            );
+            // Only the shown workspace counts: B's agent is not reached.
+            ws.spaces[0].tabs.retain(|t| t.id != 1 && t.id != 6);
+            ws.spaces[0].active = ws.spaces[0].tabs.len() - 1;
+            assert_eq!(ws.agent_tabs(), [false; 5]);
+            ws.on_next_agent(&NextAgent, window, cx);
+            ws.on_prev_agent(&PrevAgent, window, cx);
+            assert_eq!((ws.current, ws.spaces[0].active), (0, 4));
         });
     }
 }

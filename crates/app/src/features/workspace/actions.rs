@@ -217,6 +217,42 @@ impl Workspace {
         self.activate(prev, window, cx);
     }
 
+    pub(super) fn on_next_workspace(
+        &mut self,
+        _: &NextWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_workspace(true, window, cx);
+    }
+
+    pub(super) fn on_prev_workspace(
+        &mut self,
+        _: &PrevWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_workspace(false, window, cx);
+    }
+
+    pub(super) fn on_next_agent(
+        &mut self,
+        _: &NextAgent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_agent(true, window, cx);
+    }
+
+    pub(super) fn on_prev_agent(
+        &mut self,
+        _: &PrevAgent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_agent(false, window, cx);
+    }
+
     pub(super) fn on_split_right(
         &mut self,
         _: &SplitRight,
