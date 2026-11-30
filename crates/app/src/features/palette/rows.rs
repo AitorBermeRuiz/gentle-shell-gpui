@@ -87,41 +87,24 @@ impl PaletteView {
                     group: "Workspaces",
                     action: PaletteAction::CreateWorkspace {
                         name: query.to_string(),
-                        pick_folder: false,
                     },
                     workspace: None,
                     current: false,
                 },
             );
         }
+        // The explorer opens a folder's workspace, creating it when there is
+        // none: the one way to make a workspace from another folder.
         rows.push(Row {
             icon: IconName::Folder,
             title: "Browse folders…".into(),
             meta: String::new(),
-            detail: format!("Open Gentle Shell in any folder ({})", ui::shortcut("O")),
+            detail: format!(
+                "Open or create a workspace in any folder ({})",
+                ui::shortcut("O")
+            ),
             group: "Workspaces",
             action: PaletteAction::OpenExplorer,
-            workspace: None,
-            current: false,
-        });
-        rows.push(Row {
-            icon: IconName::FolderOpen,
-            title: "Create workspace from folder…".into(),
-            meta: String::new(),
-            detail: if query.is_empty() {
-                "Named after the folder".into()
-            } else {
-                format!("Named \u{201c}{query}\u{201d}")
-            },
-            group: "Workspaces",
-            action: PaletteAction::CreateWorkspace {
-                name: if exists {
-                    String::new()
-                } else {
-                    query.to_string()
-                },
-                pick_folder: true,
-            },
             workspace: None,
             current: false,
         });
@@ -245,5 +228,69 @@ impl PaletteView {
             lines.push(Line::Row(i));
         }
         lines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
+    use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+
+    use super::super::{Category, PaletteAction, PaletteInput, PaletteView};
+    use crate::features::workspaces::TabLayout;
+
+    fn workspaces(cx: &mut TestAppContext) -> (Entity<PaletteView>, &mut VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let input = PaletteInput {
+            commands: Vec::new(),
+            workspaces: Vec::new(),
+            root: std::env::temp_dir(),
+            category: Category::Workspaces,
+            tab_layout: TabLayout::Horizontal,
+            browser_card: None,
+        };
+        cx.add_window_view(|window, cx| PaletteView::new(input, window, cx))
+    }
+
+    fn titled(view: &Entity<PaletteView>, cx: &VisualTestContext) -> Vec<(String, PaletteAction)> {
+        view.read_with(cx, |this, _| {
+            this.rows
+                .iter()
+                .map(|row| (row.title.clone(), row.action.clone()))
+                .collect()
+        })
+    }
+
+    /// Making a workspace from a folder is the folder explorer (⌘O), the
+    /// same as Browse folders: one row opens it, typed query or not, and
+    /// none opens the system's folder dialog. A typed name still offers a
+    /// workspace by that name in the current folder.
+    #[gpui::test]
+    fn a_workspace_from_a_folder_opens_the_explorer(cx: &mut TestAppContext) {
+        let (view, cx) = workspaces(cx);
+        for query in ["", "notes"] {
+            view.update_in(cx, |this, window, cx| {
+                this.query
+                    .update(cx, |state, cx| state.set_value(query, window, cx));
+                this.refresh_rows(cx);
+            });
+            let rows = titled(&view, cx);
+            let explorer: Vec<_> = rows
+                .iter()
+                .filter(|(_, action)| *action == PaletteAction::OpenExplorer)
+                .map(|(title, _)| title.as_str())
+                .collect();
+            assert_eq!(explorer, ["Browse folders…"], "query {query:?}");
+            assert!(
+                !rows
+                    .iter()
+                    .any(|(title, _)| title == "Create workspace from folder…"),
+                "query {query:?}: {rows:?}"
+            );
+            let named = rows
+                .iter()
+                .any(|(title, _)| title == "Create workspace \u{201c}notes\u{201d}");
+            assert_eq!(named, !query.is_empty(), "query {query:?}");
+        }
     }
 }

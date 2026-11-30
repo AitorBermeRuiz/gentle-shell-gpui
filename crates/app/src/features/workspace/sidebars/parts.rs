@@ -105,16 +105,11 @@ impl Workspace {
             .pb_1()
             .justify_between()
             .child(ui::section_label("Workspaces"))
-            .child(
-                Button::new("sidebar-new-workspace")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::FolderPlus))
-                    .tooltip("New workspace")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.pick_workspace_folder(None, window, cx);
-                    })),
-            )
+            .child(Self::new_workspace_button(
+                "sidebar-new-workspace",
+                IconName::FolderPlus,
+                cx,
+            ))
     }
 
     pub(super) fn global_activity_row(&self) -> Div {
