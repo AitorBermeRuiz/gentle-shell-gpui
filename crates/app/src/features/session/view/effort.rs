@@ -228,16 +228,17 @@ fn effort_deep() -> Hsla {
     hsla(petal.h, petal.s * 0.7, petal.l * 0.32, 1.)
 }
 
-/// Each level's mark, from resting to all-out.
+/// Each level's mark, from resting to all-out. No brain: that is Engram's
+/// memory mark, right next to this chip.
 fn effort_icon(level: &str) -> IconName {
     match level {
         "off" => IconName::Moon,
         "minimal" => IconName::Feather,
         "low" => IconName::Leaf,
-        "high" => IconName::BrainCircuit,
+        "high" => IconName::Atom,
         "xhigh" => IconName::Zap,
         "max" => IconName::Flame,
-        _ => IconName::Brain,
+        _ => IconName::Lightbulb,
     }
 }
 
