@@ -4,8 +4,9 @@
 pub mod integration;
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
-use gentle_core::interface_size;
+use gentle_core::{interface_size, keymap};
 use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::*;
 
@@ -29,11 +30,8 @@ actions!(gentle, [ZoomIn, ZoomOut, ActualSize]);
 /// Key context of the workspace while pane mode is on.
 const PANE_MODE: &str = "GentleWorkspace && pane_mode";
 
-/// The leader prefix, fixed until the keymap.json PR makes it configurable.
-pub(crate) const LEADER: &str = "ctrl-space";
-
 /// The leader (one-shot) bindings as `(keystrokes, action)`, all built from
-/// `prefix` so the keymap.json PR can rebuild them with a configured prefix.
+/// `prefix` (the user's leader from `keymap.json`; `ctrl-space` by default).
 /// Bound without a context: the leader must start from whatever has focus.
 fn leader_bindings(prefix: &str) -> Vec<(String, Box<dyn Action>)> {
     fn entry<A: Action>(prefix: &str, key: &str, action: A) -> (String, Box<dyn Action>) {
@@ -130,7 +128,7 @@ pub fn run(
         workspace::last_tab::init(cx);
         crate::features::diagnostics::start(cx);
 
-        bind_keys(cx);
+        let key_messages = bind_keys(cx);
         cx.on_action(|_: &ZoomIn, cx| step_interface_size(interface_size::bigger, cx));
         cx.on_action(|_: &ZoomOut, cx| step_interface_size(interface_size::smaller, cx));
         cx.on_action(|_: &ActualSize, cx| themes::set_interface_size(interface_size::DEFAULT, cx));
@@ -162,6 +160,14 @@ pub fn run(
             let workspace = cx
                 .new(|cx| Workspace::new(folder.clone(), prompt.clone(), url.clone(), window, cx));
             integration::attach_sidebar(&workspace, window, cx);
+            // The pop-up needs the window's root, which `open_window` adds
+            // once this closure returns.
+            let key_messages = key_messages.clone();
+            workspace.update(cx, |_, cx| {
+                cx.defer_in(window, move |w, window, cx| {
+                    w.report_keymap(&key_messages, window, cx)
+                })
+            });
             // Closing the window quits: ask first when work would stop.
             let closing = workspace.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
@@ -252,7 +258,186 @@ fn step_interface_size(step: fn(u16) -> u16, cx: &mut App) {
     themes::set_interface_size(step(now), cx);
 }
 
-fn bind_keys(cx: &mut App) {
+/// Bindings other code registered before the app's own (text inputs, …): a
+/// reload clears the keymap and puts these back.
+struct Foreign(Vec<KeyBinding>);
+
+impl Global for Foreign {}
+
+/// The leader the keymap was last bound with; `None` when the file turns it
+/// off.
+struct ActiveLeader(Option<String>);
+
+impl Global for ActiveLeader {}
+
+/// The leader key in use: the user's `keymap.json` one, else the default;
+/// `None` when the file sets `"leader": null`.
+pub fn leader(cx: &App) -> Option<String> {
+    cx.try_global::<ActiveLeader>()
+        .map_or_else(|| Some(keymap::DEFAULT_LEADER.to_string()), |l| l.0.clone())
+}
+
+/// Binds every app shortcut: the defaults, then the user's `keymap.json` on
+/// top (later bindings win). Calling it again reloads the keymap. Returns what
+/// was wrong in the file, one line each; bad entries are skipped.
+pub fn bind_keys(cx: &mut App) -> Vec<String> {
+    bind_keys_from(crate::shared::keymap::load(), cx)
+}
+
+/// [`bind_keys`] with the user's keymap given, so tests don't need the file.
+fn bind_keys_from(user: keymap::Keymap, cx: &mut App) -> Vec<String> {
+    if cx.has_global::<Foreign>() {
+        let foreign = cx.global::<Foreign>().0.clone();
+        cx.clear_key_bindings();
+        cx.bind_keys(foreign);
+    } else {
+        let snapshot = cx.key_bindings().borrow().bindings().cloned().collect();
+        cx.set_global(Foreign(snapshot));
+    }
+    let mut messages: Vec<String> = user.errors.iter().map(|e| e.describe()).collect();
+    bind_defaults(cx);
+    let mut leader = Vec::new();
+    if let Some(prefix) = &user.leader {
+        for (keys, action) in leader_bindings(prefix) {
+            match KeyBinding::load(&keys, action, None, false, None, cx) {
+                Ok(binding) => leader.push(binding),
+                Err(e) => messages.push(format!("keymap.json: leader {prefix}: {e}")),
+            }
+        }
+    }
+    cx.bind_keys(leader);
+    cx.set_global(ActiveLeader(user.leader.clone()));
+    cx.bind_keys(pane_mode_bindings());
+    files::bind_keys(cx);
+    crate::features::canvas::bind_keys(cx);
+    crate::features::terminal::bind_keys(cx);
+    // Defaults with no context: a user entry in a context never beats these.
+    let globals: Vec<String> = cx
+        .key_bindings()
+        .borrow()
+        .bindings()
+        .filter(|b| b.predicate().is_none())
+        .map(|b| {
+            b.keystrokes()
+                .iter()
+                .map(keystroke_string)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    let defaults = bound_keys(cx);
+    let mut bindings = Vec::new();
+    for entry in &user.bindings {
+        if let Some(issue) = keymap::contextual_override_warning(entry, &globals) {
+            messages.push(issue.describe());
+        }
+        if let Some(issue) = keymap::replaced_warning(entry, &defaults) {
+            messages.push(issue.describe());
+        }
+        match user_binding(entry, cx) {
+            Ok(binding) => bindings.push(binding),
+            Err(e) => messages.push(
+                keymap::Issue {
+                    index: Some(entry.index),
+                    message: e,
+                }
+                .describe(),
+            ),
+        }
+    }
+    cx.bind_keys(bindings);
+    if let Some(issue) = user
+        .leader
+        .as_deref()
+        .and_then(|prefix| keymap::leader_warning(prefix, &bound_keys(cx)))
+    {
+        messages.push(issue.describe());
+    }
+    messages
+}
+
+/// Every binding in the keymap right now that runs an action (unbinds left
+/// out), as the keymap file spells it.
+fn bound_keys(cx: &App) -> Vec<keymap::DefaultKey> {
+    cx.key_bindings()
+        .borrow()
+        .bindings()
+        .filter(|b| !b.action().as_any().is::<NoAction>())
+        .map(|b| keymap::DefaultKey {
+            keys: b
+                .keystrokes()
+                .iter()
+                .map(keystroke_string)
+                .collect::<Vec<_>>()
+                .join(" "),
+            action: b.action().name().to_string(),
+            context: b.predicate().map(|p| p.to_string()),
+        })
+        .collect()
+}
+
+/// A `keymap.json` entry as a GPUI binding; the error names what GPUI rejects
+/// (an unregistered action, a context it can't parse, a keystroke).
+fn user_binding(entry: &keymap::Binding, cx: &App) -> Result<KeyBinding, String> {
+    let action = match &entry.action {
+        None => Box::new(NoAction) as Box<dyn Action>,
+        Some(name) => cx.build_action(name, None).map_err(|_| {
+            format!("unknown action {name:?} (see \"Keymap file\" in docs/integrations.md)")
+        })?,
+    };
+    let context = match &entry.context {
+        None => None,
+        Some(c) => Some(Rc::new(
+            KeyBindingContextPredicate::parse(c).map_err(|e| format!("context {c:?}: {e}"))?,
+        )),
+    };
+    KeyBinding::load(&entry.keys, action, context, false, None, cx)
+        .map_err(|e| format!("keys {:?}: {e}", entry.keys))
+}
+
+/// A `KeybindingKeystroke` as the binding string the keymap file is written
+/// in (modifiers in the keymap's order, then the key).
+fn keystroke_string(stroke: &gpui_kit::KeybindingKeystroke) -> String {
+    let os = if cfg!(target_os = "macos") {
+        gpui_kit::OperatingSystem::Mac
+    } else if cfg!(target_os = "windows") {
+        gpui_kit::OperatingSystem::Windows
+    } else {
+        gpui_kit::OperatingSystem::Linux
+    };
+    stroke.inner().unparse(os)
+}
+
+/// The file "Open keymap file" creates: every registered action a keymap
+/// entry can name (actions that need data can't be built by name), with the
+/// keys bound to it right now. Only called while no file exists, so those
+/// are the defaults.
+pub fn keymap_template(leader: &Option<String>, cx: &App) -> String {
+    let actions: Vec<String> = cx
+        .all_action_names()
+        .iter()
+        .filter(|name| cx.build_action(name, None).is_ok())
+        .map(|name| name.to_string())
+        .collect();
+    let defaults: Vec<keymap::DefaultKey> = cx
+        .key_bindings()
+        .borrow()
+        .bindings()
+        .map(|b| keymap::DefaultKey {
+            keys: b
+                .keystrokes()
+                .iter()
+                .map(keystroke_string)
+                .collect::<Vec<_>>()
+                .join(" "),
+            action: b.action().name().to_string(),
+            context: b.predicate().map(|p| p.to_string()),
+        })
+        .collect();
+    keymap::template(leader.as_deref(), &actions, &defaults)
+}
+
+fn bind_defaults(cx: &mut App) {
     // Cmd on macOS, Ctrl elsewhere.
     macro_rules! key {
         ($k:literal) => {
@@ -377,25 +562,16 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(key!("-"), ZoomOut, None),
         KeyBinding::new(key!("0"), ActualSize, None),
     ]);
-    cx.bind_keys(pane_mode_bindings());
-    // The leader: context-less, so it starts from whatever has focus (the
-    // workspace's keystroke interceptor owns the sequence once it starts).
-    let leader: Vec<KeyBinding> = leader_bindings(LEADER)
-        .into_iter()
-        .filter_map(|(keys, action)| KeyBinding::load(&keys, action, None, false, None, cx).ok())
-        .collect();
-    cx.bind_keys(leader);
     // Off macOS these global chords are control keys a shell or vim needs
     // (Ctrl+W deletes a word, Ctrl+[ is Escape): a focused terminal gets
-    // them, every other view keeps the command.
+    // them, every other view keeps the command. Bound before the user's
+    // keymap so a user binding for the same keys still wins.
     #[cfg(not(target_os = "macos"))]
     cx.bind_keys(
         TERMINAL_KEEPS
             .iter()
             .map(|keys| KeyBinding::new(keys, NoAction, Some("Terminal"))),
     );
-    files::bind_keys(cx);
-    crate::features::canvas::bind_keys(cx);
 }
 
 /// Global chords off macOS that a focused terminal receives instead.
@@ -436,16 +612,261 @@ fn set_menus(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{LEADER, leader_bindings, pane_mode_bindings};
-    use gpui_kit::OperatingSystem;
+    use super::{
+        bind_keys_from, keymap_template, keystroke_string, leader_bindings, pane_mode_bindings,
+    };
+    use gentle_core::keymap::{self, DEFAULT_LEADER};
+    use gpui_kit::{KeyBinding, OperatingSystem, TestAppContext};
 
-    #[cfg(not(target_os = "macos"))]
-    use gpui_kit::TestAppContext;
+    gpui_kit::actions!(keymap_test, [Probe]);
+
+    fn count(cx: &mut TestAppContext) -> usize {
+        cx.update(|cx| cx.key_bindings().borrow().bindings().count())
+    }
+
+    /// Reloading rebinds from scratch: the count is stable, the bindings other
+    /// code registered survive, a context on a global default warns, and the
+    /// terminal's Tab bindings stay part of the defaults before any terminal
+    /// ever opens.
+    #[gpui::test]
+    fn reloading_the_keymap_is_idempotent_and_keeps_foreign_bindings(cx: &mut TestAppContext) {
+        use gpui::{KeyContext, Keystroke};
+
+        cx.update(gpui_kit::init);
+        cx.update(|cx| cx.bind_keys([KeyBinding::new("ctrl-alt-9", Probe, None)]));
+        let foreign = count(cx);
+        let first = cx.update(|cx| bind_keys_from(keymap::Keymap::default(), cx));
+        assert!(first.is_empty(), "{first:?}");
+        let bound = count(cx);
+        assert!(bound > foreign);
+        let again = cx.update(|cx| bind_keys_from(keymap::Keymap::default(), cx));
+        assert!(again.is_empty());
+        assert_eq!(count(cx), bound);
+        let kept = cx.update(|cx| {
+            cx.key_bindings()
+                .borrow()
+                .bindings()
+                .any(|b| b.action().name() == "keymap_test::Probe")
+        });
+        assert!(kept);
+
+        // The terminal's Tab / Shift+Tab reach the shell even before any
+        // terminal exists, and survive the reload.
+        let terminal = KeyContext::parse("Terminal").unwrap();
+        let root = KeyContext::parse("Root").unwrap();
+        let contexts = [root, terminal];
+        let resolve = |cx: &mut TestAppContext, key: &'static str| {
+            cx.update(|cx| {
+                let keymap = cx.key_bindings();
+                let (route, pending) = keymap
+                    .borrow()
+                    .bindings_for_input(&[Keystroke::parse(key).unwrap()], &contexts);
+                assert!(!pending, "{key} starts a longer binding sequence");
+                assert!(!route.is_empty(), "{key} is not bound");
+                route[0].action().name().to_string()
+            })
+        };
+        assert_eq!(resolve(cx, "tab"), "terminal::Complete");
+        assert_eq!(resolve(cx, "shift-tab"), "terminal::BackTab");
+
+        // A user entry that names a context but overrides a global default
+        // warns: the context-less default would rank deeper and win.
+        let user = keymap::parse(
+            r#"{"bindings":[{"keys":"ctrl-space h","action":null,"context":"GentleWorkspace"}]}"#,
+        );
+        let messages = cx.update(|cx| bind_keys_from(user, cx));
+        assert_eq!(
+            messages,
+            [
+                "keymap.json bindings[0]: \"ctrl-space h\" is bound globally by default; omit \"context\" to change it"
+            ]
+        );
+        // And the reload still keeps the terminal's Tab bindings.
+        assert_eq!(resolve(cx, "tab"), "terminal::Complete");
+        assert_eq!(resolve(cx, "shift-tab"), "terminal::BackTab");
+    }
+
+    /// Keys a user entry or the leader take from another action are reported
+    /// with what they run now; the entry wins, even over a text field's key.
+    #[gpui::test]
+    fn replaced_keys_are_reported_with_what_they_run_now(cx: &mut TestAppContext) {
+        use gpui::{KeyContext, Keystroke};
+
+        cx.update(gpui_kit::init);
+        cx.update(|cx| cx.bind_keys([KeyBinding::new("ctrl-alt-9", Probe, Some("Input"))]));
+        let user = keymap::parse(
+            r#"{"leader": "ctrl-a", "bindings": [
+                {"keys": "leader x", "action": "gentle::NewTab"},
+                {"keys": "ctrl-alt-9", "action": "gentle::NewTab"},
+                {"keys": "leader q", "action": "gentle::ClosePane"}
+            ]}"#,
+        );
+        let messages = cx.update(|cx| bind_keys_from(user, cx));
+        assert_eq!(messages.len(), 3, "{messages:?}");
+        assert_eq!(
+            messages[0],
+            "keymap.json bindings[0]: \"ctrl-a x\" now runs gentle::NewTab instead of gentle::ClosePane"
+        );
+        assert_eq!(
+            messages[1],
+            "keymap.json bindings[1]: \"ctrl-alt-9\" now runs gentle::NewTab instead of keymap_test::Probe (in Input)"
+        );
+        assert!(
+            messages[2].starts_with(
+                "keymap.json: leader \"ctrl-a\" now starts the leader keys instead of "
+            ) && messages[2].ends_with("; press ctrl-a twice to run it"),
+            "{messages:?}"
+        );
+        let input = [
+            KeyContext::parse("GentleWorkspace").unwrap(),
+            KeyContext::parse("Input").unwrap(),
+        ];
+        let first = cx.update(|cx| {
+            cx.key_bindings()
+                .borrow()
+                .bindings_for_input(&[Keystroke::parse("ctrl-alt-9").unwrap()], &input)
+                .0
+                .first()
+                .map(|b| b.action().name().to_string())
+        });
+        assert_eq!(first.as_deref(), Some("gentle::NewTab"));
+    }
+
+    /// `"leader": null` installs no leader binding: the leader keystroke
+    /// alone resolves to nothing (it is not a prefix), so it reaches the
+    /// focused view, and the app reports no leader in use.
+    #[gpui::test]
+    fn a_null_leader_installs_no_leader_bindings(cx: &mut TestAppContext) {
+        use gpui::{KeyContext, Keystroke};
+
+        cx.update(gpui_kit::init);
+        let messages = cx.update(|cx| bind_keys_from(keymap::parse(r#"{"leader": null}"#), cx));
+        assert!(messages.is_empty(), "{messages:?}");
+        assert_eq!(cx.update(|cx| super::leader(cx)), None);
+        let leader_keys = cx.update(|cx| {
+            cx.key_bindings()
+                .borrow()
+                .bindings()
+                .filter(|b| {
+                    b.keystrokes().len() > 1
+                        && keystroke_string(&b.keystrokes()[0]) == DEFAULT_LEADER
+                })
+                .count()
+        });
+        assert_eq!(leader_keys, 0);
+        let contexts = [
+            KeyContext::parse("GentleWorkspace").unwrap(),
+            KeyContext::parse("Terminal").unwrap(),
+        ];
+        let (route, pending) = cx.update(|cx| {
+            let (route, pending) = cx
+                .key_bindings()
+                .borrow()
+                .bindings_for_input(&[Keystroke::parse(DEFAULT_LEADER).unwrap()], &contexts);
+            (route.len(), pending)
+        });
+        assert_eq!((route, pending), (0, false));
+    }
+
+    /// "Open keymap file" lists every action a keymap entry can name, with
+    /// the keys bound to it by default, and nothing the file can't bind.
+    #[gpui::test]
+    fn keymap_template_lists_every_bindable_action_with_its_keys(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| bind_keys_from(keymap::Keymap::default(), cx));
+        let text = cx.update(|cx| keymap_template(&Some(DEFAULT_LEADER.to_string()), cx));
+        let reference: Vec<String> = text
+            .lines()
+            .skip_while(|l| !l.starts_with("// Every action"))
+            .skip(2)
+            .take_while(|l| l.starts_with("//   "))
+            .map(String::from)
+            .collect();
+        let line = |name: &str| {
+            reference
+                .iter()
+                .find(|l| l.split_whitespace().nth(1) == Some(name))
+                .cloned()
+        };
+        let files = line("gentle::FocusFiles").expect("FocusFiles is listed");
+        assert!(files.contains("ctrl-space f"), "{files}");
+        assert!(line("gentle::OpenPalette").is_some());
+        assert!(line("file_tree::SelectNext").is_some());
+        assert!(line("session::Abort").is_some());
+        // Actions that need data, terminal plumbing and other crates' actions
+        // can't be named in the file, so they aren't listed.
+        for absent in [
+            "gentle::ShowInPane",
+            "terminal::Complete",
+            "keymap_test::Probe",
+        ] {
+            assert!(line(absent).is_none(), "{absent} is listed");
+        }
+        cx.update(|cx| {
+            for l in &reference {
+                let name = l.split_whitespace().nth(1).unwrap();
+                assert!(cx.build_action(name, None).is_ok(), "{name} can't be bound");
+            }
+        });
+        let parsed = keymap::parse(&text);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    }
+
+    /// A user keymap entry becomes a binding; an unknown action and a bad
+    /// context are reported as per-entry errors, not fatal.
+    #[gpui::test]
+    fn user_bindings_apply_and_bad_entries_report_errors(cx: &mut TestAppContext) {
+        use gpui::{KeyContext, Keystroke};
+
+        cx.update(gpui_kit::init);
+        let user = keymap::parse(
+            r#"{"bindings":[
+                {"keys":"ctrl-alt-0","action":"keymap_test::Probe"},
+                {"keys":"ctrl-alt-8","action":"gentle::NoSuchAction"},
+                {"keys":"ctrl-alt-7","action":"keymap_test::Probe","context":"not a ( context"}
+            ]}"#,
+        );
+        assert!(user.errors.is_empty(), "{:?}", user.errors);
+        let messages = cx.update(|cx| bind_keys_from(user, cx));
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert!(
+            messages[0].starts_with("keymap.json bindings[1]: unknown action"),
+            "{messages:?}"
+        );
+        assert!(
+            messages[1].starts_with("keymap.json bindings[2]: context"),
+            "{messages:?}"
+        );
+        let workspace = KeyContext::parse("GentleWorkspace").unwrap();
+        let resolved = cx.update(|cx| {
+            cx.key_bindings()
+                .borrow()
+                .bindings_for_input(
+                    &[Keystroke::parse("ctrl-alt-0").unwrap()],
+                    std::slice::from_ref(&workspace),
+                )
+                .0
+                .into_iter()
+                .map(|b| b.action().name().to_string())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(resolved, ["keymap_test::Probe"]);
+    }
+
+    /// `keystroke_string` writes the keymap's modifier order and spelling, so
+    /// the contextual-override warning matches however the default was bound.
+    #[test]
+    fn keystroke_string_uses_the_keymap_spelling() {
+        let stroke = gpui_kit::KeybindingKeystroke::from_keystroke(
+            gpui_kit::Keystroke::parse("ctrl-shift-t").unwrap(),
+        );
+        assert_eq!(keystroke_string(&stroke), "ctrl-shift-t");
+    }
 
     /// The default leader binds exactly the documented keys.
     #[test]
     fn default_leader_bindings_cover_exactly_the_shipped_keys() {
-        let got: Vec<String> = leader_bindings(LEADER)
+        let got: Vec<String> = leader_bindings(DEFAULT_LEADER)
             .into_iter()
             .map(|(keys, _)| keys)
             .collect();
@@ -454,7 +875,7 @@ mod tests {
             "4", "5", "6", "7", "8", "9", "i", "f", "g", "b", ":", "shift-;", "shift-w", "space",
         ]
         .into_iter()
-        .map(|key| format!("{LEADER} {key}"))
+        .map(|key| format!("{DEFAULT_LEADER} {key}"))
         .collect();
         assert_eq!(got, expected);
     }
