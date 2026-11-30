@@ -235,6 +235,12 @@ impl Workspace {
             PaletteAction::TogglePaneMode => self.on_toggle_pane_mode(&TogglePaneMode, window, cx),
             PaletteAction::NewAgentPane => self.split_with_kind(PaneKind::Agent, window, cx),
             PaletteAction::NewTerminalPane => self.split_with_kind(PaneKind::Terminal, window, cx),
+            PaletteAction::MoveToNewTab => {
+                if let Some(pane) = self.focused_pane() {
+                    self.move_pane_to_new_tab(pane, window, cx)
+                }
+            }
+            PaletteAction::UnsplitTab => self.unsplit_tab(window, cx),
             PaletteAction::ClosePane => self.on_close_pane(&ClosePane, window, cx),
             PaletteAction::ReopenClosed => self.reopen_closed(window, cx),
             PaletteAction::ToggleSidebar => self.request_sidebar(cx),
