@@ -574,6 +574,8 @@ impl Workspace {
             .py_2()
             .rounded_xl()
             .bg(ui::panel())
+            .border_1()
+            .border_color(crate::shared::panel_borders::edge(cx))
             .drag_over::<ShortcutDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
             .on_drop(cx.listener(move |this, drag: &ShortcutDrag, _, cx| {
                 this.move_shortcut(drag.0, placement, None, cx);

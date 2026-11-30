@@ -83,6 +83,8 @@ pub struct SettingsView {
     _job: Task<()>,
     /// The Appearance sliders: transparency, blur, opacity.
     glass: theme::GlassSliders,
+    /// Panel borders' custom color picker.
+    panel_border_color: theme::PanelBorderColor,
     /// Pending background-helper policy command and its feedback.
     background: background::BackgroundUiState,
     /// Gentle Shell and Pi update progress and feedback.
@@ -190,6 +192,7 @@ impl SettingsView {
             _load: Task::ready(()),
             _job: Task::ready(()),
             glass: theme::GlassSliders::new(cx),
+            panel_border_color: theme::PanelBorderColor::new(window, cx),
             background: background::BackgroundUiState::default(),
             shell_update: upgrade::ShellUpdateUiState::default(),
             _app_update: cx.observe_global::<app_update::AppUpdate>(|_, cx| cx.notify()),

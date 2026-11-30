@@ -123,13 +123,17 @@ impl SpaceEntry {
     }
 }
 
-/// What a tab not built yet shows: its file, or its kind and folder.
+/// What a tab not built yet shows: the name it had, its file, or its kind
+/// and folder.
 pub(super) fn saved_title(pane: &SavedPane) -> SharedString {
     let name = |path: &Path| {
         path.file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string())
     };
+    if let Some(title) = &pane.title {
+        return title.clone().into();
+    }
     if let Some(path) = &pane.path {
         return name(path).into();
     }

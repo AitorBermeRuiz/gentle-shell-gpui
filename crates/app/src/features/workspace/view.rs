@@ -689,13 +689,14 @@ impl Workspace {
             .min_h_0()
             .rounded_xl()
             .bg(ui::panel())
-            // Panes read as glass on their own; only a split's focused pane gets
-            // an edge. The width stays so focus changes don't shift content.
+            // The edge Panel borders chose (neutral by default, clear when
+            // Off); a split's focused pane shows the petal instead. The width
+            // stays so focus and setting changes don't shift content.
             .border_1()
             .border_color(if focused {
                 ui::petal().opacity(0.45)
             } else {
-                gpui_kit::transparent_black()
+                crate::shared::panel_borders::edge(cx)
             })
             .overflow_hidden()
             .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {

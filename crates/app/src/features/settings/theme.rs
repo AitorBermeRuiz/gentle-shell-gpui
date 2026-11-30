@@ -8,6 +8,7 @@ use std::time::Duration;
 use gentle_core::interface_size;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
@@ -334,6 +335,46 @@ impl SettingsView {
                             .child(choice.summary()),
                     )
             })
+            .child({
+                use gentle_core::panel_borders::PanelBorders;
+                let choice = crate::shared::panel_borders::choice(cx);
+                let labels = PanelBorders::ALL.map(PanelBorders::label);
+                h_flex()
+                    .pb_2()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(rems(120. / 16.))
+                            .text_sm()
+                            .text_color(ui::muted())
+                            .child("Panel borders"),
+                    )
+                    .child(ui::segmented(
+                        "panel-borders",
+                        &labels,
+                        PanelBorders::ALL.iter().position(|c| *c == choice),
+                        cx.listener(|_, index: &usize, _, cx| {
+                            crate::shared::panel_borders::set(PanelBorders::ALL[*index], cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .when(choice == PanelBorders::Custom, |row| {
+                        row.child(
+                            ColorPicker::new(&self.panel_border_color.picker)
+                                .small()
+                                .accessibility_label("Panel border color"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(ui::faint())
+                            .child(choice.summary()),
+                    )
+            })
             .when(active.oled, |d| {
                 d.child(
                     div()
@@ -451,6 +492,32 @@ impl SettingsView {
             .collect();
         if !themes.is_empty() {
             self.import_theme_paths(themes, cx);
+        }
+    }
+}
+
+/// Panel borders' custom color: the picker, seeded with the saved color
+/// (else the theme's border, so a first pick starts from what Theme shows).
+pub(super) struct PanelBorderColor {
+    picker: Entity<ColorPickerState>,
+    _change: Subscription,
+}
+
+impl PanelBorderColor {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
+        let initial =
+            crate::shared::panel_borders::custom_color(cx).unwrap_or_else(ui::border_strong);
+        let picker = cx.new(|cx| ColorPickerState::new(window, cx).default_value(initial));
+        let change = cx.subscribe(&picker, |_, _, event: &ColorPickerEvent, cx| {
+            let ColorPickerEvent::Change(Some(color)) = event else {
+                return;
+            };
+            crate::shared::panel_borders::set_color(*color, cx);
+            cx.notify();
+        });
+        Self {
+            picker,
+            _change: change,
         }
     }
 }
