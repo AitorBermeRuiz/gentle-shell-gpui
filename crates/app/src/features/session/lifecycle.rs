@@ -195,6 +195,31 @@ impl SessionView {
         );
     }
 
+    /// The backend this tab runs on, its folder and the Gentle Shell version
+    /// it started with, while it runs and isn't about to restart anyway.
+    pub fn running_shell(&self) -> Option<(gentle_core::backend::Backend, PathBuf, String)> {
+        if !self.backend.is_ready() || self.backend.restart_pending {
+            return None;
+        }
+        Some((
+            self.runs_on.clone()?,
+            self.cwd.clone(),
+            self.backend.version.clone()?,
+        ))
+    }
+
+    /// Gentle Shell was updated outside the app: restart onto the installed
+    /// version, as [`Self::restart_for_update`], if this tab still runs
+    /// `version` (it may have restarted since it was offered).
+    pub fn restart_if_runs(&mut self, version: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .running_shell()
+            .is_some_and(|(_, _, running)| running == version)
+        {
+            self.restart_for_update(window, cx);
+        }
+    }
+
     /// `/reload`: a fresh backend on the same conversation (picks up new
     /// extensions and settings); mid-turn it waits for the turn to end.
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
@@ -350,6 +375,9 @@ impl SessionView {
         self.shutdown_backend();
         self.backend.started = true;
         self.backend.status = BackendStatus::Starting;
+        // Asked again of the new backend: until it answers, the tab runs no
+        // known version.
+        self.backend.version = None;
         self.backend.startup = crate::features::diagnostics::StartupClock::start();
         self.models.loaded = false;
         // This tab now has a backend of its own to ask: the previous one's
@@ -989,6 +1017,57 @@ mod tests {
         stop(&view, cx);
         std::fs::remove_dir_all(&first_dir).unwrap();
         std::fs::remove_dir_all(&second_dir).unwrap();
+    }
+
+    /// An outside update's restart offer acts only on a tab still running
+    /// the version it was offered for, and a restarted tab runs no known
+    /// version until its new backend answers, so a second click restarts
+    /// nothing.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn an_update_offer_restarts_only_tabs_still_on_its_version(cx: &mut gpui::TestAppContext) {
+        use super::BackendStatus;
+
+        let dir = temp_dir("outside-update");
+        let program = fake_launcher(&dir, "1.1.1");
+        std::fs::write(dir.join("release"), "").unwrap();
+        cx.executor().allow_parking();
+        let (view, cx) = tab_on(&program, cx);
+        view.update_in(cx, |view, window, cx| view.start(window, cx));
+        let pid = |view: &super::SessionView| match &view.backend.status {
+            BackendStatus::Ready(process) => Some(process.pid()),
+            _ => None,
+        };
+        let known = within(|| {
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| view.running_shell().is_some())
+        });
+        assert!(known, "the tab never learned its version");
+        let first = view.read_with(cx, |view, _| pid(view)).unwrap();
+
+        view.update_in(cx, |view, window, cx| {
+            view.restart_if_runs("0.0.9", window, cx)
+        });
+        view.read_with(cx, |view, _| assert_eq!(pid(view), Some(first)));
+
+        view.update_in(cx, |view, window, cx| {
+            view.restart_if_runs("1.1.1", window, cx);
+            assert_eq!(view.running_shell(), None);
+            view.restart_if_runs("1.1.1", window, cx);
+        });
+        let restarted = within(|| {
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                pid(view).is_some_and(|pid| pid != first) && view.running_shell().is_some()
+            })
+        });
+        assert!(restarted, "the tab did not restart onto a new backend");
+        let starts = || log(&dir).iter().filter(|line| *line == "rpc").count();
+        assert!(within(|| starts() >= 2), "the new backend never started");
+        cx.run_until_parked();
+        assert_eq!(starts(), 2, "one offer restarted the tab more than once");
+        stop(&view, cx);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A backend that can't start still fails the tab with the same message.

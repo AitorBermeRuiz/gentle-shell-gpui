@@ -62,6 +62,7 @@ mod quit;
 mod render;
 mod responsive;
 mod right_sidebar;
+mod shell_watch;
 mod sidebar_motion;
 mod sidebars;
 mod spaces;
@@ -503,6 +504,8 @@ pub struct Workspace {
     /// has no actions. Focusing this handle on the root puts the window-level
     /// key bindings back in reach until a pane or an overlay takes over.
     focus: gpui_kit::FocusHandle,
+    /// Gentle Shell updated outside the app ([`shell_watch`]).
+    shell_check: shell_watch::ShellCheck,
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -587,6 +590,8 @@ impl Workspace {
                     DevicePanelEvent::OpenSettings => this.open_settings(window, cx),
                 },
             ),
+            // Back from a terminal where Gentle Shell may have been updated.
+            cx.observe_window_activation(window, |this, window, cx| this.check_shell(window, cx)),
         ];
         lifecycle.push(
             cx.subscribe_in(&tab_search, window, |_, _, _: &InputEvent, _, cx| {
@@ -640,6 +645,7 @@ impl Workspace {
             music,
             devices,
             focus: cx.focus_handle(),
+            shell_check: Default::default(),
             _surge_end: None,
             _title_poll: cx.spawn(async move |this, cx| {
                 loop {
@@ -652,6 +658,7 @@ impl Workspace {
             }),
             _lifecycle: lifecycle,
         };
+        this.shell_check.watch = Some(Self::watch_shell(window, cx));
         // Restore every workspace's tab list as cheap unbuilt placeholders now,
         // so the sidebar, counts, search and menus see one model everywhere.
         for (index, (tabs, active)) in restored.into_iter().enumerate() {

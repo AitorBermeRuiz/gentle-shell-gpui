@@ -7,8 +7,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use gentle_core::backend::{self, Backend, Distro};
@@ -461,9 +462,16 @@ pub fn forget_paths() {
     }
 }
 
-/// Each backend's `gentle-shell` version, asked once: every `--version`
-/// there starts Node in the backend.
-static VERSIONS: LazyLock<Mutex<HashMap<Backend, Option<String>>>> = LazyLock::new(Mutex::default);
+/// A backend's `gentle-shell` version and when it was asked.
+type Asked = (Instant, Option<String>);
+
+/// Each backend's [`Asked`] version: every `--version` there starts Node in
+/// the backend.
+static VERSIONS: LazyLock<Mutex<HashMap<Backend, Asked>>> = LazyLock::new(Mutex::default);
+
+/// How old a backend's version may be before [`installed_shell_version`]
+/// asks it again.
+const RECHECK: Duration = Duration::from_secs(10 * 60);
 
 /// The version of the `gentle-shell` `spec` runs on `choice`: cached per
 /// launcher here, per backend there (Setup's checks ask again).
@@ -471,15 +479,60 @@ pub fn shell_version(choice: &Backend, spec: &pi_rpc::LaunchSpec) -> Option<Stri
     if *choice == Backend::Local {
         return pi_rpc::backend_version(spec);
     }
-    if let Some(known) = VERSIONS.lock().ok()?.get(choice) {
+    if let Some((_, known)) = VERSIONS.lock().ok()?.get(choice) {
         return known.clone();
     }
     let version = pi_rpc::backend_version(spec);
     VERSIONS
         .lock()
         .ok()?
-        .insert(choice.clone(), version.clone());
+        .insert(choice.clone(), (Instant::now(), version.clone()));
     version
+}
+
+/// The version a tab started now on `choice` in `cwd` would run, to notice
+/// Gentle Shell updated outside the app. Here the launcher's file stamp
+/// keeps this to a few file reads until it changes; a backend is asked
+/// again once its answer is [`RECHECK`] old. Blocking.
+pub fn installed_shell_version(choice: &Backend, cwd: &Path) -> Option<String> {
+    if *choice != Backend::Local {
+        let mut versions = VERSIONS.lock().ok()?;
+        if versions
+            .get(choice)
+            .is_some_and(|(asked, _)| asked.elapsed() >= RECHECK)
+        {
+            versions.remove(choice);
+            drop(versions);
+            // An update can move the launcher too.
+            SHELLS.lock().ok()?.remove(choice);
+        }
+    }
+    let spec = launch_spec(choice, cwd, &[], &[]).ok()?;
+    shell_version(choice, &spec)
+}
+
+/// Whether Settings' update is replacing Gentle Shell right now: the change
+/// on disk is its own, and it restarts the tabs when it ends.
+static UPGRADING: AtomicBool = AtomicBool::new(false);
+
+pub fn upgrading() -> bool {
+    UPGRADING.load(Ordering::Relaxed)
+}
+
+/// Held while Settings' update runs; see [`upgrading`].
+pub struct Upgrading(());
+
+impl Upgrading {
+    pub fn begin() -> Self {
+        UPGRADING.store(true, Ordering::Relaxed);
+        Self(())
+    }
+}
+
+impl Drop for Upgrading {
+    fn drop(&mut self) {
+        UPGRADING.store(false, Ordering::Relaxed);
+    }
 }
 
 /// The backend's login PATH, asked once per backend and kept.
