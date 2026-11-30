@@ -682,7 +682,8 @@ function normalizeForm(raw: unknown): Json {
 		if (!FIELD_TYPES.includes(type)) return fail(`field "${id}": unknown type ${JSON.stringify(f.type)} (one of ${FIELD_TYPES.join(", ")})`);
 		const options = list(f.options).slice(0, LIMITS.options).flatMap((o) => {
 			const value = isObject(o) ? idText(o.value) : idText(o);
-			return value === undefined ? [] : [{ value, label: (isObject(o) && optionalText(o.label, MAX.label)) || value }];
+			// Labels are questions and answers people read whole (the app's limit too).
+			return value === undefined ? [] : [{ value, label: (isObject(o) && optionalText(o.label, MAX.text)) || value }];
 		});
 		if (["select", "multiselect", "radio"].includes(type) && options.length === 0) fail(`field "${id}" (${type}) needs options`);
 		const isDateField = type === "date";
@@ -695,7 +696,7 @@ function normalizeForm(raw: unknown): Json {
 		if (typeof min === "number" && typeof max === "number" && min > max) fail(`field "${id}": min is greater than max`);
 		const step = num(f.step);
 		const field: Json = {
-			id, type, label: optionalText(f.label, MAX.label) ?? id, help: optionalText(f.help, MAX.text),
+			id, type, label: optionalText(f.label, MAX.text) ?? id, help: optionalText(f.help, MAX.text),
 			placeholder: optionalText(f.placeholder, MAX.label), required: f.required === true ? true : undefined,
 			options: options.length > 0 ? options : undefined, min, max, step: step !== undefined && step > 0 ? step : undefined,
 		};
