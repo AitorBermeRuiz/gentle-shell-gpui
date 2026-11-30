@@ -91,6 +91,10 @@ pub(crate) enum GitSection {
     Branches,
 }
 
+/// The integrated history's folder name was clicked: the owner lets the user
+/// pick another folder, as the Changes and Branches header does.
+pub(crate) struct ChooseGitFolder;
+
 pub struct HistoryView {
     toplevel: PathBuf,
     scope: Scope,
@@ -154,6 +158,7 @@ pub struct HistoryView {
 
 impl EventEmitter<OpenFullHistory> for HistoryView {}
 impl EventEmitter<GitSection> for HistoryView {}
+impl EventEmitter<ChooseGitFolder> for HistoryView {}
 
 impl Focusable for HistoryView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
