@@ -364,13 +364,15 @@ impl SessionView {
                 }
             }),
             // Ctrl+C must beat Copy (Ctrl+C off macOS) unless text is
-            // selected, and every other key drops its pending first press.
+            // selected, and every other key drops its pending first press
+            // (and a pending first Esc).
             // The model picker's, the `@` file menu's and the `/` menu's
             // ↑/↓/Enter must beat the focused search field and composer (and
             // the `@` menu's arrows beat ↑/↓ prompt history).
             cx.intercept_keystrokes(move |event, window, cx| {
                 let consumed = weak
                     .update(cx, |this, cx| {
+                        this.escape_key(&event.keystroke, cx);
                         this.interrupt_key(&event.keystroke, window, cx)
                             || this.model_picker_key(&event.keystroke, window, cx)
                             || this.path_menu_key(&event.keystroke, window, cx)
@@ -754,12 +756,16 @@ impl SessionView {
     /// Esc: close what's open (the Agents panel, then a dialog, then an
     /// expanded generative UI surface that doesn't have the keyboard; the
     /// `/` menu and the model picker close earlier, from the composer), and
-    /// with nothing open stop the running turn or `!command`, as in Gentle
-    /// Shell's terminal. An Esc right after one that closed something only
-    /// propagates: a quick run of presses to close things never stops the
-    /// agent by accident.
+    /// with nothing open stop the running turn or `!command` on a double
+    /// press: the first shows "Press Esc again to stop" for
+    /// [`double_interrupt::WINDOW`] and a second within it stops. Any other
+    /// key or a held Esc starts over, and an Esc that closes something never
+    /// arms. An Esc right after one that closed something only propagates: a
+    /// quick run of presses to close things never stops the agent by
+    /// accident.
     fn abort(&mut self, _: &Abort, window: &mut Window, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
+        let held = std::mem::replace(&mut self.live.escape_down, true);
         let closed = if self.agents_panel.open {
             self.close_agents(cx);
             true
@@ -775,16 +781,50 @@ impl SessionView {
         };
         if closed {
             self.live.escape_closed = Some(now);
+            // A press armed before (a dialog came meanwhile) goes with it.
+            if self.live.escape_stop.reset() {
+                cx.notify();
+            }
             return;
         }
         let settling = self
             .live
             .escape_closed
             .is_some_and(|at| now.duration_since(at) < ESCAPE_SETTLE);
-        if self.stoppable() && !settling {
-            self.stop(cx);
-        } else {
-            cx.propagate();
+        let stoppable = self.stoppable() && !settling;
+        match self.live.escape_stop.press(now, stoppable, held) {
+            Outcome::Close => self.stop(cx),
+            Outcome::Hint => {
+                self.live.close_hints += 1;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(double_interrupt::WINDOW)
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.live.escape_stop.armed() == Some(now) {
+                            this.live.escape_stop.reset();
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            // A held Esc while something runs: neither stops nor leaves.
+            Outcome::Interrupt if stoppable => {}
+            Outcome::Interrupt => cx.propagate(),
+        }
+        cx.notify();
+    }
+
+    /// Any key but Esc, ahead of the key bindings: a pending first Esc
+    /// starts over (its hint goes) and the next Esc is a new press.
+    fn escape_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
+        if keystroke.key == "escape" && !keystroke.modifiers.modified() {
+            return;
+        }
+        self.live.escape_down = false;
+        if self.live.escape_stop.reset() {
+            cx.notify();
         }
     }
 
@@ -798,7 +838,7 @@ impl SessionView {
     }
 
     /// Ctrl+C in this tab, ahead of the key bindings. While a turn or
-    /// `!command` runs it only stops it, as Esc does, and never arms the
+    /// `!command` runs it only stops it, as ⌘. does, and never arms the
     /// close; on the idle agent the first press shows the close hint for
     /// [`double_interrupt::WINDOW`] and a second within it asks the window to
     /// close the pane, as ⌘W does. Nothing reaches the agent. Off macOS
@@ -866,9 +906,11 @@ impl SessionView {
                 .is_empty()
     }
 
-    /// A key came up: a Ctrl+C after it is a new press, not a key repeat.
+    /// A key came up: a Ctrl+C or Esc after it is a new press, not a key
+    /// repeat.
     fn on_key_up(&mut self, _: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.live.interrupt_held = false;
+        self.live.escape_down = false;
     }
 }
 

@@ -599,21 +599,28 @@ pub fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
 }
 
 /// "Press ⌃C again to close" (`Ctrl+C` off macOS) for a double Ctrl+C's
-/// window (`gentle_core::double_interrupt::WINDOW`), placed by the pane that
-/// shows it: on the pane's own surface so it reads over its content, in the
-/// interface's `font` (a terminal's draws ⌃ as ^), fading in quickly and out
-/// as the window closes. `id`: a new one per hint, so each runs its own fade.
+/// window: [`press_again_hint`].
 pub fn close_hint(id: u64, font: SharedString) -> impl IntoElement {
     let chord = if cfg!(target_os = "macos") {
         "⌃C"
     } else {
         "Ctrl+C"
     };
+    press_again_hint(id, format!("Press {chord} again to close").into(), font)
+}
+
+/// A double press's `text` ("Press ⌃C again to close", "Press Esc again to
+/// stop") for its window (`gentle_core::double_interrupt::WINDOW`), placed
+/// by the pane that shows it: on the pane's own surface so it reads over its
+/// content, in the interface's `font` (a terminal's draws ⌃ as ^), fading in
+/// quickly and out as the window closes. `id`: a new one per hint, so each
+/// runs its own fade.
+pub fn press_again_hint(id: u64, text: SharedString, font: SharedString) -> impl IntoElement {
     div()
         .rounded_md()
         .bg(panel())
         .font_family(font)
-        .child(chip(format!("Press {chord} again to close"), muted()))
+        .child(chip(text, muted()))
         .with_animation(
             ElementId::NamedInteger("close-hint".into(), id),
             Animation::new(gentle_core::double_interrupt::WINDOW),
