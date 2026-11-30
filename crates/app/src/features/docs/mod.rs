@@ -18,7 +18,7 @@ use gpui_kit::*;
 
 /// The skill, and where Gentle Shell installs it from.
 pub const SKILL: &str = "architecture-docs";
-const SKILL_SOURCE: &str = "git:github.com/ismaelosuna7824/gentle-architecture-docs";
+pub(super) const SKILL_SOURCE: &str = "git:github.com/ismaelosuna7824/gentle-architecture-docs";
 
 pub enum DocsEvent {
     Close,

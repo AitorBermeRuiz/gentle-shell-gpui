@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
+pub use fetch::diagram_renderer_source;
 pub use probe::platform_label;
 use probe::{DEADLINE, Version, capture, parse_version};
 

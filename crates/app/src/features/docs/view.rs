@@ -120,16 +120,18 @@ impl DocsView {
     fn render_setup(&self, cx: &mut Context<Self>) -> Div {
         // The docs skill, in Gentle Shell.
         let skill_ok = self.skill_ready();
+        let skill_repo = super::SKILL_SOURCE.trim_start_matches("git:");
         let skill_line = match &self.skill {
-            SkillState::Missing => {
-                "Teaches the agent to write and keep these docs. Installs into Gentle Shell."
-                    .to_string()
-            }
+            SkillState::Missing => format!(
+                "Teaches the agent to write and keep these docs. Installs from {skill_repo} into Gentle Shell."
+            ),
             SkillState::Installing => "Installing into Gentle Shell…".to_string(),
             SkillState::JustInstalled => {
                 "Installed. Agent tabs started from now on have it.".to_string()
             }
-            SkillState::Ready(_) => "Agents can write, update and check the docs.".to_string(),
+            SkillState::Ready(_) => {
+                format!("Agents can write, update and check the docs. From {skill_repo}.")
+            }
             SkillState::Failed(error) => format!("Couldn't install it: {error}"),
         };
         let skill_icon = match &self.skill {
@@ -166,10 +168,15 @@ impl DocsView {
         let renderer = diagram_renderer(cx).clone();
         let renderer_ok = matches!(renderer, DiagramRenderer::Ready(_));
         let installing = matches!(renderer, DiagramRenderer::Installing(_));
+        let renderer_source = crate::features::setup::diagram_renderer_source();
         let renderer_line = match &renderer {
-            DiagramRenderer::Missing => "Draws the docs' diagrams in the preview. Optional: a one-time download of about 20 MB, not part of the app.".to_string(),
+            DiagramRenderer::Missing => format!(
+                "Draws the docs' diagrams in the preview. Optional: a one-time download of about 20 MB ({renderer_source}), not part of the app."
+            ),
             DiagramRenderer::Installing(progress) => progress.clone(),
-            DiagramRenderer::Ready(_) => "Mermaid diagrams are drawn in the Markdown preview.".to_string(),
+            DiagramRenderer::Ready(_) => {
+                format!("Mermaid diagrams are drawn in the Markdown preview by {renderer_source}.")
+            }
             DiagramRenderer::Failed(error) => format!("Couldn't install it: {error}"),
         };
         let renderer_icon = match &renderer {
