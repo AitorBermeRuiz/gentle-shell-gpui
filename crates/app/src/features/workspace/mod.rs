@@ -521,7 +521,9 @@ pub struct Workspace {
     /// shows only chrome (a button and a message), so nothing registers a
     /// focusable element and ⌘T / ⌘⇧T / ⌘O fall back to the root node, which
     /// has no actions. Focusing this handle on the root puts the window-level
-    /// key bindings back in reach until a pane or an overlay takes over.
+    /// key bindings back in reach until a pane or an overlay takes over. An
+    /// overlay without a focusable root of its own takes this one
+    /// (`show_overlay`), so Esc closes it instead of reaching the pane.
     focus: gpui_kit::FocusHandle,
     /// Gentle Shell updated outside the app ([`shell_watch`]).
     shell_check: shell_watch::ShellCheck,
