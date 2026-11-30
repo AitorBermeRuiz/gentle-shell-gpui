@@ -51,8 +51,10 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    pub(super) fn render_workspace_chip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = self.space().name.clone();
+    /// The shown workspace's chip; none while no workspace is open.
+    pub(super) fn render_workspace_chip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let space = self.space()?;
+        let name = space.name.clone();
         // Agents in the other workspaces: a dot here, details in the switcher.
         let elsewhere = self.elsewhere_activity();
         let (tip, dot) = if elsewhere.needs_you > 0 {
@@ -68,94 +70,98 @@ impl Workspace {
         } else {
             ("Switch workspace", None)
         };
-        h_flex()
-            .id("workspace-chip")
-            .h(rems(TITLE_ITEM / 16.))
-            .pl(rems(5. / 16.))
-            .pr(rems(6. / 16.))
-            .gap(rems(7. / 16.))
-            .flex_none()
-            // Same shape and hover as a tab, with a lighter backing than the
-            // active tab's: it labels the workspace (as in Tern) without
-            // competing with it, and stays readable over a see-through
-            // window or a busy backdrop.
-            .rounded(rems(8. / 16.))
-            .border_1()
-            .border_color(ui::border().opacity(0.6))
-            .bg(ui::popover_bg().opacity(0.55))
-            .text_size(rems(12.5 / 16.))
-            .cursor_pointer()
-            .hover(|s| s.bg(ui::popover_bg().opacity(0.8)))
-            .when(!self.popups_open(), |chip| {
-                chip.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
-            })
-            // Keep clicks on the chip from turning into window drags: `occlude`
-            // hides the title bar's drag area from Windows' hit test, and
-            // stopping the mouse-down keeps TitleBar from starting a move.
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                this.open_workspace_selector(event.position(), window, cx)
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.open_workspace_menu(
-                        this.current,
-                        WorkspaceMenuSource::Chip,
-                        event.position,
-                        window,
-                        cx,
-                    );
-                }),
-            )
-            .child(workspace_avatar(&Mark::of(self.space())))
-            .map(|chip| {
-                if self.renaming_workspace(self.current, WorkspaceMenuSource::Chip) {
-                    chip.child(
-                        div()
-                            .w(rems(160. / 16.))
-                            .child(self.workspace_rename_input(cx)),
-                    )
-                } else {
-                    chip.child(
-                        div()
-                            .max_w(rems(160. / 16.))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(ui::fg())
-                            .child(name),
-                    )
-                }
-            })
-            .when_some(dot, |d, color| {
-                d.child(
-                    div()
-                        .size(rems(6. / 16.))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(color),
+        Some(
+            h_flex()
+                .id("workspace-chip")
+                .h(rems(TITLE_ITEM / 16.))
+                .pl(rems(5. / 16.))
+                .pr(rems(6. / 16.))
+                .gap(rems(7. / 16.))
+                .flex_none()
+                // Same shape and hover as a tab, with a lighter backing than the
+                // active tab's: it labels the workspace (as in Tern) without
+                // competing with it, and stays readable over a see-through
+                // window or a busy backdrop.
+                .rounded(rems(8. / 16.))
+                .border_1()
+                .border_color(ui::border().opacity(0.6))
+                .bg(ui::popover_bg().opacity(0.55))
+                .text_size(rems(12.5 / 16.))
+                .cursor_pointer()
+                .hover(|s| s.bg(ui::popover_bg().opacity(0.8)))
+                .when(!self.popups_open(), |chip| {
+                    chip.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                })
+                // Keep clicks on the chip from turning into window drags: `occlude`
+                // hides the title bar's drag area from Windows' hit test, and
+                // stopping the mouse-down keeps TitleBar from starting a move.
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                    this.open_workspace_selector(event.position(), window, cx)
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.open_workspace_menu(
+                            this.current,
+                            WorkspaceMenuSource::Chip,
+                            event.position,
+                            window,
+                            cx,
+                        );
+                    }),
                 )
-            })
-            .child(
-                Icon::new(IconName::ChevronDown)
-                    .xsmall()
-                    .text_color(ui::faint()),
-            )
+                .child(workspace_avatar(&Mark::of(space)))
+                .map(|chip| {
+                    if self.renaming_workspace(self.current, WorkspaceMenuSource::Chip) {
+                        chip.child(
+                            div()
+                                .w(rems(160. / 16.))
+                                .child(self.workspace_rename_input(cx)),
+                        )
+                    } else {
+                        chip.child(
+                            div()
+                                .max_w(rems(160. / 16.))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ui::fg())
+                                .child(name),
+                        )
+                    }
+                })
+                .when_some(dot, |d, color| {
+                    d.child(
+                        div()
+                            .size(rems(6. / 16.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(color),
+                    )
+                })
+                .child(
+                    Icon::new(IconName::ChevronDown)
+                        .xsmall()
+                        .text_color(ui::faint()),
+                ),
+        )
     }
 
     pub(super) fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let space = self.space();
+        let (tabs, shown) = self
+            .space()
+            .map_or((&[][..], 0), |space| (&space.tabs[..], space.active));
         let weak = cx.entity().downgrade();
         h_flex()
             .id("horizontal-tab-strip")
             .gap(px(2.))
             .min_w_0()
-            .children(space.tabs.iter().enumerate().map(|(i, tab)| {
-                let active = i == space.active;
+            .children(tabs.iter().enumerate().map(|(i, tab)| {
+                let active = i == shown;
                 let running = self.tab_running(tab);
                 let needs_you = tab
                     .leaves()
@@ -832,6 +838,26 @@ impl Workspace {
                 // `activate` builds the shown tab before it is drawn.
                 None => div().into_any_element(),
             },
+            // No workspace yet: the explorer chooses the first one.
+            None if self.spaces.is_empty() => v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .text_sm()
+                .text_color(ui::muted())
+                .child("No workspace open")
+                .child(
+                    Button::new("empty-open-folder")
+                        .primary()
+                        .small()
+                        .icon(Icon::new(IconName::FolderOpen))
+                        .label("Open folder")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_open_explorer(&OpenExplorer, window, cx)
+                        })),
+                )
+                .into_any_element(),
             None => v_flex()
                 .size_full()
                 .items_center()

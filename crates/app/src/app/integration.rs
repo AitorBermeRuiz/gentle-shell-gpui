@@ -220,7 +220,7 @@ pub fn attach_sidebar(
         toggled
     }
 
-    let root = workspace.read(cx).root().to_path_buf();
+    let root = workspace.read(cx).root();
     // Replaced (and so dropped) with the tree, so re-rooting doesn't pile up
     // subscriptions.
     let mut _toggled = mount(workspace, root, window, cx);

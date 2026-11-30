@@ -225,7 +225,9 @@ impl Workspace {
                     .on_click(move |_, window, cx| {
                         let _ = agent.update(cx, |this, cx| {
                             this.switch_workspace(index, window, cx);
-                            let root = this.space().root.clone();
+                            let Some(root) = this.space().map(|s| s.root.clone()) else {
+                                return;
+                            };
                             this.open_tab(PaneKind::Agent, root, None, None, window, cx);
                         });
                     }),
@@ -236,7 +238,9 @@ impl Workspace {
                     .on_click(move |_, window, cx| {
                         let _ = terminal.update(cx, |this, cx| {
                             this.switch_workspace(index, window, cx);
-                            let root = this.space().root.clone();
+                            let Some(root) = this.space().map(|s| s.root.clone()) else {
+                                return;
+                            };
                             this.open_tab(PaneKind::Terminal, root, None, None, window, cx);
                         });
                     }),
@@ -247,7 +251,9 @@ impl Workspace {
                     .on_click(move |_, window, cx| {
                         let _ = canvas.update(cx, |this, cx| {
                             this.switch_workspace(index, window, cx);
-                            let root = this.space().root.clone();
+                            let Some(root) = this.space().map(|s| s.root.clone()) else {
+                                return;
+                            };
                             this.open_tab(PaneKind::Canvas, root, None, None, window, cx);
                         });
                     }),

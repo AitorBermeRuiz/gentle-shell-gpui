@@ -45,6 +45,9 @@ impl Workspace {
     }
 
     pub(super) fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ask_for_workspace(window, cx) {
+            return;
+        }
         let cwd = self.active_cwd(cx);
         self.open_tab(PaneKind::Agent, cwd, None, None, window, cx);
     }
@@ -55,6 +58,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.ask_for_workspace(window, cx) {
+            return;
+        }
         let cwd = self.active_cwd(cx);
         self.open_tab(PaneKind::Terminal, cwd, None, None, window, cx);
     }
@@ -65,6 +71,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.ask_for_workspace(window, cx) {
+            return;
+        }
         let cwd = self.active_cwd(cx);
         self.open_tab(PaneKind::Canvas, cwd, None, None, window, cx);
     }
@@ -75,7 +84,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let active = self.space().active;
+        let Some(active) = self.space().map(|space| space.active) else {
+            return;
+        };
         self.close_tab(active, window, cx);
     }
 
@@ -158,7 +169,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let last = self.space().tabs.len().saturating_sub(1);
+        let last = self.space().map_or(0, |s| s.tabs.len()).saturating_sub(1);
         self.activate(last.min(8), window, cx);
     }
 
@@ -194,13 +205,13 @@ impl Workspace {
     }
 
     pub(super) fn on_next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
-        let space = self.space();
+        let Some(space) = self.space() else { return };
         let next = (space.active + 1) % space.tabs.len().max(1);
         self.activate(next, window, cx);
     }
 
     pub(super) fn on_prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
-        let space = self.space();
+        let Some(space) = self.space() else { return };
         let len = space.tabs.len().max(1);
         let prev = (space.active + len - 1) % len;
         self.activate(prev, window, cx);
