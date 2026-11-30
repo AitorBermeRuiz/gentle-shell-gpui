@@ -649,8 +649,12 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(horizontal, |d| d.w(px(6.)).h_full().cursor_col_resize())
-                            .when(!horizontal, |d| d.h(px(6.)).w_full().cursor_row_resize())
+                            .when(horizontal, |d| {
+                                d.w(px(DIVIDER)).h_full().cursor_col_resize()
+                            })
+                            .when(!horizontal, |d| {
+                                d.h(px(DIVIDER)).w_full().cursor_row_resize()
+                            })
                             .on_drag(drag, |_, _, _, cx| cx.new(|_| Invisible))
                             .child(crate::shared::floating::divider_handle(
                                 "divider", horizontal,
@@ -1044,6 +1048,7 @@ mod tests {
                         save_task: Some(gpui_kit::Task::ready(())),
                         _title_poll: gpui_kit::Task::ready(()),
                         _lifecycle: Vec::new(),
+                        shell_check: Default::default(),
                         notices: cx.new(|_| Notices::default()),
                         renaming: None,
                         surge: None,

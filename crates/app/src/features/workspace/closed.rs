@@ -365,6 +365,7 @@ mod tests {
                     save_task: Some(Task::ready(())),
                     _title_poll: Task::ready(()),
                     _lifecycle: Vec::new(),
+                    shell_check: Default::default(),
                     notices: cx.new(|_| Notices::default()),
                     renaming: None,
                     surge: None,
