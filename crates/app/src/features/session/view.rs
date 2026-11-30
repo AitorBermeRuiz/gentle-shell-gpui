@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1842,6 +1843,8 @@ impl SessionView {
         fold: Option<(usize, bool)>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let id: ElementId = id.into();
+        let path_id = SharedString::from(format!("{id:?}-path"));
         let (title_color, title_weight, subject_color) = match style {
             StepRowStyle::Quiet => (ui::muted(), FontWeight::NORMAL, ui::faint()),
             StepRowStyle::Card => (ui::champagne(), FontWeight::SEMIBOLD, ui::muted()),
@@ -1876,8 +1879,9 @@ impl SessionView {
             .when_some(spec.chip.clone(), |this, chip| {
                 this.child(ui::chip(chip, ui::info()).flex_shrink_0())
             })
-            .child(
-                div()
+            .child({
+                let found = self.paths.find(&spec.subject);
+                let subject = div()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
@@ -1886,8 +1890,28 @@ impl SessionView {
                     .font_family(ui::mono())
                     .text_size(ui::code_rems(12.))
                     .text_color(subject_color)
-                    .child(spec.subject.clone()),
-            )
+                    .child(spec.subject.clone());
+                if let Some(found) = found {
+                    let open = found.clone();
+                    let view = cx.entity().downgrade();
+                    let menu_view = view.clone();
+                    subject
+                        .id(path_id)
+                        .cursor_pointer()
+                        .hover(|s| s.text_decoration_1())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |event, _, cx| {
+                            cx.stop_propagation();
+                            let with_system =
+                                event.modifiers().control || event.modifiers().platform;
+                            paths::open_path(&open, with_system, &view, cx);
+                        })
+                        .context_menu(move |menu, _, _| paths::menu_for(menu, &found, &menu_view))
+                        .into_any_element()
+                } else {
+                    subject.into_any_element()
+                }
+            })
             .when_some(spec.added, |this, n| {
                 this.child(
                     div()

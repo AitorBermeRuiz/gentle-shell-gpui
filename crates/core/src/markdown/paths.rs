@@ -26,9 +26,14 @@ pub struct SpanPath {
 /// absolute path stays as is, anything else joins `cwd`. Lexical: whether
 /// it exists is the caller's to check.
 pub fn resolve(text: &str, cwd: &Path, home: Option<&Path>) -> Option<SpanPath> {
+    let has_other_ws = text
+        .chars()
+        .any(|c| c.is_control() || (c.is_whitespace() && c != ' '));
+    let allows_spaces = text.contains(' ') && has_explicit_prefix(text) && text == text.trim();
     if text.is_empty()
         || text.len() > MAX_LEN
-        || text.chars().any(|c| c.is_whitespace() || c.is_control())
+        || has_other_ws
+        || (text.contains(' ') && !allows_spaces)
         || text.contains("://")
         || text.starts_with("git@")
         || !text.chars().any(char::is_alphanumeric)
@@ -108,6 +113,16 @@ fn has_extension(path: &str) -> bool {
     }
 }
 
+fn has_explicit_prefix(path: &str) -> bool {
+    is_absolute(path)
+        || path.starts_with("~/")
+        || path.starts_with("~\\")
+        || path.starts_with("./")
+        || path.starts_with(".\\")
+        || path.starts_with("../")
+        || path.starts_with("..\\")
+}
+
 fn is_absolute(path: &str) -> bool {
     let bytes = path.as_bytes();
     path.starts_with(['/', '\\'])
@@ -138,6 +153,16 @@ mod tests {
             Some(("/work/.env.dev.example".into(), None))
         );
         assert_eq!(at("crates/"), Some(("/work/crates/".into(), None)));
+        assert_eq!(
+            at("~/My Docs/report.pdf"),
+            Some(("/home/me/My Docs/report.pdf".into(), None))
+        );
+        assert_eq!(
+            at("C:\\Users\\My Name\\doc.pdf"),
+            Some(("C:\\Users\\My Name\\doc.pdf".into(), None))
+        );
+        // Commands with spaces but no explicit path prefix are still rejected.
+        assert_eq!(at("cargo test foo"), None);
     }
 
     #[test]

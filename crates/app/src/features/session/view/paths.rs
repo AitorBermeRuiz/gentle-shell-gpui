@@ -44,10 +44,10 @@ pub(in crate::features::session) struct PathLookup {
 
 /// A span that names something on disk.
 #[derive(Clone)]
-struct Found {
-    path: PathBuf,
-    line: Option<u32>,
-    dir: bool,
+pub(super) struct Found {
+    pub path: PathBuf,
+    pub line: Option<u32>,
+    pub dir: bool,
 }
 
 impl PathLookup {
@@ -59,7 +59,7 @@ impl PathLookup {
         }
     }
 
-    fn find(&self, text: &str) -> Option<Found> {
+    pub(super) fn find(&self, text: &str) -> Option<Found> {
         let span = paths::resolve(text, &self.cwd, self.home.as_deref())?;
         let now = Instant::now();
         let mut seen = self.seen.lock().ok()?;
@@ -162,16 +162,25 @@ impl MarkdownPlugin for AnswerPaths {
             .cursor_pointer()
             .font_family(cx.theme().font_family.clone())
             .child(chip)
-            .on_click(move |_, _, cx| open_path(&open, &view, cx))
+            .on_click(move |event, _, cx| {
+                let with_system = event.modifiers().control || event.modifiers().platform;
+                open_path(&open, with_system, &view, cx);
+            })
             .context_menu(move |menu, _, _| menu_for(menu, &found, &menu_view));
         Some(InlineElement::new(span).with_baseline(baseline))
     }
 }
 
-/// A click on a path: a file opens in the file viewer (at its line), a
-/// folder in the system's file manager.
-fn open_path(found: &Found, view: &WeakEntity<SessionView>, cx: &mut App) {
-    if found.dir {
+/// A click on a path: `Ctrl+click` (or `⌘+click` on macOS) opens with the
+/// system's default application; a plain click opens a file in the file
+/// viewer (at its line) and a folder in the file manager.
+pub(super) fn open_path(
+    found: &Found,
+    with_system: bool,
+    view: &WeakEntity<SessionView>,
+    cx: &mut App,
+) {
+    if found.dir || with_system {
         cx.open_with_system(&found.path);
         return;
     }
@@ -184,14 +193,14 @@ fn open_path(found: &Found, view: &WeakEntity<SessionView>, cx: &mut App) {
 
 /// Tern's menu for a path: open it (here for a file; a folder opens in the
 /// file manager, which is also its default app), reveal it, copy it.
-fn menu_for(
+pub(super) fn menu_for(
     menu: gpui_kit::component::menu::PopupMenu,
     found: &Found,
     view: &WeakEntity<SessionView>,
 ) -> gpui_kit::component::menu::PopupMenu {
     let open = {
         let (found, view) = (found.clone(), view.clone());
-        move |_: &ClickEvent, _: &mut Window, cx: &mut App| open_path(&found, &view, cx)
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| open_path(&found, false, &view, cx)
     };
     let (label, icon) = if found.dir {
         ("Open folder", IconName::FolderOpen)
