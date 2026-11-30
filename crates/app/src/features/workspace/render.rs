@@ -358,6 +358,37 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_activate_tab7))
             .on_action(cx.listener(Self::on_activate_tab8))
             .on_action(cx.listener(Self::on_activate_tab9))
+            .on_action(cx.listener(Self::on_next_workspace))
+            .on_action(cx.listener(Self::on_prev_workspace))
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace1, w, cx| this.go_to_workspace(1, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace2, w, cx| this.go_to_workspace(2, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace3, w, cx| this.go_to_workspace(3, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace4, w, cx| this.go_to_workspace(4, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace5, w, cx| this.go_to_workspace(5, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace6, w, cx| this.go_to_workspace(6, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace7, w, cx| this.go_to_workspace(7, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace8, w, cx| this.go_to_workspace(8, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace9, w, cx| this.go_to_workspace(9, w, cx)),
+            )
+            .on_action(cx.listener(Self::on_next_agent))
+            .on_action(cx.listener(Self::on_prev_agent))
             .on_action(cx.listener(Self::on_focus_composer))
             .on_action(cx.listener(Self::on_focus_files))
             .on_action(cx.listener(Self::on_focus_changes))
