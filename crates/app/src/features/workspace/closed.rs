@@ -400,8 +400,8 @@ mod tests {
                     assert!(builds.borrow().is_empty());
                 } else {
                     assert_eq!(workspace.current, 1);
-                    assert_eq!(workspace.space().active, 1);
-                    assert!(!workspace.space().tabs[0].is_built());
+                    assert_eq!(workspace.space().unwrap().active, 1);
+                    assert!(!workspace.space().unwrap().tabs[0].is_built());
                     assert_eq!(workspace.panes.len(), 1);
                     // Its folder is gone: the terminal opens in the
                     // workspace's, says so, and is still saved with its own.

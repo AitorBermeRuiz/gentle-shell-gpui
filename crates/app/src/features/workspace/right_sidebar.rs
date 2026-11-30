@@ -44,7 +44,7 @@ impl Workspace {
         if self.sidebar_memory.is_some() {
             return;
         }
-        let root = self.root().to_path_buf();
+        let root = self.root();
         let view = cx.new(|cx| MemoryView::new_docked(root, window, cx));
         let subscription = cx.subscribe_in(&view, window, |this, _, _: &MemoryEvent, _, cx| {
             if this.sidebar_memory_active && this.sidebar_visible {
@@ -203,7 +203,7 @@ impl Workspace {
         }
         self.files_sidebar_motion.requested_at = Some(std::time::Instant::now());
         if tool == LayoutTool::History {
-            let cwd = self.root().to_path_buf();
+            let cwd = self.root();
             self.show_sidebar_history(cwd, window, cx);
             return;
         }
@@ -367,7 +367,7 @@ impl Workspace {
             if self.sidebar_memory_active {
                 self.ensure_sidebar_memory(window, cx);
             } else if self.sidebar_history_active {
-                self.ensure_sidebar_history(self.root().to_path_buf(), window, cx);
+                self.ensure_sidebar_history(self.root(), window, cx);
             } else if let Some(tree) = self.sidebar.clone() {
                 tree.update(cx, |tree, cx| {
                     tree.select_sidebar_tool(p.dock == LayoutTool::Git, window, cx);

@@ -16,7 +16,7 @@ pub(super) enum SettingsPage {
     #[default]
     General,
     Appearance,
-    Hotkeys,
+    Keyboard,
     Agents,
     Models,
     Devices,
@@ -31,7 +31,7 @@ impl SettingsPage {
     pub const ALL: [Self; 11] = [
         Self::General,
         Self::Appearance,
-        Self::Hotkeys,
+        Self::Keyboard,
         Self::Agents,
         Self::Models,
         Self::Devices,
@@ -46,7 +46,7 @@ impl SettingsPage {
         match self {
             Self::General => "settings-nav-general",
             Self::Appearance => "settings-nav-appearance",
-            Self::Hotkeys => "settings-nav-hotkeys",
+            Self::Keyboard => "settings-nav-keyboard",
             Self::Agents => "settings-nav-agents",
             Self::Models => "settings-nav-models",
             Self::Devices => "settings-nav-devices",
@@ -62,7 +62,7 @@ impl SettingsPage {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
-            Self::Hotkeys => "Keyboard Shortcuts",
+            Self::Keyboard => "Keyboard",
             Self::Agents => "Agents",
             Self::Models => "Models",
             Self::Devices => "Devices",
@@ -78,7 +78,7 @@ impl SettingsPage {
         match self {
             Self::General => "Environment and setup",
             Self::Appearance => "Theme and window appearance",
-            Self::Hotkeys => "Find keyboard shortcuts for this platform",
+            Self::Keyboard => "Shortcuts, leader key and Vim keys",
             Self::Agents => "Agent behavior and background work",
             Self::Models => "Model and profile defaults",
             Self::Devices => "Development devices and the browser",
@@ -94,7 +94,7 @@ impl SettingsPage {
         match self {
             Self::General => IconName::Settings,
             Self::Appearance => IconName::Sparkles,
-            Self::Hotkeys => IconName::Command,
+            Self::Keyboard => IconName::Keyboard,
             Self::Agents => IconName::ShieldCheck,
             Self::Models => IconName::Cpu,
             Self::Devices => IconName::Smartphone,
@@ -114,9 +114,11 @@ impl SettingsPage {
                 "home setup requirements agent directory configuration launcher path environment initial diagnostics performance cpu memory slow record recording report bug feedback backend wsl linux distro remote vm orbstack lima docker container where agents run status doctor dev binary assets routing workspace workspaces close closing last tab keep ask"
             }
             Self::Appearance => {
-                "theme color dark light import share transparency window opacity blur glass contrast readable readability accessibility interface zoom size font fonts family typeface nerd monospace code scene motion background picture animated library terminal banner rose text layout presets minimal expanded custom tools title bar reorder tabs vertical horizontal placement sidebar panels icon rail files expand compact hidden show hide visibility typing kisses hearts particles panel borders border outline edge lines composer input style card bar prompt pill soft keyboard vim keys navigation lists changes"
+                "theme color dark light import share transparency window opacity blur glass contrast readable readability accessibility interface zoom size font fonts family typeface nerd monospace code scene motion background picture animated library terminal banner rose text layout presets minimal expanded custom tools title bar reorder tabs vertical horizontal placement sidebar panels icon rail files expand compact hidden show hide visibility typing kisses hearts particles panel borders border outline edge lines composer input style card bar prompt pill soft"
             }
-            Self::Hotkeys => "keyboard hotkeys shortcuts keybindings key bindings commands",
+            Self::Keyboard => {
+                "keyboard shortcuts shortcut keys keymap keybindings key bindings hotkeys commands leader ctrl space reload vim keys navigation lists changes"
+            }
             Self::Agents => {
                 "background subagents gentle ai persona permissions helpers agent ui generative proactive when asked"
             }
@@ -339,11 +341,11 @@ mod tests {
             );
         }
         assert_eq!(ids.len(), 11);
-        assert_eq!(SettingsPage::ALL[2], SettingsPage::Hotkeys);
+        assert_eq!(SettingsPage::ALL[2], SettingsPage::Keyboard);
         assert_eq!(SettingsPage::ALL[8], SettingsPage::Extensions);
         assert_eq!(SettingsPage::ALL[9], SettingsPage::Updates);
         assert_eq!(SettingsPage::ALL[10], SettingsPage::About);
-        assert!(SettingsPage::Hotkeys.matches_query("hotkeys"));
+        assert!(SettingsPage::Keyboard.matches_query("hotkeys"));
     }
 
     #[test]
@@ -379,6 +381,8 @@ mod tests {
         assert!(SettingsPage::Models.matches_query("thinking provider"));
         assert!(!SettingsPage::Appearance.matches_query("theme no-such-option"));
         assert!(!SettingsPage::Extensions.matches_query("theme"));
+        assert!(!SettingsPage::Appearance.matches_query("vim keys"));
+        assert!(!SettingsPage::Appearance.matches_query("keymap"));
         assert!(!SettingsPage::General.matches_query("this-setting-does-not-exist"));
 
         // Empty search returns all categories, so clearing it restores the rail.
@@ -405,6 +409,9 @@ mod tests {
             ("agent ui", SettingsPage::Agents),
             ("packages npm", SettingsPage::Extensions),
             ("engram", SettingsPage::Updates),
+            ("vim keys", SettingsPage::Keyboard),
+            ("keymap", SettingsPage::Keyboard),
+            ("leader", SettingsPage::Keyboard),
         ];
         for (query, owner) in locations {
             assert!(

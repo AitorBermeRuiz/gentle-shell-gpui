@@ -726,26 +726,10 @@ impl Workspace {
             space.active = active.min(tabs.len().saturating_sub(1));
             space.tabs = tabs;
         }
-        let target = match folder {
-            Some(folder) => match this.spaces.iter().position(|s| s.root == folder) {
-                Some(index) => index,
-                None => this.push_space(None, folder),
-            },
-            None if this.spaces.is_empty() => this.push_space(None, crate::cli::default_cwd()),
-            None => this.current,
-        };
-        this.current = target;
-        if let Some(prompt) = prompt {
-            let root = this.space().root.clone();
-            this.open_tab(PaneKind::Agent, root, Some(prompt), None, window, cx);
-        } else {
-            let active = this.space().active;
-            this.activate(active, window, cx);
-        }
+        this.show_launch(folder, prompt, window, cx);
         if let Some(url) = url {
             this.open_agent_page(url, None, false, window, cx);
         }
-        this.space_mut().last_active = workspaces::now();
         this.schedule_save(cx);
         // First run: the welcome screen, from the very first frame (it looks
         // at the machine itself while its banner writes in), so the chat
@@ -788,7 +772,11 @@ impl Workspace {
                     return;
                 }
                 let _ = this.update_in(cx, |this, window, cx| {
-                    if this.overlay.is_none() {
+                    // The explorer a launch without workspaces opened gives
+                    // way: its empty state reopens it.
+                    let asking = this.spaces.is_empty()
+                        && matches!(this.overlay, Some((Overlay::Explorer(_), _)));
+                    if this.overlay.is_none() || asking {
                         this.open_onboarding(Some(probe), window, cx);
                     }
                 });
@@ -819,7 +807,7 @@ impl Workspace {
             self.show_folder(folder, window, cx);
         }
         if let Some(prompt) = prompt {
-            let root = self.space().root.clone();
+            let root = self.root();
             self.open_tab(PaneKind::Agent, root, Some(prompt), None, window, cx);
         }
         if let Some(url) = url {
@@ -870,14 +858,16 @@ impl Workspace {
         if self.sidebar_memory_active {
             self.ensure_sidebar_memory(window, cx);
         } else if self.sidebar_history_active {
-            self.ensure_sidebar_history(self.root().to_path_buf(), window, cx);
+            self.ensure_sidebar_history(self.root(), window, cx);
         }
         cx.notify();
     }
 
-    /// The shown workspace's root folder.
-    pub fn root(&self) -> &Path {
-        &self.space().root
+    /// The shown workspace's root folder; the launch folder (where the
+    /// explorer starts) while no workspace is open.
+    pub fn root(&self) -> PathBuf {
+        self.space()
+            .map_or_else(crate::cli::default_cwd, |space| space.root.clone())
     }
 
     /// Show `path` in the tab's preview pane, or a new split beside the largest pane.

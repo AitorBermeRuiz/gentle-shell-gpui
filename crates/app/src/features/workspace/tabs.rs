@@ -9,7 +9,7 @@ impl Workspace {
     }
 
     pub(super) fn tab(&self) -> Option<&Tab> {
-        let space = self.space();
+        let space = self.space()?;
         space.tabs.get(space.active)
     }
 
@@ -21,7 +21,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(pane) = self.space().tabs.get(index).and_then(|t| t.state.focused()) else {
+        let Some(pane) = self
+            .space()
+            .and_then(|space| space.tabs.get(index))
+            .and_then(|t| t.state.focused())
+        else {
             return;
         };
         if self.panes.get(&pane).is_none_or(|p| p.session.is_none()) {
@@ -95,14 +99,16 @@ impl Workspace {
     }
 
     pub(super) fn tab_mut(&mut self) -> Option<&mut Tab> {
-        let space = self.space_mut();
+        let space = self.space_mut()?;
         space.tabs.get_mut(space.active)
     }
 
     /// Tab `tab_id` dropped on the tab at `to`: it takes that place, the
     /// tabs between shift over, and the shown tab stays shown.
     pub(super) fn move_tab(&mut self, tab_id: usize, to: usize, cx: &mut Context<Self>) {
-        let space = self.space_mut();
+        let Some(space) = self.space_mut() else {
+            return;
+        };
         let Some(from) = space.tabs.iter().position(|t| t.id == tab_id) else {
             return;
         };

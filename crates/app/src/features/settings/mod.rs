@@ -307,9 +307,9 @@ impl SettingsView {
         self.navigate_to(SettingsPage::Updates, cx);
     }
 
-    /// `/hotkeys` opens the same page as the Configuration category.
+    /// `/hotkeys` opens the Keyboard category, with the shortcut reference.
     pub(crate) fn show_hotkeys(&mut self, cx: &mut Context<Self>) {
-        self.navigate_to(SettingsPage::Hotkeys, cx);
+        self.navigate_to(SettingsPage::Keyboard, cx);
     }
 
     /// `/gentle:persona` opens the existing Agents category.

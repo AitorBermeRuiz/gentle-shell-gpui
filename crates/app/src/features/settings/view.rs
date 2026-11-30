@@ -20,7 +20,7 @@ impl Render for SettingsView {
         let compact = window.viewport_size().width < rems(820. / 16.).to_pixels(window.rem_size());
         let page = self.page;
         let body: AnyElement = match (page, &self.snapshot) {
-            (navigation::SettingsPage::Hotkeys, _) => self.render_hotkeys(cx),
+            (navigation::SettingsPage::Keyboard, _) => self.render_keyboard(cx),
             (_, Some(snapshot)) => self.render_page(page, snapshot, cx),
             (navigation::SettingsPage::Updates, None) => v_flex()
                 .p_4()
