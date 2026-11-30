@@ -4,6 +4,8 @@
 mod colors;
 mod keys;
 
+pub(crate) use keys::{CONTEXT as KEY_CONTEXT, SendKeystroke};
+
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -247,9 +249,15 @@ fn mono_font() -> Font {
     font(ui::terminal_mono())
 }
 
+/// Registers the terminal's key bindings from the app's defaults (like every
+/// other feature's `bind_keys`), so a keymap reload rebinds them instead of
+/// the first terminal installing them once.
+pub(crate) fn bind_keys(cx: &mut App) {
+    keys::bind_keys(cx);
+}
+
 impl TerminalView {
     pub fn new(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        keys::install(cx);
         let (tx, rx) = async_channel::unbounded::<TermEvent>();
         let listener = Listener(tx);
         let dims = TermDims {
@@ -506,6 +514,20 @@ impl TerminalView {
     /// paging inside the shell, not reverse focus traversal.
     fn back_tab(&mut self, _: &keys::BackTab, _: &mut Window, cx: &mut Context<Self>) {
         self.shell_key(keys::BACK_TAB, cx);
+    }
+
+    /// A keystroke handed over as an action (the leader pressed twice),
+    /// encoded like a key pressed here.
+    fn send_keystroke(
+        &mut self,
+        action: &keys::SendKeystroke,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let app_cursor = self.term.lock().mode().contains(TermMode::APP_CURSOR);
+        if let Some(bytes) = keys::key_to_bytes(&action.0, app_cursor) {
+            self.shell_key(&bytes, cx);
+        }
     }
 
     /// A key the shell owns, sent once. A composition in progress keeps it,
@@ -1146,6 +1168,7 @@ impl Render for TerminalView {
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::complete))
             .on_action(cx.listener(Self::back_tab))
+            .on_action(cx.listener(Self::send_keystroke))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))

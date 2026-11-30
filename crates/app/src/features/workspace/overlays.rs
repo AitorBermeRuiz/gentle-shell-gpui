@@ -4,6 +4,9 @@
 
 use super::*;
 
+/// The keymap pop-up: a new one replaces the previous one.
+struct KeymapToast;
+
 impl Workspace {
     // ── Screens ─────────────────────────────────────────────────────────────
 
@@ -57,7 +60,7 @@ impl Workspace {
         let input = PaletteInput {
             commands,
             workspaces,
-            root: self.space().root.clone(),
+            root: self.root(),
             category,
             tab_layout: self.tab_layout,
             browser_card,
@@ -96,6 +99,85 @@ impl Workspace {
             .collect()
     }
 
+    /// Lists keymap file problems (one line each) among the notifications and
+    /// shows them in a pop-up.
+    pub fn report_keymap(
+        &mut self,
+        messages: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.keymap_notice(
+            gentle_core::transcript::NoticeLevel::Warning,
+            messages,
+            window,
+            cx,
+        );
+    }
+
+    /// Keymap messages go to the notification center and, all together, to
+    /// one pop-up that replaces the previous one. Problems stay until closed
+    /// so they aren't missed; a plain "reloaded" hides by itself.
+    fn keymap_notice(
+        &mut self,
+        level: gentle_core::transcript::NoticeLevel,
+        messages: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gentle_core::transcript::NoticeLevel;
+        if messages.is_empty() {
+            return;
+        }
+        self.notices.update(cx, |store, cx| {
+            for message in messages {
+                store.push(
+                    level,
+                    message.clone(),
+                    "Keymap".into(),
+                    None,
+                    std::time::Instant::now(),
+                );
+            }
+            cx.notify();
+        });
+        let text = messages.join("\n");
+        let note = match level {
+            NoticeLevel::Info => Notification::success(text),
+            NoticeLevel::Warning => Notification::warning(text).autohide(false),
+            NoticeLevel::Error => Notification::error(text).autohide(false),
+        };
+        window.push_notification(note.title("Keymap").id::<KeymapToast>(), cx);
+        cx.notify();
+    }
+
+    /// "Open keymap file": creates it from the template when missing (never
+    /// overwrites), then opens it in the file viewer.
+    fn open_keymap_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gentle_core::transcript::NoticeLevel;
+        let leader = crate::shared::keymap::load().leader;
+        match crate::shared::keymap::ensure(|| crate::app::keymap_template(&leader, cx)) {
+            Ok(path) => {
+                if matches!(&self.overlay, Some((Overlay::Settings(_), _))) {
+                    self.close_overlay(window, cx);
+                }
+                self.open_file(path, window, cx);
+            }
+            Err(e) => self.keymap_notice(NoticeLevel::Error, &[e], window, cx),
+        }
+    }
+
+    /// "Reload keymap": rebinds every shortcut from the file without a restart.
+    fn reload_keymap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gentle_core::transcript::NoticeLevel;
+        let messages = crate::app::bind_keys(cx);
+        if messages.is_empty() {
+            self.keymap_notice(NoticeLevel::Info, &["Keymap reloaded".into()], window, cx);
+        } else {
+            self.keymap_notice(NoticeLevel::Warning, &messages, window, cx);
+        }
+    }
+
     pub(super) fn run_palette_action(
         &mut self,
         action: PaletteAction,
@@ -126,6 +208,8 @@ impl Workspace {
             }
             PaletteAction::Devices => self.devices.update(cx, |panel, cx| panel.show(cx)),
             PaletteAction::Settings => self.open_settings(window, cx),
+            PaletteAction::OpenKeymap => self.open_keymap_file(window, cx),
+            PaletteAction::ReloadKeymap => self.reload_keymap(window, cx),
             PaletteAction::Setup => self.open_onboarding(None, window, cx),
             PaletteAction::Welcome => self.open_welcome(None, window, cx),
             PaletteAction::InstallGsd => self.install_gsd(window, cx),
@@ -170,7 +254,7 @@ impl Workspace {
             PaletteAction::FocusPrevPane => self.on_focus_prev_pane(&FocusPrevPane, window, cx),
             PaletteAction::ActivateTab(n) => {
                 let index = if n == 9 {
-                    self.space().tabs.len().saturating_sub(1)
+                    self.space().map_or(0, |s| s.tabs.len()).saturating_sub(1)
                 } else {
                     n.saturating_sub(1)
                 };
@@ -273,11 +357,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let folder = workspaces::root_key(folder);
-        let index = match workspaces::find_root(self.spaces.iter().map(|s| &s.root), &folder) {
-            Some(index) => index,
-            None => self.push_space(None, folder),
-        };
-        self.switch_workspace(index, window, cx);
+        match workspaces::find_root(self.spaces.iter().map(|s| &s.root), &folder) {
+            Some(index) => self.switch_workspace(index, window, cx),
+            None => self.create_workspace(None, folder, window, cx),
+        }
     }
 
     /// Palette → Install `gsd` command; the result arrives as a notification.
@@ -535,6 +618,8 @@ impl Workspace {
                     this.apply_presentation(profiles.clone(), window, cx)
                 }
                 SettingsEvent::OpenProfiles => this.open_profiles(window, cx),
+                SettingsEvent::OpenKeymap => this.open_keymap_file(window, cx),
+                SettingsEvent::ReloadKeymap => this.reload_keymap(window, cx),
                 SettingsEvent::Changed => {
                     for tab in this.sessions() {
                         tab.update(cx, |session, cx| session.reload_models(window, cx));
@@ -594,7 +679,7 @@ impl Workspace {
     }
 
     pub(super) fn open_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let root = self.space().root.clone();
+        let root = self.root();
         let skill = self.docs_skill_dir(cx);
         let view = cx.new(|cx| DocsView::new(root.clone(), skill, window, cx));
         let subscription = cx.subscribe_in(
@@ -729,7 +814,11 @@ impl Workspace {
             &view,
             window,
             |this, view, event: &WelcomeEvent, window, cx| match event {
-                WelcomeEvent::Close => this.close_overlay(window, cx),
+                // First run has no workspace yet: the explorer follows.
+                WelcomeEvent::Close => {
+                    this.close_overlay(window, cx);
+                    this.ask_for_workspace(window, cx);
+                }
                 // Providers takes the window; closing it returns to the welcome.
                 WelcomeEvent::Setup(OnboardingEvent::SignIn) => {
                     this.resume_welcome = Some(view.clone());

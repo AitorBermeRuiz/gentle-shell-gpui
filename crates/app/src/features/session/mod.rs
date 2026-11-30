@@ -174,7 +174,8 @@ pub struct SessionView {
     /// references are inline text, so nothing here becomes a tile.
     path_menu: view::PathMenu,
     /// Images waiting to go with the next prompt, shown as the numbered
-    /// thumbnails of its strip and sent in that order.
+    /// thumbnails of its strip and sent in that order; the N-th is the one
+    /// the text's `[Image #N]` token names.
     attachments: Vec<attachments::Attachment>,
     /// Regular files waiting to go with the next prompt, shown as cards in
     /// the same strip and sent as paths in the prompt's `message`.
@@ -316,7 +317,7 @@ impl SessionView {
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
                     InputEvent::Change => {
-                        this.sync_pasted(window, cx);
+                        this.sync_tokens(window, cx);
                         this.blow_kiss(cx);
                         cx.notify();
                     }

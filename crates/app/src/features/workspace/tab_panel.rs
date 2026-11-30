@@ -252,7 +252,10 @@ impl Workspace {
                     .disabled(!can_rename)
                     .on_click(move |_, window, cx| {
                         let _ = rename.update(cx, |this, cx| {
-                            if let Some(i) = this.space().tabs.iter().position(|t| t.id == id) {
+                            if let Some(i) = this
+                                .space()
+                                .and_then(|s| s.tabs.iter().position(|t| t.id == id))
+                            {
                                 this.start_tab_rename(i, window, cx);
                             }
                         });
@@ -386,12 +389,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let space = self.current;
-        let Some(tab_id) = self.space().tabs.get(index).map(|t| t.id) else {
+        let Some(tab_id) = self.space().and_then(|s| s.tabs.get(index)).map(|t| t.id) else {
             return;
         };
         let tabs: Vec<usize> = match visible {
             Some(visible) => visible.to_vec(),
-            None => self.space().tabs.iter().map(|t| t.id).collect(),
+            None => self.spaces[space].tabs.iter().map(|t| t.id).collect(),
         };
         let (selected, anchor) = self
             .tab_selection
@@ -576,8 +579,12 @@ impl Workspace {
         if self.spaces[space].tabs.is_empty() {
             // Kept, the shown workspace gets a fresh agent tab.
             self.after_last_tab(space, window, cx, |this, space, window, cx| {
-                if space == this.current && this.space().tabs.is_empty() {
-                    let root = this.space().root.clone();
+                if space == this.current
+                    && let Some(root) = this
+                        .space()
+                        .filter(|s| s.tabs.is_empty())
+                        .map(|s| s.root.clone())
+                {
                     this.open_tab(PaneKind::Agent, root, None, None, window, cx);
                     this.save_now(cx);
                 }
@@ -585,7 +592,7 @@ impl Workspace {
             self.schedule_save(cx);
             cx.notify();
         } else if space == self.current {
-            self.activate(self.space().active, window, cx);
+            self.activate(self.spaces[space].active, window, cx);
         } else {
             self.schedule_save(cx);
             cx.notify();
@@ -1261,18 +1268,18 @@ pub(super) mod tests {
             0,
             |ws, window, cx| {
                 ws.switch_workspace(1, window, cx);
-                assert!(ws.space().tabs.is_empty());
+                assert!(ws.space().unwrap().tabs.is_empty());
                 ws.open_workspace_tab(1, PaneKind::Terminal, window, cx);
-                assert_eq!(ws.space().tabs.len(), 1);
+                assert_eq!(ws.space().unwrap().tabs.len(), 1);
                 let pane = ws.focused_pane().unwrap();
                 assert!(ws.panes.contains_key(&pane));
                 ws.switch_workspace(0, window, cx);
-                assert!(ws.space().tabs.is_empty());
+                assert!(ws.space().unwrap().tabs.is_empty());
                 assert!(ws.panes.contains_key(&pane));
                 ws.switch_workspace(1, window, cx);
                 assert_eq!(ws.focused_pane(), Some(pane));
                 ws.close_tab_now(0, window, cx);
-                assert!(ws.space().tabs.is_empty());
+                assert!(ws.space().unwrap().tabs.is_empty());
                 assert!(!ws.panes.contains_key(&pane));
             },
         );
@@ -1320,7 +1327,7 @@ pub(super) mod tests {
             let names: Vec<_> = ws.spaces.iter().map(|s| s.name.as_str()).collect();
             assert_eq!(names, ["B", "C"]);
             assert_eq!(
-                ws.space().name,
+                ws.space().unwrap().name,
                 "C",
                 "the one shown last, not the neighbour"
             );
@@ -1330,12 +1337,12 @@ pub(super) mod tests {
             ws.close_tab_by_id(2, window, cx);
             let names: Vec<_> = ws.spaces.iter().map(|s| s.name.as_str()).collect();
             assert_eq!(names, ["C"]);
-            assert_eq!(ws.space().name, "C");
+            assert_eq!(ws.space().unwrap().name, "C");
 
             // The only workspace always stays.
             ws.close_tab_by_id(3, window, cx);
             assert_eq!(ws.spaces.len(), 1);
-            assert!(ws.space().tabs.is_empty());
+            assert!(ws.space().unwrap().tabs.is_empty());
             assert!(!window.has_active_dialog(cx));
         });
     }
@@ -1494,18 +1501,18 @@ pub(super) mod tests {
         with_workspace(cx, vec![space_with("A", &[1, 2, 3])], 0, |ws, _, cx| {
             ws.set_tab_layout(TabLayout::Vertical, cx);
             ws.resize_tab_sidebar(345., cx);
-            ws.space_mut().active = 2;
+            ws.space_mut().unwrap().active = 2;
             assert!(ws.tabs_sidebar_visible());
 
             ws.set_tab_layout(TabLayout::Horizontal, cx);
             assert!(!ws.tabs_sidebar_visible());
             assert!(ws.layout_profiles.current().horizontal_tabs());
-            assert_eq!(ws.space().active, 2);
+            assert_eq!(ws.space().unwrap().active, 2);
 
             ws.set_tab_layout(TabLayout::Vertical, cx);
             assert!(ws.tabs_sidebar_visible());
             assert!(ws.layout_profiles.current().vertical_tabs());
-            assert_eq!(ws.space().active, 2);
+            assert_eq!(ws.space().unwrap().active, 2);
             assert_eq!(ws.tabs_sidebar_width, 345.);
             assert!(!ws.tabs_sidebar_hidden);
         });
@@ -1583,16 +1590,20 @@ pub(super) mod tests {
             1,
             |ws, _, cx| {
                 ws.tab_layout = TabLayout::Horizontal;
-                ws.space_mut().active = 1;
+                ws.space_mut().unwrap().active = 1;
                 let focused = ws.focused_pane();
                 assert_eq!(ws.current, 1);
-                assert_eq!(ws.space().active, 1);
+                assert_eq!(ws.space().unwrap().active, 1);
 
                 ws.set_tab_layout(TabLayout::Vertical, cx);
 
                 assert_eq!(ws.tab_layout, TabLayout::Vertical);
                 assert_eq!(ws.current, 1, "placement keeps the shown workspace");
-                assert_eq!(ws.space().active, 1, "placement keeps the active tab");
+                assert_eq!(
+                    ws.space().unwrap().active,
+                    1,
+                    "placement keeps the active tab"
+                );
                 assert_eq!(
                     ws.focused_pane(),
                     focused,
@@ -1622,7 +1633,7 @@ pub(super) mod tests {
             ws.tab_selection = Some(selection(2, 5, &[5, 6]));
             ws.delete_workspace(0, window, cx);
             assert_eq!(ws.current, 1);
-            assert_eq!(ws.space().name, "C");
+            assert_eq!(ws.space().unwrap().name, "C");
             let sel = ws.tab_selection.as_ref().expect("selection kept");
             assert_eq!(sel.space, 1);
             assert_eq!(sorted(ws.selected_tab_ids(1)), [5, 6]);
@@ -1645,7 +1656,7 @@ pub(super) mod tests {
             0,
             |ws, window, cx| {
                 ws.apply_tab_click(1, false, false, None, window, cx);
-                assert_eq!(ws.space().active, 1);
+                assert_eq!(ws.space().unwrap().active, 1);
                 assert!(ws.selected_tab_ids(0).is_empty());
                 ws.apply_tab_click(3, false, true, None, window, cx);
                 assert_eq!(sorted(ws.selected_tab_ids(0)), [2, 3, 4]);

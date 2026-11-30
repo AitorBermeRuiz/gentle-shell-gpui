@@ -3,12 +3,30 @@
 use super::*;
 
 impl Workspace {
-    pub(super) fn space(&self) -> &Space {
-        &self.spaces[self.current]
+    /// The shown workspace; `None` before the first one is created (no saved
+    /// workspace and no folder at launch: the explorer asks for one).
+    pub(super) fn space(&self) -> Option<&Space> {
+        self.spaces.get(self.current)
     }
 
-    pub(super) fn space_mut(&mut self) -> &mut Space {
-        &mut self.spaces[self.current]
+    pub(super) fn space_mut(&mut self) -> Option<&mut Space> {
+        self.spaces.get_mut(self.current)
+    }
+
+    /// With no workspace open a new tab has no folder: the explorer opens
+    /// (unless it already shows) to choose one. Whether there was none.
+    pub(super) fn ask_for_workspace(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.spaces.is_empty() {
+            return false;
+        }
+        if !matches!(self.overlay, Some((Overlay::Explorer(_), _))) {
+            self.open_explorer(window, cx);
+        }
+        true
     }
 
     pub(super) fn push_space(&mut self, name: Option<String>, root: PathBuf) -> usize {
@@ -16,6 +34,47 @@ impl Workspace {
         let name = workspaces::unique_name(self.spaces.iter().map(|s| s.name.as_str()), &base);
         self.spaces.push(Space::new(name, root));
         self.spaces.len() - 1
+    }
+
+    /// What a launch shows once the saved workspaces are restored: the one
+    /// rooted at `folder` (the command-line argument, created when new),
+    /// else the one shown last; `prompt` opens in a new agent tab there.
+    /// With neither a saved workspace nor a folder none is created: the
+    /// explorer opens to choose one (a prompt opens in the launch folder,
+    /// which becomes the first workspace).
+    pub(super) fn show_launch(
+        &mut self,
+        folder: Option<PathBuf>,
+        prompt: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = match folder {
+            Some(folder) => match self.spaces.iter().position(|s| s.root == folder) {
+                Some(index) => index,
+                None => self.push_space(None, folder),
+            },
+            None if self.spaces.is_empty() => {
+                match prompt {
+                    Some(prompt) => {
+                        let root = self.root();
+                        self.open_tab(PaneKind::Agent, root, Some(prompt), None, window, cx);
+                    }
+                    None => self.open_explorer(window, cx),
+                }
+                return;
+            }
+            None => self.current,
+        };
+        self.current = target;
+        if let Some(prompt) = prompt {
+            let root = self.spaces[target].root.clone();
+            self.open_tab(PaneKind::Agent, root, Some(prompt), None, window, cx);
+        } else {
+            let active = self.spaces[target].active;
+            self.activate(active, window, cx);
+        }
+        self.spaces[target].last_active = workspaces::now();
     }
 
     pub(super) fn switch_workspace(
@@ -34,8 +93,8 @@ impl Workspace {
         self.finish_workspace_rename(true, window, cx);
         let changed = index != self.current;
         self.current = index;
-        if !self.space().tabs.is_empty() {
-            let active = self.space().active;
+        if !self.spaces[index].tabs.is_empty() {
+            let active = self.spaces[index].active;
             self.activate(active, window, cx);
         } else {
             // An empty workspace has no pane to own the keyboard: keep the
@@ -43,9 +102,9 @@ impl Workspace {
             // reachable there.
             self.focus_active(window, cx);
         }
-        self.space_mut().last_active = workspaces::now();
+        self.spaces[index].last_active = workspaces::now();
         if changed {
-            cx.emit(WorkspaceEvent::RootChanged(self.space().root.clone()));
+            cx.emit(WorkspaceEvent::RootChanged(self.spaces[index].root.clone()));
         }
         self.schedule_save(cx);
         cx.notify();
@@ -58,8 +117,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The first workspace is at the index shown before it existed, so
+        // switching to it is no change: the Files sidebar, rooted at the
+        // launch folder until now, is told here.
+        let first = self.spaces.is_empty();
         let index = self.push_space(name.filter(|n| !n.trim().is_empty()), root);
         self.switch_workspace(index, window, cx);
+        if first {
+            cx.emit(WorkspaceEvent::RootChanged(self.spaces[index].root.clone()));
+        }
     }
 
     /// Open a new tab in a specific workspace, using its root rather than
@@ -112,10 +178,13 @@ impl Workspace {
     /// [`WorkspaceEvent::RootChanged`] and new tabs open there. Open tabs
     /// keep their own folders.
     pub(super) fn set_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        if self.space().root == root || !root.is_dir() {
+        let Some(space) = self.space_mut() else {
+            return;
+        };
+        if space.root == root || !root.is_dir() {
             return;
         }
-        self.space_mut().root = root.clone();
+        space.root = root.clone();
         cx.emit(WorkspaceEvent::RootChanged(root));
         self.schedule_save(cx);
         cx.notify();
@@ -362,7 +431,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let root = self.space().root.clone();
+        let root = self.root();
         let title = format!("Switch to \u{201c}{branch}\u{201d}?");
         let description = format!(
             "Runs git switch {branch} in {}. Uncommitted changes that conflict make git refuse.",
@@ -403,4 +472,181 @@ impl Workspace {
     }
 
     // ── Panes ───────────────────────────────────────────────────────────────
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    use gpui_kit::{Entity, TestAppContext, WindowHandle};
+
+    use super::super::tab_panel::tests::with_workspace;
+    use super::{
+        ExplorerEvent, NewTab, NewTerminalTab, Overlay, PaneKind, Space, Workspace, WorkspaceEvent,
+        workspaces,
+    };
+
+    /// A folder of its own under the system temp dir, removed when dropped.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "gentle-{name}-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(workspaces::root_key(path))
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
+    fn explorer_open(ws: &Workspace) -> bool {
+        matches!(ws.overlay, Some((Overlay::Explorer(_), _)))
+    }
+
+    /// No saved workspace and no folder: none is created, the explorer
+    /// opens on the launch folder, and the empty list is what gets saved,
+    /// so the next launch opens the explorer again.
+    #[gpui::test]
+    fn a_launch_without_workspaces_opens_the_explorer(cx: &mut TestAppContext) {
+        with_workspace(cx, Vec::new(), 0, |ws, window, cx| {
+            ws.show_launch(None, None, window, cx);
+            assert!(ws.spaces.is_empty(), "no workspace is created");
+            assert!(explorer_open(ws), "the explorer opens");
+            assert_eq!(ws.active_cwd(cx), crate::cli::default_cwd());
+            assert_eq!(ws.root(), crate::cli::default_cwd());
+            assert!(ws.tab().is_none());
+            assert!(ws.panes.is_empty());
+            assert!(ws.snapshot(cx).workspaces.is_empty(), "an empty list saves");
+        });
+    }
+
+    /// Closing the explorer leaves the empty state; a new tab there has no
+    /// folder, so the explorer opens again and nothing is created.
+    #[gpui::test]
+    fn without_a_workspace_a_new_tab_asks_for_a_folder(cx: &mut TestAppContext) {
+        with_workspace(cx, Vec::new(), 0, |ws, window, cx| {
+            ws.show_launch(None, None, window, cx);
+            ws.close_overlay(window, cx);
+            assert!(ws.overlay.is_none());
+            assert!(ws.spaces.is_empty());
+            ws.on_new_tab(&NewTab, window, cx);
+            assert!(explorer_open(ws), "⌘T opens the explorer");
+            // Again while it shows: it stays open.
+            ws.on_new_terminal_tab(&NewTerminalTab, window, cx);
+            assert!(explorer_open(ws));
+            assert!(ws.spaces.is_empty());
+            assert!(ws.panes.is_empty());
+        });
+    }
+
+    /// Choosing a folder in the explorer creates the first workspace there,
+    /// with the tab asked for, and the Files sidebar is told its root.
+    #[gpui::test]
+    fn choosing_a_folder_creates_the_first_workspace(cx: &mut TestAppContext) {
+        let folder = Folder::new("first-workspace");
+        type Captured = (Entity<Workspace>, WindowHandle<gpui_kit::base::Root>);
+        let captured: Rc<RefCell<Option<Captured>>> = Rc::default();
+        let out = captured.clone();
+        with_workspace(cx, Vec::new(), 0, move |ws, window, cx| {
+            ws.show_launch(None, None, window, cx);
+            let handle = window.window_handle().downcast().unwrap();
+            *out.borrow_mut() = Some((cx.entity(), handle));
+        });
+        let (workspace, _) = captured.borrow_mut().take().unwrap();
+        let roots: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
+        let seen = roots.clone();
+        cx.update(|cx| {
+            cx.subscribe(&workspace, move |_, event: &WorkspaceEvent, _| {
+                if let WorkspaceEvent::RootChanged(root) = event {
+                    seen.borrow_mut().push(root.clone());
+                }
+            })
+            .detach();
+            let Some((Overlay::Explorer(view), _)) = &workspace.read(cx).overlay else {
+                panic!("the explorer must be open");
+            };
+            let chosen = folder.0.clone();
+            view.clone()
+                .update(cx, |_, cx| cx.emit(ExplorerEvent::OpenTerminal(chosen)));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let ws = workspace.read(cx);
+            assert_eq!(ws.spaces.len(), 1);
+            assert_eq!(ws.spaces[ws.current].root, folder.0);
+            assert_eq!(ws.spaces[ws.current].tabs.len(), 1);
+            assert!(ws.focused_pane().is_some());
+            assert!(ws.overlay.is_none());
+            assert_eq!(ws.snapshot(cx).workspaces.len(), 1);
+        });
+        assert_eq!(roots.borrow().as_slice(), std::slice::from_ref(&folder.0));
+    }
+
+    /// A tab opened with its own folder while no workspace is open (a file
+    /// from the explorer, a resumed session, a setup terminal) makes that
+    /// folder the first workspace.
+    #[gpui::test]
+    fn a_tab_opened_without_a_workspace_creates_one_at_its_folder(cx: &mut TestAppContext) {
+        let folder = Folder::new("tab-folder");
+        let root = folder.0.clone();
+        with_workspace(cx, Vec::new(), 0, move |ws, window, cx| {
+            ws.open_tab(PaneKind::Terminal, root.clone(), None, None, window, cx);
+            assert_eq!(ws.spaces.len(), 1);
+            assert_eq!(ws.current, 0);
+            assert_eq!(ws.spaces[ws.current].root, root);
+            assert_eq!(ws.spaces[ws.current].tabs.len(), 1);
+            assert!(ws.focused_pane().is_some());
+        });
+    }
+
+    /// With a saved workspace and no folder, the one shown last comes back
+    /// and nothing opens over it.
+    #[gpui::test]
+    fn a_launch_restores_the_workspace_shown_last(cx: &mut TestAppContext) {
+        let spaces = vec![
+            Space::new("A".into(), std::env::temp_dir()),
+            Space::new("B".into(), std::env::temp_dir()),
+        ];
+        with_workspace(cx, spaces, 1, |ws, window, cx| {
+            ws.show_launch(None, None, window, cx);
+            assert_eq!(ws.spaces.len(), 2);
+            assert_eq!(ws.current, 1);
+            assert!(ws.overlay.is_none());
+        });
+    }
+
+    /// A folder argument still selects its workspace, creating it when new.
+    #[gpui::test]
+    fn a_launch_with_a_folder_shows_its_workspace(cx: &mut TestAppContext) {
+        let folder = Folder::new("launch-folder");
+        let root = folder.0.clone();
+        let spaces = vec![Space::new("A".into(), std::env::temp_dir())];
+        with_workspace(cx, spaces, 0, move |ws, window, cx| {
+            ws.show_launch(Some(root.clone()), None, window, cx);
+            assert_eq!(ws.spaces.len(), 2);
+            assert_eq!(ws.current, 1);
+            assert_eq!(ws.spaces[ws.current].root, root);
+            assert!(ws.overlay.is_none());
+        });
+        drop(folder);
+        // The same with none saved.
+        let folder = Folder::new("launch-folder-alone");
+        let root = folder.0.clone();
+        with_workspace(cx, Vec::new(), 0, move |ws, window, cx| {
+            ws.show_launch(Some(root.clone()), None, window, cx);
+            assert_eq!(ws.spaces.len(), 1);
+            assert_eq!(ws.spaces[ws.current].root, root);
+            assert!(ws.overlay.is_none());
+        });
+    }
 }

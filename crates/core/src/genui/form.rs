@@ -268,13 +268,21 @@ impl Field {
             Value::String(s) if self.kind.has_options() => self.option_label(s).to_string(),
             Value::String(s) => s.clone(),
             Value::Array(items) if items.is_empty() => "—".into(),
-            Value::Array(items) => items
+            Value::Array(_) => self.answers(value).join(", "),
+            Value::Object(_) => value.to_string(),
+        }
+    }
+
+    /// A value for people, one entry per answer: each chosen option of a
+    /// multiselect, else the value as [`Field::display`] shows it.
+    pub fn answers(&self, value: &Value) -> Vec<String> {
+        match value {
+            Value::Array(items) if !items.is_empty() => items
                 .iter()
                 .filter_map(Value::as_str)
-                .map(|s| self.option_label(s))
-                .collect::<Vec<_>>()
-                .join(", "),
-            Value::Object(_) => value.to_string(),
+                .map(|s| self.option_label(s).to_string())
+                .collect(),
+            _ => vec![self.display(value)],
         }
     }
 }
@@ -328,7 +336,8 @@ impl Form {
                         Value::Object(_) => o.get("value").and_then(id_of),
                         _ => id_of(o),
                     }?;
-                    let label = text(o.get("label"), MAX_LABEL).unwrap_or_else(|| value.clone());
+                    // Labels are questions and answers people read whole.
+                    let label = text(o.get("label"), MAX_TEXT).unwrap_or_else(|| value.clone());
                     Some(Choice { value, label })
                 })
                 .collect();
@@ -354,7 +363,7 @@ impl Form {
                 errors.push(format!("field \"{id}\": min is greater than max"));
             }
             let mut field = Field {
-                label: text(raw.get("label"), MAX_LABEL).unwrap_or_else(|| id.clone()),
+                label: text(raw.get("label"), MAX_TEXT).unwrap_or_else(|| id.clone()),
                 help: text(raw.get("help"), MAX_TEXT),
                 placeholder: text(raw.get("placeholder"), MAX_LABEL),
                 required: raw.get("required").and_then(Value::as_bool) == Some(true),
@@ -598,6 +607,44 @@ mod tests {
         );
         assert_eq!(f.field("env").unwrap().option_label("prod"), "Production");
         assert_eq!(field_count(&f), "7 fields, 2 required");
+    }
+
+    #[test]
+    fn long_labels_are_kept_whole() {
+        let option =
+            "Estado real 'sin workspace': no se crea ninguno y se abre el explorer (más cambios)";
+        let question = format!("Ítem 6: arrancar sin workspace. {option}?");
+        let form = Form::parse(&json!({"fields": [
+            {"id": "start", "type": "radio", "label": question, "options": [{"value": "none", "label": option}]},
+            {"id": "plus", "type": "checkbox", "label": option},
+            {"id": "huge", "label": "x".repeat(MAX_TEXT + 5)}
+        ]}))
+        .unwrap();
+        assert!(option.chars().count() > MAX_LABEL);
+        assert_eq!(form.fields[0].label, question);
+        assert_eq!(form.fields[0].options[0].label, option);
+        assert_eq!(form.fields[1].label, option);
+        // Past the text limit a label is still cut.
+        let huge = &form.fields[2].label;
+        assert_eq!(huge.chars().count(), MAX_TEXT);
+        assert!(huge.ends_with('…'));
+    }
+
+    #[test]
+    fn answers_list_each_chosen_option() {
+        let f = sample();
+        let regions = f.field("regions").unwrap();
+        assert_eq!(regions.answers(&json!(["eu", "us"])), vec!["eu", "us"]);
+        assert_eq!(regions.answers(&json!([])), vec!["—"]);
+        let env = f.field("env").unwrap();
+        assert_eq!(env.answers(&json!("prod")), vec!["Production"]);
+        assert_eq!(f.field("agree").unwrap().answers(&json!(true)), vec!["yes"]);
+        assert_eq!(
+            f.field("replicas").unwrap().answers(&Value::Null),
+            vec!["—"]
+        );
+        // `display` keeps joining them for one line.
+        assert_eq!(regions.display(&json!(["eu", "us"])), "eu, us");
     }
 
     #[test]

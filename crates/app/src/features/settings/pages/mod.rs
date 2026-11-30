@@ -11,6 +11,7 @@ mod devices;
 mod extensions;
 mod general;
 mod integrations;
+mod keyboard;
 mod models;
 mod notifications;
 mod updates;
@@ -32,6 +33,7 @@ impl SettingsView {
         let sections: Div = match page {
             SettingsPage::General => general::render(self, snapshot, cx),
             SettingsPage::Appearance => appearance::render(self, snapshot, cx),
+            SettingsPage::Keyboard => keyboard::render(self, cx),
             SettingsPage::Agents => agents::render(self, snapshot, cx),
             SettingsPage::Models => models::render(self, snapshot, cx),
             SettingsPage::Devices => devices::render(self, cx),

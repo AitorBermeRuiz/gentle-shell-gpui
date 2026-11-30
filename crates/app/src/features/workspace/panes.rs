@@ -65,8 +65,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A tab lives in a workspace: with none open yet, the pane's folder
+        // becomes the first one, as if chosen in the explorer.
+        if self.spaces.is_empty() {
+            let folder = self
+                .panes
+                .get(&pane)
+                .map_or_else(|| self.root(), |p| self.pane_cwd(p, cx));
+            self.show_folder(folder, window, cx);
+        }
         let id = self.alloc_id();
-        let space = self.space_mut();
+        let Some(space) = self.space_mut() else {
+            return;
+        };
         space.tabs.push(Tab {
             id,
             pinned: false,
@@ -221,9 +232,7 @@ impl Workspace {
                     .spaces
                     .iter()
                     .find(|space| space.tabs.iter().any(|tab| tab.state.contains(&id)))
-                    .unwrap_or_else(|| self.space())
-                    .root
-                    .clone();
+                    .map_or_else(|| self.root(), |space| space.root.clone());
                 session.update(cx, |session, cx| session.change_cwd(root, window, cx));
                 self.schedule_save(cx);
             }
@@ -289,7 +298,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<PaneId> {
-        let root = self.space().root.clone();
+        let root = self.root();
         self.new_factory_pane_at(kind, target, &root, window, cx)
     }
 
@@ -426,7 +435,7 @@ impl Workspace {
         let cwd = path
             .parent()
             .map(Path::to_path_buf)
-            .unwrap_or_else(|| self.space().root.clone());
+            .unwrap_or_else(|| self.root());
         let mut pane = Pane {
             item,
             session: None,
@@ -628,7 +637,9 @@ impl Workspace {
 
     pub(super) fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let space_index = self.current;
-        let space = self.space_mut();
+        let Some(space) = self.space_mut() else {
+            return;
+        };
         let index = index.min(space.tabs.len().saturating_sub(1));
         tab_panel::record_previous(space, index);
         space.active = index;
@@ -737,8 +748,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(focused) = self.focused_pane() else {
-            let root = self.space().root.clone();
-            self.open_tab(PaneKind::Agent, root, None, None, window, cx);
+            if !self.ask_for_workspace(window, cx) {
+                let root = self.root();
+                self.open_tab(PaneKind::Agent, root, None, None, window, cx);
+            }
             return;
         };
         let (kind, target) = match what {
@@ -994,22 +1007,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let space = self.current;
         let Some(index) = self
             .space()
-            .tabs
-            .iter()
-            .position(|t| t.state.contains(&pane))
+            .and_then(|s| s.tabs.iter().position(|t| t.state.contains(&pane)))
         else {
             return;
         };
-        if self.space().tabs[index].state.len() == 1 {
+        if self.spaces[space].tabs[index].state.len() == 1 {
             self.close_tab_now(index, window, cx);
             return;
         }
-        let space = self.current;
         self.remember_close(space, index, &[pane], cx);
-        let active = index == self.space().active;
-        let tab = &mut self.space_mut().tabs[index];
+        let active = index == self.spaces[space].active;
+        let tab = &mut self.spaces[space].tabs[index];
         let tree = tab.built_tree_mut().expect("pane belongs to a built tab");
         let next = tree.focus_after_close(&pane);
         if let Some(new_tree) = tree.clone().without(&pane) {
@@ -1165,8 +1176,8 @@ impl Workspace {
         tab_panel::after_removal(&mut self.spaces[space], index);
         self.prune_tab_selection(cx);
         self.announce_close(window, cx);
-        if space == self.current && !self.space().tabs.is_empty() {
-            self.activate(self.space().active, window, cx);
+        if space == self.current && !self.spaces[space].tabs.is_empty() {
+            self.activate(self.spaces[space].active, window, cx);
         } else {
             // Closing the last tab leaves an empty workspace with no pane to
             // own the keyboard: keep the root handle focused so the

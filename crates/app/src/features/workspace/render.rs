@@ -443,7 +443,7 @@ impl Render for Workspace {
                                             this.open_empty_area_menu(event.position, window, cx);
                                         }),
                                     )
-                                    .child(self.render_workspace_chip(cx))
+                                    .children(self.render_workspace_chip(cx))
                                     .when(vertical_tabs, |row| {
                                         row.child(self.new_tab_button("title-new-tab", None, cx))
                                     })

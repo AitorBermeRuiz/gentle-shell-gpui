@@ -1238,7 +1238,7 @@ mod tests {
     fn a_pastes_token_survives_the_insertion(cx: &mut TestAppContext) {
         let dir = folder("paste");
         let (view, cx) = tab(cx, dir.clone());
-        let token = attachments::token(1);
+        let token = attachments::token(attachments::Kind::Pasted, 1);
         let text = format!("see @alp then {token}");
         view.update(cx, |view, _| {
             view.pasted
