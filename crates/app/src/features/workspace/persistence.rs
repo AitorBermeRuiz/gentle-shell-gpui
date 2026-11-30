@@ -79,6 +79,10 @@ impl Workspace {
                 None if pane.item.kind == PaneKind::Canvas => pane.session_file.clone(),
                 None => None,
             },
+            title: pane
+                .session
+                .as_ref()
+                .and_then(|session| session.read(cx).named_title()),
         })
     }
 
@@ -117,11 +121,17 @@ impl Workspace {
         }
     }
 
-    /// Re-renders when a pane's title or busy state changed.
+    /// Re-renders when a pane's title or busy state changed, and saves a
+    /// new title, so a tab restored later shows it.
     pub(super) fn refresh_titles(&mut self, cx: &mut Context<Self>) {
-        let mut changed = false;
+        let (mut changed, mut renamed) = (false, false);
         for pane in self.panes.values_mut() {
+            let before = pane.title.clone();
             changed |= pane.sync_chrome(cx);
+            renamed |= pane.title != before;
+        }
+        if renamed {
+            self.schedule_save(cx);
         }
         if changed {
             cx.notify();
@@ -189,6 +199,7 @@ mod tests {
             cwd: PathBuf::from(folder),
             path: None,
             session: None,
+            title: None,
         }
     }
 

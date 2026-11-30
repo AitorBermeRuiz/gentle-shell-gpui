@@ -5,8 +5,9 @@ use super::*;
 /// The title bar's height; overlay screens open below it.
 pub(super) const TITLE_BAR_HEIGHT: f32 = 36.;
 
-/// Paint and clip the content inside the width allocated by the row.
-fn sidebar_surface(side: Side, content: impl IntoElement) -> Div {
+/// Paint and clip the content inside the width allocated by the row; `edge`
+/// is the panel border's color ([`crate::shared::panel_borders::edge`]).
+fn sidebar_surface(side: Side, edge: Hsla, content: impl IntoElement) -> Div {
     div()
         .size_full()
         .min_w_0()
@@ -17,7 +18,7 @@ fn sidebar_surface(side: Side, content: impl IntoElement) -> Div {
         .rounded_xl()
         .bg(ui::panel())
         .border_1()
-        .border_color(gpui_kit::transparent_black())
+        .border_color(edge)
         .overflow_hidden()
         .child(content)
 }
@@ -647,6 +648,7 @@ impl Render for Workspace {
                                 )
                                 .child(sidebar_surface(
                                     Side::Tabs,
+                                    crate::shared::panel_borders::edge(cx),
                                     self.render_tab_sidebar(geometry.compact, cx),
                                 ))
                                 .when(
@@ -684,6 +686,7 @@ impl Render for Workspace {
                                 .relative()
                                 .child(sidebar_surface(
                                     Side::Files,
+                                    crate::shared::panel_borders::edge(cx),
                                     view.cached(StyleRefinement::default().size_full()),
                                 ))
                                 .when(
@@ -744,6 +747,7 @@ impl Render for Workspace {
                         .shadow(crate::shared::floating::shadow(false))
                         .child(sidebar_surface(
                             Side::Files,
+                            crate::shared::panel_borders::edge(cx),
                             v_flex()
                                 .size_full()
                                 .child(

@@ -13,18 +13,21 @@ fn sample() -> SavedState {
         cwd: PathBuf::from("/tmp/project"),
         path: None,
         session: Some(PathBuf::from("/tmp/sessions/a.jsonl")),
+        title: None,
     };
     let terminal = SavedPane {
         kind: PaneKind::Terminal,
         cwd: PathBuf::from("/tmp/project"),
         path: None,
         session: None,
+        title: None,
     };
     let file = SavedPane {
         kind: PaneKind::File,
         cwd: PathBuf::from("/tmp/project"),
         path: Some(PathBuf::from("/tmp/project/README.md")),
         session: None,
+        title: None,
     };
     SavedState {
         version: VERSION,

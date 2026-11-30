@@ -507,14 +507,15 @@ impl Workspace {
             PaneKind::Agent => {
                 let resume = saved.session.clone().filter(|p| p.exists());
                 // Started once its tab is shown (see `start_shown`).
-                return Some(self.new_agent_pane(
-                    saved.cwd.clone(),
-                    None,
-                    resume,
-                    false,
-                    window,
-                    cx,
-                ));
+                let id = self.new_agent_pane(saved.cwd.clone(), None, resume, false, window, cx);
+                if let Some(session) = self.panes.get(&id).and_then(|p| p.session.clone()) {
+                    let title = saved.title.clone();
+                    session.update(cx, |s, _| s.set_restored_title(title));
+                }
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    pane.sync_chrome(cx);
+                }
+                return Some(id);
             }
             PaneKind::Terminal => {
                 PaneFactories::get(cx).terminal.as_ref()?;
@@ -1220,6 +1221,7 @@ mod tests {
             cwd: root.join("shop.worktrees").join("restore-me"),
             path: None,
             session: Some(conversation),
+            title: None,
         };
         let space = Space::new("shop".into(), root.clone());
         with_workspace(cx, vec![space], 0, move |workspace, window, cx| {

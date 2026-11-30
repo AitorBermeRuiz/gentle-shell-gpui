@@ -10,6 +10,7 @@ pub mod gentle_state;
 pub mod kisses;
 pub mod overlay;
 pub mod pane;
+pub mod panel_borders;
 pub mod surge;
 pub mod themes;
 pub mod ui;

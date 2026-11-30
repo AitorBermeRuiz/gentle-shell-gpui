@@ -173,6 +173,7 @@ impl SessionView {
         self.cwd = cwd;
         // A conversation still waiting to be resumed belongs to the old folder.
         self.backend.pending_session = None;
+        self.restored_title = None;
         if self.backend.started {
             self.start(window, cx);
         } else {
@@ -644,6 +645,7 @@ impl SessionView {
         self.activity.jobs.clear();
         self.activity.phase = None;
         self.session_name = None;
+        self.restored_title = None;
         self.activity.agents = None;
         self.live = view::Live::default();
         self.capture = None;

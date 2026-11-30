@@ -278,6 +278,7 @@ mod tests {
                 cwd,
                 path,
                 session: None,
+                title: None,
             }),
             pinned: false,
             focused: 0,
