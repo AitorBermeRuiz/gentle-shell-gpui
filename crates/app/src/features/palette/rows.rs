@@ -111,6 +111,21 @@ impl PaletteView {
             workspace: None,
             current: false,
         });
+        // Folders last opened or closed as workspaces, most recent first.
+        rows.extend(self.recent.iter().filter_map(|folder| {
+            let (parent, name) = ui::split_path(folder);
+            fuzzy_score(&self.needle.lower, &name)?;
+            Some(Row {
+                icon: IconName::FolderClock,
+                title: name,
+                meta: String::new(),
+                detail: parent,
+                group: "Recent folders",
+                action: PaletteAction::OpenFolder(folder.clone()),
+                workspace: None,
+                current: false,
+            })
+        }));
         rows
     }
 
@@ -239,20 +254,118 @@ mod tests {
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
     use gpui_kit::{Entity, KeyBinding, TestAppContext, VisualTestContext};
 
-    use super::super::{Category, PaletteAction, PaletteInput, PaletteView};
+    use std::path::PathBuf;
+
+    use super::super::{Category, PaletteAction, PaletteInput, PaletteView, WorkspaceRow};
     use crate::features::workspaces::TabLayout;
 
     fn workspaces(cx: &mut TestAppContext) -> (Entity<PaletteView>, &mut VisualTestContext) {
+        open(cx, Category::Workspaces, Vec::new(), Vec::new())
+    }
+
+    fn open(
+        cx: &mut TestAppContext,
+        category: Category,
+        workspaces: Vec<WorkspaceRow>,
+        recent: Vec<PathBuf>,
+    ) -> (Entity<PaletteView>, &mut VisualTestContext) {
         cx.update(gpui_kit::init);
         let input = PaletteInput {
             commands: Vec::new(),
-            workspaces: Vec::new(),
+            workspaces,
+            recent,
             root: std::env::temp_dir(),
-            category: Category::Workspaces,
+            category,
             tab_layout: TabLayout::Horizontal,
             browser_card: None,
         };
         cx.add_window_view(|window, cx| PaletteView::new(input, window, cx))
+    }
+
+    fn search(view: &Entity<PaletteView>, query: &str, cx: &mut VisualTestContext) {
+        view.update_in(cx, |this, window, cx| {
+            this.query
+                .update(cx, |state, cx| state.set_value(query, window, cx));
+            this.refresh_rows(cx);
+        });
+    }
+
+    fn groups(view: &Entity<PaletteView>, cx: &VisualTestContext) -> Vec<&'static str> {
+        view.read_with(cx, |this, _| {
+            this.rows.iter().map(|row| row.group).collect()
+        })
+    }
+
+    /// Recent folders follow the workspaces in their own group, most recent
+    /// first, and open (or create) the workspace there; a query filters them
+    /// by folder name. The open workspaces keep their rows as they were.
+    #[gpui::test]
+    fn recent_folders_follow_the_workspaces(cx: &mut TestAppContext) {
+        let alpha = WorkspaceRow {
+            index: 0,
+            name: "alpha".into(),
+            tabs: 1,
+            current: true,
+            activity: Default::default(),
+        };
+        let notes = PathBuf::from("/x/notes-app");
+        let beta = PathBuf::from("/y/beta");
+        let (view, cx) = open(
+            cx,
+            Category::Workspaces,
+            vec![alpha],
+            vec![notes.clone(), beta.clone()],
+        );
+        assert_eq!(
+            titled(&view, cx),
+            [
+                ("alpha".into(), PaletteAction::SwitchWorkspace(0)),
+                ("Browse folders…".into(), PaletteAction::OpenExplorer),
+                ("notes-app".into(), PaletteAction::OpenFolder(notes)),
+                ("beta".into(), PaletteAction::OpenFolder(beta.clone())),
+            ]
+        );
+        assert_eq!(
+            groups(&view, cx),
+            [
+                "Workspaces",
+                "Workspaces",
+                "Recent folders",
+                "Recent folders"
+            ]
+        );
+
+        search(&view, "beta", cx);
+        let rows = titled(&view, cx);
+        let recent: Vec<_> = rows
+            .iter()
+            .filter(|(_, action)| matches!(action, PaletteAction::OpenFolder(_)))
+            .collect();
+        assert_eq!(
+            recent,
+            [&("beta".to_string(), PaletteAction::OpenFolder(beta))]
+        );
+        assert_eq!(rows.last().map(|(title, _)| title.as_str()), Some("beta"));
+    }
+
+    /// All keeps to the open workspaces: recent folders are a Workspaces row.
+    #[gpui::test]
+    fn recent_folders_stay_out_of_all(cx: &mut TestAppContext) {
+        let (view, cx) = open(
+            cx,
+            Category::All,
+            Vec::new(),
+            vec![PathBuf::from("/x/notes-app")],
+        );
+        for query in ["", "notes"] {
+            search(&view, query, cx);
+            assert!(
+                !titled(&view, cx)
+                    .iter()
+                    .any(|(_, action)| matches!(action, PaletteAction::OpenFolder(_))),
+                "query {query:?}"
+            );
+        }
     }
 
     fn titled(view: &Entity<PaletteView>, cx: &VisualTestContext) -> Vec<(String, PaletteAction)> {

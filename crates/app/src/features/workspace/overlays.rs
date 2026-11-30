@@ -60,6 +60,7 @@ impl Workspace {
         let input = PaletteInput {
             commands,
             workspaces,
+            recent: self.recent_folders_without_workspace(),
             root: self.root(),
             category,
             tab_layout: self.tab_layout,
@@ -314,6 +315,7 @@ impl Workspace {
                 let root = self.active_cwd(cx);
                 self.create_workspace(Some(name), root, window, cx);
             }
+            PaletteAction::OpenFolder(folder) => self.show_folder(folder, window, cx),
             PaletteAction::OpenFile(path) => self.open_file(path, window, cx),
             PaletteAction::SwitchBranch(branch) => self.confirm_switch_branch(branch, window, cx),
             PaletteAction::OpenWorktree(folder) => self.open_agent_tab(folder, window, cx),
@@ -330,7 +332,8 @@ impl Workspace {
             return;
         }
         let dir = self.active_cwd(cx);
-        let view = cx.new(|cx| ExplorerView::new(dir, window, cx));
+        let recent = self.recent_folders();
+        let view = cx.new(|cx| ExplorerView::new(dir, recent, window, cx));
         let subscription = cx.subscribe_in(
             &view,
             window,

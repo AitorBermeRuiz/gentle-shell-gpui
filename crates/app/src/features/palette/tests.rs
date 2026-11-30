@@ -25,6 +25,7 @@ fn open(cx: &mut TestAppContext, root: PathBuf) -> (Entity<PaletteView>, &mut Vi
     let input = PaletteInput {
         commands: Vec::new(),
         workspaces: Vec::new(),
+        recent: Vec::new(),
         root,
         category: Category::Commands,
         tab_layout: TabLayout::Horizontal,

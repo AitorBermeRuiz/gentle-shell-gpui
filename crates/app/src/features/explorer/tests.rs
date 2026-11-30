@@ -48,8 +48,18 @@ fn init(cx: &mut TestAppContext) {
 }
 
 fn open(cx: &mut TestAppContext, dir: PathBuf) -> (Entity<ExplorerView>, &mut VisualTestContext) {
+    open_with(cx, dir, Vec::new())
+}
+
+fn open_with(
+    cx: &mut TestAppContext,
+    dir: PathBuf,
+    recent: Vec<PathBuf>,
+) -> (Entity<ExplorerView>, &mut VisualTestContext) {
     init(cx);
-    cx.add_window_view(|window, cx| ExplorerView::new(dir, window, cx))
+    let (view, cx) = cx.add_window_view(|window, cx| ExplorerView::new(dir, recent, window, cx));
+    cx.run_until_parked();
+    (view, cx)
 }
 
 fn load(view: &Entity<ExplorerView>, dir: PathBuf, cx: &mut VisualTestContext) {
@@ -137,7 +147,8 @@ fn the_folder_is_read_off_the_ui_thread_keeping_the_previous_one_shown(cx: &mut 
 fn nothing_opens_before_the_first_folder_is_read(cx: &mut TestAppContext) {
     let root = temp("first");
     init(cx);
-    let window = cx.add_window(|window, cx| ExplorerView::new(root.0.clone(), window, cx));
+    let window =
+        cx.add_window(|window, cx| ExplorerView::new(root.0.clone(), Vec::new(), window, cx));
     let view = window.root(cx).unwrap();
     let opened = Rc::new(RefCell::new(Vec::new()));
     let seen = opened.clone();
@@ -235,6 +246,100 @@ fn a_long_folder_draws_the_rows_in_view_and_follows_the_selection(cx: &mut TestA
     assert_eq!(view.read_with(cx, |this, _| this.selected), 299);
     assert!(cx.debug_bounds(row(299)).is_some());
     assert!(cx.debug_bounds(row(0)).is_none());
+}
+
+/// What ⌘↵ would open now.
+fn opens(view: &Entity<ExplorerView>, cx: &mut VisualTestContext) -> Vec<PathBuf> {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let seen = opened.clone();
+    let _subscription = cx.update(|_, cx| {
+        cx.subscribe(view, move |_, event: &ExplorerEvent, _| {
+            if let ExplorerEvent::OpenAgent(folder) = event {
+                seen.borrow_mut().push(folder.clone());
+            }
+        })
+    });
+    view.update(cx, |this, cx| this.open_agent(cx));
+    opened.take()
+}
+
+fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    cx.debug_bounds(selector).is_some()
+}
+
+/// The recent folders top the folder the explorer opened on while nothing is
+/// typed, under a Recent header, the first one selected: ⌘↵ opens it and ↵
+/// browses into it. Typing or browsing elsewhere lists only the folder's
+/// entries; coming back brings them again, keeping the folder left selected.
+#[gpui_kit::test]
+fn recent_folders_top_the_folder_it_opened_on(cx: &mut TestAppContext) {
+    let root = temp("recent");
+    project(&root.0);
+    let elsewhere = temp("recent-elsewhere");
+    std::fs::create_dir_all(elsewhere.0.join("inner")).unwrap();
+    let other = root.0.join("repo");
+    // The folder shown is no recent row of its own (Open here opens it),
+    // however it was reached.
+    let itself = dunce::canonicalize(&root.0).unwrap();
+    let recent = vec![elsewhere.0.clone(), itself, other.clone()];
+    let (view, cx) = open_with(cx, root.0.clone(), recent);
+
+    assert!(drawn("explorer-recent-header", cx));
+    assert!(drawn("explorer-recent-0", cx));
+    assert!(drawn("explorer-recent-1", cx));
+    assert!(!drawn("explorer-recent-2", cx));
+    assert!(drawn("explorer-row-0", cx), "the folder's entries follow");
+    // The recent rows draw above the entries.
+    assert!(bounds("explorer-recent-1", cx).bottom() <= bounds("explorer-row-0", cx).top());
+    assert_eq!(opens(&view, cx), std::slice::from_ref(&elsewhere.0));
+
+    // ↓ moves to the second recent folder, then into the entries.
+    cx.simulate_keystrokes("down");
+    assert_eq!(opens(&view, cx), std::slice::from_ref(&other));
+    cx.simulate_keystrokes("down");
+    let first_entry = shown(&view, cx)[0].trim_end_matches('/').to_string();
+    assert_eq!(opens(&view, cx), [root.0.join(&first_entry)]);
+
+    // Typing filters the entries only.
+    cx.simulate_input("src");
+    assert!(!drawn("explorer-recent-0", cx));
+    assert!(!drawn("explorer-recent-header", cx));
+    assert_eq!(shown(&view, cx), ["src/"]);
+    assert_eq!(opens(&view, cx), [root.0.join("src")]);
+    // Esc clears the filter and they come back.
+    cx.simulate_keystrokes("escape");
+    assert!(drawn("explorer-recent-0", cx));
+
+    // ↵ on a recent folder browses into it, without the recent rows.
+    view.update_in(cx, |this, window, cx| {
+        this.selected = 0;
+        this.enter(0, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(dir(&view, cx), elsewhere.0);
+    assert_eq!(shown(&view, cx), ["inner/"]);
+    assert!(!drawn("explorer-recent-0", cx));
+    assert_eq!(opens(&view, cx), [elsewhere.0.join("inner")]);
+
+    // Back on the folder it opened on, from `src`: they show again and
+    // `src` stays selected.
+    load(&view, root.0.join("src"), cx);
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| this.go_up(window, cx));
+    cx.run_until_parked();
+    assert!(drawn("explorer-recent-0", cx));
+    assert_eq!(opens(&view, cx), [root.0.join("src")]);
+}
+
+/// With no recent folder the list is the folder's entries alone.
+#[gpui_kit::test]
+fn without_recent_folders_no_header_shows(cx: &mut TestAppContext) {
+    let root = temp("no-recent");
+    project(&root.0);
+    let (_view, cx) = open(cx, root.0.clone());
+    assert!(!drawn("explorer-recent-header", cx));
+    assert!(drawn("explorer-row-0", cx));
 }
 
 /// How wide `text` draws in the crumbs' type at the window's zoom.

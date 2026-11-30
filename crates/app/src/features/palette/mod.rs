@@ -121,6 +121,8 @@ pub enum PaletteAction {
     CreateWorkspace {
         name: String,
     },
+    /// Show the workspace at a recent folder, creating it when there is none.
+    OpenFolder(PathBuf),
     OpenFile(PathBuf),
     /// Asks for confirmation before running `git switch`.
     SwitchBranch(String),
@@ -210,6 +212,9 @@ pub struct PaletteInput {
     /// Slash commands of the active agent pane.
     pub commands: Vec<gentle_core::commands::SlashCommand>,
     pub workspaces: Vec<WorkspaceRow>,
+    /// Folders recently opened or closed as workspaces, most recent first,
+    /// without those open now.
+    pub recent: Vec<PathBuf>,
     /// The current workspace's root, for files and branches.
     pub root: PathBuf,
     pub category: Category,
@@ -245,6 +250,7 @@ pub struct PaletteView {
     selected: usize,
     commands: Vec<Row>,
     workspaces: Vec<WorkspaceRow>,
+    recent: Vec<PathBuf>,
     root: PathBuf,
     files: Option<Vec<FileEntry>>,
     branches: Option<Vec<Branch>>,
@@ -315,6 +321,7 @@ impl PaletteView {
             selected: 0,
             commands,
             workspaces: input.workspaces,
+            recent: input.recent,
             root: input.root,
             files: None,
             branches: None,
