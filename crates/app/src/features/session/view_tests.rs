@@ -4820,7 +4820,8 @@ fn history_picker_keeps_rows_readable_with_many_prompts(cx: &mut TestAppContext)
     let (tab, cx) = slash_tab(&[], cx);
     tab.view.update_in(cx, |view, window, cx| {
         for i in 0..30 {
-            view.prompt_history.record(&format!("Prompt {i}\nSecond line"));
+            view.prompt_history
+                .record(&format!("Prompt {i}\nSecond line"));
         }
         view.open_history_picker(window, cx);
     });
@@ -4833,6 +4834,71 @@ fn history_picker_keeps_rows_readable_with_many_prompts(cx: &mut TestAppContext)
     cx.run_until_parked();
     assert_eq!(composer_text(&tab.view, cx), "Prompt 29\nSecond line");
     assert_eq!(sent_prompts(&tab.view, cx), 0);
+}
+
+/// /history leaves a composer holding a long paste or an image alone, as ↑
+/// does: a picked prompt would replace the text and drop their tokens.
+#[gpui::test]
+fn history_picker_waits_while_a_paste_or_an_image_waits(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    view.update(cx, |view, _| view.prompt_history.record("first"));
+    let paste = gpui_kit::ClipboardItem::new_string("fn main() {}\n".repeat(8));
+    view.update_in(cx, |view, window, cx| {
+        view.paste_clipboard(&paste, window, cx)
+    });
+    let image = Attachment::from_bytes("a.png", PNG.to_vec()).unwrap();
+    let key = image.key;
+    view.update_in(cx, |view, window, cx| {
+        view.attach(vec![Ok(Loaded::Image(image))], window, cx);
+    });
+    cx.run_until_parked();
+    let text = "[Pasted text #1] [Image #1] ";
+    assert_eq!(composer_text(&view, cx), text);
+    let history = view.read_with(cx, |view, _| view.prompt_history.clone());
+
+    view.update_in(cx, |view, window, cx| view.open_history_picker(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(!drawn(cx, "prompt-history-picker"));
+    view.read_with(cx, |view, _| {
+        assert!(matches!(
+            view.transcript.items.last(),
+            Some(gentle_core::transcript::Item::Notice { text, .. })
+                if text == "Send or remove the pasted text and images before recalling a prompt."
+        ));
+    });
+    assert_eq!(composer_text(&view, cx), text);
+    assert_eq!(image_keys(&view, cx), vec![key]);
+    assert_eq!(view.read_with(cx, |view, _| view.pasted.len()), 1);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.prompt_history.clone()),
+        history
+    );
+}
+
+/// A native command typed next to an attached image is not opened natively:
+/// clearing the composer would drop the `[Image #N]` token while its chip
+/// stays, so both are left for the ordinary send path, as a long paste is.
+#[gpui::test]
+fn native_commands_leave_a_composer_with_an_image_in_sync(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    type_in_composer(&view, cx, "/bug crash ");
+    let image = Attachment::from_bytes("a.png", PNG.to_vec()).unwrap();
+    let key = image.key;
+    view.update_in(cx, |view, window, cx| {
+        view.attach(vec![Ok(Loaded::Image(image))], window, cx);
+    });
+    cx.run_until_parked();
+    let text = "/bug crash [Image #1] ";
+    assert_eq!(composer_text(&view, cx), text);
+
+    view.update_in(cx, |view, window, cx| view.submit(window, cx));
+    cx.run_until_parked();
+
+    assert_eq!(composer_text(&view, cx), text);
+    assert_eq!(image_keys(&view, cx), vec![key]);
 }
 
 /// Invalid native commands keep the draft and never enter prompt history.

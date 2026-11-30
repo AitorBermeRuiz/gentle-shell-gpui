@@ -56,14 +56,18 @@ impl SessionView {
             );
             return;
         }
-        if self.pasted.is_empty()
+        // Opening a screen clears the composer: only when it holds the
+        // command alone, as `send` intercepts, so no paste, image or file
+        // is dropped with its token or left without one.
+        let alone = self.pasted.is_empty() && self.attachments.is_empty() && self.files.is_empty();
+        if alone
             && let Some((name, _)) = builtins::split_command(&typed)
             && matches!(name, "bug" | "gentle:music")
         {
             self.open_screen_command(typed.trim_start_matches('/'), window, cx);
             return;
         }
-        if self.pasted.is_empty()
+        if alone
             && let Some((name, "")) = builtins::split_command(&typed)
             && matches!(
                 name,

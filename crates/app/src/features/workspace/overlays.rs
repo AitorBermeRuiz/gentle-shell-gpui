@@ -1101,8 +1101,27 @@ impl Workspace {
 mod tests {
     use gpui_kit::TestAppContext;
 
+    use gentle_core::commands::Screen;
+
     use super::super::tab_panel::tests::with_workspace;
-    use super::{PaletteAction, PaneKind, SavedPane, Space};
+    use super::{Overlay, PaletteAction, PaneKind, SavedPane, Space};
+
+    /// S24: `/resume` picked in the palette (or routed from an agent's
+    /// composer, which emits the same screen) opens the Sessions screen over
+    /// the workspace instead of reaching Pi. No agent tab, so no backend
+    /// starts: the composer's side is `native_pi_screens_are_visible_and_open_from_the_slash_menu`.
+    #[gpui::test]
+    fn resume_opens_the_sessions_screen(cx: &mut TestAppContext) {
+        let root = std::env::temp_dir().join(format!("gs-resume-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let space = Space::new("A".into(), root.clone());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            assert!(ws.overlay.is_none());
+            ws.run_palette_action(PaletteAction::Screen(Screen::Resume), window, cx);
+            assert!(matches!(ws.overlay, Some((Overlay::Sessions(_), _))));
+        });
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     /// A screen over the workspace takes the keyboard from the pane beneath
     /// it, so Esc reaches the workspace's CloseOverlay and never an agent's

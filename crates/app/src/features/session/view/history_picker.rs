@@ -10,7 +10,16 @@ use crate::features::session::SessionView;
 use crate::shared::ui;
 
 impl SessionView {
+    /// A composer holding long pastes or images is left alone, as ↑ leaves
+    /// it: a picked prompt would replace the text and drop their tokens.
     pub(crate) fn open_history_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.pasted.is_empty() || !self.attachments.is_empty() {
+            self.note(
+                "Send or remove the pasted text and images before recalling a prompt.".into(),
+                cx,
+            );
+            return;
+        }
         self.set_model_picker(false, window, cx);
         self.live.effort_picker = false;
         self.live.permission_picker = false;

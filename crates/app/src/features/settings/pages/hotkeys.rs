@@ -1,4 +1,5 @@
-//! Read-only, searchable keyboard shortcuts, based on the registered bindings.
+//! Read-only, searchable reference of the default keyboard shortcuts (the
+//! same declarations that bind them; `keymap.json` entries are not shown).
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
@@ -36,11 +37,11 @@ pub(super) fn render(view: &SettingsView, cx: &App) -> Div {
                         .text_xs()
                         .text_color(ui::muted())
                         .child(if cfg!(target_os = "macos") {
-                            "macOS · Current application shortcuts"
+                            "macOS · Default shortcuts"
                         } else if cfg!(target_os = "windows") {
-                            "Windows · Current application shortcuts"
+                            "Windows · Default shortcuts"
                         } else {
-                            "Linux · Current application shortcuts"
+                            "Linux · Default shortcuts"
                         }),
                 )
                 .child(ui::chip(
@@ -78,7 +79,7 @@ pub(super) fn render(view: &SettingsView, cx: &App) -> Div {
     }
     body.child(
         div().text_xs().text_color(ui::muted()).whitespace_normal().child(
-            "Shortcuts depend on the focused view. On Windows and Linux, some Ctrl combinations belong to the terminal while it has focus. This reference lists Desktop bindings, not the terminal application's own shortcuts.",
+            "Shortcuts depend on the focused view. On Windows and Linux, some Ctrl combinations belong to the terminal while it has focus. This reference lists the Desktop's default bindings, before keymap.json changes them, not the terminal application's own shortcuts.",
         ),
     )
 }
