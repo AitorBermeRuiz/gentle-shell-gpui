@@ -22,7 +22,8 @@ use super::view::{
 };
 use crate::shared::ui;
 use gentle_core::activity::{
-    AgentTask, Progress, ProjectedProgress, Thread, ThreadItem, helper_progress,
+    AgentTally, AgentTask, Progress, ProjectedProgress, Thread, ThreadItem, format_cost,
+    helper_progress, is_active_status,
 };
 use gentle_core::gentle_state::{Job, JobOutcome};
 use gentle_core::transcript::format_tokens;
@@ -83,38 +84,36 @@ impl AgentsFilter {
 /// it has one, adds time, label and thread, and the live step and counts
 /// only for an older Shell whose projection carries none.
 #[derive(Clone, Copy)]
-enum Helper<'a> {
+pub(super) enum Helper<'a> {
     Structured(&'a DesktopAgent, Option<&'a AgentTask>),
     Legacy(&'a AgentTask),
 }
 
 impl<'a> Helper<'a> {
-    fn id(&self) -> &str {
+    pub(super) fn id(&self) -> &str {
         match self {
             Self::Structured(agent, _) => &agent.id,
             Self::Legacy(task) => &task.summary.id,
         }
     }
 
-    fn agent(&self) -> &str {
+    pub(super) fn agent(&self) -> &str {
         match self {
             Self::Structured(agent, _) => &agent.agent,
             Self::Legacy(task) => &task.summary.agent,
         }
     }
 
-    fn status(&self) -> &str {
+    pub(super) fn status(&self) -> &str {
         match self {
             Self::Structured(agent, _) => &agent.status,
             Self::Legacy(task) => &task.summary.status,
         }
     }
 
-    fn is_active(&self) -> bool {
+    pub(super) fn is_active(&self) -> bool {
         match self {
-            Self::Structured(agent, _) => {
-                matches!(agent.status.as_str(), "running" | "queued" | "waiting")
-            }
+            Self::Structured(agent, _) => is_active_status(&agent.status),
             Self::Legacy(task) => task.summary.is_active(),
         }
     }
@@ -127,8 +126,37 @@ impl<'a> Helper<'a> {
         }
     }
 
-    fn label(&self) -> Option<&str> {
+    pub(super) fn label(&self) -> Option<&str> {
         self.live()?.summary.label.as_deref()
+    }
+
+    /// What it spent, where the structured channel carries it.
+    pub(super) fn cost(&self) -> Option<f64> {
+        match self {
+            Self::Structured(agent, _) => Some(agent.usage.cost),
+            Self::Legacy(_) => None,
+        }
+    }
+
+    /// Its model and effort (`model · effort`), from the structured channel.
+    pub(super) fn model_effort(&self) -> Option<String> {
+        match self {
+            Self::Structured(agent, _) => gentle_core::activity::model_effort(
+                agent.model.as_deref(),
+                agent.thinking.as_deref(),
+            ),
+            Self::Legacy(_) => None,
+        }
+    }
+
+    /// Tokens, cost and run time, as one line (`34k · $0.2700 · 25.0s`).
+    pub(super) fn figures(&self, now: u64) -> String {
+        let tokens = match self {
+            Self::Structured(agent, _) => Some(agent.usage.total),
+            Self::Legacy(_) => None,
+        };
+        let elapsed = self.elapsed_ms(now).map(ui::format_duration);
+        gentle_core::activity::agent_figures(tokens, self.cost(), elapsed.as_deref())
     }
 
     /// The model Gentle Shell routed this helper to; the legacy widget does
@@ -162,11 +190,11 @@ impl<'a> Helper<'a> {
         }
     }
 
-    fn last_step(&self) -> Option<String> {
+    pub(super) fn last_step(&self) -> Option<String> {
         self.progress().step
     }
 
-    fn elapsed_ms(&self, now: u64) -> Option<u64> {
+    pub(super) fn elapsed_ms(&self, now: u64) -> Option<u64> {
         self.live()?.summary.elapsed_ms(now)
     }
 
@@ -193,12 +221,6 @@ pub fn agent_usage_lines(agent: &DesktopAgent) -> Vec<(&'static str, String)> {
         ("Cache read", token(usage.cache)),
         ("Reasoning", token(usage.reasoning)),
     ]
-}
-
-/// A billed cost as money; the protocol carries a fractional, non-negative
-/// number.
-fn format_cost(cost: f64) -> String {
-    format!("${cost:.4}")
 }
 
 /// A count (turns, tools) neither source carries for this helper.
@@ -229,6 +251,15 @@ pub(super) struct ThreadMarkdown {
     /// (`dropped` + its index in the window), so it keeps its state as
     /// older items leave the window.
     pub(super) blocks: HashMap<(usize, usize), (Entity<TextViewState>, usize, usize)>,
+}
+
+/// The docked Agents panel (`features::agents_dock`) on the session it
+/// shows: `open` while it shows this session's helpers, `activity` the
+/// helper whose activity it shows instead of the list.
+#[derive(Default)]
+pub struct AgentsDockState {
+    pub open: bool,
+    pub activity: Option<String>,
 }
 
 pub fn status_color(status: &str) -> Hsla {
@@ -442,13 +473,11 @@ impl SessionView {
         self.job_output._poll = Task::ready(());
     }
 
-    /// Read the thread of the helper the Activity tab shows when the
+    /// Read the thread of the helper whose activity is on screen when the
     /// `gentle-agents` widget has none for it (the widget wins when it has
     /// one), and stop reading it otherwise.
     pub(super) fn sync_subagent_thread(&mut self, cx: &mut Context<Self>) {
-        let shown = (self.agents_panel.open && self.agents_panel.tab == AgentsTab::Activity)
-            .then(|| self.selected_helper())
-            .flatten();
+        let shown = self.shown_thread_helper();
         let shown_id = shown
             .map(|helper| helper.id().to_string())
             .unwrap_or_default();
@@ -673,7 +702,7 @@ fn job_output_well(output: Option<(String, bool)>, failure: Option<Failure>) -> 
 }
 
 /// What a tab shows while it has nothing to list.
-fn empty_state(icon: IconName, text: &'static str) -> AnyElement {
+pub(super) fn empty_state(icon: IconName, text: &'static str) -> AnyElement {
     v_flex()
         .pt_10()
         .items_center()
@@ -691,7 +720,7 @@ fn empty_state(icon: IconName, text: &'static str) -> AnyElement {
 }
 
 /// Wall-clock milliseconds, the unit of the activity document's timestamps.
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -704,14 +733,27 @@ impl SessionView {
         if select.is_some() {
             self.agents_panel.selected = select;
         }
-        // Tick running times once a second while the panel is open.
+        self.run_agents_ticker(cx);
+        self.sync_subagent_thread(cx);
+        cx.emit(super::SessionEvent::AgentsPanelChanged);
+        cx.notify();
+    }
+
+    /// Whether the Agents window or the docked panel shows this session.
+    fn agents_shown(&self) -> bool {
+        self.agents_panel.open || self.agents_dock.open
+    }
+
+    /// Tick running times once a second while the Agents window or the
+    /// docked panel shows this session.
+    fn run_agents_ticker(&mut self, cx: &mut Context<Self>) {
         self._agents_ticker = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 crate::shared::diagnostics::tick();
                 let keep = this
                     .update(cx, |this, cx| {
-                        let open = this.agents_panel.open;
+                        let open = this.agents_shown();
                         if open
                             && this
                                 .activity
@@ -722,7 +764,7 @@ impl SessionView {
                             cx.notify();
                         }
                         // The selection or the widget may have moved: read
-                        // the thread the Activity tab now needs, if any.
+                        // the thread the activity on screen now needs, if any.
                         if open {
                             this.sync_subagent_thread(cx);
                         }
@@ -734,14 +776,13 @@ impl SessionView {
                 }
             }
         });
-        self.sync_subagent_thread(cx);
-        cx.emit(super::SessionEvent::AgentsPanelChanged);
-        cx.notify();
     }
 
     pub(super) fn close_agents(&mut self, cx: &mut Context<Self>) {
         self.agents_panel.open = false;
-        self._agents_ticker = Task::ready(());
+        if !self.agents_dock.open {
+            self._agents_ticker = Task::ready(());
+        }
         self.sync_subagent_thread(cx);
         self.stop_job_output(cx);
         cx.emit(super::SessionEvent::AgentsPanelChanged);
@@ -750,7 +791,7 @@ impl SessionView {
 
     /// The helpers to show: structured first once the channel seeded them, the
     /// legacy `gentle-agents` widget otherwise.
-    fn helpers(&self) -> Vec<Helper<'_>> {
+    pub(super) fn helpers(&self) -> Vec<Helper<'_>> {
         if self.desktop.subagents_ready() {
             let live = |id: &str| {
                 self.activity
@@ -793,7 +834,7 @@ impl SessionView {
             .map(str::to_string)
     }
 
-    fn selected_helper(&self) -> Option<Helper<'_>> {
+    pub(super) fn selected_helper(&self) -> Option<Helper<'_>> {
         let helpers = self.helpers();
         let id = self.agents_panel.selected.as_deref();
         helpers
@@ -801,6 +842,73 @@ impl SessionView {
             .copied()
             .find(|helper| Some(helper.id()) == id)
             .or_else(|| helpers.first().copied())
+    }
+
+    /// Whether the Agents window shows a helper's activity: it then owns
+    /// the one thread on screen, and the docked panel shows none.
+    pub(super) fn agents_window_on_activity(&self) -> bool {
+        self.agents_panel.open && self.agents_panel.tab == AgentsTab::Activity
+    }
+
+    /// The helper whose activity the docked panel shows, while it still
+    /// exists; the list otherwise.
+    pub(super) fn dock_helper(&self) -> Option<Helper<'_>> {
+        let id = self.agents_dock.activity.as_deref()?;
+        self.helpers().into_iter().find(|helper| helper.id() == id)
+    }
+
+    /// The helper whose activity is on screen: the Agents window's on its
+    /// Activity tab, else the docked panel's.
+    fn shown_thread_helper(&self) -> Option<Helper<'_>> {
+        if self.agents_window_on_activity() {
+            self.selected_helper()
+        } else if self.agents_dock.open {
+            self.dock_helper()
+        } else {
+            None
+        }
+    }
+
+    /// The docked Agents panel started or stopped showing this session.
+    pub fn set_agents_dock(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.agents_dock.open == open {
+            return;
+        }
+        self.agents_dock.open = open;
+        if open {
+            self.run_agents_ticker(cx);
+        } else if !self.agents_panel.open {
+            self._agents_ticker = Task::ready(());
+        }
+        self.sync_subagent_thread(cx);
+        cx.notify();
+    }
+
+    /// Show helper `id`'s activity: in the docked Agents panel when it
+    /// shows this session, else in the Agents window on its Activity tab.
+    pub fn show_agent_activity(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.agents_dock.open {
+            self.show_dock_activity(Some(id), cx);
+        } else {
+            self.agents_panel.tab = AgentsTab::Activity;
+            self.open_agents(Some(id), cx);
+        }
+    }
+
+    /// The docked panel shows helper `id`'s activity, or the list for none.
+    pub(super) fn show_dock_activity(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.agents_dock.activity = id;
+        self.sync_subagent_thread(cx);
+        cx.notify();
+    }
+
+    /// The docked panel's header: how many helpers work, ended and spent.
+    pub fn agents_tally(&self) -> AgentTally {
+        AgentTally::of(
+            self.helpers()
+                .iter()
+                .map(|helper| (helper.status(), helper.cost())),
+        )
     }
 
     /// Stop one helper over `cancel_subagent`; the legacy prompt stays only for
@@ -984,50 +1092,8 @@ impl SessionView {
             AgentsTab::Agents => {
                 self.render_agents_table(&visible, selected_id.as_deref(), now, cx)
             }
-            // The thread is the `gentle-agents` widget's entry for the same
-            // task id when it has one; otherwise `get_subagent_thread` reads
-            // it, where the peer offers that.
             AgentsTab::Activity => match selected {
-                Some(Helper::Legacy(task) | Helper::Structured(_, Some(task))) => {
-                    self.render_thread(&task.summary.id, &task.thread, false, cx)
-                }
-                Some(Helper::Structured(agent, None)) => {
-                    match self.desktop.output().thread().filter(|t| t.id == agent.id) {
-                        Some(ThreadWatch {
-                            thread: Some(thread),
-                            ..
-                        }) if thread.items.is_empty() => {
-                            empty_state(IconName::MessageSquare, "This helper has no activity yet.")
-                        }
-                        Some(ThreadWatch {
-                            thread: Some(thread),
-                            truncated,
-                            ..
-                        }) => self.render_thread(&agent.id, thread, *truncated, cx),
-                        Some(ThreadWatch {
-                            failure: Some(failure),
-                            ..
-                        }) => empty_state(
-                            IconName::MessageSquare,
-                            match failure {
-                                Failure::Gone => {
-                                    "Gentle Shell no longer keeps this helper's activity."
-                                }
-                                Failure::Unavailable => {
-                                    "Gentle Shell can't read helper activity right now."
-                                }
-                                Failure::Failed => "This helper's activity could not be read.",
-                            },
-                        ),
-                        Some(_) => {
-                            empty_state(IconName::MessageSquare, "Reading this helper's activity…")
-                        }
-                        None => empty_state(
-                            IconName::MessageSquare,
-                            "Gentle Shell has not published an activity thread for this helper.",
-                        ),
-                    }
-                }
+                Some(helper) => self.render_helper_activity(helper, cx),
                 None => no_subagents(),
             },
             AgentsTab::Jobs if jobs.is_empty() => empty_state(
@@ -1185,6 +1251,57 @@ impl SessionView {
                 ))
                 .into_any_element(),
         )
+    }
+
+    /// A helper's activity, in the Agents window and the docked panel. The
+    /// thread is the `gentle-agents` widget's entry for the same task id
+    /// when it has one; otherwise `get_subagent_thread` reads it, where the
+    /// peer offers that.
+    pub(super) fn render_helper_activity(
+        &self,
+        helper: Helper,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match helper {
+            Helper::Legacy(task) | Helper::Structured(_, Some(task)) => {
+                self.render_thread(&task.summary.id, &task.thread, false, cx)
+            }
+            Helper::Structured(agent, None) => {
+                match self.desktop.output().thread().filter(|t| t.id == agent.id) {
+                    Some(ThreadWatch {
+                        thread: Some(thread),
+                        ..
+                    }) if thread.items.is_empty() => {
+                        empty_state(IconName::MessageSquare, "This helper has no activity yet.")
+                    }
+                    Some(ThreadWatch {
+                        thread: Some(thread),
+                        truncated,
+                        ..
+                    }) => self.render_thread(&agent.id, thread, *truncated, cx),
+                    Some(ThreadWatch {
+                        failure: Some(failure),
+                        ..
+                    }) => empty_state(
+                        IconName::MessageSquare,
+                        match failure {
+                            Failure::Gone => "Gentle Shell no longer keeps this helper's activity.",
+                            Failure::Unavailable => {
+                                "Gentle Shell can't read helper activity right now."
+                            }
+                            Failure::Failed => "This helper's activity could not be read.",
+                        },
+                    ),
+                    Some(_) => {
+                        empty_state(IconName::MessageSquare, "Reading this helper's activity…")
+                    }
+                    None => empty_state(
+                        IconName::MessageSquare,
+                        "Gentle Shell has not published an activity thread for this helper.",
+                    ),
+                }
+            }
+        }
     }
 
     fn render_agents_table(
@@ -1715,7 +1832,7 @@ fn kind_chip(text: String) -> Div {
 mod tests {
     use pi_rpc::desktop_rpc::{DesktopAgent, DesktopAgentStep, DesktopAgentUsage};
 
-    use super::{agent_usage_lines, format_cost};
+    use super::agent_usage_lines;
 
     fn agent(model: Option<&str>, usage: DesktopAgentUsage) -> DesktopAgent {
         DesktopAgent {
@@ -1772,12 +1889,5 @@ mod tests {
         assert_eq!(lines[2].1, "unavailable");
         assert_eq!(lines[3].1, "unavailable");
         assert_eq!(lines[4].1, "unavailable");
-    }
-
-    #[test]
-    fn cost_is_money() {
-        assert_eq!(format_cost(0.0421), "$0.0421");
-        assert_eq!(format_cost(0.0), "$0.0000");
-        assert_eq!(format_cost(1.5), "$1.5000");
     }
 }

@@ -2576,18 +2576,30 @@ impl Render for SessionView {
 
 impl SessionView {
     /// "Press ⌃C again to close" in the conversation's corner, above the
-    /// composer, while a second Ctrl+C would close the pane.
+    /// composer, while a second Ctrl+C would close the pane; "Press Esc again
+    /// to stop" there while a second Esc would stop the turn.
     fn render_close_hint(&self, cx: &App) -> Option<AnyElement> {
-        self.live.double_interrupt.armed()?;
+        let font = cx.theme().font_family.clone();
+        let hint = if self.live.double_interrupt.armed().is_some() {
+            ui::close_hint(self.live.close_hints, font).into_any_element()
+        } else if self.live.escape_stop.armed().is_some() && self.stoppable() {
+            div()
+                .debug_selector(|| "escape-stop-hint".into())
+                .child(ui::press_again_hint(
+                    self.live.close_hints,
+                    "Press Esc again to stop".into(),
+                    font,
+                ))
+                .into_any_element()
+        } else {
+            return None;
+        };
         Some(
             div()
                 .absolute()
                 .bottom(rems(12. / 16.))
                 .right(rems(1.))
-                .child(ui::close_hint(
-                    self.live.close_hints,
-                    cx.theme().font_family.clone(),
-                ))
+                .child(hint)
                 .into_any_element(),
         )
     }

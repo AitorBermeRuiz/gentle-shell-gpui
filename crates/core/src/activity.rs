@@ -107,9 +107,14 @@ pub fn parse(lines: &[String]) -> Option<Activity> {
     serde_json::from_value(value).ok()
 }
 
+/// Whether a helper with this status is still at work.
+pub fn is_active_status(status: &str) -> bool {
+    matches!(status, "running" | "queued" | "waiting")
+}
+
 impl TaskSummary {
     pub fn is_active(&self) -> bool {
-        matches!(self.status.as_str(), "running" | "queued" | "waiting")
+        is_active_status(&self.status)
     }
 
     /// Run time so far, or the final duration once ended.
@@ -222,6 +227,73 @@ pub fn helper_progress(projected: ProjectedProgress<'_>, widget: Option<&TaskSum
             .and_then(|summary| summary.last_step.clone())
             .or_else(|| Some(projected.step.to_string())),
     }
+}
+
+/// A billed cost as money; the protocol carries a fractional, non-negative
+/// number.
+pub fn format_cost(cost: f64) -> String {
+    format!("${cost:.4}")
+}
+
+/// The Agents dock's header: how many helpers are at work, how many ended,
+/// and what the ones that carry a cost spent.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AgentTally {
+    pub active: usize,
+    pub done: usize,
+    /// `None` while no helper carries a cost (the legacy widget has none).
+    pub cost: Option<f64>,
+}
+
+impl AgentTally {
+    /// From each helper's status and cost.
+    pub fn of<'a>(helpers: impl IntoIterator<Item = (&'a str, Option<f64>)>) -> Self {
+        let mut tally = Self::default();
+        for (status, cost) in helpers {
+            if is_active_status(status) {
+                tally.active += 1;
+            } else {
+                tally.done += 1;
+            }
+            if let Some(cost) = cost {
+                tally.cost = Some(tally.cost.unwrap_or(0.) + cost);
+            }
+        }
+        tally
+    }
+
+    /// `1 active · 1 done · $0.2700`, the cost only when one is known.
+    pub fn summary(&self) -> String {
+        let mut text = format!("{} active · {} done", self.active, self.done);
+        if let Some(cost) = self.cost {
+            text.push_str(&format!(" · {}", format_cost(cost)));
+        }
+        text
+    }
+}
+
+/// A helper's model and effort (`anthropic/claude-sonnet-4 · high`); none
+/// without a model.
+pub fn model_effort(model: Option<&str>, effort: Option<&str>) -> Option<String> {
+    model.map(|model| match effort {
+        Some(effort) => format!("{model} · {effort}"),
+        None => model.to_string(),
+    })
+}
+
+/// A helper's figures, as Gentle Shell's agents card shows them: tokens,
+/// cost and run time (`34k · $0.2700 · 25.0s`). What the helper does not
+/// carry is left out.
+pub fn agent_figures(tokens: Option<u64>, cost: Option<f64>, elapsed: Option<&str>) -> String {
+    [
+        tokens.map(crate::transcript::format_tokens),
+        cost.map(format_cost),
+        elapsed.map(str::to_string),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ")
 }
 
 #[cfg(test)]
@@ -368,5 +440,69 @@ mod tests {
                 step: Some("running".into()),
             }
         );
+    }
+
+    #[test]
+    fn the_tally_counts_working_and_ended_helpers_and_what_they_spent() {
+        let tally = AgentTally::of([
+            ("running", Some(0.27)),
+            ("waiting", None),
+            ("queued", Some(0.0)),
+            ("completed", Some(0.03)),
+            ("failed", None),
+        ]);
+        assert_eq!(tally.active, 3);
+        assert_eq!(tally.done, 2);
+        assert!((tally.cost.unwrap() - 0.30).abs() < 1e-9);
+        assert_eq!(tally.summary(), "3 active · 2 done · $0.3000");
+
+        // The legacy widget carries no cost: none is invented.
+        let unpriced = AgentTally::of([("running", None), ("done", None)]);
+        assert_eq!(unpriced.cost, None);
+        assert_eq!(unpriced.summary(), "1 active · 1 done");
+
+        let empty = AgentTally::of([]);
+        assert_eq!(empty, AgentTally::default());
+        assert_eq!(empty.summary(), "0 active · 0 done");
+    }
+
+    #[test]
+    fn active_statuses_are_the_ones_still_at_work() {
+        for status in ["running", "queued", "waiting"] {
+            assert!(is_active_status(status), "{status}");
+        }
+        for status in ["done", "completed", "failed", "cancelled", ""] {
+            assert!(!is_active_status(status), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_helper_row_names_its_model_and_effort_then_its_figures() {
+        assert_eq!(
+            model_effort(Some("anthropic/claude-sonnet-4"), Some("high")).as_deref(),
+            Some("anthropic/claude-sonnet-4 · high")
+        );
+        assert_eq!(
+            model_effort(Some("openai/gpt-5"), None).as_deref(),
+            Some("openai/gpt-5")
+        );
+        // No model: the effort alone says nothing.
+        assert_eq!(model_effort(None, Some("high")), None);
+
+        assert_eq!(
+            agent_figures(Some(34_000), Some(0.27), Some("25.0s")),
+            "34k · $0.2700 · 25.0s"
+        );
+        // What the helper doesn't carry is left out, never zeroed.
+        assert_eq!(agent_figures(None, None, Some("3.0s")), "3.0s");
+        assert_eq!(agent_figures(Some(900), None, None), "900");
+        assert_eq!(agent_figures(None, None, None), "");
+    }
+
+    #[test]
+    fn cost_is_money() {
+        assert_eq!(format_cost(0.0421), "$0.0421");
+        assert_eq!(format_cost(0.0), "$0.0000");
+        assert_eq!(format_cost(1.5), "$1.5000");
     }
 }

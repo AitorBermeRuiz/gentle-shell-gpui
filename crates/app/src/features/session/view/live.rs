@@ -89,7 +89,12 @@ pub(in crate::features::session) struct Live {
         gentle_core::double_interrupt::DoubleInterrupt,
     /// Ctrl+C went down and hasn't come up: a key repeat, never a second press.
     pub(in crate::features::session) interrupt_held: bool,
-    /// Counts the close hints shown, so each one runs its own fade.
+    /// A first Esc while a turn or `!command` runs, waiting for the second
+    /// that stops it.
+    pub(in crate::features::session) escape_stop: gentle_core::double_interrupt::DoubleInterrupt,
+    /// Esc went down and hasn't come up: a key repeat, never a second press.
+    pub(in crate::features::session) escape_down: bool,
+    /// Counts the close and stop hints shown, so each one runs its own fade.
     pub(in crate::features::session) close_hints: u64,
 }
 

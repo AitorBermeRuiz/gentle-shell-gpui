@@ -474,7 +474,7 @@ crate::app::shortcuts::define_shortcuts! {
     ("Navigation", "Quit application", if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None),
     ("Navigation", "Close overlay", "escape", workspace::CloseOverlay, Some("GentleWorkspace")),
     ("Navigation", "Restore maximized browser card", "escape", crate::features::browser::RestoreCard, Some(crate::features::browser::CONTEXT)),
-    ("Agents", "Abort or dismiss", "escape", session::Abort, Some("GentleSession && !pane_mode")),
+    ("Agents", "Dismiss, or press twice to stop the response", "escape", session::Abort, Some("GentleSession && !pane_mode")),
     ("Agents", "Stop response", if cfg!(target_os = "macos") { "cmd-." } else { "ctrl-." }, session::Stop, Some(session::CONTEXT)),
     ("Agents", "Toggle Agents panel", if cfg!(target_os = "macos") { "cmd-shift-a" } else { "ctrl-shift-a" }, session::ToggleAgents, Some(session::CONTEXT)),
     // ⌘N in an agent: a new session in a new agent tab, as ⌘T, never in

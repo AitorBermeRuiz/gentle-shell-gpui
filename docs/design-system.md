@@ -282,7 +282,7 @@ Panel coexistence is a workspace-level decision. A tool cannot independently tak
 | --- | --- |
 | Activity rails | May coexist on either side if the remaining workspace fits; empty rails take no space. Keep access to tools through Commands when a rail is not shown. |
 | Workspace navigator | Owns the vertical tab presentation. May compact to a rail with usable tab entries, but must not disappear while tabs are vertical. Horizontal tabs use the title-bar workspace switcher instead. |
-| Files, Changes, Branches, Git History, Engram | The right tool dock is a shared slot; switching tools replaces the displayed view in that slot, not the underlying workspace or its sessions. |
+| Files, Changes, Branches, Git History, Engram, Agents | The right tool dock is a shared slot; switching tools replaces the displayed view in that slot, not the underlying workspace or its sessions. |
 | Additional browser/device or other auxiliary docks | Coexist only when the total space budget permits. Define a compact or on-demand presentation rather than squeezing the primary workspace below its minimum. |
 | Overlay screens | Use the established screen/scrim pattern; fit the available bounds and keep close/back actions accessible. Do not create a second persistent dock merely to show a screen. |
 
