@@ -1,7 +1,7 @@
 //! What a prompt carries besides its typed text, as far as that is rules
-//! only: regular files named by path in the prompt, long pasted texts and the
-//! `[Pasted text #N]` composer tokens that stand for them, and the `[Image #N]`
-//! tokens of messages sent before images left the composer. Reading a path,
+//! only: regular files named by path in the prompt, long pasted texts, and the
+//! `[Pasted text #N]` and `[Image #N]` composer tokens that stand for the
+//! pastes and the images. Reading a path,
 //! sniffing and encoding an image and decoding conversation images need GPUI
 //! and the filesystem: they stay in the app
 //! (`features/session/attachments.rs`), which calls this module.
@@ -438,10 +438,35 @@ pub fn human_size(bytes: u64) -> String {
 
 // ── Tokens ─────────────────────────────────────────────────────────────────
 
-/// The composer token pasted text `n` (1-based) stands for. Images have no
-/// token: they wait in the strip above the composer, numbered there.
-pub fn token(n: usize) -> String {
-    format!("[Pasted text #{n}]")
+/// What a composer token stands for. Each kind is numbered on its own:
+/// `[Image #2]` is the second image in the strip (and in the prompt's
+/// `images`), `[Pasted text #2]` the second paste.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Image,
+    Pasted,
+}
+
+impl Kind {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Image => "Image",
+            Self::Pasted => "Pasted text",
+        }
+    }
+
+    /// `[` and the name: where a token of this kind starts.
+    const fn open(self) -> &'static str {
+        match self {
+            Self::Image => "[Image",
+            Self::Pasted => "[Pasted text",
+        }
+    }
+}
+
+/// The composer token for attachment `n` (1-based) of `kind`.
+pub fn token(kind: Kind, n: usize) -> String {
+    format!("[{} #{n}]", kind.name())
 }
 
 /// Whether a token inserted after `before` needs a space ahead of it.
@@ -449,25 +474,11 @@ pub fn needs_lead(before: Option<char>) -> bool {
     before.is_some_and(|c| !c.is_whitespace())
 }
 
-/// `[` and the name: where a paste's token starts.
-const OPEN: &str = "[Pasted text";
-
-/// Where an image token starts in messages sent before images left the
-/// composer.
-const IMAGE_OPEN: &str = "[Image";
-
-/// Every paste token in `text`, spelled `[Pasted text #N]` or
-/// `[Pasted text#N]`: byte range and number.
-pub fn find_tokens(text: &str) -> Vec<(Range<usize>, usize)> {
-    find_named(text, OPEN)
-}
-
-/// A sent message's text with each old `[Image #N]` token shown as `🖼 #N`:
-/// sessions from before images left the composer still carry them.
+/// A sent message's text with each `[Image #N]` token shown as `🖼 #N`.
 pub fn chip_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    for (range, number) in find_named(text, IMAGE_OPEN) {
+    for (range, number) in find_tokens(text, Kind::Image) {
         out.push_str(&text[last..range.start]);
         out.push_str(&format!("🖼 #{number}"));
         last = range.end;
@@ -476,9 +487,10 @@ pub fn chip_text(text: &str) -> String {
     out
 }
 
-/// Every token opened by `open` (`[` and its name), spelled `{open} #N]` or
-/// `{open}#N]`: byte range and number.
-fn find_named(text: &str, open: &str) -> Vec<(Range<usize>, usize)> {
+/// Every token of `kind` in `text`, spelled `[Image #N]` or `[Image#N]`
+/// (`[Pasted text #N]` or `[Pasted text#N]`): byte range and number.
+pub fn find_tokens(text: &str, kind: Kind) -> Vec<(Range<usize>, usize)> {
+    let open = kind.open();
     let mut found = Vec::new();
     let mut from = 0;
     while let Some(offset) = text[from..].find(open) {
@@ -502,12 +514,13 @@ fn find_named(text: &str, open: &str) -> Vec<(Range<usize>, usize)> {
     found
 }
 
-/// `text` after paste `removed` is dropped: its token goes (with one
-/// adjoining space) and later tokens shift down so `#N` stays the N-th one.
-pub fn remove_token(text: &str, removed: usize) -> String {
+/// `text` after attachment `removed` of `kind` is dropped: its token goes
+/// (with one adjoining space) and later tokens of that kind shift down so
+/// `#N` stays the N-th one.
+pub fn remove_token(text: &str, kind: Kind, removed: usize) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    for (range, number) in find_tokens(text) {
+    for (range, number) in find_tokens(text, kind) {
         out.push_str(&text[last..range.start]);
         last = range.end;
         if number == removed {
@@ -517,7 +530,7 @@ pub fn remove_token(text: &str, removed: usize) -> String {
                 out.pop();
             }
         } else if number > removed {
-            out.push_str(&token(number - 1));
+            out.push_str(&token(kind, number - 1));
         } else {
             out.push_str(&text[range]);
         }
@@ -526,10 +539,10 @@ pub fn remove_token(text: &str, removed: usize) -> String {
     out
 }
 
-/// Which of the `count` pastes still have a token in `text`: their numbers,
-/// ascending, each once.
-pub fn present(text: &str, count: usize) -> Vec<usize> {
-    let mut numbers: Vec<usize> = find_tokens(text)
+/// Which of the `count` attachments of `kind` still have a token in `text`:
+/// their numbers, ascending, each once.
+pub fn present(text: &str, kind: Kind, count: usize) -> Vec<usize> {
+    let mut numbers: Vec<usize> = find_tokens(text, kind)
         .into_iter()
         .map(|(_, number)| number)
         .filter(|number| (1..=count).contains(number))
@@ -539,16 +552,16 @@ pub fn present(text: &str, count: usize) -> Vec<usize> {
     numbers
 }
 
-/// `text` once only the pastes `kept` (ascending, from [`present`]) remain:
-/// the i-th kept one's tokens become `#i`. Numbers not kept (typed past the
-/// last paste) stay as typed.
-pub fn renumber(text: &str, kept: &[usize]) -> String {
+/// `text` once only the attachments of `kind` `kept` (ascending, from
+/// [`present`]) remain: the i-th kept one's tokens become `#i`. Numbers not
+/// kept (typed past the last attachment) stay as typed.
+pub fn renumber(text: &str, kind: Kind, kept: &[usize]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    for (range, number) in find_tokens(text) {
+    for (range, number) in find_tokens(text, kind) {
         out.push_str(&text[last..range.start]);
         match kept.binary_search(&number) {
-            Ok(ix) => out.push_str(&token(ix + 1)),
+            Ok(ix) => out.push_str(&token(kind, ix + 1)),
             Err(_) => out.push_str(&text[range.clone()]),
         }
         last = range.end;
@@ -624,7 +637,7 @@ fn preview(text: &str) -> String {
 /// verbatim. Tokens past the last paste stay as typed, and tokens inside a
 /// pasted text are its own content: they are not expanded again.
 pub fn expand(text: &str, pasted: &[PastedText]) -> String {
-    let tokens = find_tokens(text);
+    let tokens = find_tokens(text, Kind::Pasted);
     let pasted_len: usize = pasted.iter().map(|p| p.text.len()).sum();
     let mut out = String::with_capacity(text.len() + pasted_len);
     let mut last = 0;
@@ -1167,7 +1180,7 @@ mod tests {
     #[test]
     fn finds_both_token_spellings() {
         let text = "a [Pasted text #1] b [Pasted text#22] [Pasted text #] [Pasted text #3 [Pasted text #4]";
-        let found: Vec<_> = find_tokens(text)
+        let found: Vec<_> = find_tokens(text, Kind::Pasted)
             .into_iter()
             .map(|(r, n)| (&text[r], n))
             .collect();
@@ -1181,10 +1194,10 @@ mod tests {
         );
     }
 
-    /// S7: messages sent before images left the composer keep their
-    /// `[Image #N]` text; the conversation still shows them as chips.
+    /// S7: a sent message's `[Image #N]` text shows as chips in the
+    /// conversation, old sessions' and new ones' alike.
     #[test]
-    fn history_shows_old_image_tokens_as_chips() {
+    fn history_shows_image_tokens_as_chips() {
         let text = chip_text("see [Image #1] and [Image#2], not [Image #] or [Pasted text #1]");
         assert_eq!(text, "see 🖼 #1 and 🖼 #2, not [Image #] or [Pasted text #1]");
         assert_eq!(chip_text("no images"), "no images");
@@ -1193,7 +1206,7 @@ mod tests {
     #[test]
     fn removal_renumbers_later_tokens() {
         let text = "[Pasted text #1] first [Pasted text #2] second [Pasted text#3] third";
-        let remove = |text: &str, n| remove_token(text, n);
+        let remove = |text: &str, n| remove_token(text, Kind::Pasted, n);
         assert_eq!(
             remove(text, 2),
             "[Pasted text #1] first second [Pasted text #2] third"
@@ -1209,18 +1222,18 @@ mod tests {
         let once = remove(text, 1);
         assert_eq!(remove(&once, 1), "first second [Pasted text #1] third");
         // The next paste after removals is numbered by count again.
-        let count = find_tokens(&remove(&once, 1)).len();
-        assert_eq!(token(count + 1), "[Pasted text #2]");
+        let count = find_tokens(&remove(&once, 1), Kind::Pasted).len();
+        assert_eq!(token(Kind::Pasted, count + 1), "[Pasted text #2]");
     }
 
-    /// Images have no composer token any more; every rule the shared token
-    /// code has for a `[Pasted text #N]` is the one it always had.
+    /// Every rule the shared token code has for a `[Pasted text #N]` is the
+    /// one it always had.
     #[test]
     fn pasted_text_tokens_still_drive_their_pastes() {
         let text = "[Pasted text #1] a [Pasted text#2] b [Pasted text #3]";
-        assert_eq!(token(4), "[Pasted text #4]");
+        assert_eq!(token(Kind::Pasted, 4), "[Pasted text #4]");
         assert!(needs_lead(Some('x')) && !needs_lead(Some('\n')) && !needs_lead(None));
-        let numbers: Vec<_> = find_tokens(text)
+        let numbers: Vec<_> = find_tokens(text, Kind::Pasted)
             .into_iter()
             .map(|(r, n)| (&text[r], n))
             .collect();
@@ -1233,12 +1246,15 @@ mod tests {
             ]
         );
         assert_eq!(
-            remove_token(text, 2),
+            remove_token(text, Kind::Pasted, 2),
             "[Pasted text #1] a b [Pasted text #2]"
         );
-        assert_eq!(present("[Pasted text #1] [Pasted text #3]", 3), vec![1, 3]);
         assert_eq!(
-            renumber("[Pasted text #1] [Pasted text #3]", &[1, 3]),
+            present("[Pasted text #1] [Pasted text #3]", Kind::Pasted, 3),
+            vec![1, 3]
+        );
+        assert_eq!(
+            renumber("[Pasted text #1] [Pasted text #3]", Kind::Pasted, &[1, 3]),
             "[Pasted text #1] [Pasted text #2]"
         );
         let pasted = [
@@ -1256,21 +1272,74 @@ mod tests {
         // #2 of three was deleted from the text; #3 appears twice (copied),
         // #0 and #7 were typed and match no paste.
         let text = "[Pasted text #1] x [Pasted text #3] [Pasted text #0] [Pasted text #3] [Pasted text #7]";
-        let kept = present(text, 3);
+        let kept = present(text, Kind::Pasted, 3);
         assert_eq!(kept, vec![1, 3]);
         assert_eq!(
-            renumber(text, &kept),
+            renumber(text, Kind::Pasted, &kept),
             "[Pasted text #1] x [Pasted text #2] [Pasted text #0] [Pasted text #2] [Pasted text #7]"
         );
         // The first one deleted: the others all move down.
         let text = "a [Pasted text #2] [Pasted text #3]";
-        let kept = present(text, 3);
+        let kept = present(text, Kind::Pasted, 3);
         assert_eq!(kept, vec![2, 3]);
-        assert_eq!(renumber(text, &kept), "a [Pasted text #1] [Pasted text #2]");
+        assert_eq!(
+            renumber(text, Kind::Pasted, &kept),
+            "a [Pasted text #1] [Pasted text #2]"
+        );
         // Nothing deleted: nothing to prune.
-        assert_eq!(present("[Pasted text #2] [Pasted text #1]", 2), vec![1, 2]);
-        assert!(present("all gone", 2).is_empty());
-        assert!(present("[Pasted text #1]", 0).is_empty());
+        assert_eq!(
+            present("[Pasted text #2] [Pasted text #1]", Kind::Pasted, 2),
+            vec![1, 2]
+        );
+        assert!(present("all gone", Kind::Pasted, 2).is_empty());
+        assert!(present("[Pasted text #1]", Kind::Pasted, 0).is_empty());
+    }
+
+    /// S4: an image's `[Image #N]` token follows the same rules as a paste's,
+    /// numbered apart from the pastes: removing image #1 renumbers the later
+    /// images only, and a paste's removal leaves every image token as it was.
+    #[test]
+    fn image_tokens_are_numbered_apart_from_pastes() {
+        assert_eq!(token(Kind::Image, 1), "[Image #1]");
+        assert_eq!(token(Kind::Image, 12), "[Image #12]");
+        let text = "[Pasted text #1] a [Image #1] b [Pasted text#2] [Image#2] [Image #3]";
+        let found = |kind| {
+            find_tokens(text, kind)
+                .into_iter()
+                .map(|(r, n)| (&text[r], n))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            found(Kind::Image),
+            vec![("[Image #1]", 1), ("[Image#2]", 2), ("[Image #3]", 3)]
+        );
+        assert_eq!(
+            found(Kind::Pasted),
+            vec![("[Pasted text #1]", 1), ("[Pasted text#2]", 2)]
+        );
+        assert_eq!(
+            remove_token(text, Kind::Image, 1),
+            "[Pasted text #1] a b [Pasted text#2] [Image #1] [Image #2]"
+        );
+        assert_eq!(
+            remove_token(text, Kind::Pasted, 1),
+            "a [Image #1] b [Pasted text #1] [Image#2] [Image #3]"
+        );
+        // Image #2 deleted from the text: #3 becomes #2, the pastes stay.
+        let edited = "[Pasted text #1] a [Image #1] b [Pasted text#2] [Image #3]";
+        let kept = present(edited, Kind::Image, 3);
+        assert_eq!(kept, vec![1, 3]);
+        assert_eq!(present(edited, Kind::Pasted, 2), vec![1, 2]);
+        assert_eq!(
+            renumber(edited, Kind::Image, &kept),
+            "[Pasted text #1] a [Image #1] b [Pasted text#2] [Image #2]"
+        );
+        // An image token is no paste: expanding leaves it in the text.
+        let pasted = [PastedText::new("alpha".into())];
+        assert_eq!(
+            expand("[Image #1] [Pasted text #1]", &pasted),
+            "[Image #1] alpha"
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@ use gpui_kit::component::input::{InlineToken, InputContent, Position};
 use gpui_kit::*;
 use serde_json::json;
 
+use super::attachments::Kind;
 use super::{SessionEvent, SessionView, attachments, builtins};
 use gentle_core::commands::PiBuiltin;
 
@@ -388,10 +389,12 @@ impl SessionView {
             .update(cx, |state, cx| state.focus(window, cx));
     }
 
-    /// Attach what was dropped or picked and warn about the rest: images wait
-    /// as thumbnails, files as cards, both in the strip above the composer.
-    /// Nothing is typed into the text, and a file or image already waiting is
-    /// not attached twice (one card either way).
+    /// Attach what was dropped, pasted or picked and warn about the rest:
+    /// images wait as numbered thumbnails, files as cards, both in the strip
+    /// above the composer. Each new image also types its `[Image #N]` token
+    /// at the cursor (N its place in the strip), shown as a chip; files type
+    /// nothing. A file or image already waiting is not attached twice (one
+    /// card, one token either way).
     pub(super) fn attach(
         &mut self,
         loaded: Vec<Result<attachments::Loaded, attachments::Rejection>>,
@@ -406,6 +409,7 @@ impl SessionView {
                     // dropped twice) are the same image.
                     if !self.attachments.iter().any(|a| a.key == image.key) {
                         self.attachments.push(image);
+                        self.type_token(Kind::Image, self.attachments.len(), window, cx);
                     }
                 }
                 Ok(attachments::Loaded::File(file)) => {
@@ -522,25 +526,27 @@ impl SessionView {
             return false;
         }
         self.pasted.push(attachments::PastedText::new(text));
-        let n = self.pasted.len();
+        self.type_token(Kind::Pasted, self.pasted.len(), window, cx);
+        cx.notify();
+        true
+    }
+
+    /// Type attachment `n`'s token of `kind` at the cursor as its chip,
+    /// spaced from the word before it and followed by a space.
+    fn type_token(&mut self, kind: Kind, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |state, cx| {
             let value = state.value();
             let before = value[..state.cursor().min(value.len())].chars().next_back();
             if attachments::needs_lead(before) {
                 state.replace(" ", window, cx);
             }
-            if state
-                .replace_with_token(pasted_chip(n), window, cx)
-                .is_err()
-            {
+            if state.replace_with_token(chip(kind, n), window, cx).is_err() {
                 // Mid-composition the chip can't go in; the token still works.
-                state.replace(attachments::token(n), window, cx);
+                state.replace(attachments::token(kind, n), window, cx);
             }
             state.insert(" ", window, cx);
             state.focus(window, cx);
         });
-        cx.notify();
-        true
     }
 
     /// The 📎 button: pick files or images.
@@ -560,13 +566,18 @@ impl SessionView {
         .detach();
     }
 
-    /// Drop image `index` (0-based) from the strip; the text stays as typed.
-    pub(super) fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// Drop image `index` (0-based) and its token; later ones shift down.
+    pub(super) fn remove_attachment(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if index >= self.attachments.len() {
             return;
         }
         self.attachments.remove(index);
-        cx.notify();
+        self.remove_token(Kind::Image, index + 1, window, cx);
     }
 
     /// Drop file `index` (0-based) from the strip; the text stays as typed.
@@ -589,41 +600,51 @@ impl SessionView {
             return;
         }
         self.pasted.remove(index);
-        let text = attachments::remove_token(&self.composer.read(cx).value(), index + 1);
+        self.remove_token(Kind::Pasted, index + 1, window, cx);
+    }
+
+    /// Take token `n` of `kind` out of the text, its attachment already
+    /// dropped; later tokens of that kind shift down.
+    fn remove_token(&mut self, kind: Kind, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let text = attachments::remove_token(&self.composer.read(cx).value(), kind, n);
         let end = text.len();
         self.set_composer_text(text, end, window, cx);
         cx.notify();
     }
 
-    /// After an edit: drop the pastes whose token left the text (deleted,
-    /// cut, typed over) and renumber the rest, as removing their cards would.
-    pub(super) fn sync_pasted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pasted.is_empty() {
+    /// After an edit: drop the pastes and images whose token left the text
+    /// (deleted, cut, typed over) and renumber the rest, as removing their
+    /// cards would.
+    pub(super) fn sync_tokens(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pasted.is_empty() && self.attachments.is_empty() {
             return;
         }
-        let (text, cursor) = {
+        let (mut text, cursor) = {
             let state = self.composer.read(cx);
-            (state.value(), state.cursor().min(state.value().len()))
+            let text = state.value().to_string();
+            let cursor = state.cursor().min(text.len());
+            (text, cursor)
         };
-        let kept = attachments::present(&text, self.pasted.len());
-        if kept.len() == self.pasted.len() {
+        let pasted = attachments::present(&text, Kind::Pasted, self.pasted.len());
+        let images = attachments::present(&text, Kind::Image, self.attachments.len());
+        if pasted.len() == self.pasted.len() && images.len() == self.attachments.len() {
             return;
         }
-        let mut number = 0;
-        self.pasted.retain(|_| {
-            number += 1;
-            kept.binary_search(&number).is_ok()
-        });
-        let cursor = attachments::renumber(&text[..cursor], &kept).len();
-        let text = attachments::renumber(&text, &kept);
-        self.set_composer_text(text, cursor, window, cx);
+        retain_numbered(&mut self.pasted, &pasted);
+        retain_numbered(&mut self.attachments, &images);
+        let mut before = text[..cursor].to_string();
+        for (kind, kept) in [(Kind::Pasted, &pasted), (Kind::Image, &images)] {
+            before = attachments::renumber(&before, kind, kept);
+            text = attachments::renumber(&text, kind, kept);
+        }
+        self.set_composer_text(text, before.len(), window, cx);
         cx.notify();
     }
 
-    /// Put `text` in the composer with the pastes' tokens as chips, the known
-    /// skills' references marked and the cursor at byte `cursor`. Setting the
-    /// value clears the undo history, so undo can't bring back the token of a
-    /// paste that is gone.
+    /// Put `text` in the composer with the pastes' and images' tokens as
+    /// chips, the known skills' references marked and the cursor at byte
+    /// `cursor`. Setting the value clears the undo history, so undo can't
+    /// bring back the token of a paste or an image that is gone.
     fn set_composer_text(
         &mut self,
         text: String,
@@ -632,18 +653,22 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         let position = position_at(&text, cursor);
-        let chips = attachments::find_tokens(&text);
         // A skill's reference keeps its marking through a rebuild (a paste
         // card removed, a prompt recalled): the command is still the one the
         // prompt invokes.
         let references = self.skill_references(&text);
-        let mut content = InputContent::new(text);
-        for (range, n) in chips {
-            if (1..=self.pasted.len()).contains(&n) {
-                content = content
-                    .clone()
-                    .with_token(range, pasted_chip(n))
-                    .unwrap_or(content);
+        let mut content = InputContent::new(text.clone());
+        for (kind, count) in [
+            (Kind::Pasted, self.pasted.len()),
+            (Kind::Image, self.attachments.len()),
+        ] {
+            for (range, n) in attachments::find_tokens(&text, kind) {
+                if (1..=count).contains(&n) {
+                    content = content
+                        .clone()
+                        .with_token(range, chip(kind, n))
+                        .unwrap_or(content);
+                }
             }
         }
         for (range, token) in references {
@@ -693,9 +718,9 @@ impl SessionView {
     /// first; ↓ on its last line walks back toward the newest, then to the
     /// draft that was being written. Nothing is sent. Lines in between move
     /// the cursor as usual, the `/` menu keeps its ↑/↓ until history is
-    /// entered, and a composer holding long pastes is left alone (a recalled
-    /// prompt would drop their tokens). Images and files wait beside the
-    /// text, not in it, so they stay attached.
+    /// entered, and a composer holding long pastes or images is left alone (a
+    /// recalled prompt would drop their tokens). Files wait beside the text,
+    /// not in it, so they stay attached.
     pub(in crate::features::session) fn history_key(
         &mut self,
         keystroke: &Keystroke,
@@ -711,7 +736,10 @@ impl SessionView {
             "down" => false,
             _ => return false,
         };
-        if !self.composer.focus_handle(cx).is_focused(window) || !self.pasted.is_empty() {
+        if !self.composer.focus_handle(cx).is_focused(window)
+            || !self.pasted.is_empty()
+            || !self.attachments.is_empty()
+        {
             return false;
         }
         let (text, line) = {
@@ -823,12 +851,29 @@ fn after_check(
     AfterCheck::Send
 }
 
-/// The chip pasted text `n` shows as in the composer over its
-/// `[Pasted text #N]` token: `#N`, after the renderer's file icon. The
-/// icon is not a `📄` in the label: gpui-kit's tokens draw stray glyphs
-/// after an emoji label.
-fn pasted_chip(n: usize) -> InlineToken {
-    InlineToken::new("pasted-text", attachments::token(n)).with_label(format!("#{n}"))
+/// Keep the items of `items` whose 1-based number is in `kept` (ascending).
+fn retain_numbered<T>(items: &mut Vec<T>, kept: &[usize]) {
+    let mut number = 0;
+    items.retain(|_| {
+        number += 1;
+        kept.binary_search(&number).is_ok()
+    });
+}
+
+/// The id of the inline token over an image's `[Image #N]`, so the composer
+/// draws it with an image icon instead of a paste's file icon.
+pub(super) const IMAGE_TOKEN_ID: &str = "image";
+
+/// The chip attachment `n` of `kind` shows as in the composer over its token:
+/// `#N`, after the renderer's icon (a file for a paste, a picture for an
+/// image). The icon is not an emoji in the label: gpui-kit's tokens draw
+/// stray glyphs after an emoji label.
+fn chip(kind: Kind, n: usize) -> InlineToken {
+    let id = match kind {
+        Kind::Pasted => "pasted-text",
+        Kind::Image => IMAGE_TOKEN_ID,
+    };
+    InlineToken::new(id, attachments::token(kind, n)).with_label(format!("#{n}"))
 }
 
 /// The id of the inline token marking a skill the prompt invokes, so the
