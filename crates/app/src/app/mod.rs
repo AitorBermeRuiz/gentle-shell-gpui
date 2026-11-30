@@ -159,7 +159,14 @@ pub fn run(
             let workspace = cx
                 .new(|cx| Workspace::new(folder.clone(), prompt.clone(), url.clone(), window, cx));
             integration::attach_sidebar(&workspace, window, cx);
-            workspace.update(cx, |w, cx| w.report_keymap(&key_messages, window, cx));
+            // The pop-up needs the window's root, which `open_window` adds
+            // once this closure returns.
+            let key_messages = key_messages.clone();
+            workspace.update(cx, |_, cx| {
+                cx.defer_in(window, move |w, window, cx| {
+                    w.report_keymap(&key_messages, window, cx)
+                })
+            });
             // Closing the window quits: ask first when work would stop.
             let closing = workspace.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
