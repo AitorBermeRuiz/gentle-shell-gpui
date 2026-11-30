@@ -265,14 +265,8 @@ impl Render for Workspace {
             || crate::features::browser::popovers_open(cx);
         // A sidebar floating over the panes covers them too, so pane mode
         // ends when one opens.
-        if self.pane_mode && (covered || active_overlay.is_some() || !window.is_window_active()) {
-            self.pane_mode = false;
-            // Focus still parked on the pane-mode handle goes back to the
-            // active pane; an overlay that already took it keeps it.
-            if self.pane_mode_focus.is_focused(window) {
-                self.focus_active(window, cx);
-            }
-        }
+        let away = covered || active_overlay.is_some() || !window.is_window_active();
+        self.sync_pane_mode(away, window, cx);
         self.set_stages_covered(covered, active_overlay, cx);
         self.sync_web_views(covered || active_overlay.is_some(), cx);
         let (devices_docked, devices_floating, devices_overlay) = {
