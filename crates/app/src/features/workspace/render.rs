@@ -265,14 +265,8 @@ impl Render for Workspace {
             || crate::features::browser::popovers_open(cx);
         // A sidebar floating over the panes covers them too, so pane mode
         // ends when one opens.
-        if self.pane_mode && (covered || active_overlay.is_some() || !window.is_window_active()) {
-            self.pane_mode = false;
-            // Focus still parked on the pane-mode handle goes back to the
-            // active pane; an overlay that already took it keeps it.
-            if self.pane_mode_focus.is_focused(window) {
-                self.focus_active(window, cx);
-            }
-        }
+        let away = covered || active_overlay.is_some() || !window.is_window_active();
+        self.sync_pane_mode(away, window, cx);
         // The leader guide keeps its own focus; anything that covers the
         // window or takes focus away cancels it (Esc handled in the guide).
         if self.leader.is_some()
