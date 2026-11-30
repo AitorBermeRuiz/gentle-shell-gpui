@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::popover::PopoverState;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -909,6 +910,145 @@ pub fn picker_row(
         })
 }
 
+/// What a key means inside a hand-made popover ([`PopoverKeys`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PopoverKey {
+    Back,
+    Forward,
+    Pick,
+}
+
+/// The keyboard of a hand-made gpui-kit `Popover` (its `content` builder
+/// makes one each time it draws): the content's root takes focus once the
+/// popover opens, so arrows and Enter land there instead of the pane
+/// behind. A list keeps a highlighted row that starts on `start` every time
+/// the popover opens. Esc stays gpui-kit's (`PopoverContent`'s Cancel,
+/// deeper than any pane's Esc): it closes the popover only, and focus goes
+/// back where it was.
+pub struct PopoverKeys {
+    state: gpui_kit::Entity<PopoverKeysState>,
+    focus: gpui_kit::FocusHandle,
+    popover: gpui_kit::WeakEntity<PopoverState>,
+}
+
+struct PopoverKeysState {
+    focus: gpui_kit::FocusHandle,
+    cursor: usize,
+    scroll: gpui_kit::ScrollHandle,
+}
+
+impl PopoverKeys {
+    pub fn new(
+        id: impl Into<ElementId>,
+        start: usize,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<PopoverState>,
+    ) -> Self {
+        let popover = cx.entity().downgrade();
+        // Lives while the content draws: a closed popover drops it, so the
+        // next opening starts on `start` again.
+        let state = window.use_keyed_state(id, cx, |window, cx| {
+            let focus = cx.focus_handle();
+            // gpui-kit focused the popover's own surface while opening;
+            // move it to this root, inside that surface, once it is drawn.
+            let take = focus.clone();
+            window.defer(cx, move |window, cx| take.focus(window, cx));
+            PopoverKeysState {
+                focus,
+                cursor: start,
+                scroll: gpui_kit::ScrollHandle::new(),
+            }
+        });
+        let focus = state.read(cx).focus.clone();
+        Self {
+            state,
+            focus,
+            popover,
+        }
+    }
+
+    /// The highlighted row.
+    pub fn cursor(&self, cx: &App) -> usize {
+        self.state.read(cx).cursor
+    }
+
+    /// For a list that scrolls: `track_scroll` it with this, and the
+    /// highlighted row (one child per row) stays in view.
+    pub fn scroll(&self, cx: &App) -> gpui_kit::ScrollHandle {
+        self.state.read(cx).scroll.clone()
+    }
+
+    /// `el` takes the keys of a list of `len` rows: ↑/↓ move the highlight
+    /// (wrapping, as the model pickers), Enter does what a click on the
+    /// highlighted row does: `pick` gets it with the popover's state, as a
+    /// row's `cx.listener` would, so it can dismiss the popover.
+    pub fn list<E: gpui_kit::InteractiveElement>(
+        &self,
+        el: E,
+        len: usize,
+        pick: impl Fn(usize, &mut PopoverState, &mut Window, &mut gpui_kit::Context<PopoverState>)
+        + 'static,
+    ) -> E {
+        let state = self.state.clone();
+        let popover = self.popover.clone();
+        self.take(el, false, move |key, window, cx| {
+            if key == PopoverKey::Pick {
+                let cursor = state.read(cx).cursor;
+                if cursor < len {
+                    let _ = popover.update(cx, |popover, cx| pick(cursor, popover, window, cx));
+                }
+                return;
+            }
+            state.update(cx, |state, cx| {
+                state.cursor =
+                    gentle_core::list_nav::cycle(state.cursor, len, key == PopoverKey::Forward);
+                state.scroll.scroll_to_item(state.cursor);
+                cx.notify();
+            });
+        })
+    }
+
+    /// `el` takes the keys of a slider: →/↑ call `step(true)`, ←/↓
+    /// `step(false)`, and Enter closes the popover.
+    pub fn slider<E: gpui_kit::InteractiveElement>(
+        &self,
+        el: E,
+        step: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) -> E {
+        let popover = self.popover.clone();
+        self.take(el, true, move |key, window, cx| match key {
+            PopoverKey::Pick => {
+                let _ = popover.update(cx, |popover, cx| popover.dismiss(window, cx));
+            }
+            _ => step(key == PopoverKey::Forward, window, cx),
+        })
+    }
+
+    fn take<E: gpui_kit::InteractiveElement>(
+        &self,
+        el: E,
+        slider: bool,
+        on: impl Fn(PopoverKey, &mut Window, &mut App) + 'static,
+    ) -> E {
+        el.track_focus(&self.focus).on_key_down(
+            move |event: &gpui_kit::KeyDownEvent, window, cx| {
+                let m = &event.keystroke.modifiers;
+                if m.platform || m.control || m.alt || m.shift {
+                    return;
+                }
+                let key = match (event.keystroke.key.as_str(), slider) {
+                    ("up", false) | ("left" | "down", true) => PopoverKey::Back,
+                    ("down", false) | ("right" | "up", true) => PopoverKey::Forward,
+                    ("enter", _) => PopoverKey::Pick,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                on(key, window, cx);
+            },
+        )
+    }
+}
+
 /// Segmented toggle (tabs inside a well): one shared look for every
 /// "This project / All", "Agents / Activity", "Pro / Max" switch.
 pub fn segmented(
@@ -1580,6 +1720,181 @@ pub fn format_duration(ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hand-made popover's keys, in a window: a list starting on row 1, a
+    /// slider, and an Esc the host binds as the agent tab binds Abort.
+    mod popover_keys {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use gpui_kit::component::button::Button;
+        use gpui_kit::component::popover::Popover;
+        use gpui_kit::{
+            Context, InteractiveElement as _, IntoElement, KeyBinding, Modifiers,
+            ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window,
+            actions, div, px,
+        };
+
+        use super::super::PopoverKeys;
+
+        actions!(popover_keys_test, [Abort]);
+
+        #[derive(Default)]
+        struct Host {
+            picked: Rc<RefCell<Vec<usize>>>,
+            steps: Rc<RefCell<Vec<bool>>>,
+            aborted: usize,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let picked = self.picked.clone();
+                let steps = self.steps.clone();
+                let list = Popover::new("list")
+                    .trigger(
+                        Button::new("list-trigger")
+                            .label("List")
+                            .debug_selector(|| "list-trigger".into()),
+                    )
+                    .w(px(200.))
+                    .content(move |_, window, cx| {
+                        let keys = PopoverKeys::new("list-keys", 1, window, cx);
+                        let cursor = keys.cursor(cx);
+                        let picked = picked.clone();
+                        keys.list(
+                            div().children((0..3).map(|i| {
+                                let row =
+                                    div().h(px(20.)).debug_selector(move || format!("row-{i}"));
+                                if i == cursor {
+                                    row.child(
+                                        div().size_full().debug_selector(|| "highlight".into()),
+                                    )
+                                } else {
+                                    row
+                                }
+                            })),
+                            3,
+                            move |i, state, window, cx| {
+                                state.dismiss(window, cx);
+                                picked.borrow_mut().push(i);
+                            },
+                        )
+                        .into_any_element()
+                    });
+                let slider = Popover::new("slider")
+                    .trigger(
+                        Button::new("slider-trigger")
+                            .label("Slider")
+                            .debug_selector(|| "slider-trigger".into()),
+                    )
+                    .w(px(200.))
+                    .content(move |_, window, cx| {
+                        let keys = PopoverKeys::new("slider-keys", 0, window, cx);
+                        let steps = steps.clone();
+                        keys.slider(
+                            div().h(px(20.)).debug_selector(|| "track".into()),
+                            move |up, _, _| steps.borrow_mut().push(up),
+                        )
+                        .into_any_element()
+                    });
+                div()
+                    .size_full()
+                    .key_context("Host")
+                    .on_action(cx.listener(|this, _: &Abort, _, _| this.aborted += 1))
+                    .child(list)
+                    .child(slider)
+            }
+        }
+
+        fn open(cx: &mut TestAppContext) -> (gpui_kit::Entity<Host>, &mut VisualTestContext) {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                cx.set_reduce_motion(true);
+                cx.bind_keys([KeyBinding::new("escape", Abort, Some("Host"))]);
+            });
+            cx.add_window_view(|_, _| Host::default())
+        }
+
+        fn click(cx: &mut VisualTestContext, selector: &'static str) {
+            cx.run_until_parked();
+            let at = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("nothing drawn as {selector}"))
+                .center();
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+        }
+
+        fn keys(cx: &mut VisualTestContext, keys: &str) {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+
+        /// The row the highlight sits on, or `None` while the list is closed.
+        fn highlighted(cx: &mut VisualTestContext) -> Option<usize> {
+            let at = cx.debug_bounds("highlight")?.center();
+            (0..3).find(|i| {
+                let selector: &'static str = ["row-0", "row-1", "row-2"][*i];
+                cx.debug_bounds(selector)
+                    .is_some_and(|row| row.contains(&at))
+            })
+        }
+
+        #[gpui::test]
+        fn a_list_starts_on_its_current_row_wraps_and_enter_picks(cx: &mut TestAppContext) {
+            let (host, cx) = open(cx);
+            click(cx, "list-trigger");
+            assert_eq!(highlighted(cx), Some(1), "starts on the current row");
+            keys(cx, "down");
+            assert_eq!(highlighted(cx), Some(2));
+            keys(cx, "down");
+            assert_eq!(highlighted(cx), Some(0), "down from the last wraps");
+            keys(cx, "up");
+            assert_eq!(highlighted(cx), Some(2), "up from the first wraps");
+            // Modified arrows are someone else's.
+            keys(cx, "shift-up");
+            assert_eq!(highlighted(cx), Some(2));
+            assert!(host.read_with(cx, |host, _| host.picked.borrow().is_empty()));
+            keys(cx, "enter");
+            assert_eq!(
+                host.read_with(cx, |host, _| host.picked.borrow().clone()),
+                [2]
+            );
+            assert!(cx.debug_bounds("row-0").is_none(), "Enter closed it");
+            // Opened again, it starts on the current row, not where it was.
+            click(cx, "list-trigger");
+            assert_eq!(highlighted(cx), Some(1));
+            assert_eq!(host.read_with(cx, |host, _| host.aborted), 0);
+        }
+
+        #[gpui::test]
+        fn esc_closes_only_the_popover(cx: &mut TestAppContext) {
+            let (host, cx) = open(cx);
+            click(cx, "list-trigger");
+            keys(cx, "down escape");
+            assert!(cx.debug_bounds("row-0").is_none(), "Esc closed it");
+            host.read_with(cx, |host, _| {
+                assert_eq!(host.aborted, 0, "Esc never reached the host");
+                assert!(host.picked.borrow().is_empty(), "Esc picked nothing");
+            });
+        }
+
+        #[gpui::test]
+        fn a_slider_steps_with_every_arrow_and_enter_closes(cx: &mut TestAppContext) {
+            let (host, cx) = open(cx);
+            click(cx, "slider-trigger");
+            keys(cx, "right up left down");
+            assert_eq!(
+                host.read_with(cx, |host, _| host.steps.borrow().clone()),
+                [true, true, false, false]
+            );
+            assert!(cx.debug_bounds("track").is_some());
+            keys(cx, "enter");
+            assert!(cx.debug_bounds("track").is_none(), "Enter closed it");
+            assert_eq!(host.read_with(cx, |host, _| host.steps.borrow().len()), 4);
+            assert_eq!(host.read_with(cx, |host, _| host.aborted), 0);
+        }
+    }
 
     #[test]
     fn spring_settles_with_a_soft_overshoot() {
