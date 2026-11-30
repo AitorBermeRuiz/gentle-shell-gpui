@@ -138,6 +138,11 @@ impl SessionView {
                 .border_color(ui::border_strong())
                 .bg(ui::surface())
                 .shadow_lg()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    // Let the clicked control keep its focus and handle the click.
+                    this.live.history_picker = false;
+                    cx.notify();
+                }))
                 .child(
                     h_flex()
                         .justify_between()

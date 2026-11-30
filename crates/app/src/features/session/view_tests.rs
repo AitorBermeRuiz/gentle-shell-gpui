@@ -4139,6 +4139,34 @@ fn history_picker_searches_this_tab_and_recalls_without_sending(cx: &mut TestApp
     assert_eq!(sent_prompts(&tab.view, cx), 0);
 }
 
+/// Clicking outside dismisses history without changing the composer's draft.
+#[gpui::test]
+fn history_picker_dismisses_on_outside_click(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    type_in_composer(&tab.view, cx, "unsent draft");
+    tab.view.update_in(cx, |view, window, cx| {
+        view.prompt_history.record("previous prompt");
+        view.open_history_picker(window, cx);
+    });
+
+    let panel = bounds(cx, "prompt-history-picker");
+    cx.simulate_click(
+        point(panel.left() + px(12.), panel.top() + px(12.)),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(drawn(cx, "prompt-history-picker"));
+
+    cx.simulate_click(
+        point(panel.center().x, panel.bottom() + px(8.)),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(!drawn(cx, "prompt-history-picker"));
+    assert_eq!(composer_text(&tab.view, cx), "unsent draft");
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
+}
+
 /// A scrollable history must not compress its rows when it has many prompts.
 #[gpui::test]
 fn history_picker_keeps_rows_readable_with_many_prompts(cx: &mut TestAppContext) {
