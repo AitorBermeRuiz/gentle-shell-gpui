@@ -270,6 +270,45 @@ struct ActiveLeader(Option<String>);
 
 impl Global for ActiveLeader {}
 
+/// What the keymap was last bound from: the keys bound before the user's
+/// entries, and those entries.
+struct Bound {
+    defaults: Vec<keymap::DefaultKey>,
+    user: Vec<keymap::Binding>,
+}
+
+impl Global for Bound {}
+
+/// The keymap in use, for Configuration › Keyboard: every action an entry
+/// can name, the keys bound without the user's entries, and those entries.
+pub struct LiveKeymap {
+    pub actions: Vec<String>,
+    pub defaults: Vec<keymap::DefaultKey>,
+    pub user: Vec<keymap::Binding>,
+}
+
+pub fn live_keymap(cx: &App) -> LiveKeymap {
+    let (defaults, user) = cx
+        .try_global::<Bound>()
+        .map(|b| (b.defaults.clone(), b.user.clone()))
+        .unwrap_or_default();
+    LiveKeymap {
+        actions: bindable_actions(cx),
+        defaults,
+        user,
+    }
+}
+
+/// Every registered action a keymap entry can name (actions that need data
+/// can't be built by name).
+fn bindable_actions(cx: &App) -> Vec<String> {
+    cx.all_action_names()
+        .iter()
+        .filter(|name| cx.build_action(name, None).is_ok())
+        .map(|name| name.to_string())
+        .collect()
+}
+
 /// The leader key in use: the user's `keymap.json` one, else the default;
 /// `None` when the file sets `"leader": null`.
 pub fn leader(cx: &App) -> Option<String> {
@@ -326,6 +365,10 @@ fn bind_keys_from(user: keymap::Keymap, cx: &mut App) -> Vec<String> {
         })
         .collect();
     let defaults = bound_keys(cx);
+    cx.set_global(Bound {
+        defaults: defaults.clone(),
+        user: user.bindings.clone(),
+    });
     let mut bindings = Vec::new();
     for entry in &user.bindings {
         if let Some(issue) = keymap::contextual_override_warning(entry, &globals) {
@@ -413,12 +456,7 @@ fn keystroke_string(stroke: &gpui_kit::KeybindingKeystroke) -> String {
 /// keys bound to it right now. Only called while no file exists, so those
 /// are the defaults.
 pub fn keymap_template(leader: &Option<String>, cx: &App) -> String {
-    let actions: Vec<String> = cx
-        .all_action_names()
-        .iter()
-        .filter(|name| cx.build_action(name, None).is_ok())
-        .map(|name| name.to_string())
-        .collect();
+    let actions = bindable_actions(cx);
     let defaults: Vec<keymap::DefaultKey> = cx
         .key_bindings()
         .borrow()
@@ -613,7 +651,8 @@ fn set_menus(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        bind_keys_from, keymap_template, keystroke_string, leader_bindings, pane_mode_bindings,
+        bind_keys_from, keymap_template, keystroke_string, leader_bindings, live_keymap,
+        pane_mode_bindings,
     };
     use gentle_core::keymap::{self, DEFAULT_LEADER};
     use gpui_kit::{KeyBinding, OperatingSystem, TestAppContext};
@@ -810,6 +849,65 @@ mod tests {
         });
         let parsed = keymap::parse(&text);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    }
+
+    /// The Keyboard page reads the live keymap: every bindable app action,
+    /// the keys the app binds (without the user's entries) and the user's
+    /// entries, so it can tell a default key from a user one; a reload
+    /// replaces both.
+    #[gpui::test]
+    fn the_live_keymap_tells_default_keys_from_user_entries(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let user = keymap::parse(
+            r#"{"bindings":[
+                {"keys":"ctrl-space f","action":null},
+                {"keys":"ctrl-alt-0","action":"gentle::FocusFiles"}
+            ]}"#,
+        );
+        cx.update(|cx| bind_keys_from(user.clone(), cx));
+        let live = cx.update(|cx| live_keymap(cx));
+        assert_eq!(live.user, user.bindings);
+        assert!(
+            live.defaults
+                .iter()
+                .any(|d| d.keys == "ctrl-space f" && d.action == "gentle::FocusFiles")
+        );
+        assert!(!live.defaults.iter().any(|d| d.keys == "ctrl-alt-0"));
+        assert!(live.actions.iter().any(|a| a == "gentle::FocusFiles"));
+        assert!(!live.actions.iter().any(|a| a == "gentle::ShowInPane"));
+        let rows = keymap::rows(&live.actions, &live.defaults, &live.user);
+        let files = rows
+            .iter()
+            .find(|r| r.action == "gentle::FocusFiles")
+            .expect("FocusFiles has a row");
+        assert_eq!(files.label, "Focus files");
+        assert!(files.customized);
+        let keys: Vec<(&str, keymap::Source)> = files
+            .keys
+            .iter()
+            .map(|k| (k.keys.as_str(), k.source))
+            .collect();
+        assert!(
+            keys.contains(&("ctrl-alt-0", keymap::Source::User)),
+            "{keys:?}"
+        );
+        assert!(!keys.iter().any(|(k, _)| *k == "ctrl-space f"), "{keys:?}");
+        // Reloading without the file's entries: back to the defaults.
+        cx.update(|cx| bind_keys_from(keymap::Keymap::default(), cx));
+        let live = cx.update(|cx| live_keymap(cx));
+        assert!(live.user.is_empty());
+        let rows = keymap::rows(&live.actions, &live.defaults, &live.user);
+        let files = rows
+            .iter()
+            .find(|r| r.action == "gentle::FocusFiles")
+            .unwrap();
+        assert!(!files.customized);
+        assert!(
+            files
+                .keys
+                .iter()
+                .any(|k| k.keys == "ctrl-space f" && k.source == keymap::Source::Default)
+        );
     }
 
     /// A user keymap entry becomes a binding; an unknown action and a bad
