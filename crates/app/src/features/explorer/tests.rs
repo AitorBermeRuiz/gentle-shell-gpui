@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, point, px, size};
+use gpui_kit::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, point, px, rems, size};
 
 use super::{ExplorerEvent, ExplorerView};
 
@@ -72,6 +72,27 @@ fn dir(view: &Entity<ExplorerView>, cx: &VisualTestContext) -> PathBuf {
 
 fn row(i: usize) -> &'static str {
     Box::leak(format!("explorer-row-{i}").into_boxed_str())
+}
+
+/// Redraw at `rem` px per rem (16 is 100 %, 24 is 150 %) in a window
+/// `width` px wide.
+fn zoom(view: &Entity<ExplorerView>, rem: f32, width: f32, cx: &mut VisualTestContext) {
+    cx.simulate_resize(size(px(width), px(900.)));
+    cx.update(|window, _| window.set_rem_size(px(rem)));
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+}
+
+fn bounds(selector: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    cx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not drawn"))
+}
+
+fn inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
+    inner.left() >= outer.left()
+        && inner.right() <= outer.right()
+        && inner.top() >= outer.top()
+        && inner.bottom() <= outer.bottom()
 }
 
 #[gpui_kit::test]
@@ -214,4 +235,84 @@ fn a_long_folder_draws_the_rows_in_view_and_follows_the_selection(cx: &mut TestA
     assert_eq!(view.read_with(cx, |this, _| this.selected), 299);
     assert!(cx.debug_bounds(row(299)).is_some());
     assert!(cx.debug_bounds(row(0)).is_none());
+}
+
+/// How wide `text` draws in the crumbs' type at the window's zoom.
+fn crumb_text_width(text: &str, cx: &mut VisualTestContext) -> Pixels {
+    let text = text.to_string();
+    cx.update(|window, _| {
+        let size = rems(13. / 16.).to_pixels(window.rem_size());
+        let run = window.text_style().to_run(text.len());
+        window
+            .text_system()
+            .shape_line(text.into(), size, &[run], None)
+            .width
+    })
+}
+
+#[gpui_kit::test]
+fn a_deep_path_shows_the_whole_current_folder_dropping_the_first_crumbs(cx: &mut TestAppContext) {
+    let root = temp("deep");
+    let mut deep = root.0.clone();
+    for i in 0..8 {
+        deep.push(format!("a-rather-long-folder-name-{i}"));
+    }
+    deep.push("the-current-folder");
+    std::fs::create_dir_all(&deep).unwrap();
+    let last = deep.components().count() - 1;
+    let current: &'static str = Box::leak(format!("explorer-crumb-{last}").into_boxed_str());
+    let (view, cx) = open(cx, deep);
+
+    for (rem, width) in [(12.8, 1920.), (16., 1920.), (24., 1920.), (24., 800.)] {
+        zoom(&view, rem, width, cx);
+        let crumbs = bounds("explorer-crumbs", cx);
+        let shown = bounds(current, cx);
+        let at = format!("{rem} px rem, {width} px window");
+        assert!(inside(shown, crumbs), "current folder clipped at {at}");
+        assert!(
+            shown.right() <= bounds("explorer-open-agent", cx).left(),
+            "current folder under the button at {at}"
+        );
+        assert!(
+            shown.size.width >= crumb_text_width("the-current-folder", cx),
+            "current folder truncated at {at}"
+        );
+        // The earliest crumbs are the ones that give way.
+        assert!(
+            !inside(bounds("explorer-crumb-0", cx), crumbs),
+            "first crumb still shown at {at}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn the_footer_keeps_close_in_the_panel_at_any_zoom(cx: &mut TestAppContext) {
+    let root = temp("footer");
+    let (view, cx) = open(cx, root.0.clone());
+
+    for (rem, width) in [
+        (24., 1920.),
+        (24., 800.),
+        (16., 560.),
+        (16., 1920.),
+        (12.8, 1920.),
+    ] {
+        zoom(&view, rem, width, cx);
+        let at = format!("{rem} px rem, {width} px window");
+        let panel = bounds("explorer", cx);
+        let close = bounds("explorer-close", cx);
+        assert!(
+            inside(close, panel) && close.right() <= px(width),
+            "esc close clipped at {at}"
+        );
+        // Every other hint shows whole or not at all (dropped off the row).
+        let hints = bounds("explorer-hints", cx);
+        for key in ["explorer-agent", "explorer-terminal"] {
+            let key_bounds = bounds(key, cx);
+            assert!(
+                inside(key_bounds, hints) || key_bounds.top() >= hints.bottom(),
+                "{key} cut at {at}"
+            );
+        }
+    }
 }

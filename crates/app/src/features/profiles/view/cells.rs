@@ -188,7 +188,14 @@ impl ProfilesView {
             })
             .w(rems(240. / 16.))
             .appearance(false)
-            .content(move |_, _, cx| {
+            .content(move |_, window, cx| {
+                // ↑/↓ from the row's effort (Inherit first), Enter picks, as a click.
+                let start = current
+                    .as_deref()
+                    .and_then(|level| options.iter().position(|o| *o == level))
+                    .map_or(0, |i| i + 1);
+                let keys = ui::PopoverKeys::new("effort-menu-keys", start, window, cx);
+                let cursor = keys.cursor(cx);
                 let row = |i: usize, label: SharedString, level: Option<String>| {
                     let chosen = current == level;
                     let weak = weak.clone();
@@ -202,6 +209,7 @@ impl ProfilesView {
                         .rounded(rems(ui::ISLAND_ROW / 16.))
                         .cursor_pointer()
                         .hover(|s| s.bg(ui::surface_hover()))
+                        .when(i == cursor, |d| d.bg(ui::surface_hover()))
                         .child(
                             div()
                                 .flex_1()
@@ -236,15 +244,27 @@ impl ProfilesView {
                         .enumerate()
                         .map(|(i, l)| row(i + 1, (*l).into(), Some(l.to_string()))),
                 );
+                let (pick, key, options) = (weak.clone(), key.clone(), options.clone());
+                let list = keys.list(
+                    v_flex()
+                        .w_full()
+                        .p(rems(6. / 16.))
+                        .font_family(cx.theme().font_family.clone())
+                        .children(rows),
+                    options.len() + 1,
+                    move |i, _, _, cx| {
+                        let level = i.checked_sub(1).map(|i| options[i].to_string());
+                        let _ = pick.update(cx, |this, cx| {
+                            this.effort_menu = None;
+                            this.set_thinking(&key, level, cx);
+                        });
+                    },
+                );
                 ui::island(cx)
                     .w_full()
                     .child(ui::popover_in(
                         ElementId::Name("effort-menu-in".into()),
-                        v_flex()
-                            .w_full()
-                            .p(rems(6. / 16.))
-                            .font_family(cx.theme().font_family.clone())
-                            .children(rows),
+                        list,
                     ))
                     .into_any_element()
             });

@@ -18,6 +18,8 @@ mod commands;
 mod keyboard;
 mod rows;
 mod sources;
+#[cfg(test)]
+mod tests;
 mod view;
 
 use commands::{card_rows, command_row, screen_rows};
@@ -49,7 +51,6 @@ pub enum PaletteAction {
     /// The folder explorer: pick a folder and open Gentle Shell there.
     OpenExplorer,
     Agents,
-    NewSession,
     /// A new tab with an agent pane.
     NewTab,
     NewTerminalTab,

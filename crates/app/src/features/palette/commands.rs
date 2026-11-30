@@ -127,10 +127,10 @@ pub(super) fn screen_rows(tab_layout: TabLayout) -> Vec<Row> {
             IconName::Plus,
             "New session",
             &format!(
-                "Start a fresh conversation in this pane ({})",
+                "A fresh conversation in a new agent tab ({})",
                 ui::shortcut("N")
             ),
-            PaletteAction::NewSession,
+            PaletteAction::NewTab,
         ),
         row(
             IconName::Bot,
@@ -585,6 +585,22 @@ mod tests {
             [card(CardCommand::Restore), hide.clone(), close.clone()]
         );
         assert_eq!(actions(false, true), [hide, close]);
+    }
+
+    /// "New session" opens it in a new agent tab (⌘N), never in place of
+    /// the conversation shown.
+    #[test]
+    fn new_session_opens_a_new_agent_tab() {
+        let rows = screen_rows(TabLayout::Horizontal);
+        let row = rows.iter().find(|row| row.title == "New session").unwrap();
+        assert_eq!(row.action, PaletteAction::NewTab);
+        assert_eq!(
+            row.detail,
+            format!(
+                "A fresh conversation in a new agent tab ({})",
+                crate::shared::ui::shortcut("N")
+            )
+        );
     }
 
     #[test]

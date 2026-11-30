@@ -76,7 +76,14 @@ impl SessionView {
             })
             .w(rems(340. / 16.))
             .appearance(false)
-            .content(move |_, _, cx| {
+            .content(move |_, window, cx| {
+                // ↑/↓ from the mode in force, Enter picks it, as a click.
+                let start = PermissionMode::ALL
+                    .iter()
+                    .position(|mode| default == Some(*mode))
+                    .unwrap_or(0);
+                let keys = ui::PopoverKeys::new("mode-keys", start, window, cx);
+                let cursor = keys.cursor(cx);
                 let rows = PermissionMode::ALL
                     .into_iter()
                     .enumerate()
@@ -94,7 +101,7 @@ impl SessionView {
                             .rounded(rems(ui::ISLAND_ROW / 16.))
                             .cursor_pointer()
                             .hover(|s| s.bg(ui::surface_hover()))
-                            .when(is_current, |this| this.bg(ui::surface_hover()))
+                            .when(i == cursor, |this| this.bg(ui::surface_hover()))
                             .child(
                                 div()
                                     .size(rems(28. / 16.))
@@ -166,6 +173,16 @@ impl SessionView {
                                 }
                             }),
                     );
+                let pick = weak.clone();
+                let content = keys.list(
+                    content,
+                    PermissionMode::ALL.len(),
+                    move |i, state, window, cx| {
+                        state.dismiss(window, cx);
+                        let mode = PermissionMode::ALL[i];
+                        let _ = pick.update(cx, |this, cx| this.choose_mode(mode, window, cx));
+                    },
+                );
                 ui::island(cx)
                     .w_full()
                     .child(ui::popover_in(

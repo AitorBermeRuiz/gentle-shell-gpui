@@ -5232,7 +5232,7 @@ fn a_late_session_file_read_never_replaces_the_backends_conversation(cx: &mut Te
     backend.stop(&view, cx);
 }
 
-/// The conversation a notice is tied to: ⌘N and opening another session
+/// The conversation a notice is tied to: a new session and opening another one
 /// replace it as soon as they are asked (the new session's startup notices
 /// arrive before the answer); resuming the one shown (a restart) keeps it.
 #[cfg(unix)]

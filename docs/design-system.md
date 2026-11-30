@@ -320,6 +320,7 @@ Surface order, back to front: window (`window_bg`) → `panel` → `card` (`surf
 | `chip(text, color)` | 10.5 px pill: `color` text, `color.opacity(0.12)` background, `color.opacity(0.22)` border | Model, state, counts, "current", "N unsaved". |
 | `kbd(text)` | 20 px key in `ui::mono()` | Shortcut hints that are not an action on their own: `↑↓`, `←→`. |
 | `key_button(id, text)` | `kbd` with a pointer; hover lifts the text to `fg` and the border to `petal().opacity(0.6)` | A hint that stands for one action in a footer legend or dialog (`↵` run/submit, `esc` cancel); add `.on_click` doing what the key does. Screen headers don't show `esc`: they have the close X, and Esc still closes. |
+| `hint(keys, label)` / `hint_row(hints)` | Key caps and a `text_xs muted` label; the row is one cap tall, `flex_1().min_w_0()`, and wraps the hints that don't fit onto a clipped line | A footer legend (palette, folder explorer): hints in priority order in `hint_row`, then the `esc` close `hint` after it, so narrow widths and large interface sizes drop the last hints whole and never cut the close. |
 | `section_label(text)` | 10 px `SEMIBOLD` in `faint`, uppercase | Heading of a group. |
 | `field()` | 34 px row, `well`, `border_strong` border | Frame for `Input::new(..).appearance(false)`, with an optional icon on the left. |
 | `segmented(id, labels, selected, on_select)` | Text options inside a `well` | Two- or three-option toggles ("This project / All projects"). |
@@ -346,6 +347,8 @@ ui::island(cx).p(px(6.)).child(
 ```
 
 A gpui-component menu that should look like the island is opened with `Popover::appearance(false)` and its content wrapped in `ui::island(cx)` (see `chip_popover` below).
+
+A popover with a simple choice is driven from the keyboard through `ui::PopoverKeys`: its content takes focus when it opens; a list (`.list(n, current)`) moves a highlight with ↑/↓ starting on the current value and wrapping at the ends, and Enter does what a click on the highlighted row does; a slider (`.slider(..)`, the thinking effort) steps with ←/→ and ↑/↓ and stops at the ends. Esc stays the popover's own Cancel: it closes only the popover and focus goes back where it was. gpui-component `PopupMenu`s already take arrows and need none of this.
 
 Presentation utilities in the same module: `split_path` (prefix `~/a/b/` and leaf, to show the prefix dimmed), `tail` (last N lines and how many were hidden) and `format_duration`.
 
@@ -558,7 +561,7 @@ A `gentle_ui` html page (`features/genui/html.rs`) uses the diagram card's shell
 | Pill (`rounded(px(999.))`) only for the composer's send/stop and the welcome primary button. | `features/session/view/composer.rs` |
 | In a narrow panel the footer fits at 100 %: short labels, icon-only secondaries with a tooltip. Labelled buttons still get `.min_w_0().flex_shrink(1.)` so their labels end in an ellipsis instead of spilling past the edge, and a status line is the `flex_1().min_w_0()` spacer itself, so it truncates first. | Commit box in Changes (`features/files/changes.rs`). |
 
-Typical screen footer: `h_flex().px_4().py_3().gap_2().border_t_1().border_color(ui::border())`, with hints (`kbd`/`key_button` + `text_xs muted` text) or a status line on the left.
+Typical screen footer: `h_flex().px_4().py_3().gap_2().border_t_1().border_color(ui::border())`, with hints (`ui::hint_row` of `ui::hint`s) or a status line on the left.
 
 ### Empty, loading and error
 

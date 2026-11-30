@@ -235,7 +235,9 @@ impl ExplorerView {
         cx.stop_propagation();
     }
 
-    /// The path shown as clickable segments: click one to go there.
+    /// The path shown as clickable segments: click one to go there. The
+    /// current folder always shows whole (truncated only when it alone is
+    /// wider than the row); the earlier segments give way from the first.
     fn render_crumbs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut crumbs = Vec::new();
         let mut path = PathBuf::new();
@@ -244,39 +246,87 @@ impl ExplorerView {
             let label = component.as_os_str().to_string_lossy().into_owned();
             crumbs.push((label, path.clone()));
         }
-        let last = crumbs.len().saturating_sub(1);
+        let current = crumbs.pop().map(|(label, path)| {
+            let full = SharedString::from(path.display().to_string());
+            self.render_crumb(crumbs.len(), label, path, Some(full), cx)
+                // Never yields to the earlier segments, only to the row.
+                .flex_shrink_0()
+                .max_w_full()
+        });
+        let height = rems(24. / 16.);
         h_flex()
+            .debug_selector(|| "explorer-crumbs".into())
             .flex_1()
             .min_w_0()
             .overflow_hidden()
             .gap_0p5()
-            .text_size(px(13.))
-            .children(crumbs.into_iter().enumerate().map(|(i, (label, path))| {
-                let current = i == last;
+            .text_size(rems(13. / 16.))
+            .child(
+                // Laid out from the right in reverse, so the segments that
+                // don't fit are the first ones, wrapped onto a clipped line.
                 h_flex()
-                    .flex_none()
+                    .min_w_0()
+                    .h(height)
+                    .flex_row_reverse()
+                    .flex_wrap()
                     .gap_0p5()
-                    .when(i > 0, |d| {
-                        d.child(
-                            Icon::new(IconName::ChevronRight)
-                                .xsmall()
-                                .text_color(ui::muted()),
-                        )
+                    .overflow_hidden()
+                    .children(
+                        crumbs
+                            .into_iter()
+                            .enumerate()
+                            .rev()
+                            .map(|(i, (label, path))| {
+                                self.render_crumb(i, label, path, None, cx)
+                                    .flex_none()
+                                    .h(height)
+                            }),
+                    ),
+            )
+            .children(current.map(|crumb| crumb.h(height)))
+    }
+
+    /// Segment `i` of the path: a chevron after the first, then its label,
+    /// with the full path in a tooltip when given.
+    fn render_crumb(
+        &self,
+        i: usize,
+        label: String,
+        path: PathBuf,
+        full: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let current = path == self.dir;
+        h_flex()
+            .min_w_0()
+            .gap_0p5()
+            .when(i > 0, |d| {
+                d.child(
+                    Icon::new(IconName::ChevronRight)
+                        .xsmall()
+                        .flex_none()
+                        .text_color(ui::muted()),
+                )
+            })
+            .child(
+                div()
+                    .id(("explorer-crumb", i))
+                    .debug_selector(move || format!("explorer-crumb-{i}"))
+                    .min_w_0()
+                    .truncate()
+                    .px_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_color(if current { ui::fg() } else { ui::muted() })
+                    .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.load(path.clone(), None, window, cx)
+                    }))
+                    .when_some(full, |d, full| {
+                        d.tooltip(move |window, cx| ui::tooltip(full.clone()).build(window, cx))
                     })
-                    .child(
-                        div()
-                            .id(("explorer-crumb", i))
-                            .px_1()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .text_color(if current { ui::fg() } else { ui::muted() })
-                            .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.load(path.clone(), None, window, cx)
-                            }))
-                            .child(label),
-                    )
-            }))
+                    .child(label),
+            )
     }
 
     fn render_row(&self, i: usize, entry: &Entry, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -348,16 +398,6 @@ fn read_dir(dir: &Path) -> std::io::Result<(Vec<Entry>, HashSet<String>)> {
     Ok((entries, repos))
 }
 
-fn hint(keys: impl IntoIterator<Item = impl IntoElement>, label: &'static str) -> Div {
-    h_flex().gap_1().children(keys).child(
-        div()
-            .pl_0p5()
-            .text_xs()
-            .text_color(ui::muted())
-            .child(label),
-    )
-}
-
 impl Render for ExplorerView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Only the rows in view are built.
@@ -408,8 +448,10 @@ impl Render for ExplorerView {
 
         let panel = v_flex()
             .id("explorer")
-            .w(px(680.))
-            .h(px(560.))
+            .debug_selector(|| "explorer".into())
+            .w(rems(680. / 16.))
+            .h(rems(560. / 16.))
+            .max_w_full()
             .max_h_full()
             .rounded_2xl()
             .border_1()
@@ -420,7 +462,7 @@ impl Render for ExplorerView {
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 h_flex()
-                    .h(px(48.))
+                    .h(rems(48. / 16.))
                     .flex_none()
                     .px_3()
                     .gap_2()
@@ -438,9 +480,12 @@ impl Render for ExplorerView {
                     .child(
                         Button::new("explorer-open-agent")
                             .primary()
-                            .small()
+                            .xsmall()
+                            .flex_none()
+                            .debug_selector(|| "explorer-open-agent".into())
                             .icon(Icon::new(IconName::Bot))
-                            .label("Open Gentle Shell here")
+                            .label("Open here")
+                            .tooltip("Open Gentle Shell in this folder")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if !this.dir.as_os_str().is_empty() {
                                     cx.emit(ExplorerEvent::OpenAgent(this.dir.clone()))
@@ -467,28 +512,37 @@ impl Render for ExplorerView {
             .child(list)
             .child(
                 h_flex()
-                    .h(px(44.))
+                    .h(rems(44. / 16.))
                     .flex_none()
                     .px_4()
                     .gap_4()
                     .border_t_1()
                     .border_color(ui::border())
-                    .child(hint([ui::kbd("↵")], "enter"))
-                    .child(hint([ui::kbd("-")], "parent"))
-                    .child(hint([ui::kbd("~")], "home"))
-                    .child(hint(
-                        [ui::key_button("explorer-agent", format!("{secondary} ↵"))
-                            .on_click(cx.listener(|this, _, _, cx| this.open_agent(cx)))],
-                        "Gentle Shell",
-                    ))
-                    .child(hint(
-                        [ui::key_button("explorer-terminal", format!("{alt} ↵"))
-                            .on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx)))],
-                        "terminal",
-                    ))
-                    .child(div().flex_1())
-                    .child(hint(
+                    .child(
+                        ui::hint_row([
+                            ui::hint([ui::kbd("↵")], "enter"),
+                            ui::hint([ui::kbd("-")], "parent"),
+                            ui::hint([ui::kbd("~")], "home"),
+                            ui::hint(
+                                [ui::key_button("explorer-agent", format!("{secondary} ↵"))
+                                    .debug_selector(|| "explorer-agent".into())
+                                    .on_click(cx.listener(|this, _, _, cx| this.open_agent(cx)))],
+                                "Gentle Shell",
+                            ),
+                            ui::hint(
+                                [ui::key_button("explorer-terminal", format!("{alt} ↵"))
+                                    .debug_selector(|| "explorer-terminal".into())
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.open_terminal(cx)),
+                                    )],
+                                "terminal",
+                            ),
+                        ])
+                        .debug_selector(|| "explorer-hints".into()),
+                    )
+                    .child(ui::hint(
                         [ui::key_button("explorer-close", "esc")
+                            .debug_selector(|| "explorer-close".into())
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ExplorerEvent::Close)))],
                         "close",
                     )),
@@ -507,7 +561,7 @@ impl Render for ExplorerView {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ExplorerEvent::Close)))
             .child(ui::pop_in(
                 "explorer-in",
-                div().flex().max_h_full().child(panel),
+                div().flex().max_w_full().max_h_full().child(panel),
             ))
     }
 }
