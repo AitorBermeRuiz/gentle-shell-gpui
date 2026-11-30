@@ -459,9 +459,14 @@ mod tests {
             command_row(command("tree", "Pending", false)).unwrap().meta,
             "SOON"
         );
-        let mut future = command("future:terminal", "Future", false);
-        future.pending = true;
+        let mut future = command("gentle:future-terminal", "Future", false);
+        future.pending = gentle_core::commands::extension_pending(&future.name, Some(false));
         assert_eq!(command_row(future).unwrap().meta, "SOON");
+        let mut external = command("custom:command", "Third-party command", false);
+        external.pending = gentle_core::commands::extension_pending(&external.name, Some(false));
+        let row = command_row(external).unwrap();
+        assert!(row.meta.is_empty());
+        assert_eq!(row.action, PaletteAction::Command("custom:command".into()));
         assert_eq!(
             action("gentle:usage"),
             Some(PaletteAction::Screen(Screen::Usage))

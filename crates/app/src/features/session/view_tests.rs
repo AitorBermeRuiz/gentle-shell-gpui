@@ -363,7 +363,8 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
                     {"name": "compact", "description": "Pi compact", "args": null, "terminal": true, "source": "builtin"},
                     {"name": "model", "description": "Select model", "args": null, "terminal": true, "source": "builtin"},
                     {"name": "tree", "description": "Navigate session tree", "args": null, "terminal": true, "source": "builtin"},
-                    {"name": "future:terminal", "description": "TUI only", "args": null, "terminal": true, "rpc": false, "source": "extension"},
+                    {"name": "gentle:future-terminal", "description": "TUI only", "args": null, "terminal": true, "rpc": false, "source": "extension"},
+                    {"name": "custom:command", "description": "Third-party command", "args": null, "terminal": true, "rpc": false, "source": "extension"},
                     {"name": "future:rpc", "description": "RPC supported", "args": null, "terminal": true, "rpc": true, "source": "extension"},
                     {"name": "gentle:doctor", "description": "Doctor", "args": null, "terminal": true, "rpc": false, "source": "extension"},
                 ], "truncated": false},
@@ -396,7 +397,7 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
         assert!(
             commands
                 .iter()
-                .find(|c| c.name == "future:terminal")
+                .find(|c| c.name == "gentle:future-terminal")
                 .unwrap()
                 .is_soon()
         );
@@ -414,7 +415,15 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
                 .unwrap()
                 .is_soon()
         );
-        assert!(view.command_pending("future:terminal"));
+        assert!(view.command_pending("gentle:future-terminal"));
+        assert!(!view.command_pending("custom:command"));
+        assert!(
+            !commands
+                .iter()
+                .find(|c| c.name == "custom:command")
+                .unwrap()
+                .is_soon()
+        );
 
         let before = view.transcript.items.len();
         view.run_prompt("/model".into(), cx);
@@ -426,26 +435,33 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
             Some(gentle_core::transcript::Item::Notice { text, .. })
                 if text == "/tree is coming soon to Gentle Desktop."
         ));
-        view.run_prompt("/future:terminal args".into(), cx);
+        view.run_prompt("/gentle:future-terminal args".into(), cx);
         assert_eq!(view.transcript.items.len(), before + 2);
         assert!(matches!(
             view.transcript.items.last(),
             Some(gentle_core::transcript::Item::Notice { text, .. })
-                if text == "/future:terminal is coming soon to Gentle Desktop."
+                if text == "/gentle:future-terminal is coming soon to Gentle Desktop."
         ));
     });
-    type_in_composer(&view, cx, "/future:terminal");
+    type_in_composer(&view, cx, "/gentle:future-terminal");
     assert!(drawn(cx, "slash-command-0"));
     cx.simulate_keystrokes("tab");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert_eq!(composer_text(&view, cx), "/future:terminal");
+    assert_eq!(composer_text(&view, cx), "/gentle:future-terminal");
     click(cx, "slash-command-0");
-    assert_eq!(composer_text(&view, cx), "/future:terminal");
-    type_in_composer(&view, cx, "/future:terminal args");
+    assert_eq!(composer_text(&view, cx), "/gentle:future-terminal");
+    type_in_composer(&view, cx, "/gentle:future-terminal args");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(sent_prompts(&view, cx), 0);
+
+    // An undeclared third-party extension can still be picked from the feed.
+    type_in_composer(&view, cx, "/custom:com");
+    assert!(drawn(cx, "slash-command-0"));
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "/custom:command ");
 }
 
 /// A tab under the window's text-selection layer, as the app's Root draws it.

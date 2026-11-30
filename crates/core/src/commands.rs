@@ -136,8 +136,9 @@ pub fn extension_pending(name: &str, rpc: Option<bool>) -> bool {
     if route(name).is_some() || matches!(name, "gentle:doctor" | "gentle:mode" | "gentle:yolo") {
         return false;
     }
-    // No declaration is a legacy peer: retain get_commands behavior.
-    rpc == Some(false)
+    // The Shell's RPC allowlist only describes its own commands. Third-party
+    // extensions (and legacy peers without a declaration) keep get_commands behavior.
+    name.starts_with("gentle:") && rpc == Some(false)
 }
 
 /// One row of the composer's slash menu and command palette.
@@ -317,6 +318,10 @@ mod tests {
     fn rpc_capabilities_and_native_routes_determine_availability() {
         let extensions = [
             ("future:terminal", Some(false)),
+            ("gentle:future-terminal", Some(false)),
+            ("gentle:future-rpc", Some(true)),
+            ("gentle:legacy", None),
+            ("custom-command", Some(false)),
             ("future:rpc", Some(true)),
             ("legacy:extension", None),
             ("gentle:doctor", Some(false)),
@@ -334,10 +339,14 @@ mod tests {
         let backend = vec![("future:terminal".into(), "Registered".into())];
         let rows = menu(&[], &[pi("future-builtin", false)], &extensions, &backend);
         let pending = |name: &str| rows.iter().find(|row| row.name == name).unwrap().is_soon();
-        assert!(pending("future:terminal"));
+        assert!(pending("gentle:future-terminal"));
         assert!(pending("future-builtin"));
         for name in [
+            "future:terminal",
             "future:rpc",
+            "gentle:future-rpc",
+            "gentle:legacy",
+            "custom-command",
             "legacy:extension",
             "gentle:doctor",
             "gentle:mode",
