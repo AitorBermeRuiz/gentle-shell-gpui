@@ -19,6 +19,7 @@ use gpui_kit::*;
 
 use super::activity::{ChipPopoverOptions, chip_popover};
 use super::dialogs::checkbox_box;
+use super::session_details::{context_metrics, render_session_details};
 use super::{FileStrip, NARROW, TINY, file_tile, image_tile, number_badge};
 use crate::features::session::SessionView;
 use crate::features::session::attachments::{self, PastedText};
@@ -64,6 +65,27 @@ impl SessionView {
                 .map(|model| model.context_window)
                 .filter(|window| *window > 0)
         })
+    }
+
+    /// /session opens the same popover as the context ring, with its
+    /// conversation statistics section expanded.
+    pub(crate) fn open_session_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.usage.compacting || (!self.backend.is_ready() && !self.usage.context_visible(false))
+        {
+            self.note(
+                "Session information is available when the agent is ready and not compacting."
+                    .into(),
+                cx,
+            );
+            return;
+        }
+        self.set_model_picker(false, window, cx);
+        self.live.effort_picker = false;
+        self.focus_composer(window, cx);
+        self.usage.context_details_open = true;
+        self.usage.session_details_expanded = true;
+        self.refresh_stats(cx);
+        cx.notify();
     }
 
     fn render_context_control(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -113,6 +135,29 @@ impl SessionView {
         } else {
             ui::success()
         };
+        let expanded = self.usage.session_details_expanded;
+        let stats = if expanded {
+            self.usage.session_stats.clone()
+        } else {
+            None
+        };
+        let stats_failed = self.usage.session_stats_failed;
+        let details = if expanded {
+            let mut details = vec![
+                ("Conversation", self.title()),
+                ("Project", self.cwd().display().to_string()),
+                ("Backend", self.credential_backend().label()),
+            ];
+            if let Some(model) = &self.models.current {
+                details.push(("Model", format!("{} / {}", model.provider, model.name)));
+                if model.reasoning {
+                    details.push(("Reasoning effort", self.models.thinking.clone()));
+                }
+            }
+            details
+        } else {
+            Vec::new()
+        };
         let weak = cx.entity().downgrade();
         let options = ChipPopoverOptions::new("context-ring", IconName::Gauge, color, label)
             .title("Context")
@@ -128,23 +173,7 @@ impl SessionView {
             let compact = weak.clone();
             let toggle = weak.clone();
             let mut rows = Vec::new();
-            rows.extend(ring_rows.iter().filter_map(|(id, label, value)| {
-                let value = value.clone()?;
-                let selector = format!("context-ring-{id}-{value}");
-                Some(
-                    h_flex()
-                        .text_size(rems(12. / 16.))
-                        .child(div().flex_1().text_color(ui::muted()).child(*label))
-                        .child(
-                            div()
-                                .debug_selector(move || selector.clone())
-                                .font_family(ui::mono())
-                                .text_color(ui::fg())
-                                .child(value),
-                        )
-                        .into_any_element(),
-                )
-            }));
+            rows.push(context_metrics(&ring_rows, color).into_any_element());
             rows.push(
                 div()
                     .debug_selector(|| "context-ring-progress".into())
@@ -240,6 +269,36 @@ impl SessionView {
                     })
                     .into_any_element(),
             ]);
+            let toggle_details = weak.clone();
+            rows.push(
+                Button::new("context-session-details-toggle")
+                    .debug_selector(|| "context-session-details-toggle".into())
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    }))
+                    .label("Session information")
+                    .on_click(move |_, _, cx| {
+                        let _ = toggle_details.update(cx, |this, cx| {
+                            this.usage.session_details_expanded = !expanded;
+                            if !expanded {
+                                this.refresh_stats(cx);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .into_any_element(),
+            );
+            if expanded {
+                rows.push(render_session_details(
+                    &details,
+                    stats.as_deref(),
+                    stats_failed,
+                ));
+            }
             rows
         })
     }
@@ -591,28 +650,30 @@ impl SessionView {
                     .flex_shrink_0()
                     .child(chip)
             });
-        let ring = self.usage.context_visible(ready).then(|| {
-            div()
-                .id("context-ring")
-                .debug_selector(|| "context-ring".into())
-                .relative()
-                .flex_shrink_0()
-                .child(self.render_context_control(cx))
-                .when(self.usage.compacting, |ring| {
-                    ring.child(
-                        self.live_slots
-                            .slot("context-compaction-orbit", || {
-                                ui::paused_orbit(ui::info(), rems(99.)).into_any_element()
-                            })
-                            .debug_selector(|| "context-compaction-orbit".into())
-                            .absolute()
-                            .top(px(-2.))
-                            .left(px(-2.))
-                            .right(px(-2.))
-                            .bottom(px(-2.)),
-                    )
-                })
-        });
+        let ring = (self.usage.context_visible(ready)
+            || (ready && self.usage.context_details_open))
+            .then(|| {
+                div()
+                    .id("context-ring")
+                    .debug_selector(|| "context-ring".into())
+                    .relative()
+                    .flex_shrink_0()
+                    .child(self.render_context_control(cx))
+                    .when(self.usage.compacting, |ring| {
+                        ring.child(
+                            self.live_slots
+                                .slot("context-compaction-orbit", || {
+                                    ui::paused_orbit(ui::info(), rems(99.)).into_any_element()
+                                })
+                                .debug_selector(|| "context-compaction-orbit".into())
+                                .absolute()
+                                .top(px(-2.))
+                                .left(px(-2.))
+                                .right(px(-2.))
+                                .bottom(px(-2.)),
+                        )
+                    })
+            });
         let action = div()
             .relative()
             .flex_shrink_0()
@@ -845,6 +906,7 @@ impl SessionView {
             .min_w_0()
             .max_w(rems(720. / 16.))
             .gap_1p5()
+            .children(self.render_history_picker(cx))
             .children(self.render_slash_menu(cx))
             .children(self.render_dialog(cx))
             .children(self.render_review_confirm(cx))

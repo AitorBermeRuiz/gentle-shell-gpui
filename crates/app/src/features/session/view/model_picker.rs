@@ -27,12 +27,20 @@ impl SessionView {
             .collect()
     }
 
-    fn set_model_picker(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_model_picker(
+        &mut self,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.live.model_picker == open {
             return;
         }
         self.live.model_picker = open;
         if open {
+            self.live.effort_picker = false;
+            self.usage.context_details_open = false;
+            self.usage.session_details_expanded = false;
             self.live.model_query.clear();
             self.model_search.update(cx, |state, cx| {
                 state.set_value("", window, cx);

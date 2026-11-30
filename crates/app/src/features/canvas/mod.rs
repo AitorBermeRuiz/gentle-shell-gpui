@@ -146,30 +146,19 @@ pub fn new_canvas_path() -> PathBuf {
         .join(format!("canvas-{stamp:x}.json"))
 }
 
-pub fn bind_keys(cx: &mut App) {
-    macro_rules! key {
-        ($k:literal) => {
-            if cfg!(target_os = "macos") {
-                concat!("cmd-", $k)
-            } else {
-                concat!("ctrl-", $k)
-            }
-        };
-    }
-    let ctx = Some(CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new(key!("z"), Undo, ctx),
-        KeyBinding::new(key!("shift-z"), Redo, ctx),
-        KeyBinding::new(key!("y"), Redo, ctx),
-        KeyBinding::new(key!("a"), SelectAll, ctx),
-        KeyBinding::new(key!("d"), Duplicate, ctx),
-        KeyBinding::new(key!("c"), Copy, ctx),
-        KeyBinding::new(key!("x"), Cut, ctx),
-        KeyBinding::new(key!("v"), Paste, ctx),
-        KeyBinding::new("escape", Cancel, ctx),
-        KeyBinding::new("backspace", Delete, ctx),
-        KeyBinding::new("delete", Delete, ctx),
-    ]);
+crate::app::shortcuts::define_shortcuts! {
+    bind_keys, shortcut_catalog;
+    ("Canvas", "Undo", if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" }, Undo, Some(CONTEXT)),
+    ("Canvas", "Redo", if cfg!(target_os = "macos") { "cmd-shift-z" } else { "ctrl-shift-z" }, Redo, Some(CONTEXT)),
+    ("Canvas", "Redo (alternative)", if cfg!(target_os = "macos") { "cmd-y" } else { "ctrl-y" }, Redo, Some(CONTEXT)),
+    ("Canvas", "Select all", if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, SelectAll, Some(CONTEXT)),
+    ("Canvas", "Duplicate", if cfg!(target_os = "macos") { "cmd-d" } else { "ctrl-d" }, Duplicate, Some(CONTEXT)),
+    ("Canvas", "Copy", if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" }, Copy, Some(CONTEXT)),
+    ("Canvas", "Cut", if cfg!(target_os = "macos") { "cmd-x" } else { "ctrl-x" }, Cut, Some(CONTEXT)),
+    ("Canvas", "Paste", if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }, Paste, Some(CONTEXT)),
+    ("Canvas", "Cancel", "escape", Cancel, Some(CONTEXT)),
+    ("Canvas", "Delete selection", "backspace", Delete, Some(CONTEXT)),
+    ("Canvas", "Delete selection (alternative)", "delete", Delete, Some(CONTEXT)),
 }
 
 impl CanvasView {

@@ -23,9 +23,26 @@ type Pick = Rc<dyn Fn(bool, ReviewScope, &mut Window, &mut App)>;
 /// The human's answer to the confirmation: approve (`true`) or decline.
 type Answer = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 /// The card opened: read the switch again.
-type Opened = Rc<dyn Fn(&mut Window, &mut App)>;
+type Opened = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 impl SessionView {
+    /// Open the existing review card; older backends retain their command.
+    pub(crate) fn open_review_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.desktop.review().mode().is_none() {
+            self.run_registered_extension("gentle:review-mode", cx);
+            return;
+        }
+        self.set_model_picker(false, window, cx);
+        self.live.effort_picker = false;
+        self.live.permission_picker = false;
+        self.usage.context_details_open = false;
+        self.usage.session_details_expanded = false;
+        self.live.review_picker = true;
+        self.focus_composer(window, cx);
+        self.refresh_review_mode(cx);
+        cx.notify();
+    }
+
     /// The chip, once the switch was read; nothing on a Shell without it.
     pub(super) fn render_review_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mode = *self.desktop.review().mode()?;
@@ -36,8 +53,17 @@ impl SessionView {
             review_chip(
                 &mode,
                 changing,
-                Rc::new(move |_, cx| {
-                    let _ = opened.update(cx, |this, cx| this.refresh_review_mode(cx));
+                Some(self.live.review_picker),
+                Rc::new(move |open, _, cx| {
+                    let _ = opened.update(cx, |this, cx| {
+                        this.live.review_picker = open;
+                        if open {
+                            this.refresh_review_mode(cx);
+                        } else {
+                            this.live.escape_closed = Some(std::time::Instant::now());
+                        }
+                        cx.notify();
+                    });
                 }),
                 Rc::new(move |enabled, scope, _, cx| {
                     let _ =
@@ -73,6 +99,7 @@ impl SessionView {
 pub(super) fn review_chip(
     mode: &ReviewMode,
     changing: bool,
+    open: Option<bool>,
     on_open: Opened,
     on_pick: Pick,
 ) -> Popover {
@@ -92,12 +119,11 @@ pub(super) fn review_chip(
     Popover::new("review-mode-popover")
         .anchor(Anchor::BottomRight)
         .trigger(trigger)
+        .when_some(open, |popover, open| popover.open(open))
         .w(rems(340. / 16.))
         .appearance(false)
         .on_open_change(move |open, window, cx| {
-            if *open {
-                on_open(window, cx);
-            }
+            on_open(*open, window, cx);
         })
         .content(move |_, window, cx| {
             // ↑/↓ move between the rows, Enter presses the highlighted
@@ -462,11 +488,14 @@ mod tests {
                 review_chip(
                     mode,
                     self.review.changing(),
-                    Rc::new(move |_, cx| {
-                        let _ = opened.update(cx, |host: &mut Host, cx| {
-                            host.review.refresh();
-                            cx.notify();
-                        });
+                    None,
+                    Rc::new(move |open, _, cx| {
+                        if open {
+                            let _ = opened.update(cx, |host: &mut Host, cx| {
+                                host.review.refresh();
+                                cx.notify();
+                            });
+                        }
                     }),
                     Rc::new(move |enabled, scope, _, cx| {
                         let _ = picked.update(cx, |host: &mut Host, cx| {

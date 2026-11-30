@@ -41,6 +41,7 @@ pub mod prompt_history;
 pub mod quit;
 pub mod screen;
 pub mod scroll;
+pub mod session_stats;
 pub mod session_title;
 pub mod sessions;
 pub mod setup;

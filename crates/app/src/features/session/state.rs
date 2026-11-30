@@ -178,6 +178,13 @@ pub(super) struct Usage {
     #[cfg(test)]
     pub(super) context_test_ready: bool,
     pub(super) context_details_open: bool,
+    pub(super) session_details_expanded: bool,
+    /// Full-session totals from the existing get_session_stats read.
+    pub(super) session_stats: Option<Vec<(&'static str, String)>>,
+    pub(super) session_stats_failed: bool,
+    pub(super) session_stats_revision: Option<u64>,
+    /// Invalidates reads when another conversation replaces this one.
+    pub(super) session_stats_generation: u64,
     pub(super) context_ring_hovered: bool,
     pub(super) cost: f64,
     /// A compaction (manual or automatic) is running.
@@ -197,9 +204,18 @@ impl Usage {
         self.context_percent = None;
         self.context_tokens = None;
         self.context_window = None;
-        self.context_details_open = false;
+        self.reset_session_stats();
         self.context_ring_hovered = false;
         self.context_latch.rearm();
+    }
+
+    pub(super) fn reset_session_stats(&mut self) {
+        self.context_details_open = false;
+        self.session_details_expanded = false;
+        self.session_stats = None;
+        self.session_stats_failed = false;
+        self.session_stats_revision = None;
+        self.session_stats_generation = self.session_stats_generation.wrapping_add(1);
     }
 
     pub(super) fn context_visible(&self, ready: bool) -> bool {

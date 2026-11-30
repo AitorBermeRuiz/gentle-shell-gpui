@@ -7,15 +7,18 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pi_rpc::ProviderInfo;
 
-use super::ProvidersView;
 use super::render::badge;
+use super::{Mode, ProvidersView};
 use crate::shared::ui;
 
 impl ProvidersView {
     pub(super) fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.filter.read(cx).value().to_lowercase();
         let matching = self.providers.iter().filter(|p| {
-            query.is_empty() || p.name.to_lowercase().contains(&query) || p.id.contains(&query)
+            (self.mode != Mode::Logout || (p.configured && p.source.as_deref() == Some("stored")))
+                && (query.is_empty()
+                    || p.name.to_lowercase().contains(&query)
+                    || p.id.contains(&query))
         });
         // Signed in first, then subscriptions (what most people sign in
         // with), then everything that only takes an API key.
@@ -42,18 +45,20 @@ impl ProvidersView {
                 .py_8()
                 .items_center()
                 .gap_1()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(ui::muted())
-                        .child("No providers match"),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(ui::faint())
-                        .child("Try another name or id."),
-                );
+                .child(div().text_sm().text_color(ui::muted()).child(
+                    if self.mode == Mode::Logout && query.is_empty() {
+                        "No stored credentials to sign out of"
+                    } else {
+                        "No providers match"
+                    },
+                ))
+                .child(div().text_xs().text_color(ui::faint()).child(
+                    if self.mode == Mode::Logout && query.is_empty() {
+                        "Environment credentials are managed outside Gentle Shell."
+                    } else {
+                        "Try another name or id."
+                    },
+                ));
         }
         let mut column = v_flex().gap_4();
         for (title, list) in groups {
@@ -157,7 +162,7 @@ impl ProvidersView {
                 h_flex()
                     .flex_shrink_0()
                     .gap_1()
-                    .when(provider.oauth.is_some(), |d| {
+                    .when(self.mode != Mode::Logout && provider.oauth.is_some(), |d| {
                         d.child(
                             Button::new(SharedString::from(format!("oauth-{}", provider.id)))
                                 .small()
@@ -171,7 +176,8 @@ impl ProvidersView {
                         )
                     })
                     .when(
-                        provider.api_key.as_ref().is_some_and(|k| k.interactive),
+                        self.mode != Mode::Logout
+                            && provider.api_key.as_ref().is_some_and(|k| k.interactive),
                         |d| {
                             d.child(
                                 Button::new(SharedString::from(format!("key-{}", provider.id)))
@@ -186,7 +192,9 @@ impl ProvidersView {
                         },
                     )
                     .when(
-                        provider.configured && provider.source.as_deref() == Some("stored"),
+                        self.mode != Mode::Login
+                            && provider.configured
+                            && provider.source.as_deref() == Some("stored"),
                         |d| {
                             d.child(
                                 Button::new(SharedString::from(format!("logout-{}", provider.id)))
@@ -194,9 +202,10 @@ impl ProvidersView {
                                     .ghost()
                                     .icon(Icon::new(IconName::LogOut))
                                     .tooltip("Sign out")
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| this.logout(&p3, cx)),
-                                    ),
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.pending_logout = Some(p3.clone());
+                                        cx.notify();
+                                    })),
                             )
                         },
                     ),

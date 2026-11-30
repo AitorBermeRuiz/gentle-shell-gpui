@@ -75,9 +75,16 @@ impl SessionView {
                 self.live.slash_cursor = next;
                 self.live.slash_scroll.scroll_to_item(next);
             }
-            "tab" => self.insert_command(&matches[cursor].name, window, cx),
+            "tab" => {
+                if !matches[cursor].is_soon() {
+                    self.insert_command(&matches[cursor].name, window, cx);
+                }
+            }
             "enter" => {
                 let picked = &matches[cursor].name;
+                if matches[cursor].is_soon() {
+                    return true;
+                }
                 // Typed in full, completion has nothing left to add: Enter
                 // is the composer's own send, as it was.
                 if pick(picked) == Pick::Complete && text.trim() == format!("/{picked}") {
@@ -104,6 +111,9 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.command_pending(name) {
+            return;
+        }
         match pick(name) {
             // Sent as a command would be: the screen opens on this press.
             Pick::Open => self.open_screen_command(name, window, cx),
@@ -157,10 +167,9 @@ impl SessionView {
                             .overflow_y_scroll()
                             .track_scroll(&self.live.slash_scroll)
                             .children(matches.into_iter().enumerate().map(|(i, command)| {
+                                let pending = command.is_soon();
                                 let SlashCommand {
-                                    name,
-                                    description,
-                                    terminal,
+                                    name, description, ..
                                 } = command;
                                 h_flex()
                                     .id(("command", i))
@@ -170,15 +179,21 @@ impl SessionView {
                                     .py_1p5()
                                     .gap_3()
                                     .rounded_lg()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(ui::surface_hover()))
-                                    .when(i == cursor, |s| s.bg(ui::surface_hover()))
+                                    .when(!pending, |row| {
+                                        row.cursor_pointer()
+                                            .hover(|s| s.bg(ui::surface_hover()))
+                                            .when(i == cursor, |s| s.bg(ui::surface_hover()))
+                                    })
                                     .child(
                                         div()
                                             .flex_shrink_0()
                                             .font_family(ui::mono())
                                             .text_size(ui::code_rems(12.))
-                                            .text_color(ui::accent())
+                                            .text_color(if pending {
+                                                ui::faint()
+                                            } else {
+                                                ui::accent()
+                                            })
                                             .child(format!("/{name}")),
                                     )
                                     .child(
@@ -189,16 +204,19 @@ impl SessionView {
                                             .text_ellipsis()
                                             .whitespace_nowrap()
                                             .text_size(rems(12. / 16.))
-                                            .text_color(ui::muted())
+                                            .text_color(if pending {
+                                                ui::faint()
+                                            } else {
+                                                ui::muted()
+                                            })
                                             .child(description),
                                     )
-                                    // Pi shows its result only in the
-                                    // terminal: picking it says so.
-                                    .when(terminal, |row| {
+                                    // Pending commands are visible but disabled.
+                                    .when(pending, |row| {
                                         row.child(
                                             div()
                                                 .flex_shrink_0()
-                                                .child(ui::chip("terminal", ui::faint())),
+                                                .child(ui::chip("SOON", ui::faint())),
                                         )
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {

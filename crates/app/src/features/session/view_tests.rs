@@ -753,6 +753,11 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
                 "commands": {"items": [
                     {"name": "compact", "description": "Pi compact", "args": null, "terminal": true, "source": "builtin"},
                     {"name": "model", "description": "Select model", "args": null, "terminal": true, "source": "builtin"},
+                    {"name": "tree", "description": "Navigate session tree", "args": null, "terminal": true, "source": "builtin"},
+                    {"name": "gentle:future-terminal", "description": "TUI only", "args": null, "terminal": true, "rpc": false, "source": "extension"},
+                    {"name": "custom:command", "description": "Third-party command", "args": null, "terminal": true, "rpc": false, "source": "extension"},
+                    {"name": "future:rpc", "description": "RPC supported", "args": null, "terminal": true, "rpc": true, "source": "extension"},
+                    {"name": "gentle:doctor", "description": "Doctor", "args": null, "terminal": true, "rpc": false, "source": "extension"},
                 ], "truncated": false},
             }}}),
         ));
@@ -768,17 +773,86 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
         let compact = commands.iter().find(|c| c.name == "compact").unwrap();
         assert!(!compact.terminal, "the app's own /compact wins");
         let model = commands.iter().find(|c| c.name == "model").unwrap();
-        assert!(model.terminal);
+        assert!(
+            !model.terminal,
+            "the native model picker wins over the feed"
+        );
+        assert_eq!(commands.iter().filter(|c| c.name == "model").count(), 1);
+        assert!(
+            commands
+                .iter()
+                .find(|c| c.name == "tree")
+                .unwrap()
+                .is_soon()
+        );
+        assert!(
+            commands
+                .iter()
+                .find(|c| c.name == "gentle:future-terminal")
+                .unwrap()
+                .is_soon()
+        );
+        assert!(
+            !commands
+                .iter()
+                .find(|c| c.name == "future:rpc")
+                .unwrap()
+                .is_soon()
+        );
+        assert!(
+            !commands
+                .iter()
+                .find(|c| c.name == "gentle:doctor")
+                .unwrap()
+                .is_soon()
+        );
+        assert!(view.command_pending("gentle:future-terminal"));
+        assert!(!view.command_pending("custom:command"));
+        assert!(
+            !commands
+                .iter()
+                .find(|c| c.name == "custom:command")
+                .unwrap()
+                .is_soon()
+        );
 
         let before = view.transcript.items.len();
         view.run_prompt("/model".into(), cx);
+        assert_eq!(view.transcript.items.len(), before);
+        view.run_prompt("/tree".into(), cx);
         assert_eq!(view.transcript.items.len(), before + 1);
         assert!(matches!(
             view.transcript.items.last(),
             Some(gentle_core::transcript::Item::Notice { text, .. })
-                if text == "/model only works in Gentle Shell's terminal."
+                if text == "/tree is coming soon to Gentle Desktop."
+        ));
+        view.run_prompt("/gentle:future-terminal args".into(), cx);
+        assert_eq!(view.transcript.items.len(), before + 2);
+        assert!(matches!(
+            view.transcript.items.last(),
+            Some(gentle_core::transcript::Item::Notice { text, .. })
+                if text == "/gentle:future-terminal is coming soon to Gentle Desktop."
         ));
     });
+    type_in_composer(&view, cx, "/gentle:future-terminal");
+    assert!(drawn(cx, "slash-command-0"));
+    cx.simulate_keystrokes("tab");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "/gentle:future-terminal");
+    click(cx, "slash-command-0");
+    assert_eq!(composer_text(&view, cx), "/gentle:future-terminal");
+    type_in_composer(&view, cx, "/gentle:future-terminal args");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(sent_prompts(&view, cx), 0);
+
+    // An undeclared third-party extension can still be picked from the feed.
+    type_in_composer(&view, cx, "/custom:com");
+    assert!(drawn(cx, "slash-command-0"));
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "/custom:command ");
 }
 
 /// A tab under the window's text-selection layer, as the app's Root draws it.
@@ -2024,6 +2098,31 @@ fn post_compaction_estimate_preserves_normal_stats(cx: &mut TestAppContext) {
     });
     click(cx, "context-ring");
     assert!(drawn(cx, "context-ring-usage-61%"));
+}
+
+#[gpui::test]
+fn session_info_opens_existing_context_popover(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    view.update_in(cx, |view, window, cx| {
+        view.apply_stats(
+            Ok(json!({"tokens": {"total": 1234}, "contextUsage": {"percent": 25.0}})),
+            cx,
+        );
+        view.open_session_info(window, cx);
+    });
+    assert!(drawn(cx, "context-compact-control"));
+    assert!(drawn(cx, "context-session-details"));
+    view.update(cx, |view, cx| {
+        assert_eq!(
+            view.usage.session_stats.as_deref(),
+            Some(&[("Total tokens", "1234".to_owned())][..])
+        );
+        view.reset_conversation();
+        assert!(view.usage.session_stats.is_none());
+        assert!(!view.usage.session_details_expanded);
+        cx.notify();
+    });
+    assert!(!drawn(cx, "context-session-details"));
 }
 
 #[gpui::test]
@@ -4592,6 +4691,315 @@ fn enter_opens_a_highlighted_native_screen_once(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(tab.opened(), vec![Screen::Profiles], "and only once");
+}
+
+/// Native Pi screens remain available in the composer even without a backend feed.
+#[gpui::test]
+fn native_pi_screens_are_visible_and_open_from_the_slash_menu(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    for (query, name, screen) in [
+        ("/mod", "model", Screen::Model),
+        ("/think", "thinking", Screen::Thinking),
+        ("/sett", "settings", Screen::Settings),
+        ("/resu", "resume", Screen::Resume),
+        ("/login", "login", Screen::Login),
+        ("/logout", "logout", Screen::Logout),
+        ("/session", "session", Screen::SessionInfo),
+        ("/fork", "fork", Screen::Fork),
+        ("/hotkeys", "hotkeys", Screen::Hotkeys),
+        ("/changelog", "changelog", Screen::Changelog),
+        ("/bug", "bug", Screen::Bug),
+        ("/gentle:music", "gentle:music", Screen::Music),
+        ("/gentle:customize", "gentle:customize", Screen::Settings),
+        ("/history", "history", Screen::PromptHistory),
+        ("/gentle:persona", "gentle:persona", Screen::Persona),
+        ("/gentle:status", "gentle:status", Screen::Status),
+        ("/gentle:mode", "gentle:mode", Screen::Permission),
+        ("/gentle:yolo", "gentle:yolo", Screen::Permission),
+        (
+            "/gentle:review-mode",
+            "gentle:review-mode",
+            Screen::ReviewMode,
+        ),
+    ] {
+        tab.view.read_with(cx, |view, _| {
+            let commands = view.commands();
+            let mut matches = commands.iter().filter(|c| c.name == name);
+            assert!(!matches.next().unwrap().terminal);
+            assert!(matches.next().is_none());
+        });
+        type_in_composer(&tab.view, cx, query);
+        assert!(tab.view.read_with(cx, |view, cx| view.slash_menu_open(cx)));
+        assert!(drawn(cx, "slash-command-0"));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(tab.opened().last(), Some(&screen));
+        assert_eq!(composer_text(&tab.view, cx), "");
+        assert_eq!(sent_prompts(&tab.view, cx), 0);
+    }
+    assert_eq!(
+        tab.opened(),
+        vec![
+            Screen::Model,
+            Screen::Thinking,
+            Screen::Settings,
+            Screen::Resume,
+            Screen::Login,
+            Screen::Logout,
+            Screen::SessionInfo,
+            Screen::Fork,
+            Screen::Hotkeys,
+            Screen::Changelog,
+            Screen::Bug,
+            Screen::Music,
+            Screen::Settings,
+            Screen::PromptHistory,
+            Screen::Persona,
+            Screen::Status,
+            Screen::Permission,
+            Screen::Permission,
+            Screen::ReviewMode,
+        ]
+    );
+}
+
+/// Searching and selecting history restores a prompt without sending it.
+#[gpui::test]
+fn history_picker_searches_this_tab_and_recalls_without_sending(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    tab.view.update_in(cx, |view, window, cx| {
+        view.prompt_history.record("Fix old tests");
+        view.prompt_history.record("Unrelated prompt");
+        view.prompt_history.record("Fix new tests");
+        view.open_history_picker(window, cx);
+        view.history_search.update(cx, |state, cx| {
+            state.set_value("fix", window, cx);
+            state.focus(window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(drawn(cx, "prompt-history-picker"));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&tab.view, cx), "Fix new tests");
+    assert!(!drawn(cx, "prompt-history-picker"));
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
+}
+
+/// Clicking outside dismisses history without changing the composer's draft.
+#[gpui::test]
+fn history_picker_dismisses_on_outside_click(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    type_in_composer(&tab.view, cx, "unsent draft");
+    tab.view.update_in(cx, |view, window, cx| {
+        view.prompt_history.record("previous prompt");
+        view.open_history_picker(window, cx);
+    });
+
+    let panel = bounds(cx, "prompt-history-picker");
+    cx.simulate_click(
+        point(panel.left() + px(12.), panel.top() + px(12.)),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(drawn(cx, "prompt-history-picker"));
+
+    cx.simulate_click(
+        point(panel.center().x, panel.bottom() + px(8.)),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(!drawn(cx, "prompt-history-picker"));
+    assert_eq!(composer_text(&tab.view, cx), "unsent draft");
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
+}
+
+/// A scrollable history must not compress its rows when it has many prompts.
+#[gpui::test]
+fn history_picker_keeps_rows_readable_with_many_prompts(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    tab.view.update_in(cx, |view, window, cx| {
+        for i in 0..30 {
+            view.prompt_history
+                .record(&format!("Prompt {i}\nSecond line"));
+        }
+        view.open_history_picker(window, cx);
+    });
+    cx.run_until_parked();
+    let row = bounds(cx, "prompt-history-row-0");
+    assert!(row.size.height >= px(24.), "history rows must not shrink");
+
+    // The preview is only one line, but recalling it keeps the full prompt.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&tab.view, cx), "Prompt 29\nSecond line");
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
+}
+
+/// /history leaves a composer holding a long paste or an image alone, as ↑
+/// does: a picked prompt would replace the text and drop their tokens.
+#[gpui::test]
+fn history_picker_waits_while_a_paste_or_an_image_waits(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    view.update(cx, |view, _| view.prompt_history.record("first"));
+    let paste = gpui_kit::ClipboardItem::new_string("fn main() {}\n".repeat(8));
+    view.update_in(cx, |view, window, cx| {
+        view.paste_clipboard(&paste, window, cx)
+    });
+    let image = Attachment::from_bytes("a.png", PNG.to_vec()).unwrap();
+    let key = image.key;
+    view.update_in(cx, |view, window, cx| {
+        view.attach(vec![Ok(Loaded::Image(image))], window, cx);
+    });
+    cx.run_until_parked();
+    let text = "[Pasted text #1] [Image #1] ";
+    assert_eq!(composer_text(&view, cx), text);
+    let history = view.read_with(cx, |view, _| view.prompt_history.clone());
+
+    view.update_in(cx, |view, window, cx| view.open_history_picker(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(!drawn(cx, "prompt-history-picker"));
+    view.read_with(cx, |view, _| {
+        assert!(matches!(
+            view.transcript.items.last(),
+            Some(gentle_core::transcript::Item::Notice { text, .. })
+                if text == "Send or remove the pasted text and images before recalling a prompt."
+        ));
+    });
+    assert_eq!(composer_text(&view, cx), text);
+    assert_eq!(image_keys(&view, cx), vec![key]);
+    assert_eq!(view.read_with(cx, |view, _| view.pasted.len()), 1);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.prompt_history.clone()),
+        history
+    );
+}
+
+/// A native command typed next to an attached image is not opened natively:
+/// clearing the composer would drop the `[Image #N]` token while its chip
+/// stays, so both are left for the ordinary send path, as a long paste is.
+#[gpui::test]
+fn native_commands_leave_a_composer_with_an_image_in_sync(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    type_in_composer(&view, cx, "/bug crash ");
+    let image = Attachment::from_bytes("a.png", PNG.to_vec()).unwrap();
+    let key = image.key;
+    view.update_in(cx, |view, window, cx| {
+        view.attach(vec![Ok(Loaded::Image(image))], window, cx);
+    });
+    cx.run_until_parked();
+    let text = "/bug crash [Image #1] ";
+    assert_eq!(composer_text(&view, cx), text);
+
+    view.update_in(cx, |view, window, cx| view.submit(window, cx));
+    cx.run_until_parked();
+
+    assert_eq!(composer_text(&view, cx), text);
+    assert_eq!(image_keys(&view, cx), vec![key]);
+}
+
+/// Invalid native commands keep the draft and never enter prompt history.
+#[gpui::test]
+fn native_commands_with_invalid_arguments_preserve_the_composer(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    tab.view
+        .update(cx, |view, _| view.prompt_history.record("previous prompt"));
+
+    for name in ["history", "gentle:customize"] {
+        let draft = format!("/{name} test");
+        type_in_composer(&tab.view, cx, &draft);
+        let history = tab
+            .view
+            .read_with(cx, |view, _| view.prompt_history.clone());
+        let expected = format!("Use /{name} without arguments to open its native interface.");
+
+        // The headless tab has no backend; drive the shared submit handler,
+        // as the music argument tests do, rather than an input key binding.
+        press_enter(&tab.view, cx);
+        cx.run_until_parked();
+
+        assert_eq!(composer_text(&tab.view, cx), draft);
+        assert_eq!(
+            tab.view
+                .read_with(cx, |view, _| view.prompt_history.clone()),
+            history
+        );
+        assert_eq!(sent_prompts(&tab.view, cx), 0);
+        assert!(tab.opened().is_empty());
+        tab.view.read_with(cx, |view, _| {
+            assert!(matches!(
+                view.transcript.items.last(),
+                Some(gentle_core::transcript::Item::Notice { text, .. })
+                    if text == &expected
+            ));
+        });
+
+        // The programmatic command path must refuse it too.
+        tab.view.update(cx, |view, cx| {
+            let before = view.transcript.items.len();
+            view.run_prompt(draft.clone(), cx);
+            assert_eq!(view.transcript.items.len(), before + 1);
+            assert!(matches!(
+                view.transcript.items.last(),
+                Some(gentle_core::transcript::Item::Notice { text, .. })
+                    if text == &expected
+            ));
+        });
+        cx.run_until_parked();
+        assert_eq!(composer_text(&tab.view, cx), draft);
+        assert_eq!(
+            tab.view
+                .read_with(cx, |view, _| view.prompt_history.clone()),
+            history
+        );
+        assert_eq!(sent_prompts(&tab.view, cx), 0);
+        assert!(tab.opened().is_empty());
+    }
+}
+
+/// Music arguments reach the window's existing player instead of Pi.
+#[gpui::test]
+fn music_controls_and_mood_are_dispatched_locally(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    let commands: Rc<RefCell<Vec<String>>> = Rc::default();
+    let received = commands.clone();
+    let _subscription = cx.cx.update(|cx| {
+        cx.subscribe(&tab.view, move |_, event: &super::SessionEvent, _| {
+            if let super::SessionEvent::MusicCommand(args) = event {
+                received.borrow_mut().push(args.clone());
+            }
+        })
+    });
+    for args in ["play", "pause", "next", "stop", "status", "rainy jazz"] {
+        type_in_composer(&tab.view, cx, &format!("/gentle:music {args}"));
+        press_enter(&tab.view, cx);
+        cx.run_until_parked();
+        assert_eq!(composer_text(&tab.view, cx), "");
+        assert_eq!(commands.borrow().last().map(String::as_str), Some(args));
+    }
+    assert_eq!(commands.borrow().len(), 6);
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
+}
+
+#[gpui::test]
+fn soon_commands_are_visible_but_not_sent(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    type_in_composer(&tab.view, cx, "/tree");
+    assert!(drawn(cx, "slash-command-0"));
+    cx.simulate_keystrokes("tab");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&tab.view, cx), "/tree");
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
+    assert!(tab.opened().is_empty());
+    click(cx, "slash-command-0");
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
+    tab.view
+        .update(cx, |view, cx| view.run_prompt("/tree".into(), cx));
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
 }
 
 /// S2: Tab completes a command with a native screen without opening it, and
