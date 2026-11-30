@@ -1224,6 +1224,7 @@ pub(super) mod tests {
                         save_task: Some(Task::ready(())),
                         _title_poll: Task::ready(()),
                         _lifecycle: Vec::new(),
+                        shell_check: Default::default(),
                         notices: cx.new(|_| Notices::default()),
                         renaming: None,
                         surge: None,
@@ -1237,6 +1238,8 @@ pub(super) mod tests {
                         browser_dock_room: Default::default(),
                         resume_welcome: None,
                         drop_hint: None,
+                        pane_mode: false,
+                        pane_mode_focus: cx.focus_handle(),
                         closed: Vec::new(),
                         music: cx.new(|cx| Music::new(window, cx)),
                         devices: cx.new(DevicePanel::new),
@@ -1674,5 +1677,44 @@ pub(super) mod tests {
                 assert_eq!(indices, [2, 0]);
             },
         );
+    }
+
+    /// While pane mode is on, moving, splitting and closing keep the keyboard
+    /// on the pane-mode handle, so a pane's own keys (Enter, Tab, Backspace)
+    /// can't act; leaving the mode gives it back to the focused pane.
+    #[gpui::test]
+    fn pane_mode_keeps_the_keyboard_after_moving_splitting_and_closing(cx: &mut TestAppContext) {
+        use super::super::{ClosePane, ExitPaneMode, FocusPaneLeft, SplitRight, TogglePaneMode};
+        use crate::shared::pane::SplitAxis;
+
+        with_workspace(cx, vec![space_with("A", &[])], 0, |ws, window, cx| {
+            ws.open_workspace_tab(0, PaneKind::Terminal, window, cx);
+            let terminal = Some((PaneKind::Terminal, std::env::temp_dir()));
+            ws.split(SplitAxis::Horizontal, terminal.clone(), false, window, cx);
+            let right = ws.focused_pane().unwrap();
+
+            ws.on_toggle_pane_mode(&TogglePaneMode, window, cx);
+            assert!(ws.pane_mode_focus.is_focused(window));
+
+            let held = |ws: &Workspace, window: &Window, step: &str| {
+                assert!(ws.pane_mode, "{step}: pane mode ended");
+                assert!(
+                    ws.pane_mode_focus.is_focused(window),
+                    "{step}: a pane took the keyboard"
+                );
+            };
+            ws.on_focus_pane_left(&FocusPaneLeft, window, cx);
+            assert_ne!(ws.focused_pane(), Some(right), "focus moved left");
+            held(ws, window, "move");
+            ws.on_split_right(&SplitRight, window, cx);
+            held(ws, window, "split");
+            ws.on_close_pane(&ClosePane, window, cx);
+            held(ws, window, "close");
+
+            ws.on_exit_pane_mode(&ExitPaneMode, window, cx);
+            assert!(!ws.pane_mode);
+            let pane = ws.focused_pane().unwrap();
+            assert!(ws.panes[&pane].item.focus.is_focused(window));
+        });
     }
 }

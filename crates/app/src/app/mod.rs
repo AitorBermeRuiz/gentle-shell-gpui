@@ -14,12 +14,40 @@ use crate::features::workspace::{
     NextTab, PrevTab, Quit, ReopenClosed, SplitDown, SplitRight, TilePane, ToggleSidebar,
     Workspace,
 };
+use crate::features::workspace::{
+    ExitPaneMode, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, ResizePaneDown,
+    ResizePaneLeft, ResizePaneRight, ResizePaneUp,
+};
 use crate::{
     features::app_update, features::files, features::session, features::workspace,
     platform::instance, shared::assets, shared::themes,
 };
 
 actions!(gentle, [ZoomIn, ZoomOut, ActualSize]);
+
+/// Key context of the workspace while pane mode is on.
+const PANE_MODE: &str = "GentleWorkspace && pane_mode";
+
+/// Sticky pane mode bindings: active while the workspace root carries the
+/// `pane_mode` context flag.
+fn pane_mode_bindings() -> Vec<KeyBinding> {
+    let c = Some(PANE_MODE);
+    vec![
+        KeyBinding::new("h", FocusPaneLeft, c),
+        KeyBinding::new("j", FocusPaneDown, c),
+        KeyBinding::new("k", FocusPaneUp, c),
+        KeyBinding::new("l", FocusPaneRight, c),
+        KeyBinding::new("shift-h", ResizePaneLeft, c),
+        KeyBinding::new("shift-j", ResizePaneDown, c),
+        KeyBinding::new("shift-k", ResizePaneUp, c),
+        KeyBinding::new("shift-l", ResizePaneRight, c),
+        KeyBinding::new("v", SplitRight, c),
+        KeyBinding::new("s", SplitDown, c),
+        KeyBinding::new("x", ClosePane, c),
+        KeyBinding::new("escape", ExitPaneMode, c),
+        KeyBinding::new("enter", ExitPaneMode, c),
+    ]
+}
 
 /// Runs the app until its last window closes. `requests` carries later
 /// launches' folders and prompts to this window.
@@ -49,6 +77,7 @@ pub fn run(
         crate::shared::kisses::init(cx);
         crate::features::genui::mode::init(cx);
         crate::features::session::input_style::init(cx);
+        crate::shared::vim_keys::init(cx);
         crate::features::backend::init(cx);
         workspace::last_tab::init(cx);
         crate::features::diagnostics::start(cx);
@@ -236,7 +265,11 @@ fn bind_keys(cx: &mut App) {
             crate::features::browser::RestoreCard,
             Some(crate::features::browser::CONTEXT),
         ),
-        KeyBinding::new("escape", session::Abort, Some(session::CONTEXT)),
+        KeyBinding::new(
+            "escape",
+            session::Abort,
+            Some("GentleSession && !pane_mode"),
+        ),
         KeyBinding::new(key!("."), session::Stop, Some(session::CONTEXT)),
         KeyBinding::new(
             key!("shift-a"),
@@ -257,6 +290,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(key!("-"), ZoomOut, None),
         KeyBinding::new(key!("0"), ActualSize, None),
     ]);
+    cx.bind_keys(pane_mode_bindings());
     // Off macOS these global chords are control keys a shell or vim needs
     // (Ctrl+W deletes a word, Ctrl+[ is Escape): a focused terminal gets
     // them, every other view keeps the command.
@@ -266,7 +300,7 @@ fn bind_keys(cx: &mut App) {
             .iter()
             .map(|keys| KeyBinding::new(keys, NoAction, Some("Terminal"))),
     );
-    files::FileView::bind_keys(cx);
+    files::bind_keys(cx);
     crate::features::canvas::bind_keys(cx);
 }
 
@@ -305,8 +339,46 @@ fn set_menus(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use super::pane_mode_bindings;
+    use gpui_kit::OperatingSystem;
+
     #[cfg(not(target_os = "macos"))]
     use gpui_kit::TestAppContext;
+
+    #[test]
+    fn pane_mode_bindings_map_each_key_to_its_action() {
+        let got: Vec<(String, &'static str)> = pane_mode_bindings()
+            .iter()
+            .map(|binding| {
+                let keystrokes = binding.keystrokes();
+                assert_eq!(
+                    keystrokes.len(),
+                    1,
+                    "pane-mode bindings are single keystrokes"
+                );
+                (
+                    keystrokes[0].unparse(OperatingSystem::Mac),
+                    binding.action().name(),
+                )
+            })
+            .collect();
+        let expected: Vec<(String, &str)> = vec![
+            ("h".into(), "gentle::FocusPaneLeft"),
+            ("j".into(), "gentle::FocusPaneDown"),
+            ("k".into(), "gentle::FocusPaneUp"),
+            ("l".into(), "gentle::FocusPaneRight"),
+            ("shift-h".into(), "gentle::ResizePaneLeft"),
+            ("shift-j".into(), "gentle::ResizePaneDown"),
+            ("shift-k".into(), "gentle::ResizePaneUp"),
+            ("shift-l".into(), "gentle::ResizePaneRight"),
+            ("v".into(), "gentle::SplitRight"),
+            ("s".into(), "gentle::SplitDown"),
+            ("x".into(), "gentle::ClosePane"),
+            ("escape".into(), "gentle::ExitPaneMode"),
+            ("enter".into(), "gentle::ExitPaneMode"),
+        ];
+        assert_eq!(got, expected);
+    }
 
     /// Off macOS a focused terminal receives the shell/vim control keys;
     /// elsewhere the same chords keep their command.

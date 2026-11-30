@@ -390,6 +390,8 @@ impl SettingsView {
             let upgrade = cx
                 .background_executor()
                 .spawn(async move {
+                    // Until the tabs restart below, what changes on disk is this update's.
+                    let _upgrading = crate::features::backend::Upgrading::begin();
                     let upgrade = super::services::updates::upgrade_shell(&cwd, channel.args());
                     // Another version runs now: load it once while the tabs
                     // keep working on the old one, so they switch to it warm.
