@@ -20,7 +20,7 @@ impl PaletteView {
         let all = self.category == Category::All;
         let mut rows = Vec::new();
         if matches!(self.category, Category::All | Category::Workspaces) {
-            rows.extend(self.workspace_rows(all));
+            rows.extend(self.workspace_rows(all, cx));
         }
         if matches!(self.category, Category::All | Category::Commands) {
             rows.extend(self.command_rows(if all { 12 } else { 80 }));
@@ -38,7 +38,7 @@ impl PaletteView {
         self.rows = rows;
     }
 
-    fn workspace_rows(&self, all: bool) -> Vec<Row> {
+    fn workspace_rows(&self, all: bool, cx: &App) -> Vec<Row> {
         let query = self.needle.text.as_str();
         let mut scored: Vec<(usize, &WorkspaceRow)> = self
             .workspaces
@@ -99,10 +99,13 @@ impl PaletteView {
             icon: IconName::Folder,
             title: "Browse folders…".into(),
             meta: String::new(),
-            detail: format!(
-                "Open or create a workspace in any folder ({})",
-                ui::shortcut("O")
-            ),
+            detail: ui::with_action_keys(
+                "Open or create a workspace in any folder",
+                &crate::features::workspace::OpenExplorer,
+                None,
+                cx,
+            )
+            .into(),
             group: "Workspaces",
             action: PaletteAction::OpenExplorer,
             workspace: None,
@@ -234,7 +237,7 @@ impl PaletteView {
 #[cfg(test)]
 mod tests {
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
-    use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+    use gpui_kit::{Entity, KeyBinding, TestAppContext, VisualTestContext};
 
     use super::super::{Category, PaletteAction, PaletteInput, PaletteView};
     use crate::features::workspaces::TabLayout;
@@ -257,6 +260,21 @@ mod tests {
             this.rows
                 .iter()
                 .map(|row| (row.title.clone(), row.action.clone()))
+                .collect()
+        })
+    }
+
+    /// The details of the rows that run `action`.
+    fn details(
+        view: &Entity<PaletteView>,
+        cx: &VisualTestContext,
+        action: &PaletteAction,
+    ) -> Vec<String> {
+        view.read_with(cx, |this, _| {
+            this.rows
+                .iter()
+                .filter(|row| row.action == *action)
+                .map(|row| row.detail.clone())
                 .collect()
         })
     }
@@ -292,5 +310,31 @@ mod tests {
                 .any(|(title, _)| title == "Create workspace \u{201c}notes\u{201d}");
             assert_eq!(named, !query.is_empty(), "query {query:?}");
         }
+    }
+
+    /// Browse folders names the explorer's keys bound right now, none while
+    /// nothing runs it.
+    #[gpui::test]
+    fn browse_folders_names_the_explorers_live_keys(cx: &mut TestAppContext) {
+        let (view, cx) = workspaces(cx);
+        let detail = "Open or create a workspace in any folder";
+        assert_eq!(details(&view, cx, &PaletteAction::OpenExplorer), [detail]);
+        cx.update(|_, cx| {
+            cx.bind_keys([KeyBinding::new(
+                "ctrl-alt-o",
+                crate::features::workspace::OpenExplorer,
+                None,
+            )])
+        });
+        view.update(cx, |this, cx| this.refresh_rows(cx));
+        let keys = if cfg!(target_os = "macos") {
+            "⌃⌥O"
+        } else {
+            "Ctrl+Alt+O"
+        };
+        assert_eq!(
+            details(&view, cx, &PaletteAction::OpenExplorer),
+            [format!("{detail} ({keys})")]
+        );
     }
 }

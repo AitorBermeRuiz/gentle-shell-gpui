@@ -118,7 +118,7 @@ impl Workspace {
         )
         .when(layout == TabLayout::Vertical, |menu| {
             menu.separator().item(
-                PopupMenuItem::new("Compact sidebar")
+                keyed_menu_item("Compact sidebar", &ToggleCompactSidebar)
                     .checked(compact)
                     .on_click(move |_, _, cx| {
                         let _ = workspace.update(cx, |this, cx| this.toggle_sidebar_compact(cx));
@@ -187,11 +187,9 @@ impl Workspace {
         id: &'static str,
         icon: IconName,
         label: &'static str,
-        keys: &'static str,
-        tooltip: &'static str,
+        tooltip: SharedString,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
-        let tooltip = SharedString::from(format!("{tooltip} ({keys})"));
         h_flex()
             .id(id)
             .flex_1()
@@ -901,6 +899,21 @@ pub(super) fn after_removal(space: &mut Space, index: usize) {
     }
     let active = space.active - usize::from(index < space.active);
     space.active = active.min(space.tabs.len().saturating_sub(1));
+}
+
+/// A menu entry with the keys bound to `action` on its right, read when the
+/// menu opens (`ui::action_keys`).
+pub(super) fn keyed_menu_item(label: &'static str, action: &'static dyn Action) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, cx| {
+        h_flex()
+            .w_full()
+            .gap_3()
+            .justify_between()
+            .child(label)
+            .when_some(ui::action_keys(action, None, cx), |d, keys| {
+                d.child(div().text_xs().text_color(ui::muted()).child(keys))
+            })
+    })
 }
 
 #[cfg(test)]

@@ -14,7 +14,8 @@ use crate::features::workspace::{
     ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
     ActivateTab7, ActivateTab8, ActivateTab9, ClosePane, CloseTab, FocusChanges, FocusComposer,
     FocusFiles, FocusNextPane, FocusPrevPane, NewCanvasTab, NewTab, NewTerminalTab, NextTab,
-    PrevTab, Quit, ReopenClosed, SplitDown, SplitRight, TilePane, ToggleSidebar, Workspace,
+    PrevTab, Quit, ReopenClosed, SplitDown, SplitRight, TilePane, ToggleCompactSidebar,
+    ToggleSidebar, Workspace,
 };
 use crate::features::workspace::{
     ExitPaneMode, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, ResizePaneDown,
@@ -65,6 +66,7 @@ fn leader_bindings(prefix: &str) -> Vec<(String, Box<dyn Action>)> {
         entry(p, "f", FocusFiles),
         entry(p, "g", FocusChanges),
         entry(p, "b", ToggleSidebar),
+        entry(p, "shift-b", ToggleCompactSidebar),
         // `:` is shift-; on most layouts; platforms report it either way.
         entry(p, ":", workspace::OpenPalette),
         entry(p, "shift-;", workspace::OpenPalette),
@@ -855,6 +857,85 @@ mod tests {
         assert_eq!(resolved, ["keymap_test::Probe"]);
     }
 
+    /// Tooltips, menus and the palette read the live keymap: a default shows
+    /// its chord (not the leader keys bound after it), the compact sidebar
+    /// its leader keys, which run it and nothing else, and a keymap.json
+    /// binding shows as soon as it is bound.
+    #[gpui::test]
+    fn hints_show_the_live_bindings(cx: &mut TestAppContext) {
+        use gpui::{KeyContext, Keystroke};
+
+        use crate::features::session;
+        use crate::features::workspace::{
+            NewTab, OpenWorkspaces, ToggleCompactSidebar, ToggleSidebar,
+        };
+
+        cx.update(gpui_kit::init);
+        cx.update(|cx| bind_keys_from(keymap::Keymap::default(), cx));
+        let keys = |cx: &mut TestAppContext, action: &dyn gpui_kit::Action, context| {
+            cx.update(|cx| crate::shared::ui::action_keys(action, context, cx).map(String::from))
+        };
+        let shown = |mac: &str, other: &str| {
+            Some(
+                if cfg!(target_os = "macos") {
+                    mac
+                } else {
+                    other
+                }
+                .to_string(),
+            )
+        };
+        assert_eq!(keys(cx, &OpenWorkspaces, None), shown("⌃⌘K", "Ctrl+Alt+K"));
+        assert_eq!(keys(cx, &ToggleSidebar, None), shown("⌘B", "Ctrl+B"));
+        assert_eq!(keys(cx, &NewTab, None), shown("⌘T", "Ctrl+T"));
+        let in_session = Some(session::CONTEXT);
+        assert_eq!(keys(cx, &NewTab, in_session), shown("⌘N", "Ctrl+N"));
+        assert_eq!(keys(cx, &session::Stop, in_session), shown("⌘.", "Ctrl+."));
+        assert_eq!(
+            keys(cx, &ToggleCompactSidebar, None),
+            shown("⌃Space ⇧B", "Ctrl+Space Shift+B")
+        );
+
+        let compact = ["ctrl-space", "shift-b"].map(|k| Keystroke::parse(k).unwrap());
+        let (bound, runs, pending) = cx.update(|cx| {
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            let bound = keymap
+                .bindings()
+                .filter(|b| {
+                    b.keystrokes()
+                        .iter()
+                        .map(keystroke_string)
+                        .collect::<Vec<_>>()
+                        == ["ctrl-space", "shift-b"]
+                })
+                .count();
+            let (route, pending) = keymap.bindings_for_input(
+                &compact,
+                &[
+                    KeyContext::parse("GentleWorkspace").unwrap(),
+                    KeyContext::parse("Terminal").unwrap(),
+                ],
+            );
+            let runs: Vec<String> = route.iter().map(|b| b.action().name().into()).collect();
+            (bound, runs, pending)
+        });
+        assert_eq!(
+            (bound, runs, pending),
+            (1, vec!["gentle::ToggleCompactSidebar".to_string()], false)
+        );
+
+        let user = keymap::parse(
+            r#"{"bindings":[{"keys":"ctrl-alt-b","action":"gentle::ToggleCompactSidebar"}]}"#,
+        );
+        let messages = cx.update(|cx| bind_keys_from(user, cx));
+        assert!(messages.is_empty(), "{messages:?}");
+        assert_eq!(
+            keys(cx, &ToggleCompactSidebar, None),
+            shown("⌃⌥B", "Ctrl+Alt+B")
+        );
+    }
+
     /// `keystroke_string` writes the keymap's modifier order and spelling, so
     /// the contextual-override warning matches however the default was bound.
     #[test]
@@ -874,7 +955,8 @@ mod tests {
             .collect();
         let expected: Vec<String> = [
             "h", "j", "k", "l", "v", "s", "x", "u", "c", "t", "shift-c", "n", "p", "1", "2", "3",
-            "4", "5", "6", "7", "8", "9", "i", "f", "g", "b", ":", "shift-;", "shift-w", "space",
+            "4", "5", "6", "7", "8", "9", "i", "f", "g", "b", "shift-b", ":", "shift-;", "shift-w",
+            "space",
         ]
         .into_iter()
         .map(|key| format!("{DEFAULT_LEADER} {key}"))

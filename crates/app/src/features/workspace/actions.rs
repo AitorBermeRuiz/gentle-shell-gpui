@@ -321,6 +321,16 @@ impl Workspace {
         self.request_sidebar(cx);
     }
 
+    /// Compact the vertical tab sidebar to its icon rail, or expand it.
+    pub(super) fn on_toggle_compact_sidebar(
+        &mut self,
+        _: &ToggleCompactSidebar,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_sidebar_compact(cx);
+    }
+
     pub(super) fn request_sidebar(&mut self, cx: &mut Context<Self>) {
         if self.sidebar_visible && self.files_sidebar_motion.suspended {
             self.files_sidebar_motion.requested_at = Some(std::time::Instant::now());

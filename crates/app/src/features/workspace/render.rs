@@ -247,7 +247,6 @@ impl Render for Workspace {
             ),
             cx,
         );
-        let automatic_compact = geometry.compact && !self.sidebar_compact;
         let tabs_resizing = self.sidebar_drag_active(Side::Tabs, cx);
         let files_resizing = self.sidebar_drag_active(Side::Files, cx);
         let files_sidebar = self.right_sidebar_view().filter(|_| files_width > 0.);
@@ -371,6 +370,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_focus_next_pane))
             .on_action(cx.listener(Self::on_focus_prev_pane))
             .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_toggle_compact_sidebar))
             .on_action(cx.listener(Self::on_open_providers))
             .on_action(cx.listener(Self::on_open_sessions))
             .on_action(cx.listener(Self::on_open_palette))
@@ -565,26 +565,6 @@ impl Render for Workspace {
                                                 ))
                                         })
                                     })
-                                    .when(vertical_tabs && !automatic_compact, |d| {
-                                        d.child(
-                                            Button::new("toggle-tab-sidebar")
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(Icon::new(if self.sidebar_compact {
-                                                    IconName::PanelLeftOpen
-                                                } else {
-                                                    IconName::PanelLeftClose
-                                                }))
-                                                .tooltip(if self.sidebar_compact {
-                                                    "Expand workspace sidebar"
-                                                } else {
-                                                    "Compact workspace sidebar"
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.toggle_sidebar_compact(cx)
-                                                })),
-                                        )
-                                    })
                                     .when(profile_has_title, |d| {
                                         d.child(self.render_title_shortcuts(cx))
                                     })
@@ -593,7 +573,12 @@ impl Render for Workspace {
                                             .ghost()
                                             .xsmall()
                                             .icon(Icon::new(IconName::Command))
-                                            .tooltip(format!("Commands ({})", ui::shortcut("K")))
+                                            .tooltip(ui::with_action_keys(
+                                                "Commands",
+                                                &OpenPalette,
+                                                None,
+                                                cx,
+                                            ))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.on_open_palette(&OpenPalette, window, cx)
                                             })),
@@ -617,16 +602,17 @@ impl Render for Workspace {
                                                         IconName::PanelRightOpen
                                                     },
                                                 ))
-                                                .tooltip(format!(
-                                                    "{} Files sidebar ({})",
+                                                .tooltip(ui::with_action_keys(
                                                     if self.sidebar_visible
                                                         && !self.files_sidebar_motion.suspended
                                                     {
-                                                        "Hide"
+                                                        "Hide Files sidebar"
                                                     } else {
-                                                        "Show"
+                                                        "Show Files sidebar"
                                                     },
-                                                    ui::shortcut("B")
+                                                    &ToggleSidebar,
+                                                    None,
+                                                    cx,
                                                 ))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.request_sidebar(cx)

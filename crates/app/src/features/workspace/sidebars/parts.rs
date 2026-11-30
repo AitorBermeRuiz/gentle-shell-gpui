@@ -30,11 +30,16 @@ impl Workspace {
             .text_color(ui::muted())
             .hover(|d| d.bg(ui::surface_hover()))
             .tooltip(move |window, cx| {
-                Tooltip::new(if compact {
-                    "Expand workspace sidebar"
-                } else {
-                    "Compact workspace sidebar"
-                })
+                Tooltip::new(ui::with_action_keys(
+                    if compact {
+                        "Expand workspace sidebar"
+                    } else {
+                        "Compact workspace sidebar"
+                    },
+                    &ToggleCompactSidebar,
+                    None,
+                    cx,
+                ))
                 .build(window, cx)
             })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar_compact(cx)))

@@ -2,7 +2,7 @@
 //! workspace, so their open state can suppress tooltips and hide native web
 //! views under them.
 
-use super::tab_panel::{MultiTabMenu, TabMenu};
+use super::tab_panel::{MultiTabMenu, TabMenu, keyed_menu_item};
 use super::*;
 
 /// A context menu built and positioned by the workspace. Kept here instead
@@ -362,11 +362,14 @@ impl Workspace {
                     ));
                 }
                 let weak = workspace.clone();
-                menu = menu.item(PopupMenuItem::new("Search workspaces…").on_click(
-                    move |_, window, cx| {
-                        let _ = weak.update(cx, |ws, cx| ws.open_workspace_switcher(window, cx));
-                    },
-                ));
+                menu = menu.item(
+                    keyed_menu_item("Search workspaces…", &OpenWorkspaces).on_click(
+                        move |_, window, cx| {
+                            let _ =
+                                weak.update(cx, |ws, cx| ws.open_workspace_switcher(window, cx));
+                        },
+                    ),
+                );
                 Self::tab_placement_menu(menu.separator(), layout, compact, workspace)
             },
             window,

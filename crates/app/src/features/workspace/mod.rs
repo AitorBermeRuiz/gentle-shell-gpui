@@ -100,6 +100,7 @@ actions!(
         FocusNextPane,
         FocusPrevPane,
         ToggleSidebar,
+        ToggleCompactSidebar,
         OpenProviders,
         OpenSessions,
         OpenPalette,

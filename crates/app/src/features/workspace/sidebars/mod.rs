@@ -376,7 +376,12 @@ impl Workspace {
             .ghost()
             .xsmall()
             .icon(Icon::new(icon))
-            .tooltip_with_action("New workspace", &OpenWorkspaces, None)
+            .tooltip(ui::with_action_keys(
+                "New workspace",
+                &OpenWorkspaces,
+                None,
+                cx,
+            ))
             .on_click(cx.listener(|this, _, window, cx| this.open_workspace_switcher(window, cx)))
     }
 
@@ -399,16 +404,14 @@ impl Workspace {
                 agent,
                 IconName::Bot,
                 "Agent",
-                ui::platform_shortcut("⌘T", "Ctrl+T"),
-                "New agent tab",
+                ui::with_action_keys("New agent tab", &NewTab, None, cx),
                 cx.listener(|this, _, window, cx| this.on_new_tab(&NewTab, window, cx)),
             ))
             .child(Self::new_tab_tile(
                 terminal,
                 IconName::SquareTerminal,
                 "Terminal",
-                ui::platform_shortcut("⌘⇧T", "Ctrl+Shift+T"),
-                "New terminal tab",
+                ui::with_action_keys("New terminal tab", &NewTerminalTab, None, cx),
                 cx.listener(|this, _, window, cx| {
                     this.on_new_terminal_tab(&NewTerminalTab, window, cx)
                 }),

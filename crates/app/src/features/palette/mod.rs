@@ -80,6 +80,8 @@ pub enum PaletteAction {
     ClosePane,
     ReopenClosed,
     ToggleSidebar,
+    /// Compact the vertical tab sidebar to its icon rail, or expand it.
+    ToggleCompactSidebar,
     OpenFiles,
     OpenGit,
     SetLayoutPreset(LayoutPreset),
@@ -268,7 +270,7 @@ impl PaletteView {
             }
         });
         let mut commands = input.browser_card.map(card_rows).unwrap_or_default();
-        commands.extend(screen_rows(input.tab_layout));
+        commands.extend(screen_rows(input.tab_layout, cx));
         commands.extend(input.commands.into_iter().filter_map(command_row));
 
         let root = input.root.clone();
