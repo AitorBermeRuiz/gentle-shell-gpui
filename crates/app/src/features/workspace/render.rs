@@ -56,11 +56,9 @@ impl Workspace {
         .top_0()
         .bottom_0()
         .when(matches!(side, Side::Tabs), |d| d.right(rems(-6. / 16.)))
-        // Keep the right handle inside its panel's bounds. Cached dock
-        // views and adjacent panes must not mask an out-of-bounds hit area.
-        .when(matches!(side, Side::Files), |d| {
-            d.left_0().w(rems(10. / 16.)).occlude()
-        })
+        // The Files wrapper includes the gap in its bounds, so the handle
+        // can receive input there without overlapping the cached panel view.
+        .when(matches!(side, Side::Files), |d| d.left_0().occlude())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_drag(
             SidebarDrag::new(side, cx.entity_id(), revision),
@@ -677,10 +675,13 @@ impl Render for Workspace {
                             div()
                                 .id("files-sidebar-panel")
                                 .debug_selector(|| "files-sidebar-panel".into())
-                                .w(rems(files_width / 16.))
-                                .max_w(rems(files_width / 16.))
+                                // Include the 6 px divider inside this wrapper;
+                                // the surface and overall row geometry stay put.
+                                .w(rems((files_width + 6.) / 16.))
+                                .max_w(rems((files_width + 6.) / 16.))
                                 .min_w_0()
-                                .ml(rems((files_gap - 6.) / 16.))
+                                .ml(rems((files_gap - 12.) / 16.))
+                                .pl_1p5()
                                 .flex_none()
                                 .h_full()
                                 .relative()
