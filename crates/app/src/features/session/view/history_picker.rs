@@ -2,8 +2,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -118,7 +117,7 @@ impl SessionView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_sm()
+                        .text_size(rems(14. / 16.))
                         .text_color(ui::fg())
                         .child(preview),
                 )
@@ -138,6 +137,8 @@ impl SessionView {
                 .border_color(ui::border_strong())
                 .bg(ui::surface())
                 .shadow_lg()
+                .font_family(cx.theme().font_family.clone())
+                .text_size(rems(14. / 16.))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     // Let the clicked control keep its focus and handle the click.
                     this.live.history_picker = false;
@@ -157,7 +158,7 @@ impl SessionView {
                                 })),
                         ),
                 )
-                .child(Input::new(&self.history_search))
+                .child(ui::search_well(&self.history_search))
                 .child(
                     v_flex()
                         .id("prompt-history-results")
@@ -171,7 +172,7 @@ impl SessionView {
                 .children(empty.then(|| {
                     div()
                         .p_2()
-                        .text_sm()
+                        .text_size(rems(13. / 16.))
                         .text_color(ui::muted())
                         .child("No matching prompts.")
                 }))
