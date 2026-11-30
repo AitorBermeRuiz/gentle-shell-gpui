@@ -229,7 +229,7 @@ Categories: All, Commands, Workspaces, Files, Branches. Includes every Gentle Sh
 
 ### Sessions (⌘⇧O) — Pick up any conversation
 
-Resume previous conversations for this project or any project; sessions from another project open in a new tab. ⌘N starts a new session. With a Gentle Shell newer than 4.8 (its `main`), the active agent tab's Shell lists them itself (`list_sessions`, 50 at a time with **Load older sessions**) and opens one by id in that tab (`switch_session`); 4.8 and older keep reading the session files.
+Resume previous conversations for this project or any project; sessions from another project open in a new tab. ⌘N (Ctrl+N elsewhere) or the palette's **New session** starts a new session in a new agent tab of the same workspace, as ⌘T does, and never replaces the conversation you are in; the screen's **New session** button and `/new` start one in the active tab. With a Gentle Shell newer than 4.8 (its `main`), the active agent tab's Shell lists them itself (`list_sessions`, 50 at a time with **Load older sessions**) and opens one by id in that tab (`switch_session`); 4.8 and older keep reading the session files.
 
 ---
 
@@ -250,7 +250,7 @@ Click it for the list: each row shows the device or page, the agent tab that ope
 
 ### Notifications (🔔) — One inbox for extension notices
 
-Extension notices go to a notification center instead of piling up as toasts; only warnings and errors still toast. The badge counts unread notices, repeats from the same session collapse into `×N` (the same message from two sessions stays two entries), and clicking a notice jumps to the session that raised it, across workspaces and tabs. A notice whose pane was closed, or whose pane now shows another session (after ⌘N, `/new`, `/clone` or opening a saved session there), says so on its row and when clicked instead of opening something else.
+Extension notices go to a notification center instead of piling up as toasts; only warnings and errors still toast. The badge counts unread notices, repeats from the same session collapse into `×N` (the same message from two sessions stays two entries), and clicking a notice jumps to the session that raised it, across workspaces and tabs. A notice whose pane was closed, or whose pane now shows another session (after `/new`, `/clone` or opening a saved session there), says so on its row and when clicked instead of opening something else.
 
 <p align="right"><a href="#top">Back to top ↑</a></p>
 

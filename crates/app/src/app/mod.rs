@@ -363,7 +363,9 @@ fn bind_keys(cx: &mut App) {
             session::ToggleAgents,
             Some(session::CONTEXT),
         ),
-        KeyBinding::new(key!("n"), session::NewSession, Some(session::CONTEXT)),
+        // ⌘N in an agent: a new session in a new agent tab, as ⌘T, never in
+        // place of the conversation it shows.
+        KeyBinding::new(key!("n"), NewTab, Some(session::CONTEXT)),
         KeyBinding::new(key!("k"), workspace::OpenPalette, None),
         KeyBinding::new(key!("o"), workspace::OpenExplorer, None),
         KeyBinding::new(workspaces, workspace::OpenWorkspaces, None),
@@ -645,5 +647,43 @@ mod tests {
             );
             assert_eq!(resolve(cx, keys, &elsewhere), [action], "{keys}");
         }
+    }
+
+    /// ⌘N (Ctrl+N elsewhere) in an agent opens the new session in a new
+    /// agent tab, exactly as ⌘T does: it never replaces the conversation the
+    /// agent shows.
+    #[gpui::test]
+    fn new_session_opens_a_new_agent_tab(cx: &mut gpui_kit::TestAppContext) {
+        use gpui::{KeyContext, Keystroke};
+        use gpui_kit::Action as _;
+
+        use crate::features::session;
+        use crate::features::workspace::NewTab;
+
+        cx.update(gpui_kit::init);
+        cx.update(super::bind_keys);
+        let in_agent = [
+            KeyContext::parse("GentleWorkspace").unwrap(),
+            KeyContext::parse(session::CONTEXT).unwrap(),
+        ];
+        let resolve = |cx: &mut gpui_kit::TestAppContext, keys: &'static str| {
+            let input = [Keystroke::parse(keys).unwrap()];
+            cx.update(|cx| {
+                cx.key_bindings()
+                    .borrow()
+                    .bindings_for_input(&input, &in_agent)
+                    .0
+                    .iter()
+                    .map(|b| b.action().name().to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let (new_session, new_tab) = if cfg!(target_os = "macos") {
+            ("cmd-n", "cmd-t")
+        } else {
+            ("ctrl-n", "ctrl-t")
+        };
+        assert_eq!(resolve(cx, new_session), [NewTab.name()]);
+        assert_eq!(resolve(cx, new_tab), [NewTab.name()]);
     }
 }
