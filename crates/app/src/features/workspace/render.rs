@@ -56,11 +56,9 @@ impl Workspace {
         .top_0()
         .bottom_0()
         .when(matches!(side, Side::Tabs), |d| d.right(rems(-6. / 16.)))
-        // Keep the right handle inside its panel's bounds. Cached dock
-        // views and adjacent panes must not mask an out-of-bounds hit area.
-        .when(matches!(side, Side::Files), |d| {
-            d.left_0().w(rems(10. / 16.)).occlude()
-        })
+        // The Files wrapper includes the gap in its bounds, so the handle
+        // can receive input there without overlapping the cached panel view.
+        .when(matches!(side, Side::Files), |d| d.left_0().occlude())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_drag(
             SidebarDrag::new(side, cx.entity_id(), revision),
@@ -274,6 +272,13 @@ impl Render for Workspace {
                 self.focus_active(window, cx);
             }
         }
+        // The leader guide keeps its own focus; anything that covers the
+        // window or takes focus away cancels it (Esc handled in the guide).
+        if self.leader.is_some()
+            && (covered || !window.is_window_active() || !self.pane_mode_focus.is_focused(window))
+        {
+            self.cancel_leader(window, cx);
+        }
         self.set_stages_covered(covered, active_overlay, cx);
         self.sync_web_views(covered || active_overlay.is_some(), cx);
         let (devices_docked, devices_floating, devices_overlay) = {
@@ -316,11 +321,14 @@ impl Render for Workspace {
         v_flex()
             .size_full()
             .text_color(ui::fg())
-            // Only an empty workspace needs the root to own the keyboard: a
-            // pane's or an overlay's own focusable elements take it in every
-            // other state, and an unconditional grab here would steal focus
-            // from a pane when the pointer hits blank chrome.
-            .when(self.tab().is_none(), |root| root.track_focus(&self.focus))
+            // Only an empty workspace and an overlay without a focusable root
+            // of its own (`show_overlay`) need the root to own the keyboard: a
+            // pane's own focusable elements take it in every other state, and
+            // an unconditional grab here would steal focus from a pane when
+            // the pointer hits blank chrome.
+            .when(self.tab().is_none() || self.overlay.is_some(), |root| {
+                root.track_focus(&self.focus)
+            })
             // A click in a web page (a device, the browser card) takes the
             // keyboard away from GPUI; any click that reaches GPUI takes it back.
             .capture_any_mouse_down(|_, window, _| {
@@ -337,6 +345,18 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_prev_tab))
+            .on_action(cx.listener(Self::on_activate_tab1))
+            .on_action(cx.listener(Self::on_activate_tab2))
+            .on_action(cx.listener(Self::on_activate_tab3))
+            .on_action(cx.listener(Self::on_activate_tab4))
+            .on_action(cx.listener(Self::on_activate_tab5))
+            .on_action(cx.listener(Self::on_activate_tab6))
+            .on_action(cx.listener(Self::on_activate_tab7))
+            .on_action(cx.listener(Self::on_activate_tab8))
+            .on_action(cx.listener(Self::on_activate_tab9))
+            .on_action(cx.listener(Self::on_focus_composer))
+            .on_action(cx.listener(Self::on_focus_files))
+            .on_action(cx.listener(Self::on_focus_changes))
             .on_action(cx.listener(Self::on_split_right))
             .on_action(cx.listener(Self::on_tile_pane))
             .on_action(cx.listener(Self::on_split_down))
@@ -370,6 +390,9 @@ impl Render for Workspace {
                 "GentleWorkspace pane_mode"
             } else {
                 "GentleWorkspace"
+            })
+            .when(self.leader.is_some(), |this| {
+                this.track_focus(&self.pane_mode_focus)
             })
             .when(self.pane_mode, |this| {
                 this.track_focus(&self.pane_mode_focus)
@@ -679,10 +702,13 @@ impl Render for Workspace {
                             div()
                                 .id("files-sidebar-panel")
                                 .debug_selector(|| "files-sidebar-panel".into())
-                                .w(rems(files_width / 16.))
-                                .max_w(rems(files_width / 16.))
+                                // Include the 6 px divider inside this wrapper;
+                                // the surface and overall row geometry stay put.
+                                .w(rems((files_width + 6.) / 16.))
+                                .max_w(rems((files_width + 6.) / 16.))
                                 .min_w_0()
-                                .ml(rems((files_gap - 6.) / 16.))
+                                .ml(rems((files_gap - 12.) / 16.))
+                                .pl_1p5()
                                 .flex_none()
                                 .h_full()
                                 .relative()

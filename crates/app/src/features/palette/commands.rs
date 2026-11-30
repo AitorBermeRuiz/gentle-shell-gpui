@@ -20,7 +20,7 @@ pub(super) fn screen_rows(tab_layout: TabLayout) -> Vec<Row> {
         workspace: None,
         current: false,
     };
-    vec![
+    let mut rows = vec![
         row(
             IconName::Users,
             "Agents",
@@ -311,7 +311,70 @@ pub(super) fn screen_rows(tab_layout: TabLayout) -> Vec<Row> {
             ),
             PaletteAction::ToggleSidebar,
         ),
-    ]
+        row(
+            IconName::MessageSquare,
+            "Focus composer",
+            &format!(
+                "Focus the active agent pane's composer ({})",
+                ui::platform_shortcut("⌘L", "Ctrl+Shift+L")
+            ),
+            PaletteAction::FocusComposer,
+        ),
+        row(
+            IconName::Files,
+            "Focus Files",
+            &format!(
+                "Show the Files sidebar and focus the file tree ({})",
+                ui::platform_shortcut("⌘⇧B", "Ctrl+Shift+B")
+            ),
+            PaletteAction::FocusFiles,
+        ),
+        row(
+            IconName::Diff,
+            "Focus Git changes",
+            &format!(
+                "Show the Files sidebar and focus the changes list ({})",
+                ui::platform_shortcut("⌘⇧G", "Ctrl+Shift+G")
+            ),
+            PaletteAction::FocusChanges,
+        ),
+        row(
+            IconName::ArrowRight,
+            "Next tab",
+            "Switch to the next tab in this workspace",
+            PaletteAction::NextTab,
+        ),
+        row(
+            IconName::ArrowLeft,
+            "Previous tab",
+            "Switch to the previous tab in this workspace",
+            PaletteAction::PrevTab,
+        ),
+        row(
+            IconName::ArrowDown,
+            "Focus next pane",
+            "Move focus to the next pane in this tab",
+            PaletteAction::FocusNextPane,
+        ),
+        row(
+            IconName::ArrowUp,
+            "Focus previous pane",
+            "Move focus to the previous pane in this tab",
+            PaletteAction::FocusPrevPane,
+        ),
+    ];
+    for n in 1..=9 {
+        rows.push(row(
+            IconName::Hash,
+            &format!("Go to tab {n}"),
+            &format!(
+                "Switch to a tab by number; 9 is the last tab ({})",
+                ui::shortcut(&n.to_string())
+            ),
+            PaletteAction::ActivateTab(n),
+        ));
+    }
+    rows
 }
 
 /// The rows of the browser card that had the keyboard: what it can do now.

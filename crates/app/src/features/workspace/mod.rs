@@ -54,6 +54,7 @@ mod closed;
 mod commands;
 pub(crate) mod last_tab;
 mod layout;
+mod leader;
 mod menu;
 mod overlays;
 mod panes;
@@ -72,6 +73,8 @@ mod tabs;
 mod view;
 
 use menu::{OpenMenu, WorkspaceRename};
+
+use leader::LeaderSelection;
 
 use crate::features::devices::{DevicePanel, DevicePanelEvent};
 use crate::features::music::{Music, MusicChanged};
@@ -105,6 +108,18 @@ actions!(
         OpenExplorer,
         CloseOverlay,
         Quit,
+        ActivateTab1,
+        ActivateTab2,
+        ActivateTab3,
+        ActivateTab4,
+        ActivateTab5,
+        ActivateTab6,
+        ActivateTab7,
+        ActivateTab8,
+        ActivateTab9,
+        FocusComposer,
+        FocusFiles,
+        FocusChanges,
         FocusPaneLeft,
         FocusPaneRight,
         FocusPaneUp,
@@ -129,6 +144,15 @@ pub enum WorkspaceEvent {
     RootChanged(PathBuf),
     /// Whether the right-side Files panel is shown.
     FilesVisibilityChanged(bool),
+    /// Ask the sidebar owner to show the panel and focus one of its tabs.
+    FocusSidebar(SidebarFocus),
+}
+
+/// Which tab of the right Files sidebar should receive focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidebarFocus {
+    Files,
+    Changes,
 }
 
 /// A window-level screen drawn over the active tab.
@@ -512,6 +536,8 @@ pub struct Workspace {
     /// and no deeper key contexts, so the pane-mode keys and the swallow of
     /// everything else apply wherever focus was before.
     pane_mode_focus: FocusHandle,
+    /// The leader guide, pending until a choice, from whatever focus opened it.
+    leader: Option<(Option<FocusHandle>, LeaderSelection)>,
     /// Panes and tabs closed, most recent last, to reopen.
     closed: Vec<closed::Closed>,
     /// gentle-stream, behind the title bar's ♪ button.
@@ -522,7 +548,9 @@ pub struct Workspace {
     /// shows only chrome (a button and a message), so nothing registers a
     /// focusable element and ⌘T / ⌘⇧T / ⌘O fall back to the root node, which
     /// has no actions. Focusing this handle on the root puts the window-level
-    /// key bindings back in reach until a pane or an overlay takes over.
+    /// key bindings back in reach until a pane or an overlay takes over. An
+    /// overlay without a focusable root of its own takes this one
+    /// (`show_overlay`), so Esc closes it instead of reaching the pane.
     focus: gpui_kit::FocusHandle,
     /// Gentle Shell updated outside the app ([`shell_watch`]).
     shell_check: shell_watch::ShellCheck,
@@ -618,6 +646,7 @@ impl Workspace {
                 cx.notify()
             }),
         );
+        lifecycle.push(leader::watch_leader_keys(cx.weak_entity(), cx));
         let mut this = Self {
             current: saved.current.min(spaces.len().saturating_sub(1)),
             spaces,
@@ -663,6 +692,7 @@ impl Workspace {
             drop_hint: None,
             pane_mode: false,
             pane_mode_focus: cx.focus_handle(),
+            leader: None,
             closed: Vec::new(),
             music,
             devices,
