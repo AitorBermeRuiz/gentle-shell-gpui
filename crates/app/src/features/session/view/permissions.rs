@@ -12,6 +12,17 @@ use crate::shared::ui;
 use gentle_core::gentle_state::PermissionMode;
 
 impl SessionView {
+    pub(crate) fn open_permission_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_model_picker(false, window, cx);
+        self.live.effort_picker = false;
+        self.live.review_picker = false;
+        self.usage.context_details_open = false;
+        self.usage.session_details_expanded = false;
+        self.live.permission_picker = true;
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
     pub(super) fn render_mode_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         // The chip is this session's mode. Picking one switches it now over
         // Desktop RPC; on a Shell without it the backend restarts on the same
@@ -49,9 +60,20 @@ impl SessionView {
                 color
             })
             .tooltip(tooltip);
+        let toggle = weak.clone();
         Popover::new("mode-popover")
             .anchor(Anchor::BottomRight)
             .trigger(trigger)
+            .open(self.live.permission_picker)
+            .on_open_change(move |open, _, cx| {
+                let _ = toggle.update(cx, |this, cx| {
+                    this.live.permission_picker = *open;
+                    if !*open {
+                        this.live.escape_closed = Some(std::time::Instant::now());
+                    }
+                    cx.notify();
+                });
+            })
             .w(rems(340. / 16.))
             .appearance(false)
             .content(move |_, window, cx| {

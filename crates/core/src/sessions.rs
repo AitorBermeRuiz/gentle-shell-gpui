@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 pub mod branch;
+pub mod fork;
 
 /// What the browser shows for one session file.
 #[derive(Clone, Debug, PartialEq)]

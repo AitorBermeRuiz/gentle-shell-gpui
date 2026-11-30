@@ -329,7 +329,7 @@ These use the Gentle Shell `main` additions below; each one only when `capabilit
 | Activity line | Gentle Shell's ODD phase label (`implementing…`) while a turn runs; a `pendingQuestion` with no app dialog after 1 s shows as "Answer in Gentle Shell's terminal: …" (`terminalOnly`) or "Waiting for an answer: …" | Phase inferred from tool calls; no question line |
 | Context meter | The feed's `context` (the same `getContextUsage()` Pi's `get_session_stats` reads) keeps it current mid-turn; `get_session_stats` still refreshes it at its usual points | `get_session_stats` only |
 | Cost | `get_session_stats` stays the authority (the feed's `cost`/`stats` are not read) | Same |
-| `/` menu and palette | Pi's built-ins the feed lists (`source: builtin`) join the list after the app's own (`BUILTINS` win by name). `terminal: true` ones carry a "terminal" mark and, when picked, say they only work in Gentle Shell's terminal instead of being sent (Pi would hand the text to the model). `/new` and `/clone` run RPC `new_session` / `clone` | App built-ins and `get_commands` only |
+| `/` menu and palette | Native commands take precedence; Gentle Shell extension commands declared incompatible with RPC are disabled as SOON (with verified exceptions). Third-party extension commands retain their legacy behavior even when the feed reports `rpc: false`. Internal transport commands and the terminal guide/panel are hidden. `/new` and `/clone` run their dedicated RPC operations | Native commands, known SOON commands and `get_commands`; missing compatibility metadata retains legacy behavior |
 | Job output | Background jobs (jobs chip card, Agents › Jobs): clicking a job folds open a monospace well with its tail from `get_job_output` (plain text: Gentle Shell strips control sequences), "… earlier output not shown" when `truncated`. Read at once, then every second while the job runs and the well is drawn; it stops when the job ends, the card or window closes, or the well has not drawn for 3 s. One job at a time; a failure shows in the well, never in the conversation. The generative UI `jobs` source carries `output` for that job | Rows are not expandable |
 | Helper thread | Agents › Activity for a structured helper the `gentle-agents` widget has no thread for: `get_subagent_thread` on open, re-read with `sinceVersion` on each `agents_update`; the widget's thread wins whenever it has one | "Gentle Shell has not published an activity thread for this helper." |
 
@@ -600,10 +600,10 @@ The filters are in `session/view/activity.rs` (`statuses` and `render_widget_chi
 Gentle Shell screens are TUI components (`ctx.ui.custom()` returns nothing over RPC). `builtins::classify(text)` decides, in this order:
 
 1. `Submit::Builtin`: Pi built-ins that the app runs over RPC (`BUILTINS`: `compact`, `name`, `copy`, `export`, `reload`).
-2. `Submit::Open(Screen)`: `gentle_core::commands::route` (`gentle:usage`, `gentle:stats`, `gentle:agents`, `gentle:jobs`, `gentle:profiles` without arguments, `gentle:commands`, `gentle:changes`). The tab emits `SessionEvent::OpenScreen` and `workspace/overlays.rs` `open_screen` opens the screen.
+2. `Submit::Open(Screen)`: `gentle_core::commands::route` (Pi's `model`, `thinking`, `settings`, `resume`, `login`, `logout`, `session`, `fork`, `hotkeys`, `changelog` without arguments and `bug`; `gentle:usage`, `gentle:stats`, `gentle:agents`, `gentle:jobs`, `gentle:profiles` without arguments, `gentle:commands`, `gentle:changes`, `gentle:tower`, `gentle:music`, and the bare `gentle:customize`, `history`, `gentle:persona`, `gentle:status`, `gentle:mode`, `gentle:yolo`, `gentle:review-mode`). The tab emits `SessionEvent::OpenScreen` and `workspace/overlays.rs` `open_screen` opens the screen.
 3. `Submit::Prompt`: sent as is.
 
-`gentle_core::commands::hidden` hides from the `/` menu and the palette the commands that have no effect over RPC (`gentle:customize`, `gentle:guide`, `gentle:voice`, `gentle:music`, `gentle:panel`, `history`) and `gentle-ui:event`, the app's channel to its generative UI extension. The palette applies the same rules in `palette/commands.rs` `command_row`.
+`gentle_core::commands::hidden` hides internal transport commands and the intentionally excluded terminal guide/panel. Known unavailable commands and Gentle Shell extension commands with `rpc: false` are shown as SOON and blocked in direct submission and both menus, except where a native route or verified RPC handler exists. The Shell allowlist only describes `gentle:` commands; third-party extensions remain available through the normal prompt path regardless of the reported RPC flag. Missing RPC metadata retains legacy behavior.
 
 Native screens that act on the backend through the shell's own commands: Profiles (`ProfilesEvent::RunCommand`, e.g. `/gentle:profiles publish <name>`), Background subagents on a Shell without `set_background_subagents` (`SettingsEvent::ShellCommand` → `run_extension_command("/gentle:background-subagents enable|disable")`).
 
@@ -772,7 +772,7 @@ If the data comes from an event or a tool result (like jobs), read it in `handle
 
 ### A native screen for a `/` command
 
-1. `crates/core/src/commands.rs`: a variant in `Screen` and a case in `route`; remove it from `hidden` if it was there. Update the tests (`routed_and_hidden_never_overlap`).
+1. `crates/core/src/commands.rs`: a variant in `Screen` and a case in `route`; remove it from `SOON` if it was there. Update the tests (`routed_and_hidden_never_overlap`).
 2. `workspace/overlays.rs` `open_screen`: open the screen for the new variant.
 3. The screen, in its own `features/<name>/` folder, reading files via `pi_rpc::resolve_homes()`.
 4. If it must ask the backend for something, emit an event that the window turns into `run_prompt` or `run_extension_command` (the `ProfilesEvent::RunCommand` and `SettingsEvent::ShellCommand` pattern), or use `send_command` for a model or thinking-level command (it re-reads only the model state).

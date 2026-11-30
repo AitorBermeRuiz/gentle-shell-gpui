@@ -11,6 +11,8 @@ pub enum SettingsEvent {
     PresentationChanged(LayoutProfiles),
     /// Open the application's full profile-routing editor.
     OpenProfiles,
+    /// Use the original extension selector when the persona store is unavailable.
+    OpenPersonaPicker,
     /// Create (if missing) and open the user's `keymap.json`.
     OpenKeymap,
     /// Re-read `keymap.json` and rebind every shortcut.

@@ -22,6 +22,7 @@ pub(super) fn render(
 ) -> Div {
     v_flex()
         .gap_3()
+        .child(view.changelog_section(cx))
         .child(app::app_section(cx))
         .child(backend_updates_section(view, snapshot, cx))
 }

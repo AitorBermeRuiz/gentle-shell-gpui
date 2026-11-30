@@ -557,12 +557,14 @@ impl Render for Workspace {
                                             )
                                         },
                                     )
-                                    .when(title_utilities, |d| {
+                                    .when(title_utilities || self.music.read(cx).is_open(), |d| {
                                         d.children(crate::features::music::title_button(
                                             &self.music,
                                             cx,
                                         ))
-                                        .when(original_controls, |d| {
+                                    })
+                                    .when(title_utilities, |d| {
+                                        d.when(original_controls, |d| {
                                             d.children(self.render_devices_button(cx))
                                         })
                                         .children(self.render_tray(cx))
@@ -860,6 +862,7 @@ impl Render for Workspace {
                 let (view, full_window) = match overlay {
                     Overlay::Providers(view) => (view.clone().into_any_element(), false),
                     Overlay::Sessions(view) => (view.clone().into_any_element(), false),
+                    Overlay::Fork(view) => (view.clone().into_any_element(), false),
                     Overlay::Palette(view) => (view.clone().into_any_element(), false),
                     Overlay::Explorer(view) => (view.clone().into_any_element(), false),
                     Overlay::Usage(view) => (view.clone().into_any_element(), false),

@@ -402,6 +402,7 @@ impl SessionView {
         self.capture = None;
         self.usage.compacting = false;
         self.usage.reset_context();
+        self.fork_pending = false;
         self.set_model_default(None, cx);
         // A folder that's gone starts nothing: spawning there would blame
         // the launcher. The tab says so and keeps the conversation it would
@@ -649,6 +650,7 @@ impl SessionView {
         self.activity.agents = None;
         self.live = view::Live::default();
         self.capture = None;
+        self.usage.reset_session_stats();
         self.usage.context_latch.rearm();
     }
 }

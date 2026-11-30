@@ -5390,7 +5390,7 @@ fn live_session_sections() -> Value {
         "commands": {
             "items": [
                 { "name": "new", "description": "Start a new session", "args": null, "terminal": false, "source": "builtin" },
-                { "name": "resume", "description": "Resume another session", "args": null, "terminal": true, "source": "builtin" },
+                { "name": "resume", "description": "Resume another session", "args": null, "terminal": true, "rpc": false, "source": "builtin" },
                 { "name": "fork", "description": "Create a new fork from a previous user message", "args": null, "terminal": true, "source": "builtin" }
             ],
             "truncated": false
@@ -5613,6 +5613,7 @@ fn snapshot_decodes_all_sixteen_sections_of_a_live_answer() {
     assert_eq!(session.activity.unwrap().state, ActivityState::Idle);
     let commands = session.commands.unwrap();
     assert_eq!(commands.items.len(), 3);
+    assert_eq!(commands.items[0].rpc, None);
     assert_eq!(
         commands.items[1],
         SessionCommand {
@@ -5620,6 +5621,7 @@ fn snapshot_decodes_all_sixteen_sections_of_a_live_answer() {
             description: Some("Resume another session".into()),
             args: None,
             terminal: true,
+            rpc: Some(false),
             source: CommandSource::Builtin,
         }
     );
