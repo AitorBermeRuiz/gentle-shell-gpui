@@ -4154,7 +4154,9 @@ fn native_commands_with_invalid_arguments_preserve_the_composer(cx: &mut TestApp
             .read_with(cx, |view, _| view.prompt_history.clone());
         let expected = format!("Use /{name} without arguments to open its native interface.");
 
-        cx.simulate_keystrokes("enter");
+        // The headless tab has no backend; drive the shared submit handler,
+        // as the music argument tests do, rather than an input key binding.
+        press_enter(&tab.view, cx);
         cx.run_until_parked();
 
         assert_eq!(composer_text(&tab.view, cx), draft);
@@ -4173,10 +4175,17 @@ fn native_commands_with_invalid_arguments_preserve_the_composer(cx: &mut TestApp
             ));
         });
 
-        // The send button and programmatic command path refuse it too.
-        press_enter(&tab.view, cx);
-        tab.view
-            .update(cx, |view, cx| view.run_prompt(draft.clone(), cx));
+        // The programmatic command path must refuse it too.
+        tab.view.update(cx, |view, cx| {
+            let before = view.transcript.items.len();
+            view.run_prompt(draft.clone(), cx);
+            assert_eq!(view.transcript.items.len(), before + 1);
+            assert!(matches!(
+                view.transcript.items.last(),
+                Some(gentle_core::transcript::Item::Notice { text, .. })
+                    if text == &expected
+            ));
+        });
         cx.run_until_parked();
         assert_eq!(composer_text(&tab.view, cx), draft);
         assert_eq!(
