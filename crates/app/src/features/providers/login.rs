@@ -150,8 +150,17 @@ impl ProvidersView {
         }
     }
 
-    pub(super) fn logout(&mut self, provider: &ProviderInfo, cx: &mut Context<Self>) {
-        if let Some(helper) = &self.helper {
+    /// Only the explicit confirmation button may remove stored credentials.
+    pub(super) fn confirm_logout(&mut self, cx: &mut Context<Self>) {
+        let Some(provider) = self.pending_logout.take() else {
+            return;
+        };
+        if self.remote.is_none()
+            && self.providers.iter().any(|p| {
+                p.id == provider.id && p.configured && p.source.as_deref() == Some("stored")
+            })
+            && let Some(helper) = &self.helper
+        {
             let _ = helper.logout(&provider.id);
             crate::features::settings::forget_claude_auth();
         }

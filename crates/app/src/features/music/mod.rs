@@ -212,10 +212,31 @@ impl Music {
         self.state.as_ref().is_some_and(|s| s.playing)
     }
 
-    /// The player popover opened or closed.
-    pub fn set_watching(&mut self, watching: bool, cx: &mut Context<Self>) {
-        self.watching = watching;
+    pub fn is_open(&self) -> bool {
+        self.watching
+    }
+
+    /// The same controlled popover is opened by its trigger or a slash command.
+    pub fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.watching == open {
+            return;
+        }
+        self.watching = open;
+        crate::features::browser::popover_open("music", open, window, cx);
+        cx.emit(MusicChanged);
         cx.notify();
+    }
+
+    /// Use the existing ctl client and mood workflow, never a chat prompt.
+    pub fn run_command(&mut self, args: &str, cx: &mut Context<Self>) {
+        match args.trim() {
+            "" | "status" => self.send_status(cx),
+            "next" => self.next(cx),
+            "stop" => self.stop(cx),
+            "play" => self.send("play", None, None, CONTROL_TIMEOUT, cx),
+            "pause" => self.send("pause", None, None, CONTROL_TIMEOUT, cx),
+            mood => self.set_mood(mood.to_string(), cx),
+        }
     }
 
     fn next_poll(&self) -> (Duration, Option<&'static str>) {

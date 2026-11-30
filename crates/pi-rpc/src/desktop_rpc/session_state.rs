@@ -464,6 +464,9 @@ pub struct SessionCommand {
     pub description: Option<String>,
     pub args: Option<String>,
     pub terminal: bool,
+    /// Missing on older peers; do not confuse absence with an explicit false.
+    #[serde(default)]
+    pub rpc: Option<bool>,
     pub source: CommandSource,
 }
 

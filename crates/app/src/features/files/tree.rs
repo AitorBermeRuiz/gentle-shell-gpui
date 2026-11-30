@@ -82,52 +82,38 @@ pub fn init(cx: &mut App) {
     cx.set_global(ShowIgnored { value, path });
 }
 
-/// The tree's shortcuts, live while it has focus (the context menu shows them).
+/// The tree's shortcuts, live while it has focus.
 pub fn bind_keys(cx: &mut App) {
-    // Cmd on macOS, Ctrl elsewhere, as main.rs binds the app shortcuts
-    // (this gpui has no `secondary-` modifier: it panics at startup).
-    macro_rules! key {
-        ($prefix:literal, $rest:literal) => {
-            if cfg!(target_os = "macos") {
-                concat!($prefix, "cmd-", $rest)
-            } else {
-                concat!($prefix, "ctrl-", $rest)
-            }
-        };
-    }
-    let trash = if cfg!(target_os = "macos") {
-        "cmd-backspace"
-    } else {
-        "delete"
-    };
-    let ctx = Some("FileTree && !Input");
-    let vim_ctx = Some("FileTree && vim && !Input");
-    cx.bind_keys([
-        KeyBinding::new("enter", Open, ctx),
-        KeyBinding::new(key!("", "enter"), OpenToSide, ctx),
-        KeyBinding::new(key!("alt-", "enter"), OpenInNewTab, ctx),
-        KeyBinding::new("alt-enter", InsertPath, ctx),
-        KeyBinding::new(key!("alt-", "c"), CopyPath, ctx),
-        KeyBinding::new(key!("alt-shift-", "c"), CopyRelativePath, ctx),
-        KeyBinding::new(key!("alt-", "r"), RevealInFinder, ctx),
-        KeyBinding::new("f2", Rename, ctx),
-        KeyBinding::new(key!("", "x"), CutEntry, ctx),
-        KeyBinding::new(key!("", "c"), CopyEntry, ctx),
-        KeyBinding::new(key!("", "v"), PasteEntry, ctx),
-        KeyBinding::new(trash, MoveToTrash, ctx),
-        KeyBinding::new("up", SelectPrev, ctx),
-        KeyBinding::new("down", SelectNext, ctx),
-        KeyBinding::new("left", CollapseSelected, ctx),
-        KeyBinding::new("right", ExpandSelected, ctx),
-        // Vim-style navigation, gated by the opt-in setting.
-        KeyBinding::new("j", SelectNext, vim_ctx),
-        KeyBinding::new("k", SelectPrev, vim_ctx),
-        KeyBinding::new("h", CollapseSelected, vim_ctx),
-        KeyBinding::new("l", ExpandSelected, vim_ctx),
-        KeyBinding::new("o", Open, vim_ctx),
-        KeyBinding::new("g g", SelectFirst, vim_ctx),
-        KeyBinding::new("shift-g", SelectLast, vim_ctx),
-    ]);
+    bind_tree_shortcuts(cx);
+}
+
+crate::app::shortcuts::define_shortcuts! {
+    bind_tree_shortcuts, shortcut_catalog;
+    ("File explorer", "Open", "enter", Open, Some("FileTree && !Input")),
+    ("File explorer", "Open to side", if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" }, OpenToSide, Some("FileTree && !Input")),
+    ("File explorer", "Open in new tab", if cfg!(target_os = "macos") { "alt-cmd-enter" } else { "alt-ctrl-enter" }, OpenInNewTab, Some("FileTree && !Input")),
+    ("File explorer", "Insert path in prompt", "alt-enter", InsertPath, Some("FileTree && !Input")),
+    ("File explorer", "Copy path", if cfg!(target_os = "macos") { "alt-cmd-c" } else { "alt-ctrl-c" }, CopyPath, Some("FileTree && !Input")),
+    ("File explorer", "Copy relative path", if cfg!(target_os = "macos") { "alt-shift-cmd-c" } else { "alt-shift-ctrl-c" }, CopyRelativePath, Some("FileTree && !Input")),
+    ("File explorer", "Reveal in file manager", if cfg!(target_os = "macos") { "alt-cmd-r" } else { "alt-ctrl-r" }, RevealInFinder, Some("FileTree && !Input")),
+    ("File explorer", "Rename", "f2", Rename, Some("FileTree && !Input")),
+    ("File explorer", "Cut entry", if cfg!(target_os = "macos") { "cmd-x" } else { "ctrl-x" }, CutEntry, Some("FileTree && !Input")),
+    ("File explorer", "Copy entry", if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" }, CopyEntry, Some("FileTree && !Input")),
+    ("File explorer", "Paste entry", if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }, PasteEntry, Some("FileTree && !Input")),
+    ("File explorer", "Move to trash", if cfg!(target_os = "macos") { "cmd-backspace" } else { "delete" }, MoveToTrash, Some("FileTree && !Input")),
+    ("File explorer", "Previous entry", "up", SelectPrev, Some("FileTree && !Input")),
+    ("File explorer", "Next entry", "down", SelectNext, Some("FileTree && !Input")),
+    ("File explorer", "Collapse folder", "left", CollapseSelected, Some("FileTree && !Input")),
+    ("File explorer", "Expand folder", "right", ExpandSelected, Some("FileTree && !Input")),
+
+    // Vim-style navigation, gated by the opt-in setting.
+    ("File explorer (Vim)", "Next entry", "j", SelectNext, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "Previous entry", "k", SelectPrev, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "Collapse folder", "h", CollapseSelected, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "Expand folder", "l", ExpandSelected, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "Open", "o", Open, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "First entry", "g g", SelectFirst, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "Last entry", "shift-g", SelectLast, Some("FileTree && vim && !Input")),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
