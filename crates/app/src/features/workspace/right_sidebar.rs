@@ -161,6 +161,27 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Show `tool` in the right dock without ever hiding it: unlike
+    /// `select_right_tool`, a tool already shown stays shown. In Expanded,
+    /// History is a section of Git, so Git counts as shown there.
+    pub(super) fn reveal_right_tool(
+        &mut self,
+        tool: LayoutTool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.sidebar_visible
+            && match self.active_right_tool(cx) {
+                LayoutTool::History => {
+                    tool == LayoutTool::Git && self.layout_profiles.active == LayoutPreset::Expanded
+                }
+                active => active == tool,
+            };
+        if !shown {
+            self.select_right_tool(tool, window, cx);
+        }
+    }
+
     pub(super) fn select_right_tool(
         &mut self,
         tool: LayoutTool,

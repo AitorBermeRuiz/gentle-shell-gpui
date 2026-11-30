@@ -10,13 +10,14 @@ use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::*;
 
 use crate::features::workspace::{
-    ClosePane, CloseTab, FocusNextPane, FocusPrevPane, NewCanvasTab, NewTab, NewTerminalTab,
-    NextTab, PrevTab, Quit, ReopenClosed, SplitDown, SplitRight, TilePane, ToggleSidebar,
-    Workspace,
+    ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
+    ActivateTab7, ActivateTab8, ActivateTab9, ClosePane, CloseTab, FocusChanges, FocusComposer,
+    FocusFiles, FocusNextPane, FocusPrevPane, NewCanvasTab, NewTab, NewTerminalTab, NextTab,
+    PrevTab, Quit, ReopenClosed, SplitDown, SplitRight, TilePane, ToggleSidebar, Workspace,
 };
 use crate::features::workspace::{
     ExitPaneMode, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, ResizePaneDown,
-    ResizePaneLeft, ResizePaneRight, ResizePaneUp,
+    ResizePaneLeft, ResizePaneRight, ResizePaneUp, TogglePaneMode,
 };
 use crate::{
     features::app_update, features::files, features::session, features::workspace,
@@ -27,6 +28,52 @@ actions!(gentle, [ZoomIn, ZoomOut, ActualSize]);
 
 /// Key context of the workspace while pane mode is on.
 const PANE_MODE: &str = "GentleWorkspace && pane_mode";
+
+/// The leader prefix, fixed until the keymap.json PR makes it configurable.
+pub(crate) const LEADER: &str = "ctrl-space";
+
+/// The leader (one-shot) bindings as `(keystrokes, action)`, all built from
+/// `prefix` so the keymap.json PR can rebuild them with a configured prefix.
+/// Bound without a context: the leader must start from whatever has focus.
+fn leader_bindings(prefix: &str) -> Vec<(String, Box<dyn Action>)> {
+    fn entry<A: Action>(prefix: &str, key: &str, action: A) -> (String, Box<dyn Action>) {
+        (format!("{prefix} {key}"), Box::new(action))
+    }
+    let p = prefix;
+    vec![
+        entry(p, "h", FocusPaneLeft),
+        entry(p, "j", FocusPaneDown),
+        entry(p, "k", FocusPaneUp),
+        entry(p, "l", FocusPaneRight),
+        entry(p, "v", SplitRight),
+        entry(p, "s", SplitDown),
+        entry(p, "x", ClosePane),
+        entry(p, "u", ReopenClosed),
+        entry(p, "c", NewTab),
+        entry(p, "t", NewTerminalTab),
+        entry(p, "shift-c", NewCanvasTab),
+        entry(p, "n", NextTab),
+        entry(p, "p", PrevTab),
+        entry(p, "1", ActivateTab1),
+        entry(p, "2", ActivateTab2),
+        entry(p, "3", ActivateTab3),
+        entry(p, "4", ActivateTab4),
+        entry(p, "5", ActivateTab5),
+        entry(p, "6", ActivateTab6),
+        entry(p, "7", ActivateTab7),
+        entry(p, "8", ActivateTab8),
+        entry(p, "9", ActivateTab9),
+        entry(p, "i", FocusComposer),
+        entry(p, "f", FocusFiles),
+        entry(p, "g", FocusChanges),
+        entry(p, "b", ToggleSidebar),
+        // `:` is shift-; on most layouts; platforms report it either way.
+        entry(p, ":", workspace::OpenPalette),
+        entry(p, "shift-;", workspace::OpenPalette),
+        entry(p, "shift-w", workspace::OpenWorkspaces),
+        entry(p, "space", TogglePaneMode),
+    ]
+}
 
 /// Sticky pane mode bindings: active while the workspace root carries the
 /// `pane_mode` context flag.
@@ -258,6 +305,45 @@ fn bind_keys(cx: &mut App) {
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("shift-f6", FocusPrevPane, None),
         KeyBinding::new(key!("b"), ToggleSidebar, None),
+        // Go to tab N (9 = last tab).
+        KeyBinding::new(key!("1"), ActivateTab1, None),
+        KeyBinding::new(key!("2"), ActivateTab2, None),
+        KeyBinding::new(key!("3"), ActivateTab3, None),
+        KeyBinding::new(key!("4"), ActivateTab4, None),
+        KeyBinding::new(key!("5"), ActivateTab5, None),
+        KeyBinding::new(key!("6"), ActivateTab6, None),
+        KeyBinding::new(key!("7"), ActivateTab7, None),
+        KeyBinding::new(key!("8"), ActivateTab8, None),
+        KeyBinding::new(key!("9"), ActivateTab9, None),
+        // Focus chords. Off macOS never bind plain ctrl-letter globally:
+        // ctrl-l is the terminal's clear screen.
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-l"
+            } else {
+                "ctrl-shift-l"
+            },
+            FocusComposer,
+            None,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-b"
+            } else {
+                "ctrl-shift-b"
+            },
+            FocusFiles,
+            None,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-g"
+            } else {
+                "ctrl-shift-g"
+            },
+            FocusChanges,
+            None,
+        ),
         KeyBinding::new(key!("q"), Quit, None),
         KeyBinding::new("escape", workspace::CloseOverlay, Some("GentleWorkspace")),
         // A maximized browser card first; otherwise Esc goes on to the window.
@@ -292,6 +378,13 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(key!("0"), ActualSize, None),
     ]);
     cx.bind_keys(pane_mode_bindings());
+    // The leader: context-less, so it starts from whatever has focus (the
+    // workspace's keystroke interceptor owns the sequence once it starts).
+    let leader: Vec<KeyBinding> = leader_bindings(LEADER)
+        .into_iter()
+        .filter_map(|(keys, action)| KeyBinding::load(&keys, action, None, false, None, cx).ok())
+        .collect();
+    cx.bind_keys(leader);
     // Off macOS these global chords are control keys a shell or vim needs
     // (Ctrl+W deletes a word, Ctrl+[ is Escape): a focused terminal gets
     // them, every other view keeps the command.
@@ -306,9 +399,12 @@ fn bind_keys(cx: &mut App) {
 }
 
 /// Global chords off macOS that a focused terminal receives instead.
+/// Ctrl+2…8 are terminal control codes and Ctrl+6 is Vim's alternate buffer,
+/// so the tab chords stay with the shell.
 #[cfg(not(target_os = "macos"))]
-const TERMINAL_KEEPS: [&str; 8] = [
-    "ctrl-t", "ctrl-w", "ctrl-b", "ctrl-k", "ctrl-o", "ctrl-q", "ctrl-[", "ctrl-]",
+const TERMINAL_KEEPS: [&str; 17] = [
+    "ctrl-t", "ctrl-w", "ctrl-b", "ctrl-k", "ctrl-o", "ctrl-q", "ctrl-[", "ctrl-]", "ctrl-1",
+    "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9",
 ];
 
 fn set_menus(cx: &mut App) {
@@ -340,11 +436,92 @@ fn set_menus(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::pane_mode_bindings;
+    use super::{LEADER, leader_bindings, pane_mode_bindings};
     use gpui_kit::OperatingSystem;
 
     #[cfg(not(target_os = "macos"))]
     use gpui_kit::TestAppContext;
+
+    /// The default leader binds exactly the documented keys.
+    #[test]
+    fn default_leader_bindings_cover_exactly_the_shipped_keys() {
+        let got: Vec<String> = leader_bindings(LEADER)
+            .into_iter()
+            .map(|(keys, _)| keys)
+            .collect();
+        let expected: Vec<String> = [
+            "h", "j", "k", "l", "v", "s", "x", "u", "c", "t", "shift-c", "n", "p", "1", "2", "3",
+            "4", "5", "6", "7", "8", "9", "i", "f", "g", "b", ":", "shift-;", "shift-w", "space",
+        ]
+        .into_iter()
+        .map(|key| format!("{LEADER} {key}"))
+        .collect();
+        assert_eq!(got, expected);
+    }
+
+    /// A configured prefix leads every leader binding.
+    #[test]
+    fn a_configured_prefix_prefixes_every_binding() {
+        for (keys, _) in leader_bindings("ctrl-a") {
+            assert!(keys.starts_with("ctrl-a "), "{keys}");
+            assert_eq!(keys.split(' ').count(), 2, "{keys}");
+        }
+    }
+
+    /// Each direct chord resolves to its action under GentleWorkspace.
+    #[test]
+    fn direct_chords_resolve_to_their_actions() {
+        use gpui::{KeyContext, Keystroke};
+        use gpui_kit::{Action as _, KeyBinding, Keymap};
+
+        use crate::features::workspace::{
+            ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
+            ActivateTab7, ActivateTab8, ActivateTab9, FocusChanges, FocusComposer, FocusFiles,
+        };
+
+        // Bind only the direct chords; no window is needed for a Keymap.
+        let bindings = [
+            KeyBinding::new("cmd-1", ActivateTab1, None),
+            KeyBinding::new("cmd-2", ActivateTab2, None),
+            KeyBinding::new("cmd-3", ActivateTab3, None),
+            KeyBinding::new("cmd-4", ActivateTab4, None),
+            KeyBinding::new("cmd-5", ActivateTab5, None),
+            KeyBinding::new("cmd-6", ActivateTab6, None),
+            KeyBinding::new("cmd-7", ActivateTab7, None),
+            KeyBinding::new("cmd-8", ActivateTab8, None),
+            KeyBinding::new("cmd-9", ActivateTab9, None),
+            KeyBinding::new("cmd-l", FocusComposer, None),
+            KeyBinding::new("cmd-shift-b", FocusFiles, None),
+            KeyBinding::new("cmd-shift-g", FocusChanges, None),
+        ];
+        let map = Keymap::new(bindings.to_vec());
+        let workspace = KeyContext::parse("GentleWorkspace").unwrap();
+        let resolve = |keys: &'static str, map: &Keymap| {
+            let (bindings, pending) = map.bindings_for_input(
+                &[Keystroke::parse(keys).unwrap()],
+                std::slice::from_ref(&workspace),
+            );
+            assert!(!pending, "{keys} should resolve, not wait");
+            assert_eq!(bindings.len(), 1, "{keys}");
+            bindings[0].action().name().to_string()
+        };
+        for (keys, action) in [
+            ("cmd-1", ActivateTab1.name()),
+            ("cmd-2", ActivateTab2.name()),
+            ("cmd-3", ActivateTab3.name()),
+            ("cmd-4", ActivateTab4.name()),
+            ("cmd-5", ActivateTab5.name()),
+            ("cmd-6", ActivateTab6.name()),
+            ("cmd-7", ActivateTab7.name()),
+            ("cmd-8", ActivateTab8.name()),
+            ("cmd-9", ActivateTab9.name()),
+            ("cmd-l", FocusComposer.name()),
+            ("cmd-shift-b", FocusFiles.name()),
+            ("cmd-shift-g", FocusChanges.name()),
+        ] {
+            assert_eq!(resolve(keys, &map), action, "{keys}");
+        }
+    }
 
     #[test]
     fn pane_mode_bindings_map_each_key_to_its_action() {
@@ -443,5 +620,30 @@ mod tests {
             resolve(cx, "ctrl-shift-t", &in_terminal),
             [NewTerminalTab.name()]
         );
+        // Ctrl+1…9 are tab chords everywhere, and terminal control codes off
+        // macOS, so a focused terminal receives them; Ctrl+2…8 are control
+        // codes and Ctrl+6 is Vim's alternate buffer.
+        use crate::features::workspace::{
+            ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
+            ActivateTab7, ActivateTab8, ActivateTab9,
+        };
+        for (keys, action) in [
+            ("ctrl-1", ActivateTab1.name()),
+            ("ctrl-2", ActivateTab2.name()),
+            ("ctrl-3", ActivateTab3.name()),
+            ("ctrl-4", ActivateTab4.name()),
+            ("ctrl-5", ActivateTab5.name()),
+            ("ctrl-6", ActivateTab6.name()),
+            ("ctrl-7", ActivateTab7.name()),
+            ("ctrl-8", ActivateTab8.name()),
+            ("ctrl-9", ActivateTab9.name()),
+        ] {
+            assert_eq!(
+                resolve(cx, keys, &in_terminal),
+                Vec::<String>::new(),
+                "{keys}"
+            );
+            assert_eq!(resolve(cx, keys, &elsewhere), [action], "{keys}");
+        }
     }
 }

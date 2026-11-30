@@ -272,6 +272,13 @@ impl Render for Workspace {
                 self.focus_active(window, cx);
             }
         }
+        // The leader guide keeps its own focus; anything that covers the
+        // window or takes focus away cancels it (Esc handled in the guide).
+        if self.leader.is_some()
+            && (covered || !window.is_window_active() || !self.pane_mode_focus.is_focused(window))
+        {
+            self.cancel_leader(window, cx);
+        }
         self.set_stages_covered(covered, active_overlay, cx);
         self.sync_web_views(covered || active_overlay.is_some(), cx);
         let (devices_docked, devices_floating, devices_overlay) = {
@@ -338,6 +345,18 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_prev_tab))
+            .on_action(cx.listener(Self::on_activate_tab1))
+            .on_action(cx.listener(Self::on_activate_tab2))
+            .on_action(cx.listener(Self::on_activate_tab3))
+            .on_action(cx.listener(Self::on_activate_tab4))
+            .on_action(cx.listener(Self::on_activate_tab5))
+            .on_action(cx.listener(Self::on_activate_tab6))
+            .on_action(cx.listener(Self::on_activate_tab7))
+            .on_action(cx.listener(Self::on_activate_tab8))
+            .on_action(cx.listener(Self::on_activate_tab9))
+            .on_action(cx.listener(Self::on_focus_composer))
+            .on_action(cx.listener(Self::on_focus_files))
+            .on_action(cx.listener(Self::on_focus_changes))
             .on_action(cx.listener(Self::on_split_right))
             .on_action(cx.listener(Self::on_tile_pane))
             .on_action(cx.listener(Self::on_split_down))
@@ -371,6 +390,9 @@ impl Render for Workspace {
                 "GentleWorkspace pane_mode"
             } else {
                 "GentleWorkspace"
+            })
+            .when(self.leader.is_some(), |this| {
+                this.track_focus(&self.pane_mode_focus)
             })
             .when(self.pane_mode, |this| {
                 this.track_focus(&self.pane_mode_focus)
