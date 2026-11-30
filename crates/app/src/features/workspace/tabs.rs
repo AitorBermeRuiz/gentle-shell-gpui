@@ -129,6 +129,42 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Which tabs of the shown workspace are agent tabs: their focused pane
+    /// is an agent, built or not (what the sidebar marks a tab by).
+    pub(super) fn agent_tabs(&self) -> Vec<bool> {
+        let Some(space) = self.space() else {
+            return Vec::new();
+        };
+        space
+            .tabs
+            .iter()
+            .map(|tab| {
+                let kind = match tab.focused() {
+                    Some(id) => self.panes.get(&id).map(|pane| pane.item.kind),
+                    None => tab.state.saved_focused().map(|saved| saved.kind),
+                };
+                kind == Some(PaneKind::Agent)
+            })
+            .collect()
+    }
+
+    /// Next / previous agent tab of the shown workspace, skipping terminals,
+    /// files and canvases, wrapping around; nothing changes without another
+    /// agent tab.
+    pub(super) fn step_agent(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.space().map(|space| space.active) else {
+            return;
+        };
+        if let Some(index) = gentle_core::workspaces::step(&self.agent_tabs(), active, forward) {
+            self.activate(index, window, cx);
+        }
+    }
+
     pub(super) fn focused_pane(&self) -> Option<PaneId> {
         self.tab().and_then(|t| t.focused())
     }

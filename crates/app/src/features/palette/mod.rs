@@ -87,6 +87,12 @@ pub enum PaletteAction {
     /// Switch to the next / previous tab in this workspace.
     NextTab,
     PrevTab,
+    /// Switch to the next / previous workspace in sidebar order.
+    NextWorkspace,
+    PrevWorkspace,
+    /// Switch to the next / previous agent tab in this workspace.
+    NextAgent,
+    PrevAgent,
     /// Move focus to the next / previous pane in this tab.
     FocusNextPane,
     FocusPrevPane,
@@ -205,6 +211,9 @@ pub struct PaletteInput {
     pub tab_layout: TabLayout,
     /// The browser card with the keyboard: its commands come first.
     pub browser_card: Option<BrowserCard>,
+    /// The keys bound right now to the commands that show them, as they
+    /// read (`⌃⌘]`); commands without an entry show none.
+    pub shortcuts: Vec<(PaletteAction, String)>,
 }
 
 #[derive(Clone)]
@@ -264,7 +273,7 @@ impl PaletteView {
             }
         });
         let mut commands = input.browser_card.map(card_rows).unwrap_or_default();
-        commands.extend(screen_rows(input.tab_layout));
+        commands.extend(screen_rows(input.tab_layout, &input.shortcuts));
         commands.extend(input.commands.into_iter().filter_map(command_row));
 
         let root = input.root.clone();
