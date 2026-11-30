@@ -417,6 +417,11 @@ impl Workspace {
                     if let Some(pane) = pane {
                         self.reveal_pane(pane, window, cx);
                         self.open_fork(session, window, cx);
+                    } else {
+                        // Fork completion needs a workspace pane to restore the original session.
+                        session.update(cx, |s, cx| {
+                            s.note("Open this agent in a workspace pane first.".into(), cx);
+                        });
                     }
                 }
             }
