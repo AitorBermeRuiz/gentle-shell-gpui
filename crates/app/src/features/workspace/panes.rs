@@ -664,8 +664,16 @@ impl Workspace {
 
     /// Focus the active tab's focused pane, or the workspace's own root
     /// handle when there is no pane (an empty workspace): the root handle is
-    /// what keeps the window-level shortcuts reachable there.
+    /// what keeps the window-level shortcuts reachable there. While pane mode
+    /// is on the keyboard stays on its handle, so a pane's own keys (Enter,
+    /// Tab, Backspace, an IME) can't act; the highlight follows the focused
+    /// pane anyway, and every way out of the mode clears it before calling
+    /// this.
     pub(super) fn focus_active(&self, window: &mut Window, cx: &mut App) {
+        if self.pane_mode {
+            self.pane_mode_focus.focus(window, cx);
+            return;
+        }
         if let Some(pane) = self.focused_pane().and_then(|id| self.panes.get(&id)) {
             pane.item.focus.focus(window, cx);
         } else {
