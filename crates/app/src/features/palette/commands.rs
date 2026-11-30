@@ -681,7 +681,7 @@ mod tests {
     /// the conversation shown.
     #[test]
     fn new_session_opens_a_new_agent_tab() {
-        let rows = screen_rows(TabLayout::Horizontal);
+        let rows = screen_rows(TabLayout::Horizontal, &[]);
         let row = rows.iter().find(|row| row.title == "New session").unwrap();
         assert_eq!(row.action, PaletteAction::NewTab);
         assert_eq!(
