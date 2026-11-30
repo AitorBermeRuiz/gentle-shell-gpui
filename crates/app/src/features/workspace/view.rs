@@ -448,7 +448,7 @@ impl Workspace {
                                 "Same kind, to the right",
                                 "",
                                 |this, window, cx| {
-                                    this.split(SplitAxis::Horizontal, None, window, cx)
+                                    this.split(SplitAxis::Horizontal, None, false, window, cx)
                                 },
                             ))
                             .item(entry(
@@ -649,8 +649,12 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(horizontal, |d| d.w(px(6.)).h_full().cursor_col_resize())
-                            .when(!horizontal, |d| d.h(px(6.)).w_full().cursor_row_resize())
+                            .when(horizontal, |d| {
+                                d.w(px(DIVIDER)).h_full().cursor_col_resize()
+                            })
+                            .when(!horizontal, |d| {
+                                d.h(px(DIVIDER)).w_full().cursor_row_resize()
+                            })
                             .on_drag(drag, |_, _, _, cx| cx.new(|_| Invisible))
                             .child(crate::shared::floating::divider_handle(
                                 "divider", horizontal,
@@ -1058,6 +1062,8 @@ mod tests {
                         browser_dock_room: Default::default(),
                         resume_welcome: None,
                         drop_hint: None,
+                        pane_mode: false,
+                        pane_mode_focus: cx.focus_handle(),
                         closed: Vec::new(),
                         music: cx.new(|cx| Music::new(window, cx)),
                         devices: cx.new(DevicePanel::new),
