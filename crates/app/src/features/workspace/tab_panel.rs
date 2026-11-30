@@ -1252,6 +1252,7 @@ pub(super) mod tests {
                         pane_mode_focus: cx.focus_handle(),
                         leader: None,
                         closed: Vec::new(),
+                        recent_folders: Vec::new(),
                         music: cx.new(|cx| Music::new(window, cx)),
                         devices: cx.new(DevicePanel::new),
                         focus: cx.focus_handle(),
