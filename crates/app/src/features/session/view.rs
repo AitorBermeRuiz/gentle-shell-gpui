@@ -995,6 +995,13 @@ impl SessionView {
     }
 
     fn render_backend_state(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // A backend that couldn't start is tried again; one that stopped is
+        // restarted on the tab's conversation.
+        let restart = if matches!(self.backend.status, BackendStatus::Exited(_)) {
+            "Restart"
+        } else {
+            "Try again"
+        };
         let (title, body): (&str, String) = match &self.backend.status {
             BackendStatus::Starting => {
                 let label = if self.backend.after_setup {
@@ -1068,6 +1075,17 @@ impl SessionView {
                         .text_color(ui::muted())
                         .whitespace_normal()
                         .child(body),
+                )
+                .child(
+                    h_flex().child(folder_missing_action("backend-restart", |button| {
+                        button
+                            .ghost()
+                            .icon(Icon::new(IconName::RotateCw))
+                            .label(restart)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.restart_stopped(window, cx)),
+                            )
+                    })),
                 )
                 .into_any_element(),
         )
