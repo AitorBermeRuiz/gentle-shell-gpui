@@ -299,7 +299,7 @@ pub fn title_button(music: &Entity<Music>, cx: &App) -> Option<AnyElement> {
     }
     let trigger = MusicTrigger {
         playing: model.playing(),
-        open: false,
+        open: model.is_open(),
     };
     let content = music.clone();
     let watch = music.clone();
@@ -311,10 +311,9 @@ pub fn title_button(music: &Entity<Music>, cx: &App) -> Option<AnyElement> {
                 Popover::new("music")
                     .anchor(Anchor::TopRight)
                     .trigger(trigger)
+                    .open(model.is_open())
                     .on_open_change(move |open, window, cx| {
-                        let open = *open;
-                        crate::features::browser::popover_open("music", open, window, cx);
-                        watch.update(cx, |music, cx| music.set_watching(open, cx));
+                        watch.update(cx, |music, cx| music.set_open(*open, window, cx));
                     })
                     .w(rems(340. / 16.))
                     // The island, as the composer's menus and chip cards.

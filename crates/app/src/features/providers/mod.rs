@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use gentle_core::backend::Backend;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use pi_rpc::{AuthPrompt, LoginHelper, ProviderInfo};
@@ -30,7 +31,16 @@ struct Flow {
     finished: Option<Result<(), String>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Manage,
+    Login,
+    Logout,
+}
+
 pub struct ProvidersView {
+    mode: Mode,
+    pending_logout: Option<ProviderInfo>,
     helper: Option<LoginHelper>,
     error: Option<String>,
     providers: Vec<ProviderInfo>,
@@ -49,6 +59,30 @@ impl EventEmitter<ProvidersEvent> for ProvidersView {}
 
 impl ProvidersView {
     pub fn new(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let backend = crate::features::backend::for_tab(&cwd);
+        Self::with_backend(cwd, backend, Mode::Manage, window, cx)
+    }
+
+    /// The command uses the originating agent's backend, even if the saved
+    /// backend for newly opened agents has since changed.
+    pub(crate) fn for_command(
+        cwd: PathBuf,
+        backend: Backend,
+        logout: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mode = if logout { Mode::Logout } else { Mode::Login };
+        Self::with_backend(cwd, backend, mode, window, cx)
+    }
+
+    fn with_backend(
+        cwd: PathBuf,
+        backend: Backend,
+        mode: Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search providers"));
         let answer = cx.new(|cx| InputState::new(window, cx));
         let secret = cx.new(|cx| InputState::new(window, cx).masked(true));
@@ -67,6 +101,8 @@ impl ProvidersView {
             cx.subscribe_in(&answer, window, submit_on_enter),
         ];
         let mut this = Self {
+            mode,
+            pending_logout: None,
             helper: None,
             error: None,
             providers: Vec::new(),
@@ -78,8 +114,8 @@ impl ProvidersView {
             _io: Task::ready(()),
             _subscriptions: subscriptions,
         };
-        match crate::features::backend::for_tab(&cwd) {
-            gentle_core::backend::Backend::Local => this.start(cwd, cx),
+        match backend {
+            Backend::Local => this.start(cwd, cx),
             choice => this.remote = Some((cwd, choice.label())),
         }
         this

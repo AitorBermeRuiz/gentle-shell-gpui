@@ -29,6 +29,11 @@ pub(in crate::features::session) struct Live {
     /// Keyboard highlight of the front dialog, by dialog id.
     pub(super) dialog_cursor: Option<(String, usize)>,
     pub(super) model_picker: bool,
+    pub(in crate::features::session) history_picker: bool,
+    pub(in crate::features::session) history_cursor: usize,
+    pub(in crate::features::session) history_scroll: ScrollHandle,
+    pub(super) permission_picker: bool,
+    pub(super) review_picker: bool,
     pub(super) model_cursor: usize,
     pub(super) model_query: String,
     pub(super) model_scroll: ScrollHandle,
@@ -39,6 +44,8 @@ pub(in crate::features::session) struct Live {
     pub(super) slash_query: String,
     pub(super) slash_scroll: ScrollHandle,
     pub(super) slash_dismissed: Option<String>,
+    /// Whether the composer's reasoning effort popover is open.
+    pub(in crate::features::session) effort_picker: bool,
     /// Where the effort knob springs from (0..=1 along the slider), when the
     /// level last changed, and a counter that restarts its animation on
     /// every change.

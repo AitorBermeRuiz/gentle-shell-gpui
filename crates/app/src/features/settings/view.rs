@@ -19,9 +19,27 @@ impl Render for SettingsView {
         // for both a category rail and the existing settings controls.
         let compact = window.viewport_size().width < rems(820. / 16.).to_pixels(window.rem_size());
         let page = self.page;
-        let body: AnyElement = match &self.snapshot {
-            Some(snapshot) => self.render_page(page, snapshot, cx),
-            None => h_flex()
+        let body: AnyElement = match (page, &self.snapshot) {
+            (navigation::SettingsPage::Keyboard, _) => self.render_keyboard(cx),
+            (_, Some(snapshot)) => self.render_page(page, snapshot, cx),
+            (navigation::SettingsPage::Updates, None) => v_flex()
+                .p_4()
+                .gap_3()
+                .child(self.changelog_section(cx))
+                .into_any_element(),
+            (navigation::SettingsPage::General, None) => v_flex()
+                .p_4()
+                .gap_3()
+                .child(self.bug_report_section(cx))
+                .child(self.diagnostics_section(cx))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child("Reading configuration…"),
+                )
+                .into_any_element(),
+            (_, None) => h_flex()
                 .p_6()
                 .gap_2()
                 .justify_center()
