@@ -391,6 +391,7 @@ impl Workspace {
             .trim_end_matches(" •")
             .to_string();
         div()
+            .debug_selector(|| "title-layout-trigger".into())
             // Clicks here are not title-bar drags.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
@@ -414,6 +415,7 @@ impl Workspace {
                             let target = target.clone();
                             PopupMenuItem::element(move |_, _| {
                                 h_flex()
+                                    .debug_selector(|| "layout-close".into())
                                     .gap_2p5()
                                     .py_0p5()
                                     .w_full()
@@ -457,6 +459,24 @@ impl Workspace {
                                 "Same kind, below",
                                 ui::platform_shortcut("⌘⇧D", "Ctrl+Shift+E"),
                                 |this, window, cx| this.on_split_down(&SplitDown, window, cx),
+                            ))
+                            .item(entry(
+                                IconName::Bot,
+                                "Split with agent",
+                                "New agent pane",
+                                "",
+                                |this, window, cx| {
+                                    this.on_new_agent_pane(&NewAgentPane, window, cx)
+                                },
+                            ))
+                            .item(entry(
+                                IconName::SquareTerminal,
+                                "Split with terminal",
+                                "New terminal pane",
+                                "",
+                                |this, window, cx| {
+                                    this.on_new_terminal_pane(&NewTerminalPane, window, cx)
+                                },
                             ))
                             .separator()
                             .item(close)
@@ -934,6 +954,7 @@ pub(super) fn menu_row(
     keys: &'static str,
 ) -> impl IntoElement {
     h_flex()
+        .debug_selector(move || label.into())
         .gap_2p5()
         .py_0p5()
         .w_full()
@@ -1105,5 +1126,59 @@ mod tests {
             assert!(window.is_action_available_in(&super::super::NewTerminalTab, &focus));
             assert!(window.is_action_available_in(&super::super::OpenExplorer, &focus));
         });
+
+        // Make a tab available and open the actual title-bar dropdown.
+        cx.update(|_, cx| {
+            workspace.update(cx, |workspace, cx| {
+                use super::super::{Tab, TabState};
+                use crate::features::workspaces::{SavedPane, SavedTab};
+                use crate::shared::pane::{PaneKind, PaneTree};
+                workspace.spaces[1].tabs.push(Tab {
+                    id: 1,
+                    pinned: false,
+                    state: TabState::Unbuilt(SavedTab {
+                        layout: PaneTree::Leaf(SavedPane {
+                            kind: PaneKind::Terminal,
+                            cwd: std::env::temp_dir(),
+                            path: None,
+                            session: None,
+                            title: None,
+                        }),
+                        pinned: false,
+                        focused: 0,
+                    }),
+                });
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let at = cx
+            .debug_bounds("title-layout-trigger")
+            .expect("layout button")
+            .center();
+        cx.simulate_click(at, gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        for label in [
+            "New pane, tiled",
+            "Split right",
+            "Split down",
+            "layout-close",
+        ] {
+            assert!(
+                cx.debug_bounds(label).is_some(),
+                "missing menu entry: {label}"
+            );
+        }
+        let missing: Vec<_> = ["Split with agent", "Split with terminal"]
+            .into_iter()
+            .filter(|label| cx.debug_bounds(label).is_none())
+            .collect();
+        assert!(missing.is_empty(), "missing menu entries: {missing:?}");
     }
 }
