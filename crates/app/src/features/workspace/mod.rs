@@ -289,6 +289,26 @@ impl TabState {
             *focused = pane;
         }
     }
+
+    /// Take `pane` out of the layout (its sibling takes the room); focus
+    /// goes to the pane before it when it had focus. `false` when it isn't
+    /// here or is the only pane.
+    pub(super) fn remove_pane(&mut self, pane: &PaneId) -> bool {
+        let TabState::Built { tree, focused } = self else {
+            return false;
+        };
+        let next = tree.focus_after_close(pane);
+        let Some(rest) = tree.clone().without(pane).filter(|_| tree.contains(pane)) else {
+            return false;
+        };
+        *tree = rest;
+        if *focused == *pane
+            && let Some(next) = next
+        {
+            *focused = next;
+        }
+        true
+    }
 }
 
 struct Tab {

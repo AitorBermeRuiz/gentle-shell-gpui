@@ -72,6 +72,10 @@ pub enum PaletteAction {
     /// Split the focused pane with an agent / terminal beside it.
     NewAgentPane,
     NewTerminalPane,
+    /// The focused pane leaves its tab for a new one right after it.
+    MoveToNewTab,
+    /// Every pane of the shown tab in a tab of its own.
+    UnsplitTab,
     ClosePane,
     ReopenClosed,
     ToggleSidebar,

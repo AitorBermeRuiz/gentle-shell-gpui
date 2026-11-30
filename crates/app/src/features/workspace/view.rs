@@ -386,10 +386,28 @@ impl Workspace {
             )
     }
 
-    /// One title-bar button for the focused pane's layout: tile, split and
-    /// close, each named with its shortcut (the menu takes arrow keys too).
+    /// Pane `id`'s drop zone under a drag (`None`: the pointer left it or
+    /// nothing lands there). Only this pane's own hint is its to clear.
+    fn set_drop_hint(&mut self, id: PaneId, zone: Option<DropZone>, cx: &mut Context<Self>) {
+        match zone.map(|zone| (id, zone)) {
+            Some(hint) if self.drop_hint != Some(hint) => {
+                self.drop_hint = Some(hint);
+                cx.notify();
+            }
+            None if self.drop_hint.is_some_and(|(pane, _)| pane == id) => {
+                self.drop_hint = None;
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    /// One title-bar button for the focused pane's layout: tile, split,
+    /// unsplit and close, each named with its shortcut (the menu takes arrow
+    /// keys too).
     pub(super) fn render_layout_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.entity().downgrade();
+        let split = self.tab().is_some_and(|tab| tab.state.len() > 1);
         let target = self
             .focused_pane()
             .map(|id| self.pane_title(id))
@@ -401,7 +419,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 title_button("title-layout", IconName::LayoutDashboard)
-                    .tooltip("Panes: tile, split or close the focused one")
+                    .tooltip("Panes: tile, split, unsplit or close the focused one")
                     .dropdown_menu(move |menu, window, _| {
                         type Act = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
                         let entry = |icon: IconName,
@@ -440,7 +458,8 @@ impl Workspace {
                                 });
                             })
                         };
-                        menu.min_w(rems(280. / 16.).to_pixels(window.rem_size()))
+                        let menu = menu
+                            .min_w(rems(280. / 16.).to_pixels(window.rem_size()))
                             .item(entry(
                                 IconName::LayoutDashboard,
                                 "New pane, tiled",
@@ -463,9 +482,32 @@ impl Workspace {
                                 "Same kind, below",
                                 ui::platform_shortcut("⌘⇧D", "Ctrl+Shift+E"),
                                 |this, window, cx| this.on_split_down(&SplitDown, window, cx),
-                            ))
-                            .separator()
-                            .item(close)
+                            ));
+                        // Back out of a split: only a tab with several panes has one.
+                        let menu = if split {
+                            menu.separator()
+                                .item(entry(
+                                    IconName::ExternalLink,
+                                    "Move to new tab",
+                                    "The focused pane, in a tab of its own",
+                                    "",
+                                    |this, window, cx| {
+                                        if let Some(pane) = this.focused_pane() {
+                                            this.move_pane_to_new_tab(pane, window, cx)
+                                        }
+                                    },
+                                ))
+                                .item(entry(
+                                    IconName::Ungroup,
+                                    "Unsplit tab",
+                                    "Every pane in a tab of its own",
+                                    "",
+                                    |this, window, cx| this.unsplit_tab(window, cx),
+                                ))
+                        } else {
+                            menu
+                        };
+                        menu.separator().item(close)
                     })
                     .on_open_change(|open, window, cx| {
                         crate::features::browser::popover_open("title-layout", *open, window, cx)
@@ -720,24 +762,13 @@ impl Workspace {
                 cx.listener(move |this, event: &DragMoveEvent<PaneDrag>, _, cx| {
                     let bounds = event.bounds;
                     let position = event.event.position;
-                    let hint =
+                    let zone =
                         (bounds.contains(&position) && event.drag(cx).pane != id).then(|| {
                             let x = (position.x - bounds.left()) / bounds.size.width;
                             let y = (position.y - bounds.top()) / bounds.size.height;
-                            (id, DropZone::at(x, y))
+                            DropZone::at(x, y)
                         });
-                    match hint {
-                        Some(hint) if this.drop_hint != Some(hint) => {
-                            this.drop_hint = Some(hint);
-                            cx.notify();
-                        }
-                        // Only this pane's own hint is its to clear.
-                        None if this.drop_hint.is_some_and(|(pane, _)| pane == id) => {
-                            this.drop_hint = None;
-                            cx.notify();
-                        }
-                        _ => {}
-                    }
+                    this.set_drop_hint(id, zone, cx);
                 }),
             )
             .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| {
@@ -747,6 +778,28 @@ impl Workspace {
                     .filter(|(pane, _)| *pane == id)
                     .map_or(DropZone::Center, |(_, zone)| zone);
                 this.move_pane(drag.pane, id, zone, window, cx);
+            }))
+            // Dragging a tab of this workspace (sidebar or tab bar) over this
+            // pane: the side it would split, when there is room for it.
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<TabDrag>, window, cx| {
+                    let bounds = event.bounds;
+                    let position = event.event.position;
+                    let zone = bounds
+                        .contains(&position)
+                        .then(|| {
+                            let x = (position.x - bounds.left()) / bounds.size.width;
+                            let y = (position.y - bounds.top()) / bounds.size.height;
+                            this.tab_drop_zone(event.drag(cx).tab, id, DropZone::at(x, y), window)
+                        })
+                        .flatten();
+                    this.set_drop_hint(id, zone, cx);
+                }),
+            )
+            .on_drop(cx.listener(move |this, drag: &TabDrag, window, cx| {
+                if let Some((_, zone)) = this.drop_hint.take().filter(|(pane, _)| *pane == id) {
+                    this.drop_tab_on_pane(drag.tab, id, zone, window, cx);
+                }
             }))
             // The pink border alone marks focus: a straight accent line on top
             // can't follow the rounded corners now that panes have no header.
