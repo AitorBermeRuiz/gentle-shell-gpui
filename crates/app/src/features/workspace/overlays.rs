@@ -57,7 +57,7 @@ impl Workspace {
         let input = PaletteInput {
             commands,
             workspaces,
-            root: self.space().root.clone(),
+            root: self.root(),
             category,
             tab_layout: self.tab_layout,
             browser_card,
@@ -173,7 +173,7 @@ impl Workspace {
             PaletteAction::FocusPrevPane => self.on_focus_prev_pane(&FocusPrevPane, window, cx),
             PaletteAction::ActivateTab(n) => {
                 let index = if n == 9 {
-                    self.space().tabs.len().saturating_sub(1)
+                    self.space().map_or(0, |s| s.tabs.len()).saturating_sub(1)
                 } else {
                     n.saturating_sub(1)
                 };
@@ -281,11 +281,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let folder = workspaces::root_key(folder);
-        let index = match workspaces::find_root(self.spaces.iter().map(|s| &s.root), &folder) {
-            Some(index) => index,
-            None => self.push_space(None, folder),
-        };
-        self.switch_workspace(index, window, cx);
+        match workspaces::find_root(self.spaces.iter().map(|s| &s.root), &folder) {
+            Some(index) => self.switch_workspace(index, window, cx),
+            None => self.create_workspace(None, folder, window, cx),
+        }
     }
 
     /// Palette → Install `gsd` command; the result arrives as a notification.
@@ -602,7 +601,7 @@ impl Workspace {
     }
 
     pub(super) fn open_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let root = self.space().root.clone();
+        let root = self.root();
         let skill = self.docs_skill_dir(cx);
         let view = cx.new(|cx| DocsView::new(root.clone(), skill, window, cx));
         let subscription = cx.subscribe_in(
@@ -737,7 +736,11 @@ impl Workspace {
             &view,
             window,
             |this, view, event: &WelcomeEvent, window, cx| match event {
-                WelcomeEvent::Close => this.close_overlay(window, cx),
+                // First run has no workspace yet: the explorer follows.
+                WelcomeEvent::Close => {
+                    this.close_overlay(window, cx);
+                    this.ask_for_workspace(window, cx);
+                }
                 // Providers takes the window; closing it returns to the welcome.
                 WelcomeEvent::Setup(OnboardingEvent::SignIn) => {
                     this.resume_welcome = Some(view.clone());

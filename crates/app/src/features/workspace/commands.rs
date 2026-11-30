@@ -23,7 +23,7 @@ impl Workspace {
                 let index = self.workspace_index(&name)?;
                 self.switch_workspace(index, window, cx);
                 window.activate_window();
-                format!("Switched to workspace '{}'", self.space().name)
+                format!("Switched to workspace '{}'", self.spaces[index].name)
             }
             Command::Rename { name, new_name } => {
                 let index = self.workspace_index(&name)?;
