@@ -22,7 +22,7 @@ use super::dialogs::checkbox_box;
 use super::{FileStrip, NARROW, TINY, file_tile, image_tile, number_badge};
 use crate::features::session::SessionView;
 use crate::features::session::attachments::{self, PastedText};
-use crate::features::session::submit::SKILL_TOKEN_ID;
+use crate::features::session::submit::{IMAGE_TOKEN_ID, SKILL_TOKEN_ID};
 use crate::shared::kisses::{HEART, LIPS, noise, paint_sprite};
 use crate::shared::ui;
 use gentle_core::input_style::InputStyle;
@@ -265,7 +265,9 @@ impl SessionView {
                 .child(
                     remove_button(
                         ("attachment-remove", ix),
-                        cx.listener(move |this, _, _, cx| this.remove_attachment(ix, cx)),
+                        cx.listener(move |this, _, window, cx| {
+                            this.remove_attachment(ix, window, cx)
+                        }),
                     )
                     .debug_selector(move || format!("attachment-remove-{ix}")),
                 )
@@ -323,13 +325,14 @@ impl SessionView {
                 Textarea::new(&self.composer)
                     .appearance(false)
                     .disabled(!ready)
-                    // A pasted text's `#N` chip, or — in the theme's own
-                    // accent — the `/skill:name` the prompt invokes.
+                    // A pasted text's or an image's `#N` chip, or — in the
+                    // theme's own accent — the `/skill:name` the prompt
+                    // invokes.
                     .token(|token, _, _| {
-                        let (tint, icon) = if token.token().id().as_ref() == SKILL_TOKEN_ID {
-                            (ui::accent(), IconName::Zap)
-                        } else {
-                            (ui::info(), IconName::FileText)
+                        let (tint, icon) = match token.token().id().as_ref() {
+                            SKILL_TOKEN_ID => (ui::accent(), IconName::Zap),
+                            IMAGE_TOKEN_ID => (ui::info(), IconName::Image),
+                            _ => (ui::info(), IconName::FileText),
                         };
                         let chip = InputToken::new(token).icon(icon).text_color(tint);
                         if token.is_selected() {

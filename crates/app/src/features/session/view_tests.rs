@@ -2504,10 +2504,10 @@ fn user_bubble_backslash_hard_break_copy(cx: &mut TestAppContext) {
     assert_user_bubble_copy(cx, "one\\\ntwo", "one\ntwo", Some(1.), 1.);
 }
 
-/// S7: a message sent before images left the composer still carries
-/// `[Image #N]`; its bubble shows the chip, as it did then.
+/// S7: a sent message carries its images' `[Image #N]` tokens (and so do
+/// old sessions'); its bubble shows them as chips.
 #[gpui::test]
-fn user_bubble_shows_old_image_tokens_as_chips(cx: &mut TestAppContext) {
+fn user_bubble_shows_image_tokens_as_chips(cx: &mut TestAppContext) {
     assert_user_bubble_copy(cx, "see [Image #1]", "see 🖼 #1", None, 1.);
 }
 
@@ -2727,12 +2727,63 @@ fn a_composer_file_tile_keeps_its_remove_button(cx: &mut TestAppContext) {
     );
 }
 
-/// Attaching an image types nothing into the composer, so the strip above it
-/// is the only list of what will be sent; removing one from the strip leaves
-/// the rest, in the strip's own order.
+/// The waiting images' keys, in strip order: the order `images` is sent in.
+fn image_keys(view: &Entity<SessionView>, cx: &mut VisualTestContext) -> Vec<u64> {
+    view.read_with(cx, |view, _| {
+        view.attachments.iter().map(|a| a.key).collect()
+    })
+}
+
+/// An image token's chip in the composer, as [`composer_tokens`] lists it.
+fn image_chip(n: usize, at: usize) -> (String, String, std::ops::Range<usize>) {
+    let text = format!("[Image #{n}]");
+    let end = at + text.len();
+    ("image".to_string(), text, at..end)
+}
+
+/// S4: pasting an image types its `[Image #N]` token at the cursor, spaced
+/// from the word before it, as a chip; N is its place in the strip.
 #[gpui::test]
-fn images_attach_without_text_and_the_strip_is_what_is_sent(cx: &mut TestAppContext) {
+fn pasting_an_image_types_its_token_at_the_cursor(cx: &mut TestAppContext) {
     let (view, cx) = tab(cx);
+    type_in_composer(&view, cx, "look");
+    let paste = |bytes: &[u8], format| gpui_kit::ClipboardItem {
+        entries: vec![gpui_kit::ClipboardEntry::Image(
+            gpui_kit::Image::from_bytes(format, bytes.to_vec()),
+        )],
+    };
+    for item in [
+        paste(PNG, gpui_kit::ImageFormat::Png),
+        paste(JPEG, gpui_kit::ImageFormat::Jpeg),
+    ] {
+        let handled = view.update_in(cx, |view, window, cx| {
+            view.paste_clipboard(&item, window, cx)
+        });
+        assert!(handled, "an image paste is an attachment");
+        cx.run_until_parked();
+    }
+
+    assert_eq!(composer_text(&view, cx), "look [Image #1] [Image #2] ");
+    assert_eq!(
+        composer_tokens(&view, cx),
+        vec![image_chip(1, 5), image_chip(2, 16)]
+    );
+    let png = Attachment::from_bytes("a", PNG.to_vec()).unwrap().key;
+    let jpeg = Attachment::from_bytes("b", JPEG.to_vec()).unwrap().key;
+    assert_eq!(image_keys(&view, cx), vec![png, jpeg]);
+}
+
+/// S4: the × on an image's tile takes its token out of the text too, and
+/// the later images' tokens move down so `#N` stays the N-th tile. Images
+/// are numbered apart from pastes: a paste's token and card stay as they were.
+#[gpui::test]
+fn removing_an_image_tile_removes_its_token_and_renumbers(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let item = gpui_kit::ClipboardItem::new_string("fn main() {}\n".repeat(8));
+    view.update_in(cx, |view, window, cx| {
+        view.paste_clipboard(&item, window, cx)
+    });
+    cx.run_until_parked();
     let first = Attachment::from_bytes("a.png", PNG.to_vec()).unwrap();
     let second = Attachment::from_bytes("b.jpeg", JPEG.to_vec()).unwrap();
     let second_key = second.key;
@@ -2743,18 +2794,134 @@ fn images_attach_without_text_and_the_strip_is_what_is_sent(cx: &mut TestAppCont
             cx,
         );
     });
-    let text = |cx: &mut VisualTestContext| {
-        view.read_with(cx, |view, cx| view.composer.read(cx).value().to_string())
-    };
-    assert_eq!(text(cx), "", "attaching an image types nothing");
-    assert_eq!(view.read_with(cx, |view, _| view.attachments.len()), 2);
+    cx.run_until_parked();
+    assert_eq!(
+        composer_text(&view, cx),
+        "[Pasted text #1] [Image #1] [Image #2] "
+    );
+    assert_eq!(image_keys(&view, cx).len(), 2);
 
-    view.update_in(cx, |view, _, cx| view.remove_attachment(0, cx));
-    assert_eq!(text(cx), "", "removing one types nothing either");
-    let sent: Vec<u64> = view.read_with(cx, |view, _| {
-        view.attachments.iter().map(|a| a.key).collect()
+    click(cx, "attachment-remove-0");
+    assert_eq!(composer_text(&view, cx), "[Pasted text #1] [Image #1] ");
+    assert_eq!(
+        composer_tokens(&view, cx),
+        vec![
+            (
+                "pasted-text".to_string(),
+                "[Pasted text #1]".to_string(),
+                0.."[Pasted text #1]".len(),
+            ),
+            image_chip(1, "[Pasted text #1] ".len()),
+        ]
+    );
+    assert_eq!(image_keys(&view, cx), vec![second_key], "the other image");
+    assert_eq!(view.read_with(cx, |view, _| view.pasted.len()), 1);
+}
+
+/// S4: deleting an image's token from the text drops that image from the
+/// strip, as its × would, and the later images' tokens move down. A running
+/// backend enables the composer, so the key edits it.
+#[cfg(unix)]
+#[gpui::test]
+fn deleting_an_image_token_drops_its_image(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let backend = Backend::start(&view, cx);
+    let first = Attachment::from_bytes("a.png", PNG.to_vec()).unwrap();
+    let second = Attachment::from_bytes("b.jpeg", JPEG.to_vec()).unwrap();
+    let second_key = second.key;
+    view.update_in(cx, |view, window, cx| {
+        view.attach(
+            vec![Ok(Loaded::Image(first)), Ok(Loaded::Image(second))],
+            window,
+            cx,
+        );
     });
-    assert_eq!(sent, vec![second_key], "the strip's images, in its order");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "[Image #1] [Image #2] ");
+
+    // The caret right after the first token, then Backspace.
+    cx.update(|window, cx| {
+        let composer = view.read(cx).composer.clone();
+        composer.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.set_cursor_position(Position::new(0, "[Image #1]".len() as u32), window, cx);
+        });
+    });
+    cx.simulate_keystrokes("backspace");
+    cx.run_until_parked();
+
+    assert_eq!(composer_text(&view, cx), " [Image #1] ");
+    assert_eq!(composer_tokens(&view, cx), vec![image_chip(1, 1)]);
+    assert_eq!(image_keys(&view, cx), vec![second_key]);
+    backend.stop(&view, cx);
+}
+
+/// S4: an extension that replaces the composer's text takes the images'
+/// tokens with it, so their images go too, as long pastes' do.
+#[gpui::test]
+fn replacing_the_text_drops_the_images(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let image = Attachment::from_bytes("a.png", PNG.to_vec()).unwrap();
+    view.update_in(cx, |view, window, cx| {
+        view.attach(vec![Ok(Loaded::Image(image))], window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "[Image #1] ");
+
+    view.update_in(cx, |view, window, cx| {
+        view.handle_batch(
+            vec![pi_rpc::Incoming::Ui(UiRequest {
+                id: "ui-1".into(),
+                timeout: None,
+                method: UiMethod::SetEditorText {
+                    text: "hello".into(),
+                },
+            })],
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "hello");
+    assert!(composer_tokens(&view, cx).is_empty());
+    assert!(image_keys(&view, cx).is_empty());
+}
+
+/// S4: what is sent keeps the numbers: the message names the images by the
+/// tokens left in the text and `images` holds them in that order.
+#[cfg(unix)]
+#[gpui::test]
+fn the_sent_images_match_their_tokens(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let backend = Backend::start(&view, cx);
+    type_in_composer(&view, cx, "compare");
+    let first = Attachment::from_bytes("a.png", PNG.to_vec()).unwrap();
+    let second = Attachment::from_bytes("b.jpeg", JPEG.to_vec()).unwrap();
+    let expected = second.payload();
+    view.update_in(cx, |view, window, cx| {
+        view.attach(
+            vec![Ok(Loaded::Image(first)), Ok(Loaded::Image(second))],
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    click(cx, "attachment-remove-0");
+    assert_eq!(composer_text(&view, cx), "compare [Image #1] ");
+
+    press_enter(&view, cx);
+    backend.settle(&view, cx, |read| read.iter().any(|c| c == "prompt"));
+    let prompt = std::fs::read_to_string(&backend.log)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|command| command["type"] == "prompt")
+        .expect("a prompt was sent");
+    assert_eq!(prompt["message"], "compare [Image #1]");
+    assert_eq!(prompt["images"], json!([expected]));
+    assert_eq!(composer_text(&view, cx), "");
+    assert!(image_keys(&view, cx).is_empty(), "the strip went with it");
+    backend.stop(&view, cx);
 }
 
 /// S1: a copied file that is not an image pastes as a file attachment, like
@@ -2854,6 +3021,8 @@ fn attaching_the_same_file_twice_keeps_one_card(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |view, _| view.files.len()), 1);
     assert_eq!(view.read_with(cx, |view, _| view.attachments.len()), 1);
+    // S4: the image is typed once, as the one tile it is.
+    assert_eq!(composer_text(&view, cx), "[Image #1] ");
 
     view.update_in(cx, |view, window, cx| {
         view.remove_file(0, cx);
@@ -3018,10 +3187,10 @@ fn a_composer_changed_while_the_files_are_checked_sends_nothing(cx: &mut TestApp
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// ↑ recalls a sent prompt while an image waits: only the text changes, so
-/// the strip still sends the image it shows.
+/// S4: ↑ leaves a composer holding an image alone, as it does one holding a
+/// long paste: a recalled prompt would drop the image's token.
 #[gpui::test]
-fn history_recall_leaves_a_waiting_image_in_the_strip(cx: &mut TestAppContext) {
+fn history_recall_waits_while_an_image_waits(cx: &mut TestAppContext) {
     let (view, cx) = tab(cx);
     let image = Attachment::from_bytes("a.png", PNG.to_vec()).unwrap();
     let key = image.key;
@@ -3029,23 +3198,12 @@ fn history_recall_leaves_a_waiting_image_in_the_strip(cx: &mut TestAppContext) {
     view.update_in(cx, |view, window, cx| {
         view.attach(vec![Ok(Loaded::Image(image))], window, cx);
     });
-    cx.update(|window, cx| {
-        let composer = view.read(cx).composer.clone();
-        composer.update(cx, |state, cx| {
-            state.focus(window, cx);
-            state.set_value("draft", window, cx);
-        });
-    });
+    cx.run_until_parked();
     cx.simulate_keystrokes("up");
     cx.run_until_parked();
-    assert_eq!(
-        view.read_with(cx, |view, cx| view.composer.read(cx).value().to_string()),
-        "first"
-    );
-    let sent: Vec<u64> = view.read_with(cx, |view, _| {
-        view.attachments.iter().map(|a| a.key).collect()
-    });
-    assert_eq!(sent, vec![key]);
+    assert_eq!(composer_text(&view, cx), "[Image #1] ");
+    assert_eq!(composer_tokens(&view, cx), vec![image_chip(1, 0)]);
+    assert_eq!(image_keys(&view, cx), vec![key]);
 }
 
 /// S9: the ↑ history of a resumed conversation holds what was typed, never
