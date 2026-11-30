@@ -4139,6 +4139,56 @@ fn history_picker_searches_this_tab_and_recalls_without_sending(cx: &mut TestApp
     assert_eq!(sent_prompts(&tab.view, cx), 0);
 }
 
+/// Invalid native commands keep the draft and never enter prompt history.
+#[gpui::test]
+fn native_commands_with_invalid_arguments_preserve_the_composer(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    tab.view
+        .update(cx, |view, _| view.prompt_history.record("previous prompt"));
+
+    for name in ["history", "gentle:customize"] {
+        let draft = format!("/{name} test");
+        type_in_composer(&tab.view, cx, &draft);
+        let history = tab
+            .view
+            .read_with(cx, |view, _| view.prompt_history.clone());
+        let expected = format!("Use /{name} without arguments to open its native interface.");
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        assert_eq!(composer_text(&tab.view, cx), draft);
+        assert_eq!(
+            tab.view
+                .read_with(cx, |view, _| view.prompt_history.clone()),
+            history
+        );
+        assert_eq!(sent_prompts(&tab.view, cx), 0);
+        assert!(tab.opened().is_empty());
+        tab.view.read_with(cx, |view, _| {
+            assert!(matches!(
+                view.transcript.items.last(),
+                Some(gentle_core::transcript::Item::Notice { text, .. })
+                    if text == &expected
+            ));
+        });
+
+        // The send button and programmatic command path refuse it too.
+        press_enter(&tab.view, cx);
+        tab.view
+            .update(cx, |view, cx| view.run_prompt(draft.clone(), cx));
+        cx.run_until_parked();
+        assert_eq!(composer_text(&tab.view, cx), draft);
+        assert_eq!(
+            tab.view
+                .read_with(cx, |view, _| view.prompt_history.clone()),
+            history
+        );
+        assert_eq!(sent_prompts(&tab.view, cx), 0);
+        assert!(tab.opened().is_empty());
+    }
+}
+
 /// Music arguments reach the window's existing player instead of Pi.
 #[gpui::test]
 fn music_controls_and_mood_are_dispatched_locally(cx: &mut TestAppContext) {

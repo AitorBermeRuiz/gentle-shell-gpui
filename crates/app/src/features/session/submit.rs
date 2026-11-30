@@ -43,12 +43,21 @@ impl SessionView {
             self.note(format!("/{name} is coming soon to Gentle Desktop."), cx);
             return;
         }
+        // Refuse invalid native commands before clearing or recording the draft.
+        if self.pasted.is_empty()
+            && let Some((name, args)) = builtins::split_command(&typed)
+            && matches!(name, "history" | "gentle:customize")
+            && !args.is_empty()
+        {
+            self.note(
+                format!("Use /{name} without arguments to open its native interface."),
+                cx,
+            );
+            return;
+        }
         if self.pasted.is_empty()
             && let Some((name, _)) = builtins::split_command(&typed)
-            && matches!(
-                name,
-                "bug" | "gentle:music" | "history" | "gentle:customize"
-            )
+            && matches!(name, "bug" | "gentle:music")
         {
             self.open_screen_command(typed.trim_start_matches('/'), window, cx);
             return;
