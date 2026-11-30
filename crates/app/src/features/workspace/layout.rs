@@ -6,8 +6,9 @@ use super::*;
 /// Smallest useful pane; splits and divider drags stop here.
 pub(super) const MIN_PANE_WIDTH: f32 = 320.;
 pub(super) const MIN_PANE_HEIGHT: f32 = 200.;
-/// Space a divider takes between two panes.
-pub(super) const DIVIDER: f32 = 6.;
+/// Space a divider takes between two panes: one constant for drawing,
+/// dragging and keyboard resize.
+pub(super) use crate::shared::pane::DIVIDER;
 
 /// Whether a `w`×`h` pane split along `axis` leaves both halves usable.
 pub(super) fn fits_split(axis: SplitAxis, w: f32, h: f32) -> bool {
@@ -74,32 +75,17 @@ impl DropZone {
     }
 }
 
-/// Each leaf's size when `node` fills `w`×`h`.
+/// Each leaf's size when `node` fills `w`×`h`: the sizes of
+/// [`PaneTree::leaf_rects`], so dragging and keyboard resize measure alike.
 pub(super) fn leaf_sizes(
     node: &PaneTree<PaneId>,
     w: f32,
     h: f32,
     out: &mut Vec<(PaneId, f32, f32)>,
 ) {
-    match node {
-        PaneTree::Leaf(id) => out.push((*id, w, h)),
-        PaneTree::Split {
-            axis,
-            ratio,
-            first,
-            second,
-        } => {
-            if *axis == SplitAxis::Horizontal {
-                let inner = w - DIVIDER;
-                leaf_sizes(first, inner * ratio, h, out);
-                leaf_sizes(second, inner * (1. - ratio), h, out);
-            } else {
-                let inner = h - DIVIDER;
-                leaf_sizes(first, w, inner * ratio, out);
-                leaf_sizes(second, w, inner * (1. - ratio), out);
-            }
-        }
-    }
+    let mut rects = Vec::new();
+    node.leaf_rects(0., 0., w, h, &mut rects);
+    out.extend(rects.into_iter().map(|(id, _, _, w, h)| (id, w, h)));
 }
 
 #[cfg(test)]
