@@ -176,6 +176,9 @@ impl HistoryView {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        if self.integrated_git {
+            return self.render_integrated_header(folder, cx);
+        }
         // The pane header, as the file viewer's: no line under it.
         h_flex()
             .flex_none()
@@ -212,15 +215,55 @@ impl HistoryView {
             .when(self.loading && history.is_some(), |d| {
                 d.child(Spinner::new().xsmall().color(ui::muted()))
             })
+            .child(self.refresh_button(cx))
+    }
+
+    /// Inside the Git dock the header is the one Changes and Branches show
+    /// (the folder, which picks another when clicked), so switching sections
+    /// keeps it in place; History adds its refresh.
+    fn render_integrated_header(&self, folder: String, cx: &mut Context<Self>) -> Div {
+        h_flex()
+            .h(rems(40. / 16.))
+            .pl_3()
+            .pr_1p5()
+            .gap_0p5()
+            .flex_none()
             .child(
-                Button::new("git-refresh")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::RefreshCw))
-                    .loading(self.loading)
-                    .tooltip("Refresh")
-                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                h_flex()
+                    .id("git-history-change-folder")
+                    .flex_1()
+                    .min_w_0()
+                    .h(rems(26. / 16.))
+                    .ml_neg_1()
+                    .px_1()
+                    .gap_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ui::surface_hover().opacity(0.6)))
+                    .child(Icon::new(IconName::Folder).small().text_color(ui::muted()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(rems(13.5 / 16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ui::fg())
+                            .child(folder),
+                    )
+                    .tooltip(|window, cx| ui::tooltip("Change folder").build(window, cx))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(super::ChooseGitFolder))),
             )
+            .child(self.refresh_button(cx))
+    }
+
+    fn refresh_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("git-refresh")
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::RefreshCw))
+            .loading(self.loading)
+            .tooltip("Refresh")
+            .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
     }
 
     fn render_git_sections(&self, cx: &mut Context<Self>) -> Div {
