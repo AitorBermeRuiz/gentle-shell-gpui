@@ -1,8 +1,10 @@
 //! Pure rules for named workspaces: picking a name nobody else uses,
-//! multi-selecting tabs, reordering workspaces, and what closing a
-//! workspace's last tab does.
+//! multi-selecting tabs, reordering workspaces, what closing a
+//! workspace's last tab does, the folders remembered as recent and which
+//! workspaces the title bar's chip lists.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use serde_json::Value;
 
@@ -247,6 +249,33 @@ impl LastTabClose {
     pub fn to_json(self) -> Value {
         Value::from(self.id())
     }
+}
+
+/// How many folders opened or closed as workspaces are remembered.
+pub const RECENT_FOLDERS: usize = 10;
+
+/// `recent` (most recent first) once `folder` was opened or closed as a
+/// workspace: it goes first, once, and the oldest beyond
+/// [`RECENT_FOLDERS`] go. Folders compare as given (the app passes
+/// canonical roots).
+pub fn remember_folder(recent: &mut Vec<PathBuf>, folder: PathBuf) {
+    recent.retain(|known| *known != folder);
+    recent.insert(0, folder);
+    recent.truncate(RECENT_FOLDERS);
+}
+
+/// How many workspaces the title bar's workspace chip lists.
+pub const CHIP_WORKSPACES: usize = 8;
+
+/// The workspaces the chip lists, as indices in the window's order: the
+/// `cap` used most recently (`last_active`, one per workspace), `current`
+/// always among them. Ties go to the earlier workspace.
+pub fn chip_workspaces(last_active: &[u64], current: usize, cap: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..last_active.len()).collect();
+    order.sort_by_key(|&i| (i != current, std::cmp::Reverse(last_active[i]), i));
+    order.truncate(cap);
+    order.sort_unstable();
+    order
 }
 
 /// A sidebar's width (px at 100 % interface size) before anyone drags it.
@@ -561,6 +590,49 @@ mod tests {
         assert_eq!(reorder_workspaces(5, 3, 0), vec![3, 0, 1, 2, 4]);
         assert_eq!(reorder_workspaces(3, 1, 1), vec![0, 1, 2]);
         assert_eq!(reorder_workspaces(3, 5, 0), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn a_remembered_folder_goes_first_once_and_the_oldest_beyond_ten_go() {
+        use std::path::PathBuf;
+        let folder = |n: usize| PathBuf::from(format!("/f{n}"));
+        let mut recent = Vec::new();
+        remember_folder(&mut recent, folder(1));
+        remember_folder(&mut recent, folder(2));
+        assert_eq!(recent, [folder(2), folder(1)]);
+        // Again: it moves to the front, never twice in the list.
+        remember_folder(&mut recent, folder(1));
+        assert_eq!(recent, [folder(1), folder(2)]);
+        for n in 3..=12 {
+            remember_folder(&mut recent, folder(n));
+        }
+        assert_eq!(RECENT_FOLDERS, 10);
+        assert_eq!(recent, (3..=12).rev().map(folder).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_chip_lists_every_workspace_while_they_fit() {
+        assert_eq!(chip_workspaces(&[5, 1, 9], 1, 8), [0, 1, 2]);
+        assert_eq!(chip_workspaces(&[], 0, 8), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn the_chip_lists_the_most_recently_used_in_the_windows_order() {
+        // Ten workspaces: 0 and 1 the least recently used.
+        let last_active = [1, 2, 30, 40, 50, 60, 70, 80, 90, 100];
+        assert_eq!(CHIP_WORKSPACES, 8);
+        assert_eq!(
+            chip_workspaces(&last_active, 9, CHIP_WORKSPACES),
+            [2, 3, 4, 5, 6, 7, 8, 9]
+        );
+        // The current one is always there, in its place, even when stale;
+        // the least recent of the others gives way.
+        assert_eq!(
+            chip_workspaces(&last_active, 0, CHIP_WORKSPACES),
+            [0, 3, 4, 5, 6, 7, 8, 9]
+        );
+        // Ties keep the window's order.
+        assert_eq!(chip_workspaces(&[7, 7, 7], 2, 2), [0, 2]);
     }
 
     #[test]
