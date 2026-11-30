@@ -27,7 +27,9 @@ mod reads;
 mod rpc;
 mod state;
 mod submit;
+pub mod todo_style;
 mod view;
+pub use view::todo_styles::{TodoBrief, tab_ring};
 #[cfg(test)]
 mod view_tests;
 
@@ -127,6 +129,7 @@ struct Chrome {
     conversation: u64,
     models: u64,
     skills: usize,
+    todo: Option<TodoBrief>,
 }
 
 pub struct SessionView {
@@ -417,6 +420,8 @@ impl SessionView {
             cx.observe_global::<crate::shared::themes::Themes>(|this, cx| this.redraw_diagrams(cx)),
             // Configuration › Appearance › Input style changed: draw in it.
             input_style::follow(cx),
+            // Configuration › Appearance › Task list changed: show it so.
+            todo_style::follow(cx),
         ];
         let live_slots = crate::shared::overlay::LiveSlots::default();
         let live_layer = cx.new(|_| crate::shared::overlay::LiveLayer::new(live_slots.clone()));
@@ -770,6 +775,7 @@ impl SessionView {
             conversation: self.conversation,
             models: self.models.rev,
             skills: self.skill_dirs.len(),
+            todo: self.todo_brief(),
         };
         if self.chrome.as_ref() != Some(&chrome) {
             self.chrome = Some(chrome);

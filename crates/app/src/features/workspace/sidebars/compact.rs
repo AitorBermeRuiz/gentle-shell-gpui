@@ -278,7 +278,21 @@ impl Workspace {
                         tab.running,
                         tab.needs_you,
                         cx.reduce_motion(),
-                    ));
+                    ))
+                    .when_some(
+                        tab.todo
+                            .as_ref()
+                            .filter(|_| crate::features::session::todo_style::tab_progress(cx)),
+                        |d, brief| {
+                            d.child(div().absolute().top(px(-2.)).right(px(-2.)).child(
+                                crate::features::workspace::view::tab_todo_ring(
+                                    ("compact-tab-todo", tab.id),
+                                    brief,
+                                    11.,
+                                ),
+                            ))
+                        },
+                    );
                 list = list.child(self.tab_row_behavior(row, &tab, cx));
             }
             // An empty workspace keeps its button, or expanding it would

@@ -1724,6 +1724,65 @@ pub fn format_duration(ms: u64) -> String {
     }
 }
 
+/// A thin progress ring (a `size` box, its track in `border_strong`) filled
+/// clockwise from the top to `fraction` (0 to 1) in `color`, on a soft
+/// disc while `hovered`: the context meter and task progress.
+pub fn progress_ring(fraction: f32, color: Hsla, hovered: bool, size: Rems) -> impl IntoElement {
+    let fraction = if fraction.is_finite() {
+        fraction.clamp(0., 1.)
+    } else {
+        0.
+    };
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let center = bounds.center();
+            let radius = bounds.size.width.min(bounds.size.height) * (17. / 25.) / 2. - px(1.5);
+            if hovered {
+                window.paint_quad(
+                    gpui_kit::fill(bounds, surface_hover().opacity(0.6))
+                        .corner_radii(bounds.size.width.min(bounds.size.height) / 2.),
+                );
+            }
+            let outer_radius = radius + px(1.);
+            let track_bounds = gpui_kit::Bounds::new(
+                point(center.x - outer_radius, center.y - outer_radius),
+                gpui_kit::size(outer_radius * 2., outer_radius * 2.),
+            );
+            window.paint_quad(
+                gpui_kit::outline(track_bounds, border_strong(), gpui_kit::BorderStyle::Solid)
+                    .border_widths(px(2.))
+                    .corner_radii(outer_radius),
+            );
+            let draw = |window: &mut Window, fraction: f32, color: Hsla| {
+                if fraction <= 0. {
+                    return;
+                }
+                let segments = (64. * fraction).ceil() as usize;
+                let mut path = gpui_kit::PathBuilder::stroke(px(2.));
+                for i in 0..=segments {
+                    let angle = -std::f32::consts::FRAC_PI_2
+                        + std::f32::consts::TAU * fraction * i as f32 / segments as f32;
+                    let point = point(
+                        center.x + radius * angle.cos(),
+                        center.y + radius * angle.sin(),
+                    );
+                    if i == 0 {
+                        path.move_to(point);
+                    } else {
+                        path.line_to(point);
+                    }
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            };
+            draw(window, fraction, color);
+        },
+    )
+    .size(size)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

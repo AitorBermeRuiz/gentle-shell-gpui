@@ -25,6 +25,9 @@ impl SessionView {
         rem_size: Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // The task panel lists the helpers and jobs: their chips step aside.
+        let panel = self.todo_style_now(rem_size, cx) == gentle_core::todo_view::TodoStyle::Panel
+            && self.todo_panel_has_content();
         let busy = self.busy();
         let waiting = self.live.pending.as_ref().filter(|p| !p.started);
         let since = self.turn_since();
@@ -220,6 +223,9 @@ impl SessionView {
             .when_some(memory, |this, (status, target)| {
                 this.child(render_memory_button(status, target, cx))
             })
+            // Drawer: the task list's ring, which raises the list from
+            // behind the composer.
+            .children(self.render_todo_ring(cx))
             .when(self.activity.queued > 0, |this| {
                 this.child(ui::chip(
                     format!("{} queued", self.activity.queued),
@@ -230,11 +236,11 @@ impl SessionView {
             // side panel. The task list floats at the top of the
             // conversation instead (see `render_todo_island`).
             .when(!collapse, |this| this.children(self.render_widget_chips()))
-            .when(self.helpers_visible(), |this| {
+            .when(self.helpers_visible() && !panel, |this| {
                 this.child(self.render_helpers_chip(cx))
             })
             // Background jobs right after the helpers: how many run.
-            .children(self.render_jobs_chip(cx))
+            .when(!panel, |this| this.children(self.render_jobs_chip(cx)))
             .children(
                 self.extension
                     .rate_limits
@@ -278,8 +284,17 @@ impl SessionView {
     // ── Status chips (Tern-style: everything that used to sit in a side
     //    panel lives in small chips over the composer, each opening a card) ──
 
+    /// Whether the jobs chip has anything to show (structured or legacy).
+    pub(super) fn jobs_visible(&self) -> bool {
+        if self.desktop.jobs_ready() {
+            !self.desktop.jobs().is_empty()
+        } else {
+            !self.activity.jobs.is_empty()
+        }
+    }
+
     /// Whether the helpers chip has anything to show (structured or legacy).
-    fn helpers_visible(&self) -> bool {
+    pub(super) fn helpers_visible(&self) -> bool {
         if self.desktop.subagents_ready() {
             !self.desktop.subagents().is_empty()
         } else {
@@ -426,12 +441,10 @@ impl SessionView {
             .collect()
     }
 
-    /// Helpers (subagents): "1/3" active of total; the card lists each with
-    /// its status, task (or, from the structured list, its model) and last
-    /// step, and opens the full Agents window. A row opens that helper's
-    /// activity ([`super::super::SessionEvent::OpenAgentActivity`]).
-    fn render_helpers_chip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (active, rows) = if self.desktop.subagents_ready() {
+    /// The helpers (subagents) to list, and how many are active: the
+    /// structured list once the channel seeded it, the widget otherwise.
+    pub(super) fn helper_rows(&self) -> (usize, Vec<HelperRow>) {
+        if self.desktop.subagents_ready() {
             let agents = self.desktop.subagents();
             (
                 agents
@@ -482,7 +495,15 @@ impl SessionView {
                 ),
                 None => (0, Vec::new()),
             }
-        };
+        }
+    }
+
+    /// Helpers (subagents): "1/3" active of total; the card lists each with
+    /// its status, task (or, from the structured list, its model) and last
+    /// step, and opens the full Agents window. A row opens that helper's
+    /// activity ([`super::super::SessionEvent::OpenAgentActivity`]).
+    fn render_helpers_chip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (active, rows) = self.helper_rows();
         let total = rows.len();
         let color = if active > 0 {
             ui::warning()
@@ -896,7 +917,12 @@ pub(super) fn chip_popover(
                             .build(window, cx)
                         })
                     })
-                    .child(context_ring(percent, color, hovered && !compacting)),
+                    .child(ui::progress_ring(
+                        percent / 100.,
+                        color,
+                        hovered && !compacting,
+                        rems(25. / 16.),
+                    )),
             )
     } else {
         let selector = format!("{id}-chip");
@@ -1021,61 +1047,9 @@ pub(super) fn chip_popover(
         })
 }
 
-fn context_ring(percent: f32, color: Hsla, hovered: bool) -> impl IntoElement {
-    let fraction = if percent.is_finite() {
-        percent.clamp(0., 100.) / 100.
-    } else {
-        0.
-    };
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let center = bounds.center();
-            let radius = bounds.size.width.min(bounds.size.height) * (17. / 25.) / 2. - px(1.5);
-            if hovered {
-                window.paint_quad(
-                    fill(bounds, ui::surface_hover().opacity(0.6))
-                        .corner_radii(bounds.size.width.min(bounds.size.height) / 2.),
-                );
-            }
-            let outer_radius = radius + px(1.);
-            let track_bounds = Bounds::new(
-                point(center.x - outer_radius, center.y - outer_radius),
-                size(outer_radius * 2., outer_radius * 2.),
-            );
-            window.paint_quad(
-                outline(track_bounds, ui::border_strong(), BorderStyle::Solid)
-                    .border_widths(px(2.))
-                    .corner_radii(outer_radius),
-            );
-            let draw = |window: &mut Window, fraction: f32, color: Hsla| {
-                if fraction <= 0. {
-                    return;
-                }
-                let segments = (64. * fraction).ceil() as usize;
-                let mut path = PathBuilder::stroke(px(2.));
-                for i in 0..=segments {
-                    let angle = -std::f32::consts::FRAC_PI_2
-                        + std::f32::consts::TAU * fraction * i as f32 / segments as f32;
-                    let point = point(
-                        center.x + radius * angle.cos(),
-                        center.y + radius * angle.sin(),
-                    );
-                    if i == 0 {
-                        path.move_to(point);
-                    } else {
-                        path.line_to(point);
-                    }
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            };
-            draw(window, fraction, color);
-        },
-    )
-    .size(rems(25. / 16.))
-}
+/// A helper as its rows show it: id, name, status, status color, task or
+/// model, last step.
+pub(super) type HelperRow = (String, String, String, Hsla, Option<String>, Option<String>);
 
 /// `Claude rate limit warning: 51% used (seven_day)` → (51, `seven_day`).
 pub(in crate::features::session) fn parse_rate_limit(message: &str) -> Option<(u32, String)> {

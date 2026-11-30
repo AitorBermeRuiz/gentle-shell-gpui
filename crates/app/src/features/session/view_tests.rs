@@ -6072,3 +6072,42 @@ fn a_tab_whose_folder_is_gone_offers_its_ways_out(cx: &mut TestAppContext) {
     // The tab itself moves nothing: the window does.
     view.read_with(cx, |view, _| assert_eq!(view.cwd(), &gone));
 }
+
+#[gpui::test]
+fn the_task_panel_opens_a_helpers_activity_and_a_jobs_output(cx: &mut TestAppContext) {
+    let (view, cx) = open(&[], cx);
+    cx.update(|_, cx| {
+        super::todo_style::set_test_style(gentle_core::todo_view::TodoStyle::Panel, cx)
+    });
+    view.update(cx, |view, cx| {
+        view.pane_width.set(1400.);
+        cx.notify();
+    });
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = asked.clone();
+    let _subscription = cx.cx.update(|cx| {
+        cx.subscribe(&view, move |_, event: &super::SessionEvent, _| {
+            if let super::SessionEvent::OpenAgentActivity(id) = event {
+                seen.borrow_mut().push(id.clone());
+            }
+        })
+    });
+    assert!(
+        drawn(cx, "todo-panel"),
+        "the panel lists the helper and the job"
+    );
+    // A helper opens its activity the way the Helpers card's rows do.
+    click(cx, "todo-panel-agent");
+    assert_eq!(*asked.borrow(), ["agent-1"]);
+    view.update(cx, |view, cx| {
+        // The test window's root leaves the conversation narrow: keep the
+        // pane wide enough for the column.
+        view.pane_width.set(1400.);
+        cx.notify();
+    });
+    click(cx, "todo-panel-job");
+    view.read_with(cx, |view, _| {
+        assert!(view.agents_panel.open);
+        assert!(view.agents_panel.tab == AgentsTab::Jobs);
+    });
+}
