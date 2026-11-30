@@ -33,6 +33,10 @@ pub struct SavedPane {
     /// The conversation an agent pane had, resumed when it still exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<PathBuf>,
+    /// What the pane was called (an agent's session name or first prompt),
+    /// shown on its tab until the pane is built again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

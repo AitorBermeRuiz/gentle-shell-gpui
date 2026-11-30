@@ -108,6 +108,14 @@ impl Workspace {
             },
         )
         .detach();
+        cx.subscribe_in(
+            &view,
+            window,
+            |this, _, _: &crate::features::history::ChooseGitFolder, window, cx| {
+                this.choose_root(window, cx);
+            },
+        )
+        .detach();
         self.sidebar_history = Some((cwd, view));
     }
 
@@ -595,6 +603,8 @@ impl Workspace {
             .py_2()
             .rounded_xl()
             .bg(ui::panel())
+            .border_1()
+            .border_color(crate::shared::panel_borders::edge(cx))
             .drag_over::<ShortcutDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
             .on_drop(cx.listener(move |this, drag: &ShortcutDrag, _, cx| {
                 this.move_shortcut(drag.0, placement, None, cx);

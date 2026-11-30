@@ -5,8 +5,9 @@ use super::*;
 /// The title bar's height; overlay screens open below it.
 pub(super) const TITLE_BAR_HEIGHT: f32 = 36.;
 
-/// Paint and clip the content inside the width allocated by the row.
-fn sidebar_surface(side: Side, content: impl IntoElement) -> Div {
+/// Paint and clip the content inside the width allocated by the row; `edge`
+/// is the panel border's color ([`crate::shared::panel_borders::edge`]).
+fn sidebar_surface(side: Side, edge: Hsla, content: impl IntoElement) -> Div {
     div()
         .size_full()
         .min_w_0()
@@ -17,7 +18,7 @@ fn sidebar_surface(side: Side, content: impl IntoElement) -> Div {
         .rounded_xl()
         .bg(ui::panel())
         .border_1()
-        .border_color(gpui_kit::transparent_black())
+        .border_color(edge)
         .overflow_hidden()
         .child(content)
 }
@@ -55,11 +56,9 @@ impl Workspace {
         .top_0()
         .bottom_0()
         .when(matches!(side, Side::Tabs), |d| d.right(rems(-6. / 16.)))
-        // Keep the right handle inside its panel's bounds. Cached dock
-        // views and adjacent panes must not mask an out-of-bounds hit area.
-        .when(matches!(side, Side::Files), |d| {
-            d.left_0().w(rems(10. / 16.)).occlude()
-        })
+        // The Files wrapper includes the gap in its bounds, so the handle
+        // can receive input there without overlapping the cached panel view.
+        .when(matches!(side, Side::Files), |d| d.left_0().occlude())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_drag(
             SidebarDrag::new(side, cx.entity_id(), revision),
@@ -669,6 +668,7 @@ impl Render for Workspace {
                                 )
                                 .child(sidebar_surface(
                                     Side::Tabs,
+                                    crate::shared::panel_borders::edge(cx),
                                     self.render_tab_sidebar(geometry.compact, cx),
                                 ))
                                 .when(
@@ -697,15 +697,19 @@ impl Render for Workspace {
                             div()
                                 .id("files-sidebar-panel")
                                 .debug_selector(|| "files-sidebar-panel".into())
-                                .w(rems(files_width / 16.))
-                                .max_w(rems(files_width / 16.))
+                                // Include the 6 px divider inside this wrapper;
+                                // the surface and overall row geometry stay put.
+                                .w(rems((files_width + 6.) / 16.))
+                                .max_w(rems((files_width + 6.) / 16.))
                                 .min_w_0()
-                                .ml(rems((files_gap - 6.) / 16.))
+                                .ml(rems((files_gap - 12.) / 16.))
+                                .pl_1p5()
                                 .flex_none()
                                 .h_full()
                                 .relative()
                                 .child(sidebar_surface(
                                     Side::Files,
+                                    crate::shared::panel_borders::edge(cx),
                                     view.cached(StyleRefinement::default().size_full()),
                                 ))
                                 .when(
@@ -766,6 +770,7 @@ impl Render for Workspace {
                         .shadow(crate::shared::floating::shadow(false))
                         .child(sidebar_surface(
                             Side::Files,
+                            crate::shared::panel_borders::edge(cx),
                             v_flex()
                                 .size_full()
                                 .child(
