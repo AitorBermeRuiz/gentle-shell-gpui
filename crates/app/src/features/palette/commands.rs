@@ -262,6 +262,18 @@ pub(super) fn screen_rows(tab_layout: TabLayout) -> Vec<Row> {
             PaletteAction::NewTerminalPane,
         ),
         row(
+            IconName::ExternalLink,
+            "Move pane to new tab",
+            "The focused pane leaves this split for a tab of its own",
+            PaletteAction::MoveToNewTab,
+        ),
+        row(
+            IconName::Ungroup,
+            "Unsplit tab",
+            "Every pane of this tab in a tab of its own",
+            PaletteAction::UnsplitTab,
+        ),
+        row(
             IconName::X,
             "Close pane",
             &format!("The last pane closes its tab ({})", ui::shortcut("W")),
