@@ -307,17 +307,10 @@ impl Workspace {
             PaletteAction::DeleteWorkspace(index) => {
                 self.confirm_delete_workspace(index, window, cx)
             }
-            PaletteAction::CreateWorkspace {
-                name,
-                pick_folder: false,
-            } => {
+            PaletteAction::CreateWorkspace { name } => {
                 let root = self.active_cwd(cx);
                 self.create_workspace(Some(name), root, window, cx);
             }
-            PaletteAction::CreateWorkspace {
-                name,
-                pick_folder: true,
-            } => self.pick_workspace_folder(Some(name), window, cx),
             PaletteAction::OpenFile(path) => self.open_file(path, window, cx),
             PaletteAction::SwitchBranch(branch) => self.confirm_switch_branch(branch, window, cx),
             PaletteAction::OpenWorktree(folder) => self.open_agent_tab(folder, window, cx),

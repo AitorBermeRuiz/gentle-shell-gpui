@@ -444,8 +444,14 @@ impl Render for Workspace {
                                         }),
                                     )
                                     .children(self.render_workspace_chip(cx))
+                                    // New tabs sit at the sidebar's foot (Agent,
+                                    // Terminal) and on each rail workspace's +.
                                     .when(vertical_tabs, |row| {
-                                        row.child(self.new_tab_button("title-new-tab", None, cx))
+                                        row.child(Self::new_workspace_button(
+                                            "title-new-workspace",
+                                            IconName::Plus,
+                                            cx,
+                                        ))
                                     })
                                     .when(horizontal_tabs, |row| {
                                         row.child(
