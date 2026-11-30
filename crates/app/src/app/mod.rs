@@ -264,16 +264,17 @@ struct Foreign(Vec<KeyBinding>);
 
 impl Global for Foreign {}
 
-/// The leader the keymap was last bound with.
-struct ActiveLeader(String);
+/// The leader the keymap was last bound with; `None` when the file turns it
+/// off.
+struct ActiveLeader(Option<String>);
 
 impl Global for ActiveLeader {}
 
-/// The leader key in use: the user's `keymap.json` one, else the default.
-pub fn leader(cx: &App) -> String {
+/// The leader key in use: the user's `keymap.json` one, else the default;
+/// `None` when the file sets `"leader": null`.
+pub fn leader(cx: &App) -> Option<String> {
     cx.try_global::<ActiveLeader>()
-        .map(|l| l.0.clone())
-        .unwrap_or_else(|| gentle_core::keymap::DEFAULT_LEADER.to_string())
+        .map_or_else(|| Some(keymap::DEFAULT_LEADER.to_string()), |l| l.0.clone())
 }
 
 /// Binds every app shortcut: the defaults, then the user's `keymap.json` on
@@ -296,10 +297,12 @@ fn bind_keys_from(user: keymap::Keymap, cx: &mut App) -> Vec<String> {
     let mut messages: Vec<String> = user.errors.iter().map(|e| e.describe()).collect();
     bind_defaults(cx);
     let mut leader = Vec::new();
-    for (keys, action) in leader_bindings(&user.leader) {
-        match KeyBinding::load(&keys, action, None, false, None, cx) {
-            Ok(binding) => leader.push(binding),
-            Err(e) => messages.push(format!("keymap.json: leader {}: {e}", user.leader)),
+    if let Some(prefix) = &user.leader {
+        for (keys, action) in leader_bindings(prefix) {
+            match KeyBinding::load(&keys, action, None, false, None, cx) {
+                Ok(binding) => leader.push(binding),
+                Err(e) => messages.push(format!("keymap.json: leader {prefix}: {e}")),
+            }
         }
     }
     cx.bind_keys(leader);
@@ -343,7 +346,11 @@ fn bind_keys_from(user: keymap::Keymap, cx: &mut App) -> Vec<String> {
         }
     }
     cx.bind_keys(bindings);
-    if let Some(issue) = keymap::leader_warning(&user.leader, &bound_keys(cx)) {
+    if let Some(issue) = user
+        .leader
+        .as_deref()
+        .and_then(|prefix| keymap::leader_warning(prefix, &bound_keys(cx)))
+    {
         messages.push(issue.describe());
     }
     messages
@@ -405,7 +412,7 @@ fn keystroke_string(stroke: &gpui_kit::KeybindingKeystroke) -> String {
 /// entry can name (actions that need data can't be built by name), with the
 /// keys bound to it right now. Only called while no file exists, so those
 /// are the defaults.
-pub fn keymap_template(leader: &str, cx: &App) -> String {
+pub fn keymap_template(leader: &Option<String>, cx: &App) -> String {
     let actions: Vec<String> = cx
         .all_action_names()
         .iter()
@@ -427,7 +434,7 @@ pub fn keymap_template(leader: &str, cx: &App) -> String {
             context: b.predicate().map(|p| p.to_string()),
         })
         .collect();
-    keymap::template(leader, &actions, &defaults)
+    keymap::template(leader.as_deref(), &actions, &defaults)
 }
 
 fn bind_defaults(cx: &mut App) {
@@ -725,13 +732,49 @@ mod tests {
         assert_eq!(first.as_deref(), Some("gentle::NewTab"));
     }
 
+    /// `"leader": null` installs no leader binding: the leader keystroke
+    /// alone resolves to nothing (it is not a prefix), so it reaches the
+    /// focused view, and the app reports no leader in use.
+    #[gpui::test]
+    fn a_null_leader_installs_no_leader_bindings(cx: &mut TestAppContext) {
+        use gpui::{KeyContext, Keystroke};
+
+        cx.update(gpui_kit::init);
+        let messages = cx.update(|cx| bind_keys_from(keymap::parse(r#"{"leader": null}"#), cx));
+        assert!(messages.is_empty(), "{messages:?}");
+        assert_eq!(cx.update(|cx| super::leader(cx)), None);
+        let leader_keys = cx.update(|cx| {
+            cx.key_bindings()
+                .borrow()
+                .bindings()
+                .filter(|b| {
+                    b.keystrokes().len() > 1
+                        && keystroke_string(&b.keystrokes()[0]) == DEFAULT_LEADER
+                })
+                .count()
+        });
+        assert_eq!(leader_keys, 0);
+        let contexts = [
+            KeyContext::parse("GentleWorkspace").unwrap(),
+            KeyContext::parse("Terminal").unwrap(),
+        ];
+        let (route, pending) = cx.update(|cx| {
+            let (route, pending) = cx
+                .key_bindings()
+                .borrow()
+                .bindings_for_input(&[Keystroke::parse(DEFAULT_LEADER).unwrap()], &contexts);
+            (route.len(), pending)
+        });
+        assert_eq!((route, pending), (0, false));
+    }
+
     /// "Open keymap file" lists every action a keymap entry can name, with
     /// the keys bound to it by default, and nothing the file can't bind.
     #[gpui::test]
     fn keymap_template_lists_every_bindable_action_with_its_keys(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         cx.update(|cx| bind_keys_from(keymap::Keymap::default(), cx));
-        let text = cx.update(|cx| keymap_template(DEFAULT_LEADER, cx));
+        let text = cx.update(|cx| keymap_template(&Some(DEFAULT_LEADER.to_string()), cx));
         let reference: Vec<String> = text
             .lines()
             .skip_while(|l| !l.starts_with("// Every action"))

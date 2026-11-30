@@ -4,7 +4,7 @@
 //! dead keys and IMEs compose); everything else — named keys, Ctrl chords and
 //! Alt-as-Meta — is encoded here.
 
-use gpui_kit::{App, KeyBinding, Keystroke, actions};
+use gpui_kit::{Action, App, KeyBinding, Keystroke, actions};
 
 const ESC: u8 = 0x1b;
 
@@ -18,6 +18,13 @@ pub(crate) const BACK_TAB: &[u8] = b"\x1b[Z";
 pub(crate) const CONTEXT: &str = "Terminal";
 
 actions!(terminal, [Complete, BackTab]);
+
+/// A keystroke the terminal sends to the shell as if it were typed, through
+/// the same encoding as its other keys: the leader pressed twice delivers the
+/// leader itself (⌃Space twice is NUL).
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = terminal, no_json)]
+pub(crate) struct SendKeystroke(pub Keystroke);
 
 /// The terminal's key bindings: the two keys the Root would otherwise use to
 /// move focus away from the shell.

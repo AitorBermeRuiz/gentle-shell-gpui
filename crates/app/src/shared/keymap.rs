@@ -76,7 +76,7 @@ mod tests {
     #[test]
     fn creates_the_template_but_never_overwrites() {
         let file = scratch("create");
-        create_if_missing(&file, || keymap::template("ctrl-a", &[], &[])).unwrap();
+        create_if_missing(&file, || keymap::template(Some("ctrl-a"), &[], &[])).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.starts_with("// "), "{text}");
         assert!(text.contains("\"leader\": \"ctrl-a\""));

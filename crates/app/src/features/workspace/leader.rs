@@ -2,11 +2,13 @@
 //! whatever view had focus (terminal, composer, Files, Changes, the canvas),
 //! so a lone ⌃Space waits for the next key instead of timing out into that
 //! view. The leader wins over a key of the focused view with the same keys
-//! (text fields bind `ctrl-a`); pressing it twice runs that key's action.
+//! (text fields bind `ctrl-a`); pressing it twice runs that key's action, or
+//! in a terminal sends the leader keystroke to the shell.
 //! Esc cancels and gives focus back exactly as it was.
 
 use super::*;
 use crate::app::leader;
+use crate::features::terminal;
 
 /// Holds the leader's keystrokes and the key context they were started in,
 /// independently of GPUI's timed pending input (which would replay the prefix
@@ -74,11 +76,19 @@ impl LeaderSelection {
         }
         self.input.pop();
         // The leader twice: what the leader alone runs in the view it
-        // started from.
+        // started from. A terminal encodes its keys itself, without a
+        // binding, so it gets the leader keystroke to send to the shell.
         if self.input.len() == 1 && keystroke_string(&self.input[0]) == keystroke_string(key) {
             let (bindings, _) = map.bindings_for_input(&self.input, &self.context);
             if let Some(binding) = bindings.first() {
                 return Choice::Dispatch(binding.action().boxed_clone());
+            }
+            if self
+                .context
+                .iter()
+                .any(|c| c.contains(terminal::KEY_CONTEXT))
+            {
+                return Choice::Dispatch(Box::new(terminal::SendKeystroke(key.clone())));
             }
         }
         Choice::Keep
@@ -128,9 +138,13 @@ impl Workspace {
         if self.pane_mode || self.overlay.is_some() || window.has_pending_keystrokes() {
             return;
         }
+        // `"leader": null`: the keystroke reaches the focused view untouched.
+        let Some(prefix) = leader(cx) else {
+            return;
+        };
         let Some(selection) = LeaderSelection::start(
             key,
-            &leader(cx),
+            &prefix,
             window.context_stack(),
             &cx.key_bindings().borrow(),
         ) else {
@@ -255,5 +269,36 @@ mod tests {
             panic!("the leader twice must run the field's action");
         };
         assert_eq!(action.name(), FocusComposer.name());
+    }
+
+    /// A terminal encodes its keys itself (no binding for the leader there):
+    /// the leader pressed twice sends the terminal the leader keystroke, so
+    /// ⌃Space ⌃Space is NUL and a `ctrl-a` leader still reaches the shell as
+    /// ⌃A. Another view with no key of its own keeps the guide waiting.
+    #[gpui::test]
+    fn leader_twice_in_a_terminal_sends_the_leader_keystroke(_cx: &mut TestAppContext) {
+        use crate::features::terminal::{KEY_CONTEXT, SendKeystroke};
+        use crate::features::workspace::FocusPaneLeft;
+        use gpui_kit::KeyContext;
+
+        for (leader, keys) in [(DEFAULT_LEADER, "ctrl-space h"), ("ctrl-a", "ctrl-a h")] {
+            let map = Keymap::new(vec![KeyBinding::new(keys, FocusPaneLeft, None)]);
+            let workspace = KeyContext::parse("GentleWorkspace").unwrap();
+            let terminal = vec![workspace.clone(), KeyContext::parse(KEY_CONTEXT).unwrap()];
+            let prefix = Keystroke::parse(leader).unwrap();
+            let mut selection = LeaderSelection::start(&prefix, leader, terminal, &map).unwrap();
+            let Choice::Dispatch(action) = selection.choose(&prefix, &map) else {
+                panic!("{leader} twice in a terminal must send the leader");
+            };
+            let sent = action
+                .as_any()
+                .downcast_ref::<SendKeystroke>()
+                .unwrap_or_else(|| panic!("{leader}: dispatched {}", action.name()));
+            assert!(sent.0 == prefix, "{leader}");
+
+            let mut selection =
+                LeaderSelection::start(&prefix, leader, vec![workspace], &map).unwrap();
+            assert!(matches!(selection.choose(&prefix, &map), Choice::Keep));
+        }
     }
 }

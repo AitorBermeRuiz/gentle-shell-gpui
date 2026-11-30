@@ -44,7 +44,9 @@ impl Issue {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keymap {
-    pub leader: String,
+    /// The leader prefix; `None` when the file sets `"leader": null` (no
+    /// leader keys at all).
+    pub leader: Option<String>,
     pub bindings: Vec<Binding>,
     pub errors: Vec<Issue>,
 }
@@ -52,7 +54,7 @@ pub struct Keymap {
 impl Default for Keymap {
     fn default() -> Self {
         Keymap {
-            leader: DEFAULT_LEADER.into(),
+            leader: Some(DEFAULT_LEADER.into()),
             bindings: Vec::new(),
             errors: Vec::new(),
         }
@@ -89,19 +91,21 @@ pub fn parse(text: &str) -> Keymap {
         ));
         return keymap;
     };
-    if let Some(leader) = root.get("leader") {
-        match leader_ok(leader) {
-            Ok(l) => keymap.leader = l,
+    match root.get("leader") {
+        None => {}
+        Some(Value::Null) => keymap.leader = None,
+        Some(leader) => match leader_ok(leader) {
+            Ok(l) => keymap.leader = Some(l),
             Err(e) => keymap
                 .errors
                 .push(file_issue(format!("leader: {e}; using {DEFAULT_LEADER}"))),
-        }
+        },
     }
     match root.get("bindings") {
         None | Some(Value::Null) => {}
         Some(Value::Array(entries)) => {
             for (index, entry) in entries.iter().enumerate() {
-                match binding(index, entry, &keymap.leader) {
+                match binding(index, entry, keymap.leader.as_deref()) {
                     Ok(b) => keymap.bindings.push(b),
                     Err(message) => keymap.errors.push(Issue {
                         index: Some(index),
@@ -278,7 +282,7 @@ fn leader_ok(value: &Value) -> Result<String, String> {
 /// The word that stands for the leader key in an entry's `keys`.
 pub const LEADER_WORD: &str = "leader";
 
-fn binding(index: usize, entry: &Value, leader: &str) -> Result<Binding, String> {
+fn binding(index: usize, entry: &Value, leader: Option<&str>) -> Result<Binding, String> {
     let entry = entry.as_object().ok_or("expected an object")?;
     let keys = entry
         .get("keys")
@@ -286,14 +290,14 @@ fn binding(index: usize, entry: &Value, leader: &str) -> Result<Binding, String>
         .ok_or("\"keys\" must be a string")?;
     let keys = keys
         .split_whitespace()
-        .map(|stroke| {
-            if stroke == LEADER_WORD {
-                leader
-            } else {
-                stroke
-            }
+        .map(|stroke| match (stroke, leader) {
+            (LEADER_WORD, Some(leader)) => Ok(leader),
+            (LEADER_WORD, None) => Err(format!(
+                "keys {keys:?}: \"leader\" is null, so there is no leader key"
+            )),
+            _ => Ok(stroke),
         })
-        .collect::<Vec<_>>()
+        .collect::<Result<Vec<_>, _>>()?
         .join(" ");
     validate_keys(&keys).map_err(|e| format!("keys {keys:?}: {e}"))?;
     let action = match entry.get("action") {
@@ -404,15 +408,17 @@ pub const APP_NAMESPACES: [&str; 6] = [
 /// The file "Open keymap file" creates: how the format works, every app
 /// action among `actions` with its `defaults` (all as comments), then the
 /// current leader and an empty `bindings` array.
-pub fn template(leader: &str, actions: &[String], defaults: &[DefaultKey]) -> String {
+pub fn template(leader: Option<&str>, actions: &[String], defaults: &[DefaultKey]) -> String {
+    let shown = leader.unwrap_or(LEADER_WORD);
     let mut text = format!(
         "// Gentle Shell GPUI keymap. Comments and trailing commas are allowed.\n\
          // After editing, run \"Reload keymap\" (palette or Configuration > Keyboard).\n\
          //\n\
          // \"leader\": the prefix of the leader keys (default \"{DEFAULT_LEADER}\"), one key with a\n\
-         //   modifier such as \"ctrl-a\". Every \"{leader} …\" key below follows it. It wins over\n\
-         //   a key with the same keys in the focused view (text fields use ctrl-a to go to\n\
-         //   line start); press the leader twice to run that key.\n\
+         //   modifier such as \"ctrl-a\", or null for no leader at all. Every \"{shown} …\"\n\
+         //   key below follows it. It wins over a key with the same keys in the focused\n\
+         //   view (text fields use ctrl-a to go to line start); press the leader twice to\n\
+         //   run that key, or in a terminal to send the leader itself.\n\
          // \"bindings\": entries applied on top of the defaults, for example\n\
          //   {{ \"keys\": \"cmd-shift-p\", \"action\": \"gentle::OpenPalette\" }},\n\
          //   {{ \"keys\": \"leader o\", \"action\": \"gentle::FocusFiles\", \"context\": \"GentleWorkspace\" }},\n\
@@ -459,7 +465,8 @@ pub fn template(leader: &str, actions: &[String], defaults: &[DefaultKey]) -> St
         text.push_str(&format!("//   {action:<width$}  {keys}\n"));
     }
     text.push_str(&format!(
-        "\n{{\n  \"leader\": {leader:?},\n  \"bindings\": []\n}}\n"
+        "\n{{\n  \"leader\": {},\n  \"bindings\": []\n}}\n",
+        leader.map_or("null".to_string(), |l| format!("{l:?}"))
     ));
     text
 }
@@ -585,13 +592,13 @@ mod tests {
     #[test]
     fn no_file_content_means_defaults() {
         assert_eq!(parse(""), Keymap::default());
-        assert_eq!(Keymap::default().leader, "ctrl-space");
+        assert_eq!(Keymap::default().leader.as_deref(), Some("ctrl-space"));
     }
 
     #[test]
     fn valid_leader_overrides_the_default() {
         let k = parse(r#"{"leader": "ctrl-a"}"#);
-        assert_eq!(k.leader, "ctrl-a");
+        assert_eq!(k.leader.as_deref(), Some("ctrl-a"));
         assert!(k.errors.is_empty());
     }
 
@@ -599,11 +606,39 @@ mod tests {
     fn invalid_leader_falls_back_with_an_error() {
         for bad in [r#""ctrl-a b""#, r#""ctrl-""#, r#""a""#, "3"] {
             let k = parse(&format!(r#"{{"leader": {bad}}}"#));
-            assert_eq!(k.leader, DEFAULT_LEADER, "{bad}");
+            assert_eq!(k.leader.as_deref(), Some(DEFAULT_LEADER), "{bad}");
             assert_eq!(k.errors.len(), 1, "{bad}");
             assert_eq!(k.errors[0].index, None);
             assert!(k.errors[0].message.contains("leader"), "{bad}");
         }
+    }
+
+    /// `"leader": null` turns the leader off without an error; an entry
+    /// that writes `leader` in its keys then has no leader to follow, so it
+    /// is reported and skipped, and the other entries still apply.
+    #[test]
+    fn null_leader_turns_the_leader_off() {
+        let k = parse(
+            r#"{"leader": null, "bindings": [
+                {"keys": "leader q", "action": "gentle::ClosePane"},
+                {"keys": "ctrl-a q", "action": "gentle::ClosePane"}
+            ]}"#,
+        );
+        assert_eq!(k.leader, None);
+        assert_eq!(
+            k.errors.iter().map(Issue::describe).collect::<Vec<_>>(),
+            [
+                "keymap.json bindings[0]: keys \"leader q\": \"leader\" is null, so there is no leader key"
+            ]
+        );
+        assert_eq!(
+            k.bindings,
+            vec![b(1, "ctrl-a q", Some("gentle::ClosePane"), None)]
+        );
+        // The template for a file without a leader keeps it off.
+        let parsed = parse(&template(None, &[], &[]));
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        assert_eq!(parsed.leader, None);
     }
 
     #[test]
@@ -662,7 +697,7 @@ mod tests {
     #[test]
     fn malformed_json_gives_defaults_and_one_error() {
         let k = parse("{ not json");
-        assert_eq!(k.leader, DEFAULT_LEADER);
+        assert_eq!(k.leader.as_deref(), Some(DEFAULT_LEADER));
         assert!(k.bindings.is_empty());
         assert_eq!(k.errors.len(), 1);
         assert_eq!(k.errors[0].index, None);
@@ -713,7 +748,7 @@ mod tests {
             "#,
         );
         assert!(k.errors.is_empty(), "{:?}", k.errors);
-        assert_eq!(k.leader, "ctrl-a");
+        assert_eq!(k.leader.as_deref(), Some("ctrl-a"));
         assert_eq!(
             k.bindings,
             vec![
@@ -732,7 +767,7 @@ mod tests {
             ],}"#,
         );
         assert!(k.errors.is_empty(), "{:?}", k.errors);
-        assert_eq!(k.leader, "ctrl-/");
+        assert_eq!(k.leader.as_deref(), Some("ctrl-/"));
         assert_eq!(
             k.bindings,
             vec![
@@ -773,7 +808,7 @@ mod tests {
         let k = parse("/* never closed");
         assert_eq!(k.errors.len(), 1);
         assert_eq!(k.errors[0].index, None);
-        assert_eq!(k.leader, DEFAULT_LEADER);
+        assert_eq!(k.leader.as_deref(), Some(DEFAULT_LEADER));
         assert_eq!(
             k.errors[0].describe(),
             "keymap.json: not valid JSON: a /* comment is never closed; using the default shortcuts"
@@ -817,7 +852,7 @@ mod tests {
             let k = parse(text);
             assert_eq!(k.errors.len(), 1, "{text}");
             assert_eq!(k.errors[0].message, expected, "{text}");
-            assert_eq!(k.leader, DEFAULT_LEADER);
+            assert_eq!(k.leader.as_deref(), Some(DEFAULT_LEADER));
         }
     }
 
@@ -854,7 +889,7 @@ mod tests {
     #[test]
     fn empty_object_with_a_dangling_comma_is_one_file_error() {
         let k = parse("{,}");
-        assert_eq!(k.leader, DEFAULT_LEADER);
+        assert_eq!(k.leader.as_deref(), Some(DEFAULT_LEADER));
         assert!(k.bindings.is_empty());
         assert_eq!(k.errors.len(), 1);
         assert_eq!(k.errors[0].index, None);
@@ -863,7 +898,7 @@ mod tests {
     #[test]
     fn empty_bindings_array_with_a_dangling_comma_is_one_file_error() {
         let k = parse(r#"{"bindings":[,]}"#);
-        assert_eq!(k.leader, DEFAULT_LEADER);
+        assert_eq!(k.leader.as_deref(), Some(DEFAULT_LEADER));
         assert!(k.bindings.is_empty());
         assert_eq!(k.errors.len(), 1);
         assert_eq!(k.errors[0].index, None);
@@ -872,7 +907,7 @@ mod tests {
     #[test]
     fn unterminated_block_comment_after_valid_json_is_one_file_error() {
         let k = parse(r#"{"leader":"ctrl-a"} /* unfinished"#);
-        assert_eq!(k.leader, DEFAULT_LEADER);
+        assert_eq!(k.leader.as_deref(), Some(DEFAULT_LEADER));
         assert!(k.bindings.is_empty());
         assert_eq!(k.errors.len(), 1);
         assert_eq!(k.errors[0].index, None);
@@ -880,9 +915,9 @@ mod tests {
 
     #[test]
     fn template_parses_with_the_leader_and_no_bindings() {
-        let parsed = parse(&template("ctrl-a", &[], &[]));
+        let parsed = parse(&template(Some("ctrl-a"), &[], &[]));
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-        assert_eq!(parsed.leader, "ctrl-a");
+        assert_eq!(parsed.leader.as_deref(), Some("ctrl-a"));
         assert!(parsed.bindings.is_empty());
     }
 
@@ -916,7 +951,7 @@ mod tests {
             ),
             key("backspace", "input::Backspace", Some("Input")),
         ];
-        let text = template("ctrl-a", &actions, &defaults);
+        let text = template(Some("ctrl-a"), &actions, &defaults);
         let reference: Vec<&str> = text
             .lines()
             .skip_while(|l| !l.starts_with("// Every action"))
@@ -935,7 +970,7 @@ mod tests {
         // The reference is all comments: the file still parses clean.
         let parsed = parse(&text);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-        assert_eq!(parsed.leader, "ctrl-a");
+        assert_eq!(parsed.leader.as_deref(), Some("ctrl-a"));
         assert!(text.contains("\"action\": null"), "{text}");
         assert!(text.contains("GentleWorkspace"), "{text}");
     }
