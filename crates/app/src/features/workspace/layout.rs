@@ -75,6 +75,43 @@ impl DropZone {
     }
 }
 
+/// Put `subtree` beside leaf `target`, halving its room: before it (left or
+/// above) or after it (a dragged tab's panes joining the shown tab).
+/// `false` when `target` is not in `tree`.
+pub(super) fn graft(
+    tree: &mut PaneTree<PaneId>,
+    target: &PaneId,
+    subtree: PaneTree<PaneId>,
+    axis: SplitAxis,
+    before: bool,
+) -> bool {
+    match tree {
+        PaneTree::Leaf(leaf) if leaf == target => {
+            let leaf = PaneTree::Leaf(*leaf);
+            let (first, second) = if before {
+                (subtree, leaf)
+            } else {
+                (leaf, subtree)
+            };
+            *tree = PaneTree::Split {
+                axis,
+                ratio: 0.5,
+                first: Box::new(first),
+                second: Box::new(second),
+            };
+            true
+        }
+        PaneTree::Leaf(_) => false,
+        PaneTree::Split { first, second, .. } => {
+            if first.contains(target) {
+                graft(first, target, subtree, axis, before)
+            } else {
+                graft(second, target, subtree, axis, before)
+            }
+        }
+    }
+}
+
 /// Each leaf's size when `node` fills `w`×`h`: the sizes of
 /// [`PaneTree::leaf_rects`], so dragging and keyboard resize measure alike.
 pub(super) fn leaf_sizes(

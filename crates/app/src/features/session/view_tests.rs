@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use super::attachments::{AttachedFile, Attachment, Loaded};
 use super::{AgentsTab, SessionView};
+use crate::features::agents_dock::AgentsDock;
 use crate::features::files::FileDrag;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
@@ -156,6 +157,13 @@ fn open<'a>(
     cx: &'a mut TestAppContext,
 ) -> (Entity<SessionView>, &'a mut VisualTestContext) {
     let (view, cx) = agents_host(cx);
+    seed(&view, methods, cx);
+    (view, cx)
+}
+
+/// Probe the tab's channel with `methods` and list one running job
+/// (`job-1`) and one helper (`agent-1`).
+fn seed(view: &Entity<SessionView>, methods: &[&str], cx: &mut VisualTestContext) {
     let mut all = vec![
         "capabilities",
         "get_snapshot",
@@ -196,8 +204,77 @@ fn open<'a>(
         ));
         assert!(desktop.jobs_ready() && desktop.subagents_ready());
     });
-    (view, cx)
 }
+
+/// A tab beside the docked Agents panel, as the workspace's right sidebar
+/// shows it, with the Agents window's modal layer over both.
+struct DockHost {
+    session: Entity<SessionView>,
+    dock: Entity<AgentsDock>,
+}
+
+impl Render for DockHost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let overlay = SessionView::agents_overlay(&self.session, cx);
+        div()
+            .relative()
+            .size_full()
+            .child(
+                h_flex()
+                    .size_full()
+                    .child(div().w(px(480.)).h_full().child(self.session.clone()))
+                    .child(div().w(px(300.)).h_full().child(self.dock.clone())),
+            )
+            .children(overlay)
+    }
+}
+
+/// [`open`]'s tab beside a docked Agents panel that shows nothing yet.
+fn docked<'a>(
+    methods: &[&str],
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<SessionView>,
+    Entity<AgentsDock>,
+    &'a mut VisualTestContext,
+) {
+    let (session, dock, cx) = dock_host(cx);
+    seed(&session, methods, cx);
+    (session, dock, cx)
+}
+
+/// A tab with no helpers beside a docked Agents panel that shows nothing.
+fn dock_host(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<SessionView>,
+    Entity<AgentsDock>,
+    &mut VisualTestContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let cwd = std::env::temp_dir();
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let session = cx.new(|cx| {
+            let mut view = SessionView::new(cwd, None, window, cx, false);
+            view.backend.started = true;
+            view.usage.context_test_ready = true;
+            view.usage.context_stats_received = true;
+            view
+        });
+        DockHost {
+            session,
+            dock: cx.new(|_| AgentsDock::default()),
+        }
+    });
+    let (session, dock) = host.read_with(cx, |host, _| (host.session.clone(), host.dock.clone()));
+    (session, dock, cx)
+}
+
+const THREAD: &str = r#"{"id": "agent-1", "version": 3, "dropped": 0, "truncated": false,
+    "items": [{"kind": "text", "text": "Mapping the repository layout."}]}"#;
 
 fn drawn(cx: &mut VisualTestContext, selector: &'static str) -> bool {
     cx.run_until_parked();
@@ -452,6 +529,196 @@ fn without_get_subagent_thread_the_activity_tab_keeps_its_empty_state(cx: &mut T
     });
     assert!(drawn(cx, "agents-overlay"));
     assert!(!drawn(cx, "agent-thread"));
+}
+
+/// The docked panel lists the helpers of the agent it shows, live; a click
+/// shows that helper's activity in the panel (reading its thread only
+/// then), and Back returns to the list.
+#[gpui::test]
+fn the_dock_lists_helpers_and_a_click_shows_one_helpers_activity(cx: &mut TestAppContext) {
+    let (view, dock, cx) = docked(&["get_subagent_thread"], cx);
+    assert!(drawn(cx, "agents-dock"));
+    assert!(!drawn(cx, "agents-dock-row-agent-1"));
+    view.read_with(cx, |view, _| assert!(!view.agents_dock.open));
+
+    dock.update(cx, |dock, cx| dock.follow(Some(view.clone()), cx));
+    assert!(drawn(cx, "agents-dock-row-agent-1"));
+    view.read_with(cx, |view, _| {
+        assert!(view.agents_dock.open);
+        assert_eq!(view.agents_tally().summary(), "1 active · 0 done · $0.0100");
+        assert!(
+            view.desktop.output().thread().is_none(),
+            "a list reads no thread"
+        );
+        assert!(!view.agents_panel.open);
+    });
+
+    click(cx, "agents-dock-row-agent-1");
+    assert!(drawn(cx, "agents-dock-activity"));
+    assert!(!drawn(cx, "agents-dock-list"));
+    view.update(cx, |view, _| {
+        assert_eq!(view.agents_dock.activity.as_deref(), Some("agent-1"));
+        assert_eq!(view.desktop.output().thread().expect("read").id, "agent-1");
+        assert!(!view.agents_panel.open, "the Agents window stays closed");
+        // No backend here: the dropped first read is asked again.
+        view.desktop.output_mut().refresh_thread();
+    });
+    answer(&view, cx, serde_json::from_str(THREAD).unwrap());
+    assert!(drawn(cx, "agent-thread"));
+
+    click(cx, "agents-dock-back");
+    assert!(drawn(cx, "agents-dock-list"));
+    assert!(!drawn(cx, "agent-thread"));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.agents_dock.activity, None);
+        assert!(view.desktop.output().thread().is_none());
+    });
+
+    // Hiding the panel stops the thread it showed.
+    click(cx, "agents-dock-row-agent-1");
+    view.read_with(cx, |view, _| {
+        assert!(view.desktop.output().thread().is_some())
+    });
+    dock.update(cx, |dock, cx| dock.follow(None, cx));
+    assert!(!drawn(cx, "agents-dock-activity"));
+    view.read_with(cx, |view, _| {
+        assert!(!view.agents_dock.open);
+        assert!(view.desktop.output().thread().is_none());
+    });
+}
+
+/// A helper's activity opens in the docked panel when it shows the agent,
+/// else in the Agents window on its Activity tab with that helper selected.
+#[gpui::test]
+fn a_helpers_activity_opens_in_the_dock_when_shown_else_in_the_agents_window(
+    cx: &mut TestAppContext,
+) {
+    let (view, dock, cx) = docked(&["get_subagent_thread"], cx);
+    view.update(cx, |view, cx| {
+        view.show_agent_activity("agent-1".into(), cx)
+    });
+    assert!(drawn(cx, "agents-overlay"));
+    view.read_with(cx, |view, _| {
+        assert!(view.agents_panel.open);
+        assert!(view.agents_panel.tab == AgentsTab::Activity);
+        assert_eq!(view.agents_panel.selected.as_deref(), Some("agent-1"));
+        assert_eq!(view.agents_dock.activity, None);
+        assert_eq!(view.desktop.output().thread().unwrap().id, "agent-1");
+    });
+    view.update(cx, |view, cx| view.close_agents_panel(cx));
+
+    dock.update(cx, |dock, cx| dock.follow(Some(view.clone()), cx));
+    view.update(cx, |view, cx| {
+        view.show_agent_activity("agent-1".into(), cx)
+    });
+    assert!(drawn(cx, "agents-dock-activity"));
+    assert!(!drawn(cx, "agents-overlay"));
+    view.read_with(cx, |view, _| {
+        assert!(!view.agents_panel.open);
+        assert_eq!(view.agents_dock.activity.as_deref(), Some("agent-1"));
+        assert_eq!(view.desktop.output().thread().unwrap().id, "agent-1");
+    });
+
+    // Closing the Agents window over it leaves the panel's thread read.
+    view.update(cx, |view, cx| view.open_agents_panel(AgentsTab::Agents, cx));
+    view.update(cx, |view, cx| view.close_agents_panel(cx));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.desktop.output().thread().unwrap().id, "agent-1");
+    });
+}
+
+/// The Agents window on its Activity tab owns the one thread on screen: the
+/// docked panel, on another helper or the same one, says where it is instead
+/// of drawing a second thread over the same Markdown states, and draws its
+/// own again once the window closes.
+#[gpui::test]
+fn the_dock_and_the_agents_window_never_draw_two_threads_at_once(cx: &mut TestAppContext) {
+    let (view, dock, cx) = dock_host(cx);
+    view.update(cx, |view, _| {
+        let activity = json!({
+            "schema": gentle_core::activity::SCHEMA,
+            "tasks": [
+                {"summary": {"id": "t1", "agent": "scout", "status": "done"},
+                 "thread": {"items": [{"kind": "text", "text": "First **answer**"}]}},
+                {"summary": {"id": "t2", "agent": "worker", "status": "done"},
+                 "thread": {"items": [
+                     {"kind": "text", "text": "Second"},
+                     {"kind": "text", "text": "answer"},
+                 ]}},
+            ],
+        });
+        view.activity.agents = gentle_core::activity::parse(&[activity.to_string()]);
+    });
+    dock.update(cx, |dock, cx| dock.follow(Some(view.clone()), cx));
+    view.update(cx, |view, cx| {
+        view.show_dock_activity(Some("t2".into()), cx)
+    });
+    assert!(drawn(cx, "agent-thread"));
+    let blocks = |view: &Entity<SessionView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| {
+            let cache = view.agents_panel.thread_markdown.borrow();
+            let mut keys: Vec<_> = cache.blocks.keys().copied().collect();
+            keys.sort();
+            (cache.id.clone(), keys)
+        })
+    };
+    assert_eq!(blocks(&view, cx), ("t2".into(), vec![(0, 0), (1, 0)]));
+
+    // The window on another helper's activity: the panel says so.
+    view.update(cx, |view, cx| {
+        view.agents_panel.tab = AgentsTab::Activity;
+        view.open_agents(Some("t1".into()), cx);
+    });
+    assert!(drawn(cx, "agents-dock-elsewhere"));
+    assert!(drawn(cx, "agent-thread"), "the window's");
+    // Only the window's thread holds Markdown states, drawn after drawn.
+    assert_eq!(blocks(&view, cx), ("t1".into(), vec![(0, 0)]));
+    let state = view.read_with(cx, |view, _| {
+        view.agents_panel.thread_markdown.borrow().blocks[&(0, 0)]
+            .0
+            .entity_id()
+    });
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        let cache = view.agents_panel.thread_markdown.borrow();
+        assert_eq!(cache.id, "t1");
+        assert_eq!(
+            cache.blocks[&(0, 0)].0.entity_id(),
+            state,
+            "kept across draws"
+        );
+    });
+
+    // The window closes: the panel draws its helper's thread again.
+    view.update(cx, |view, cx| view.close_agents_panel(cx));
+    assert!(!drawn(cx, "agents-dock-elsewhere"));
+    assert!(drawn(cx, "agent-thread"));
+    assert_eq!(blocks(&view, cx), ("t2".into(), vec![(0, 0), (1, 0)]));
+}
+
+/// A row of the composer's Helpers card asks the window for that helper's
+/// activity, and the card closes.
+#[gpui::test]
+fn a_helpers_card_row_asks_for_that_helpers_activity(cx: &mut TestAppContext) {
+    let (view, cx) = open(&[], cx);
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = asked.clone();
+    let _subscription = cx.cx.update(|cx| {
+        cx.subscribe(&view, move |_, event: &super::SessionEvent, _| {
+            if let super::SessionEvent::OpenAgentActivity(id) = event {
+                seen.borrow_mut().push(id.clone());
+            }
+        })
+    });
+    // The seeded list reaches the composer on its next draw.
+    view.update(cx, |_, cx| cx.notify());
+    click(cx, "helpers-chip");
+    assert!(drawn(cx, "helper-row-agent-1"));
+    click(cx, "helper-row-agent-1");
+    assert_eq!(*asked.borrow(), ["agent-1"]);
+    assert!(!drawn(cx, "helper-row-agent-1"), "the card closed");
+    view.read_with(cx, |view, _| assert!(!view.agents_panel.open));
 }
 
 /// The session feed's sections drive the todo island and the command menu;
@@ -3695,34 +3962,132 @@ fn arrows_recall_sent_prompts_and_return_to_the_draft(cx: &mut TestAppContext) {
     assert_eq!(composer(cx), "draft");
 }
 
-/// Esc closes what is open first; with nothing open it stops the running
-/// turn, unless it comes right after an Esc that closed something.
-#[gpui::test]
-fn escape_closes_first_then_stops_the_turn(cx: &mut TestAppContext) {
+/// The tab with the app's Esc binding (`session::Abort`), the composer
+/// focused, and a turn running: what Esc stops.
+fn running_tab_with_escape(
+    cx: &mut TestAppContext,
+) -> (Entity<SessionView>, &mut VisualTestContext) {
     let (view, cx) = tab(cx);
-    let escape = |cx: &mut VisualTestContext| {
-        cx.update(|window, cx| {
-            view.update(cx, |view, cx| view.abort(&super::Abort, window, cx));
-        });
-    };
-    let stopping = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.live.stopping);
+    cx.update(|_, cx| {
+        cx.bind_keys([gpui_kit::KeyBinding::new(
+            "escape",
+            super::Abort,
+            Some(super::CONTEXT),
+        )])
+    });
+    type_in_composer(&view, cx, "draft");
     view.update(cx, |view, cx| {
         view.transcript.running = true;
         view.sync_view(cx);
-        view.agents_panel.open = true;
     });
     assert!(view.read_with(cx, |view, _| view.turn_since().is_some()));
+    (view, cx)
+}
 
-    escape(cx);
+/// Lets go of Esc: the next press is a new one, not a key repeat.
+fn release_escape(cx: &mut VisualTestContext) {
+    cx.simulate_event(gpui_kit::KeyUpEvent {
+        keystroke: gpui_kit::Keystroke::parse("escape").unwrap(),
+    });
+}
+
+/// One Esc, pressed and let go.
+fn press_escape(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("escape");
+    release_escape(cx);
+}
+
+/// Esc closes what is open first, and never arms the stop doing so; with
+/// nothing open it takes two to stop the running turn, and not right after
+/// an Esc that closed something.
+#[gpui::test]
+fn escape_closes_first_then_stops_the_turn(cx: &mut TestAppContext) {
+    let (view, cx) = running_tab_with_escape(cx);
+    let stopping = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.live.stopping);
+    view.update(cx, |view, _| view.agents_panel.open = true);
+
+    press_escape(cx);
     assert!(view.read_with(cx, |view, _| !view.agents_panel.open));
     assert_eq!(stopping(cx), None, "the first Esc only closed the panel");
-    escape(cx);
-    assert_eq!(stopping(cx), None, "a quick second Esc doesn't stop");
+    assert!(
+        !drawn(cx, "escape-stop-hint"),
+        "closing never arms the stop"
+    );
+    press_escape(cx);
+    press_escape(cx);
+    assert_eq!(stopping(cx), None, "quick Esc presses after it don't stop");
 
     view.update(cx, |view, _| view.live.escape_closed = None);
-    escape(cx);
+    press_escape(cx);
+    assert_eq!(stopping(cx), None, "with nothing open, one Esc only arms");
+    press_escape(cx);
     let turn = view.read_with(cx, |view, _| view.turn_since());
-    assert_eq!(stopping(cx), turn, "with nothing open, Esc stops the turn");
+    assert_eq!(stopping(cx), turn, "and a second stops the turn");
+}
+
+/// With a turn running and nothing to close, the first Esc only arms the
+/// stop and shows "Press Esc again to stop"; a second within the window
+/// stops. Another key, a held key or the window passing disarm it, and ⌘.
+/// still stops at once. The draft stays.
+#[gpui::test]
+fn double_escape_stops_the_running_turn(cx: &mut TestAppContext) {
+    let (view, cx) = running_tab_with_escape(cx);
+    let turn = view.read_with(cx, |view, _| view.turn_since());
+    let stopping = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.live.stopping);
+    let hint = |cx: &mut VisualTestContext| drawn(cx, "escape-stop-hint");
+    let start_over = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, _| view.live.stopping = None);
+        cx.simulate_keystrokes("left");
+    };
+
+    press_escape(cx);
+    assert_eq!(stopping(cx), None, "the first Esc only arms the stop");
+    assert!(hint(cx), "and says to press it again");
+    press_escape(cx);
+    assert_eq!(stopping(cx), turn, "the second stops the turn");
+    assert!(!hint(cx), "the hint goes with it");
+    assert_eq!(composer_text(&view, cx), "draft");
+
+    start_over(cx);
+    press_escape(cx);
+    cx.simulate_keystrokes("left");
+    assert!(!hint(cx), "another key disarms");
+    press_escape(cx);
+    assert_eq!(stopping(cx), None, "so the next Esc only arms again");
+    assert!(hint(cx));
+
+    start_over(cx);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(stopping(cx), None, "a held Esc never stops");
+    assert!(!hint(cx), "and drops the first press");
+    release_escape(cx);
+
+    start_over(cx);
+    press_escape(cx);
+    assert!(hint(cx));
+    cx.executor().advance_clock(
+        gentle_core::double_interrupt::WINDOW + std::time::Duration::from_millis(10),
+    );
+    assert!(!hint(cx), "the window passing disarms");
+    press_escape(cx);
+    assert_eq!(stopping(cx), None, "so the next Esc only arms again");
+
+    start_over(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.on_stop(&super::Stop, window, cx));
+    });
+    assert_eq!(stopping(cx), turn, "⌘. stops at once");
+
+    view.update(cx, |view, cx| {
+        view.live.stopping = None;
+        view.transcript.running = false;
+        view.sync_view(cx);
+    });
+    cx.simulate_keystrokes("left");
+    press_escape(cx);
+    assert!(!hint(cx), "with nothing running Esc arms nothing");
+    assert_eq!(stopping(cx), None);
 }
 
 /// Counts the tab's requests to close its pane; they count while the
@@ -4890,7 +5255,7 @@ fn a_late_session_file_read_never_replaces_the_backends_conversation(cx: &mut Te
     backend.stop(&view, cx);
 }
 
-/// The conversation a notice is tied to: ⌘N and opening another session
+/// The conversation a notice is tied to: a new session and opening another one
 /// replace it as soon as they are asked (the new session's startup notices
 /// arrive before the answer); resuming the one shown (a restart) keeps it.
 #[cfg(unix)]

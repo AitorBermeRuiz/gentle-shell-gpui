@@ -4,7 +4,6 @@
 
 use super::badge::Mark;
 use super::tab_panel::TabMenu;
-use super::view::new_tab_menu;
 use super::*;
 
 mod accordion;
@@ -366,27 +365,19 @@ impl Workspace {
         Icon::new(tab.kind.icon()).small().text_color(tab.tone())
     }
 
-    /// The + that opens the new-tab menu (Agent, Terminal, Canvas, Tower),
-    /// with `label` beside it when there is room.
-    pub(super) fn new_tab_button(
-        &self,
+    /// A New workspace button: the workspace switcher, like Search
+    /// workspaces, its tooltip with the switcher's shortcut.
+    pub(super) fn new_workspace_button(
         id: &'static str,
-        label: Option<&'static str>,
+        icon: IconName,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let weak = cx.entity().downgrade();
+    ) -> Button {
         Button::new(id)
             .ghost()
             .xsmall()
-            .icon(Icon::new(IconName::Plus))
-            .when_some(label, |b, label| b.label(label))
-            .tooltip("New tab")
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .dropdown_menu(move |menu, window, _| new_tab_menu(menu, weak.clone(), window))
-            .on_open_change(move |open, window, cx| {
-                crate::features::browser::popover_open(id, *open, window, cx)
-            })
-            .into_any_element()
+            .icon(Icon::new(icon))
+            .tooltip_with_action("New workspace", &OpenWorkspaces, None)
+            .on_click(cx.listener(|this, _, window, cx| this.open_workspace_switcher(window, cx)))
     }
 
     /// Open the workspace switcher, where workspaces are made and removed.

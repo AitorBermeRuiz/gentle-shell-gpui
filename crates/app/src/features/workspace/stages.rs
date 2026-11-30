@@ -888,10 +888,10 @@ impl Workspace {
                         .on_open_change(|open, window, cx| {
                             crate::features::browser::popover_open("instances", *open, window, cx)
                         })
-                        .content(move |_, _, cx| {
+                        .content(move |_, window, cx| {
                             ui::popover_in(
                                 ElementId::Name("instances-in".into()),
-                                tray_panel(rows.clone(), weak.clone(), cx),
+                                tray_panel(rows.clone(), weak.clone(), window, cx),
                             )
                             .into_any_element()
                         }),
@@ -917,8 +917,13 @@ struct TrayRow {
 fn tray_panel(
     rows: Vec<TrayRow>,
     workspace: WeakEntity<Workspace>,
+    window: &mut Window,
     cx: &mut Context<PopoverState>,
 ) -> Div {
+    // ↑/↓ through the pages, Enter opens one, as a click on its text.
+    let keys = ui::PopoverKeys::new("instances-keys", 0, window, cx);
+    let cursor = keys.cursor(cx);
+    let ids: Vec<u64> = rows.iter().map(|row| row.id).collect();
     let any_shown = rows.iter().any(|row| row.shown);
     let header = h_flex()
         .px_3()
@@ -953,7 +958,7 @@ fn tray_panel(
                     }),
             )
         });
-    let rows = rows.into_iter().map(|row| {
+    let rows = rows.into_iter().enumerate().map(|(i, row)| {
         let id = row.id;
         let icon = if row.design {
             IconName::Palette
@@ -978,6 +983,7 @@ fn tray_panel(
             .py_2()
             .rounded(rems(8. / 16.))
             .hover(|s| s.bg(ui::surface_hover()))
+            .when(i == cursor, |d| d.bg(ui::surface_hover()))
             .child(
                 div()
                     .mt(px(1.))
@@ -1052,7 +1058,7 @@ fn tray_panel(
                     ),
             )
     });
-    v_flex()
+    let panel = v_flex()
         .w_full()
         .font_family(cx.theme().font_family.clone())
         .child(header)
@@ -1062,10 +1068,16 @@ fn tray_panel(
                 .id("instances-list")
                 .max_h(rems(420. / 16.))
                 .overflow_y_scroll()
+                .track_scroll(&keys.scroll(cx))
                 .px_1()
                 .py_1()
                 .children(rows),
-        )
+        );
+    keys.list(panel, ids.len(), move |i, state, window, cx| {
+        state.dismiss(window, cx);
+        let id = ids[i];
+        let _ = workspace.update(cx, |this, cx| this.set_stage_shown(id, true, window, cx));
+    })
 }
 
 /// The circle in the title bar, with a badge counting the pages.
@@ -1178,6 +1190,8 @@ mod tests {
                     sidebar: None,
                     sidebar_memory_active: false,
                     sidebar_memory: None,
+                    sidebar_agents_active: false,
+                    sidebar_agents: None,
                     sidebar_history_active: false,
                     sidebar_history: None,
                     sidebar_visible: false,

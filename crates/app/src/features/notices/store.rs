@@ -170,7 +170,7 @@ mod tests {
         let t0 = Instant::now();
         push_from(&mut store, "done", origin(1, 0), t0);
         push_from(&mut store, "done", origin(2, 0), t0);
-        // Same pane, after ⌘N: another session too.
+        // Same pane, after /new: another session too.
         push_from(&mut store, "done", origin(1, 1), t0);
         let origins: Vec<_> = store.iter().map(|n| n.origin).collect();
         assert_eq!(origins, [origin(1, 1), origin(2, 0), origin(1, 0)]);

@@ -322,16 +322,11 @@ impl Workspace {
                 d.child(self.sidebar_compact_button(true, cx))
             })
             .child(list)
-            .child(
-                Button::new("compact-new-workspace")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::FolderPlus))
-                    .tooltip("New workspace")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.pick_workspace_folder(None, window, cx);
-                    })),
-            )
+            .child(Self::new_workspace_button(
+                "compact-new-workspace",
+                IconName::FolderPlus,
+                cx,
+            ))
             .into_any_element()
     }
 }

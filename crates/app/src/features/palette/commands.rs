@@ -139,10 +139,10 @@ pub(super) fn screen_rows(
             IconName::Plus,
             "New session",
             &format!(
-                "Start a fresh conversation in this pane ({})",
+                "A fresh conversation in a new agent tab ({})",
                 ui::shortcut("N")
             ),
-            PaletteAction::NewSession,
+            PaletteAction::NewTab,
         ),
         row(
             IconName::Bot,
@@ -272,6 +272,18 @@ pub(super) fn screen_rows(
             "New terminal pane",
             "Split with a terminal beside the focused pane",
             PaletteAction::NewTerminalPane,
+        ),
+        row(
+            IconName::ExternalLink,
+            "Move pane to new tab",
+            "The focused pane leaves this split for a tab of its own",
+            PaletteAction::MoveToNewTab,
+        ),
+        row(
+            IconName::Ungroup,
+            "Unsplit tab",
+            "Every pane of this tab in a tab of its own",
+            PaletteAction::UnsplitTab,
         ),
         row(
             IconName::X,
@@ -663,6 +675,22 @@ mod tests {
             [card(CardCommand::Restore), hide.clone(), close.clone()]
         );
         assert_eq!(actions(false, true), [hide, close]);
+    }
+
+    /// "New session" opens it in a new agent tab (⌘N), never in place of
+    /// the conversation shown.
+    #[test]
+    fn new_session_opens_a_new_agent_tab() {
+        let rows = screen_rows(TabLayout::Horizontal);
+        let row = rows.iter().find(|row| row.title == "New session").unwrap();
+        assert_eq!(row.action, PaletteAction::NewTab);
+        assert_eq!(
+            row.detail,
+            format!(
+                "A fresh conversation in a new agent tab ({})",
+                crate::shared::ui::shortcut("N")
+            )
+        );
     }
 
     #[test]

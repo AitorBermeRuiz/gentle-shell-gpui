@@ -28,7 +28,7 @@ flowchart TD
 | Component | Responsibility |
 | --- | --- |
 | `crates/app` | Binary, composition, feature state, GPUI views, and the effects (files, processes, sound) of the logic that lives in `core`. |
-| `crates/core` (`gentle-core`) | Pure logic with no GPUI or IO: transcript and subagent activity models, tool summaries, permission mode, jobs and ODD phase, `/` command routing, `notifications.json` policy, usage and statistics models, the profile and model routing model, `list_nav` (keyboard selection in lists) and `vim_keys` (the opt-in vim-style navigation setting). |
+| `crates/core` (`gentle-core`) | Pure logic with no GPUI or IO: transcript and subagent activity models, tool summaries, permission mode, jobs and ODD phase, `/` command routing, `notifications.json` policy, usage and statistics models, the profile and model routing model, `list_nav` (keyboard selection in lists and popovers) and `vim_keys` (the opt-in vim-style navigation setting). |
 | `crates/pi-rpc` | Backend resolution and launch, JSONL transport, authentication and protocol types. |
 | `packaging` | Packaging and distribution integration per operating system. |
 
@@ -46,7 +46,7 @@ flowchart TD
 | `gentle_state`: `PermissionMode`, jobs, phase inference | `shared/gentle_state.rs`: reading and saving `permission-mode.json` (the fallback for a Shell without Desktop RPC's permission slice). |
 | `credits`: parsing `CREDITS.md` (groups by `##` heading, `- Name (@login)` people, GitHub login validation) | `settings/pages/about.rs`: embedding the file with `include_str!`, the About page. |
 | `notifications`: `Alert`, policy validation and changes; `alert_timing`: `Gate` and `ContextLatch` | `alerts/`: file cache and writing, playback, bundled tones, notifying the window. |
-| `double_interrupt`: when a second Ctrl+C closes a terminal or agent pane (`WINDOW`, idle at both presses, key repeats and other keys) | `terminal/`: the keystrokes and the hint's timer; `session/`: the same for an agent (idle: no turn or `!command` running), ahead of Copy; `shared/ui.rs`: the close hint; `platform/shell_idle.rs`: asking the OS whether the shell is idle at its prompt. |
+| `double_interrupt`: when a second Ctrl+C closes a terminal or agent pane, and when a second Esc stops an agent's turn (`WINDOW`, the condition at both presses, key repeats and other keys) | `terminal/`: the keystrokes and the hint's timer; `session/`: the same for an agent (idle: no turn or `!command` running), ahead of Copy, and for Esc's stop (a turn or `!command` running, nothing closed just before); `shared/ui.rs`: the close and stop hints (`press_again_hint`); `platform/shell_idle.rs`: asking the OS whether the shell is idle at its prompt. |
 | `text::first_line` | `shared/ui.rs`: the remaining presentation utilities. |
 | `usage`: subscription window models and parsers (Codex, NaN), grouping, account claim; session records, statistics aggregation, ISO dates and civil days | `usage/`: reading `auth.json`, resolving keys (`$VAR`, `!command`), HTTP requests, walking and caching session files, clock and local time offset. |
 | `profiles`: routing model, `profiles.json` format, pins, agent frontmatter, notes | `profiles/`: homes and agent discovery, atomic writes, saved and materialized routing, Pi settings, pin and worktree files, Make default. |
@@ -85,7 +85,7 @@ crates/
 │       ├── features/            # one folder per feature; its entry point is mod.rs
 │       │   ├── session/  workspace/  workspaces/  sessions/  palette/  profiles/  settings/  usage/  setup/
 │       │   ├── browser/  devices/  music/  files/  terminal/  git/  history/  providers/  memory/  onboarding/  notices/  alerts/  hydration/  docs/
-│       │   └── app_update/  updates/  welcome/  genui/  diagnostics/  canvas/  tower/  review/
+│       │   └── app_update/  updates/  welcome/  genui/  diagnostics/  canvas/  tower/  review/  agents_dock/
 │       ├── platform/            # OS integration: single instance, agent command shims, Dock and window icons, installed editors, power state, whether a terminal's shell is idle
 │       └── shared/              # pieces used by several features, with no logic of their own:
 │                                # ui, overlay (live indicators' layer), floating, themes, backdrop (theme scenes), assets, banner, surge, pane, gentle_state
@@ -125,6 +125,7 @@ session/
 ├── lifecycle.rs    # startup, restart (now or at end of turn), resume and conversation reset
 ├── submit.rs       # composer submission: `!` shell, built-ins, native screens and attachments
 ├── agents.rs       # agents panel
+├── agents_dock.rs  # the docked Agents panel's body: helper list, one helper's activity (`features/agents_dock` draws the frame and follows the shown tab's agent)
 ├── builtins.rs     # command classification and capture of extension output (pure)
 ├── attachments.rs  # image validation, payload and decode cache; reading a dropped or picked path (the pure rules live in `core`'s `attachments`)
 └── view.rs, view/  # render (see below)
