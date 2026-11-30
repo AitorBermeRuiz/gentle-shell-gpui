@@ -275,6 +275,7 @@ mod tests {
             category,
             tab_layout: TabLayout::Horizontal,
             browser_card: None,
+            shortcuts: Vec::new(),
         };
         cx.add_window_view(|window, cx| PaletteView::new(input, window, cx))
     }

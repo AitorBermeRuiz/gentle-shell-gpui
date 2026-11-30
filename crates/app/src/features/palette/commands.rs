@@ -9,7 +9,19 @@ use crate::shared::ui;
 
 use super::{BrowserCard, CardCommand, PaletteAction, Row, TabLayout};
 
-pub(super) fn screen_rows(tab_layout: TabLayout) -> Vec<Row> {
+/// The app's own commands. `shortcuts` holds the keys bound right now to the
+/// commands that show them live (`detail` ends with them).
+pub(super) fn screen_rows(
+    tab_layout: TabLayout,
+    shortcuts: &[(PaletteAction, String)],
+) -> Vec<Row> {
+    let live = |detail: &str, action: &PaletteAction| match shortcuts
+        .iter()
+        .find(|(bound, _)| bound == action)
+    {
+        Some((_, keys)) => format!("{detail} ({keys})"),
+        None => detail.to_string(),
+    };
     let row = |icon, title: &str, detail: &str, action| Row {
         icon,
         title: title.into(),
@@ -375,6 +387,42 @@ pub(super) fn screen_rows(tab_layout: TabLayout) -> Vec<Row> {
             PaletteAction::PrevTab,
         ),
         row(
+            IconName::ArrowRight,
+            "Next workspace",
+            &live(
+                "Switch to the next workspace in the sidebar",
+                &PaletteAction::NextWorkspace,
+            ),
+            PaletteAction::NextWorkspace,
+        ),
+        row(
+            IconName::ArrowLeft,
+            "Previous workspace",
+            &live(
+                "Switch to the previous workspace in the sidebar",
+                &PaletteAction::PrevWorkspace,
+            ),
+            PaletteAction::PrevWorkspace,
+        ),
+        row(
+            IconName::Bot,
+            "Next agent",
+            &live(
+                "Switch to the next agent tab in this workspace",
+                &PaletteAction::NextAgent,
+            ),
+            PaletteAction::NextAgent,
+        ),
+        row(
+            IconName::Bot,
+            "Previous agent",
+            &live(
+                "Switch to the previous agent tab in this workspace",
+                &PaletteAction::PrevAgent,
+            ),
+            PaletteAction::PrevAgent,
+        ),
+        row(
             IconName::ArrowDown,
             "Focus next pane",
             "Move focus to the next pane in this tab",
@@ -528,12 +576,57 @@ mod tests {
                 "View: Show tabs vertically",
             ),
         ] {
-            let rows = screen_rows(current);
+            let rows = screen_rows(current, &[]);
             assert!(rows.iter().any(|row| {
                 row.title == expected_title && row.action == PaletteAction::SetTabLayout(target)
             }));
             assert!(!rows.iter().any(|row| row.title == absent));
         }
+    }
+
+    /// The workspace and agent commands show the keys bound to them now
+    /// (read from the live keymap by the caller), and none when unbound.
+    #[test]
+    fn workspace_and_agent_commands_show_their_live_keys() {
+        let keys = [
+            (PaletteAction::NextWorkspace, "⌃⌘]".to_string()),
+            (PaletteAction::NextAgent, "⌃Space ]".to_string()),
+        ];
+        let rows = screen_rows(TabLayout::Horizontal, &keys);
+        let row = |action: PaletteAction| {
+            rows.iter()
+                .find(|row| row.action == action)
+                .map(|row| (row.title.as_str(), row.detail.as_str()))
+                .unwrap_or_else(|| panic!("no row for {action:?}"))
+        };
+        assert_eq!(
+            row(PaletteAction::NextWorkspace),
+            (
+                "Next workspace",
+                "Switch to the next workspace in the sidebar (⌃⌘])"
+            )
+        );
+        assert_eq!(
+            row(PaletteAction::PrevWorkspace),
+            (
+                "Previous workspace",
+                "Switch to the previous workspace in the sidebar"
+            )
+        );
+        assert_eq!(
+            row(PaletteAction::NextAgent),
+            (
+                "Next agent",
+                "Switch to the next agent tab in this workspace (⌃Space ])"
+            )
+        );
+        assert_eq!(
+            row(PaletteAction::PrevAgent),
+            (
+                "Previous agent",
+                "Switch to the previous agent tab in this workspace"
+            )
+        );
     }
 
     #[test]
@@ -603,7 +696,7 @@ mod tests {
     /// the conversation shown.
     #[test]
     fn new_session_opens_a_new_agent_tab() {
-        let rows = screen_rows(TabLayout::Horizontal);
+        let rows = screen_rows(TabLayout::Horizontal, &[]);
         let row = rows.iter().find(|row| row.title == "New session").unwrap();
         assert_eq!(row.action, PaletteAction::NewTab);
         assert_eq!(

@@ -1,7 +1,8 @@
 //! Pure rules for named workspaces: picking a name nobody else uses,
-//! multi-selecting tabs, reordering workspaces, what closing a
-//! workspace's last tab does, the folders remembered as recent and which
-//! workspaces the title bar's chip lists.
+//! multi-selecting tabs, reordering workspaces, stepping to the next or
+//! previous workspace or agent tab, what closing a workspace's last tab
+//! does, the folders remembered as recent and which workspaces the title
+//! bar's chip lists.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -187,6 +188,27 @@ pub fn reorder_workspaces(count: usize, from: usize, to: usize) -> Vec<usize> {
         order.insert(to, item);
     }
     order
+}
+
+/// One step from `current` (forward or back, wrapping around) to the nearest
+/// other item `marked` holds as `true`: every workspace in sidebar order, or
+/// a workspace's agent tabs. `None` when no other item is marked (zero or one
+/// workspace, no agent tab besides the shown one).
+pub fn step(marked: &[bool], current: usize, forward: bool) -> Option<usize> {
+    let len = marked.len();
+    if len == 0 {
+        return None;
+    }
+    let current = current.min(len - 1);
+    (1..len)
+        .map(|k| {
+            if forward {
+                (current + k) % len
+            } else {
+                (current + len - k) % len
+            }
+        })
+        .find(|&index| marked[index])
 }
 
 /// Map old workspace indices to their new indices from a reordering.
@@ -644,5 +666,44 @@ mod tests {
         for (new, old) in order.iter().enumerate() {
             assert_eq!(remap[*old], new);
         }
+    }
+
+    /// Next / previous workspace: every one counts, in sidebar order, and the
+    /// ends wrap around; with zero or one there is nowhere to go.
+    #[test]
+    fn stepping_through_workspaces_wraps_and_needs_two() {
+        let three = [true; 3];
+        assert_eq!(step(&three, 0, true), Some(1));
+        assert_eq!(step(&three, 2, true), Some(0));
+        assert_eq!(step(&three, 0, false), Some(2));
+        assert_eq!(step(&three, 1, false), Some(0));
+        assert_eq!(step(&[true], 0, true), None);
+        assert_eq!(step(&[true], 0, false), None);
+        assert_eq!(step(&[], 0, true), None);
+        assert_eq!(step(&[], 0, false), None);
+    }
+
+    /// Next / previous agent: only the marked tabs count, the others are
+    /// skipped, the ends wrap, and from an unmarked tab (a terminal) the
+    /// nearest agent that way is next.
+    #[test]
+    fn stepping_through_agent_tabs_skips_the_others() {
+        // agent, terminal, agent, canvas
+        let agents = [true, false, true, false];
+        assert_eq!(step(&agents, 0, true), Some(2));
+        assert_eq!(step(&agents, 2, true), Some(0));
+        assert_eq!(step(&agents, 0, false), Some(2));
+        assert_eq!(step(&agents, 1, true), Some(2));
+        assert_eq!(step(&agents, 1, false), Some(0));
+        assert_eq!(step(&agents, 3, true), Some(0));
+        assert_eq!(step(&agents, 3, false), Some(2));
+        // The only agent is the shown tab: nothing to move to.
+        assert_eq!(step(&[false, true, false], 1, true), None);
+        assert_eq!(step(&[false, true, false], 1, false), None);
+        // The only agent is another tab: both ways reach it.
+        assert_eq!(step(&[false, true], 0, true), Some(1));
+        assert_eq!(step(&[false, true], 0, false), Some(1));
+        // No agent at all.
+        assert_eq!(step(&[false, false], 0, true), None);
     }
 }

@@ -33,6 +33,8 @@ impl Shortcut {
             "down" => "↓".into(),
             "left" => "←".into(),
             "right" => "→".into(),
+            "pageup" => "Page Up".into(),
+            "pagedown" => "Page Down".into(),
             key => key.to_ascii_uppercase(),
         });
         parts.join("+")
@@ -121,6 +123,18 @@ mod tests {
         assert!(!row.matches("no-such-shortcut"));
         let minus = rows.iter().find(|row| row.label == "Zoom out").unwrap();
         assert!(minus.display().ends_with("+-"));
+        let next_space = rows
+            .iter()
+            .find(|row| row.label == "Next workspace")
+            .unwrap();
+        assert_eq!(
+            next_space.display(),
+            if cfg!(target_os = "macos") {
+                "Ctrl+Cmd+]"
+            } else {
+                "Ctrl+Alt+Page Down"
+            }
+        );
         assert!(rows.iter().any(|row| row.group == "File explorer"));
         assert!(rows.iter().any(|row| row.group == "Canvas"));
     }

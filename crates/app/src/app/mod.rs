@@ -14,8 +14,10 @@ use gpui_kit::*;
 use crate::features::workspace::{
     ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
     ActivateTab7, ActivateTab8, ActivateTab9, ClosePane, CloseTab, FocusChanges, FocusComposer,
-    FocusFiles, FocusNextPane, FocusPrevPane, NewCanvasTab, NewTab, NewTerminalTab, NextTab,
-    PrevTab, Quit, ReopenClosed, SplitDown, SplitRight, TilePane, ToggleSidebar, Workspace,
+    FocusFiles, FocusNextPane, FocusPrevPane, GoToWorkspace1, GoToWorkspace2, GoToWorkspace3,
+    GoToWorkspace4, GoToWorkspace5, GoToWorkspace6, GoToWorkspace7, GoToWorkspace8, GoToWorkspace9,
+    NewCanvasTab, NewTab, NewTerminalTab, NextAgent, NextTab, NextWorkspace, PrevAgent, PrevTab,
+    PrevWorkspace, Quit, ReopenClosed, SplitDown, SplitRight, TilePane, ToggleSidebar, Workspace,
 };
 use crate::features::workspace::{
     ExitPaneMode, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, ResizePaneDown,
@@ -70,6 +72,13 @@ fn leader_bindings(prefix: &str) -> Vec<(String, Box<dyn Action>)> {
         entry(p, ":", workspace::OpenPalette),
         entry(p, "shift-;", workspace::OpenPalette),
         entry(p, "shift-w", workspace::OpenWorkspaces),
+        entry(p, "]", NextAgent),
+        entry(p, "[", PrevAgent),
+        // `}` / `{` are shift-] / shift-[; platforms report them either way.
+        entry(p, "}", NextWorkspace),
+        entry(p, "shift-]", NextWorkspace),
+        entry(p, "{", PrevWorkspace),
+        entry(p, "shift-[", PrevWorkspace),
         entry(p, "space", TogglePaneMode),
     ]
 }
@@ -466,6 +475,25 @@ crate::app::shortcuts::define_shortcuts! {
     ("Workspaces & tabs", "Go to tab 7", if cfg!(target_os = "macos") { "cmd-7" } else { "ctrl-7" }, ActivateTab7, None),
     ("Workspaces & tabs", "Go to tab 8", if cfg!(target_os = "macos") { "cmd-8" } else { "ctrl-8" }, ActivateTab8, None),
     ("Workspaces & tabs", "Go to last tab", if cfg!(target_os = "macos") { "cmd-9" } else { "ctrl-9" }, ActivateTab9, None),
+    // Beside the panes' ⌘] / ⌘[: ⌃⌘ moves between workspaces (like ⌃⌘K, the
+    // switcher) and ⌥⌘ between agent tabs; ⌘⌥↑/↓ add a text field's cursors.
+    // Off macOS Page Down / Up: Ctrl+Alt+[ is AltGr+[ on Windows (a character
+    // on Spanish and German layouts) and Ctrl+Alt+↑/↓ switch desktops on Linux.
+    ("Workspaces & tabs", "Next workspace", if cfg!(target_os = "macos") { "ctrl-cmd-]" } else { "ctrl-alt-pagedown" }, NextWorkspace, None),
+    ("Workspaces & tabs", "Previous workspace", if cfg!(target_os = "macos") { "ctrl-cmd-[" } else { "ctrl-alt-pageup" }, PrevWorkspace, None),
+    ("Workspaces & tabs", "Next agent", if cfg!(target_os = "macos") { "alt-cmd-]" } else { "ctrl-shift-pagedown" }, NextAgent, None),
+    ("Workspaces & tabs", "Previous agent", if cfg!(target_os = "macos") { "alt-cmd-[" } else { "ctrl-shift-pageup" }, PrevAgent, None),
+    // Workspace N: ⌃⌘1…9; off macOS Alt+1…9 (Ctrl+Alt+digit is AltGr, which
+    // types @ or # on many layouts).
+    ("Workspaces & tabs", "Go to workspace 1", if cfg!(target_os = "macos") { "ctrl-cmd-1" } else { "alt-1" }, GoToWorkspace1, None),
+    ("Workspaces & tabs", "Go to workspace 2", if cfg!(target_os = "macos") { "ctrl-cmd-2" } else { "alt-2" }, GoToWorkspace2, None),
+    ("Workspaces & tabs", "Go to workspace 3", if cfg!(target_os = "macos") { "ctrl-cmd-3" } else { "alt-3" }, GoToWorkspace3, None),
+    ("Workspaces & tabs", "Go to workspace 4", if cfg!(target_os = "macos") { "ctrl-cmd-4" } else { "alt-4" }, GoToWorkspace4, None),
+    ("Workspaces & tabs", "Go to workspace 5", if cfg!(target_os = "macos") { "ctrl-cmd-5" } else { "alt-5" }, GoToWorkspace5, None),
+    ("Workspaces & tabs", "Go to workspace 6", if cfg!(target_os = "macos") { "ctrl-cmd-6" } else { "alt-6" }, GoToWorkspace6, None),
+    ("Workspaces & tabs", "Go to workspace 7", if cfg!(target_os = "macos") { "ctrl-cmd-7" } else { "alt-7" }, GoToWorkspace7, None),
+    ("Workspaces & tabs", "Go to workspace 8", if cfg!(target_os = "macos") { "ctrl-cmd-8" } else { "alt-8" }, GoToWorkspace8, None),
+    ("Workspaces & tabs", "Go to last workspace", if cfg!(target_os = "macos") { "ctrl-cmd-9" } else { "alt-9" }, GoToWorkspace9, None),
     // Focus chords. Off macOS never bind plain ctrl-letter globally:
     // ctrl-l is the terminal's clear screen.
     ("Navigation", "Focus composer", if cfg!(target_os = "macos") { "cmd-l" } else { "ctrl-shift-l" }, FocusComposer, None),
@@ -508,11 +536,13 @@ fn bind_defaults(cx: &mut App) {
 
 /// Global chords off macOS that a focused terminal receives instead.
 /// Ctrl+2…8 are terminal control codes and Ctrl+6 is Vim's alternate buffer,
-/// so the tab chords stay with the shell.
+/// so the tab chords stay with the shell; Alt+1…9 are a shell's digit
+/// argument (readline, Emacs), so the workspace N chords stay with it too.
 #[cfg(not(target_os = "macos"))]
-const TERMINAL_KEEPS: [&str; 17] = [
+const TERMINAL_KEEPS: [&str; 26] = [
     "ctrl-t", "ctrl-w", "ctrl-b", "ctrl-k", "ctrl-o", "ctrl-q", "ctrl-[", "ctrl-]", "ctrl-1",
-    "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9",
+    "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9", "alt-1",
+    "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
 ];
 
 fn set_menus(cx: &mut App) {
@@ -804,12 +834,131 @@ mod tests {
             .collect();
         let expected: Vec<String> = [
             "h", "j", "k", "l", "v", "s", "x", "u", "c", "t", "shift-c", "n", "p", "1", "2", "3",
-            "4", "5", "6", "7", "8", "9", "i", "f", "g", "b", ":", "shift-;", "shift-w", "space",
+            "4", "5", "6", "7", "8", "9", "i", "f", "g", "b", ":", "shift-;", "shift-w", "]", "[",
+            "}", "shift-]", "{", "shift-[", "space",
         ]
         .into_iter()
         .map(|key| format!("{DEFAULT_LEADER} {key}"))
         .collect();
         assert_eq!(got, expected);
+    }
+
+    /// Moving between workspaces and agent tabs has direct chords (⌃⌘ / ⌥⌘
+    /// with ] [ on macOS, Page Down / Up chords elsewhere), ⌃⌘1…9 / Alt+1…9
+    /// for workspace N, and leader keys. Each resolves to its action alone,
+    /// in a text field and in a terminal, so no default (a text field's
+    /// multi-cursor, the terminal's keys) shares it, and the keymap file's
+    /// template lists them with those keys. Off macOS a focused terminal
+    /// keeps Alt+1…9 (a shell's digit argument), like Ctrl+1…9.
+    #[gpui::test]
+    fn workspace_and_agent_keys_reach_their_actions(cx: &mut TestAppContext) {
+        use gpui::{KeyContext, Keystroke};
+
+        cx.update(gpui_kit::init);
+        let messages = cx.update(|cx| bind_keys_from(keymap::Keymap::default(), cx));
+        assert!(messages.is_empty(), "{messages:?}");
+        let mac = cfg!(target_os = "macos");
+        let (next_space, prev_space, next_agent, prev_agent) = if mac {
+            ("ctrl-cmd-]", "ctrl-cmd-[", "alt-cmd-]", "alt-cmd-[")
+        } else {
+            (
+                "ctrl-alt-pagedown",
+                "ctrl-alt-pageup",
+                "ctrl-shift-pagedown",
+                "ctrl-shift-pageup",
+            )
+        };
+        let space_n = |n: usize| {
+            if mac {
+                format!("ctrl-cmd-{n}")
+            } else {
+                format!("alt-{n}")
+            }
+        };
+        let mut expected: Vec<(String, String)> = vec![
+            (next_space.into(), "gentle::NextWorkspace".into()),
+            (prev_space.into(), "gentle::PrevWorkspace".into()),
+            (next_agent.into(), "gentle::NextAgent".into()),
+            (prev_agent.into(), "gentle::PrevAgent".into()),
+            (format!("{DEFAULT_LEADER} ]"), "gentle::NextAgent".into()),
+            (format!("{DEFAULT_LEADER} ["), "gentle::PrevAgent".into()),
+            (
+                format!("{DEFAULT_LEADER} }}"),
+                "gentle::NextWorkspace".into(),
+            ),
+            (
+                format!("{DEFAULT_LEADER} shift-]"),
+                "gentle::NextWorkspace".into(),
+            ),
+            (
+                format!("{DEFAULT_LEADER} {{"),
+                "gentle::PrevWorkspace".into(),
+            ),
+            (
+                format!("{DEFAULT_LEADER} shift-["),
+                "gentle::PrevWorkspace".into(),
+            ),
+        ];
+        for n in 1..=9 {
+            expected.push((space_n(n), format!("gentle::GoToWorkspace{n}")));
+        }
+        let stacks = [
+            vec![
+                KeyContext::parse("GentleWorkspace").unwrap(),
+                KeyContext::parse("GentleSession").unwrap(),
+                KeyContext::parse("Input").unwrap(),
+            ],
+            vec![
+                KeyContext::parse("GentleWorkspace").unwrap(),
+                KeyContext::parse("Terminal").unwrap(),
+            ],
+        ];
+        for (in_terminal, stack) in [false, true].into_iter().zip(&stacks) {
+            for (keys, action) in &expected {
+                let input: Vec<Keystroke> = keys
+                    .split(' ')
+                    .map(|k| Keystroke::parse_with_os(k, OperatingSystem::Mac).unwrap())
+                    .collect();
+                let (route, pending) = cx.update(|cx| {
+                    let (route, pending) =
+                        cx.key_bindings().borrow().bindings_for_input(&input, stack);
+                    let names: Vec<String> = route
+                        .iter()
+                        .map(|b| b.action().name().to_string())
+                        .collect();
+                    (names, pending)
+                });
+                assert!(!pending, "{keys} waits for more keys");
+                let kept = in_terminal && !mac && keys.starts_with("alt-");
+                let want: &[String] = if kept {
+                    &[]
+                } else {
+                    std::slice::from_ref(action)
+                };
+                assert_eq!(route, want, "{keys} in {stack:?}");
+            }
+        }
+        let text = cx.update(|cx| keymap_template(&Some(DEFAULT_LEADER.to_string()), cx));
+        for (name, keys) in [
+            ("gentle::NextWorkspace", next_space),
+            ("gentle::PrevWorkspace", prev_space),
+            ("gentle::NextAgent", next_agent),
+            ("gentle::PrevAgent", prev_agent),
+        ] {
+            let line = text
+                .lines()
+                .find(|l| l.starts_with("//   ") && l.split_whitespace().nth(1) == Some(name))
+                .unwrap_or_else(|| panic!("{name} is not in the template"));
+            assert!(line.contains(keys), "{line}");
+        }
+        let line = text
+            .lines()
+            .find(|l| {
+                l.starts_with("//   ")
+                    && l.split_whitespace().nth(1) == Some("gentle::GoToWorkspace9")
+            })
+            .expect("GoToWorkspace9 is in the template");
+        assert!(line.contains(&space_n(9)), "{line}");
     }
 
     /// A configured prefix leads every leader binding.

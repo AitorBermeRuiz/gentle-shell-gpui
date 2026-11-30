@@ -25,7 +25,7 @@ use gentle_core::activity::{
     AgentTally, AgentTask, Progress, ProjectedProgress, Thread, ThreadItem, format_cost,
     helper_progress, is_active_status,
 };
-use gentle_core::gentle_state::{Job, JobOutcome};
+use gentle_core::gentle_state::{Job, JobOutcome, JobTally};
 use gentle_core::transcript::format_tokens;
 
 /// How often the job output on screen is read again while the job runs.
@@ -318,6 +318,10 @@ pub(super) struct JobRow {
     label: String,
     state: String,
     outcome: JobOutcome,
+    exit_code: Option<i64>,
+    /// Wall-clock milliseconds; the legacy records carry none.
+    started_at: Option<u64>,
+    ended_at: Option<u64>,
 }
 
 impl JobRow {
@@ -329,12 +333,34 @@ impl JobRow {
         &self.id
     }
 
+    pub(super) fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub(super) fn outcome(&self) -> JobOutcome {
+        self.outcome
+    }
+
+    /// `running`, `done` or `failed · exit 2`.
+    pub(super) fn status(&self) -> String {
+        gentle_core::gentle_state::job_status(self.outcome, self.exit_code)
+    }
+
+    /// How long it has run (`12.0s`, `3m4s`), where its start is known.
+    pub(super) fn elapsed(&self, now: u64) -> Option<String> {
+        gentle_core::gentle_state::job_elapsed_ms(self.started_at, self.ended_at, now)
+            .map(ui::format_duration)
+    }
+
     fn from_legacy(job: &Job) -> Self {
         Self {
             id: job.id.clone(),
             label: job.display_label(),
             state: job.state_text(),
             outcome: job.outcome(),
+            exit_code: job.exit_code,
+            started_at: None,
+            ended_at: None,
         }
     }
 
@@ -359,6 +385,12 @@ impl JobRow {
                 None => job.status.clone(),
             },
             outcome,
+            exit_code: match job.exit_code {
+                Some(JobExitCode::Code(code)) => Some(i64::from(code)),
+                _ => None,
+            },
+            started_at: Some(job.started_at),
+            ended_at: job.ended_at,
         }
     }
 }
@@ -367,7 +399,7 @@ impl SessionView {
     /// This tab's numbers for the resource diagnostics.
     pub fn resources(&self) -> crate::features::diagnostics::TabResources {
         let helpers = self.helpers();
-        let jobs = self.job_rows();
+        let jobs = self.job_tally();
         let process = self.process();
         crate::features::diagnostics::TabResources {
             backend: process.as_ref().map(|p| {
@@ -376,8 +408,8 @@ impl SessionView {
             }),
             agents: helpers.len(),
             agents_running: helpers.iter().filter(|h| h.is_active()).count(),
-            jobs: jobs.len(),
-            jobs_running: jobs.iter().filter(|j| j.is_running()).count(),
+            jobs: jobs.total,
+            jobs_running: jobs.running,
             items: self.transcript.items.len(),
             startup: self
                 .backend
@@ -386,10 +418,11 @@ impl SessionView {
         }
     }
 
-    /// Every background job, newest data source first: the structured list
-    /// once the channel seeded it, the legacy records otherwise.
+    /// Every background job, newest first: the structured list once the
+    /// channel seeded it, the legacy records (already newest first, with no
+    /// start time) otherwise.
     pub(super) fn job_rows(&self) -> Vec<JobRow> {
-        if self.desktop.jobs_ready() {
+        let mut rows: Vec<JobRow> = if self.desktop.jobs_ready() {
             self.desktop
                 .jobs()
                 .iter()
@@ -397,7 +430,24 @@ impl SessionView {
                 .collect()
         } else {
             self.activity.jobs.iter().map(JobRow::from_legacy).collect()
+        };
+        gentle_core::gentle_state::newest_first(&mut rows, |row| row.started_at);
+        rows
+    }
+
+    /// Open the Agents window on its Jobs tab with job `id`'s output open
+    /// (where Gentle Shell can read it).
+    pub(super) fn show_job(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.agents_panel.tab = AgentsTab::Jobs;
+        self.open_agents(None, cx);
+        if !self.desktop.output().job().is_some_and(|job| job.id == id) {
+            self.toggle_job_output(id, cx);
         }
+    }
+
+    /// How many jobs run, of how many: the composer's Jobs chip.
+    pub(super) fn job_tally(&self) -> JobTally {
+        JobTally::of(self.job_rows().iter().map(JobRow::outcome))
     }
 
     /// What job `id`'s row shows of its output.
@@ -517,11 +567,7 @@ impl SessionView {
                 .job_rows()
                 .iter()
                 .map(|row| {
-                    let status = match row.outcome {
-                        JobOutcome::Running => "running",
-                        JobOutcome::Succeeded => "done",
-                        JobOutcome::Failed => "failed",
-                    };
+                    let status = row.outcome.word();
                     let mut job = json!({"id": row.id, "label": row.label, "status": status, "state": row.state});
                     if let Some((_, output)) = watched.as_ref().filter(|(id, _)| *id == row.id) {
                         job["output"] = output.clone().into();
