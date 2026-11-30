@@ -969,8 +969,8 @@ mod tests {
             ws.run_palette_action(PaletteAction::NewTab, window, cx);
 
             assert_eq!(ws.current, 0, "same workspace");
-            assert_eq!(ws.space().tabs.len(), 2);
-            assert_eq!(ws.space().active, 1, "the new tab is shown");
+            assert_eq!(ws.space().unwrap().tabs.len(), 2);
+            assert_eq!(ws.space().unwrap().active, 1, "the new tab is shown");
             let new = ws.focused_pane().unwrap();
             assert_ne!(new, first);
             assert!(ws.panes[&new].item.focus.is_focused(window));
@@ -979,7 +979,7 @@ mod tests {
             assert_ne!(opened.entity_id(), shown.entity_id());
             assert_eq!(opened.read(cx).cwd(), &saved.cwd, "same folder");
 
-            assert_eq!(ws.space().tabs[0].leaves(), [first]);
+            assert_eq!(ws.space().unwrap().tabs[0].leaves(), [first]);
             let kept = ws.panes[&first].session.clone().unwrap();
             assert_eq!(kept.entity_id(), shown.entity_id());
             assert_eq!(shown.read(cx).conversation(), conversation);
