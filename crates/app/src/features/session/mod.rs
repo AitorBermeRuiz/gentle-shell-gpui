@@ -16,6 +16,7 @@ use gentle_core::double_interrupt::{self, Outcome};
 use gentle_core::transcript::{NoticeLevel, Transcript};
 
 mod agents;
+mod agents_dock;
 mod attachments;
 mod builtins;
 mod events;
@@ -63,6 +64,10 @@ pub enum SessionEvent {
     ChromeChanged,
     /// The session's Agents window was opened or closed.
     AgentsPanelChanged,
+    /// A helper was picked in the composer's Helpers card: show its
+    /// activity in the docked Agents panel when it is open, else in the
+    /// Agents window ([`SessionView::show_agent_activity`]).
+    OpenAgentActivity(String),
     /// A Gentle Shell command whose UI is terminal-only was run (typed or
     /// from the palette): open the app's own screen for it instead.
     OpenScreen(gentle_core::commands::Screen),
@@ -198,6 +203,7 @@ pub struct SessionView {
     dialog_input: Entity<TextareaState>,
     activity: state::TurnActivity,
     agents_panel: AgentsPanel,
+    agents_dock: agents::AgentsDockState,
     /// This session's live permission mode (Gentle Shell's `gentle:mode`
     /// status), and the default new sessions start in. Both follow Desktop
     /// RPC's `get_permission_mode` / `set_permission_mode` /
@@ -425,6 +431,7 @@ impl SessionView {
             dialog_input,
             activity: state::TurnActivity::default(),
             agents_panel: AgentsPanel::default(),
+            agents_dock: agents::AgentsDockState::default(),
             mode: None,
             default_mode: crate::shared::gentle_state::read_default_mode(
                 &pi_rpc::resolve_homes().config,

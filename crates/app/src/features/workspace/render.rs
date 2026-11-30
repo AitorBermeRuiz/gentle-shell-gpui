@@ -252,6 +252,10 @@ impl Render for Workspace {
         let files_resizing = self.sidebar_drag_active(Side::Files, cx);
         let files_sidebar = self.right_sidebar_view().filter(|_| files_width > 0.);
         let floating_sidebar = self.right_sidebar_view().filter(|_| right_overlay);
+        self.sync_agents_dock(
+            self.sidebar_agents_active && (files_sidebar.is_some() || floating_sidebar.is_some()),
+            cx,
+        );
         let overlay_width = self.files_sidebar_width.min(floating_width);
         // Native web views would cover a screen or a dialog opened over
         // them, and swallow the pointer while a pane is dragged over them;
