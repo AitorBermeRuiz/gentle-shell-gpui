@@ -43,6 +43,7 @@ mod shell_status;
 mod sign_ins;
 mod snapshot;
 mod theme;
+mod todo_style;
 mod tower;
 mod upgrade;
 mod view;

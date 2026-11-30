@@ -30,6 +30,8 @@ pub(super) struct TabEntry {
     pub needs_you: bool,
     /// Panes tiled in the tab.
     pub panes: usize,
+    /// Its agent's task list (drawn while Progress on tab is on).
+    pub todo: Option<crate::features::session::TodoBrief>,
 }
 
 impl TabEntry {
@@ -200,6 +202,7 @@ impl Workspace {
                             running: false,
                             needs_you: false,
                             panes: saved.layout.len(),
+                            todo: None,
                         }
                     }
                     TabState::Built { tree, focused } => {
@@ -221,6 +224,7 @@ impl Workspace {
                                 .iter()
                                 .any(|pane| self.panes.get(pane).is_some_and(|p| p.needs_you)),
                             panes: leaves.len(),
+                            todo: self.tab_todo(tab),
                         }
                     }
                 }

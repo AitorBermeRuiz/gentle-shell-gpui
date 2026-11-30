@@ -211,6 +211,18 @@ impl Workspace {
                 d.child(Icon::new(IconName::Pin).xsmall().text_color(ui::faint()))
             })
             .children(tab.status_dot(cx.reduce_motion()))
+            .when_some(
+                tab.todo
+                    .as_ref()
+                    .filter(|_| crate::features::session::todo_style::tab_progress(cx)),
+                |d, brief| {
+                    d.child(crate::features::workspace::view::tab_todo_ring(
+                        ("sidebar-tab-todo", tab.id),
+                        brief,
+                        13.,
+                    ))
+                },
+            )
             .when(tab.panes > 1, |d| {
                 d.child(
                     div()

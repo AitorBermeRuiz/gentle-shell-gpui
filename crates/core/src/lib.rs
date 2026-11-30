@@ -46,6 +46,7 @@ pub mod session_title;
 pub mod sessions;
 pub mod setup;
 pub mod text;
+pub mod todo_view;
 pub mod tools;
 pub mod tower;
 pub mod transcript;

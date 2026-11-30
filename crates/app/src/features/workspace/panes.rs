@@ -173,6 +173,7 @@ impl Workspace {
             title: SharedString::default(),
             running: false,
             needs_you: false,
+            todo: None,
             _subscriptions: subscriptions,
         };
         pane.sync_chrome(cx);
@@ -448,6 +449,7 @@ impl Workspace {
             title: SharedString::default(),
             running: false,
             needs_you: false,
+            todo: None,
             _subscriptions: subscriptions,
         };
         pane.sync_chrome(cx);
@@ -502,6 +504,7 @@ impl Workspace {
             title: SharedString::default(),
             running: false,
             needs_you: false,
+            todo: None,
             _subscriptions: Vec::new(),
         };
         pane.sync_chrome(cx);

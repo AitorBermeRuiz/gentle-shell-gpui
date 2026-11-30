@@ -352,6 +352,15 @@ impl JobRow {
             .map(ui::format_duration)
     }
 
+    /// Its state as the peer names it ("running", "exit 0", …).
+    pub(super) fn state(&self) -> &str {
+        &self.state
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        self.outcome == JobOutcome::Failed
+    }
+
     fn from_legacy(job: &Job) -> Self {
         Self {
             id: job.id.clone(),
@@ -512,6 +521,16 @@ impl SessionView {
             }
         });
         cx.notify();
+    }
+
+    /// Open the Agents window's Jobs tab on job `id`, its output unfolded
+    /// where the peer offers it.
+    pub(super) fn open_job(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.agents_panel.tab = AgentsTab::Jobs;
+        self.open_agents(None, cx);
+        if self.desktop.output().job().is_none_or(|job| job.id != id) {
+            self.toggle_job_output(id, cx);
+        }
     }
 
     /// Close the job output on screen and stop its poll.
@@ -691,6 +710,8 @@ pub(super) fn job_row(
                     .icon(Icon::new(IconName::OctagonX))
                     .tooltip("Cancel this job")
                     .on_click(move |_, _, cx| {
+                        // Not a click on the row it sits in.
+                        cx.stop_propagation();
                         let _ = view.update(cx, |this, cx| this.cancel_running_job(id.clone(), cx));
                     }),
             )

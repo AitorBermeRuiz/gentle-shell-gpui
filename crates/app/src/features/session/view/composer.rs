@@ -632,6 +632,11 @@ impl SessionView {
                 self.models.current.as_ref().is_some_and(|m| m.reasoning),
                 |this| this.child(self.render_effort_picker(collapse, cx)),
             )
+            .when(
+                crate::features::session::todo_style::style(cx)
+                    == gentle_core::todo_view::TodoStyle::Chip,
+                |this| this.children(self.render_todo_chip(collapse)),
+            )
             // The plan-limits chip keeps its width; the model picker before
             // it is the one that shrinks in a narrow pane.
             .when_some(
@@ -911,7 +916,20 @@ impl SessionView {
             .children(self.render_dialog(cx))
             .children(self.render_review_confirm(cx))
             .child(self.render_activity(rem_size, cx))
-            .child(composer)
+            // Drawer: the task list rises from behind the input box, so the
+            // sheet goes first and the box paints over its tucked-in edge.
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .min_w_0()
+                    .when(
+                        crate::features::session::todo_style::style(cx)
+                            == gentle_core::todo_view::TodoStyle::Drawer,
+                        |d| d.children(self.render_todo_drawer(cx)),
+                    )
+                    .child(composer),
+            )
             .children(self.render_kisses());
         (main.into_any_element(), strip)
     }

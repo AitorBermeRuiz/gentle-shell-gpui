@@ -146,7 +146,7 @@ impl SessionView {
                     && self.desktop.sections().todo().is_none()
                     && let Some(tasks) = tools::todo_tasks(details)
                 {
-                    self.todo.apply(tasks);
+                    self.apply_todo(tasks, cx);
                 }
                 self.activity.tool_ended(event);
                 if event["toolName"] == "gentle_design"

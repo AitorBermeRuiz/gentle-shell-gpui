@@ -11,6 +11,13 @@ impl Workspace {
 
     // The chrome reads each pane's `title`/`running` snapshot, never the
     // views themselves: see `Pane::title`.
+    /// The task list a tab's ring shows: its first agent's that has one.
+    pub(super) fn tab_todo(&self, tab: &Tab) -> Option<crate::features::session::TodoBrief> {
+        tab.leaves()
+            .iter()
+            .find_map(|id| self.panes.get(id).and_then(|p| p.todo.clone()))
+    }
+
     pub(super) fn tab_running(&self, tab: &Tab) -> bool {
         tab.leaves()
             .iter()
@@ -317,6 +324,12 @@ impl Workspace {
                                     .into_any_element()
                             }
                         },
+                    )
+                    .when_some(
+                        crate::features::session::todo_style::tab_progress(cx)
+                            .then(|| self.tab_todo(tab))
+                            .flatten(),
+                        |d, brief| d.child(tab_todo_ring(("tab-todo", tab.id), &brief, 14.)),
                     )
                     .when(count > 1, |d| {
                         d.child(
@@ -1058,6 +1071,22 @@ fn drop_overlay(zone: DropZone) -> impl IntoElement {
         DropZone::Center => area.inset_0(),
     };
     ui::popover_in(("pane-drop", zone as usize), area)
+}
+
+/// The ring an agent tab carries with Progress on tab on; its tooltip lists
+/// the tasks.
+pub(super) fn tab_todo_ring(
+    id: impl Into<ElementId>,
+    brief: &crate::features::session::TodoBrief,
+    size: f32,
+) -> Stateful<Div> {
+    let lines = brief.lines.clone();
+    div()
+        .id(id)
+        .flex_none()
+        .size(rems(size / 16.))
+        .child(crate::features::session::tab_ring(brief, rems(size / 16.)))
+        .tooltip(move |window, cx| Tooltip::new(lines.clone()).build(window, cx))
 }
 
 #[cfg(test)]
