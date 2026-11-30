@@ -314,9 +314,13 @@ fn bind_keys_from(user: keymap::Keymap, cx: &mut App) -> Vec<String> {
                 .join(" ")
         })
         .collect();
+    let defaults = bound_keys(cx);
     let mut bindings = Vec::new();
     for entry in &user.bindings {
         if let Some(issue) = keymap::contextual_override_warning(entry, &globals) {
+            messages.push(issue.describe());
+        }
+        if let Some(issue) = keymap::replaced_warning(entry, &defaults) {
             messages.push(issue.describe());
         }
         match user_binding(entry, cx) {
@@ -331,7 +335,30 @@ fn bind_keys_from(user: keymap::Keymap, cx: &mut App) -> Vec<String> {
         }
     }
     cx.bind_keys(bindings);
+    if let Some(issue) = keymap::leader_warning(&user.leader, &bound_keys(cx)) {
+        messages.push(issue.describe());
+    }
     messages
+}
+
+/// Every binding in the keymap right now that runs an action (unbinds left
+/// out), as the keymap file spells it.
+fn bound_keys(cx: &App) -> Vec<keymap::DefaultKey> {
+    cx.key_bindings()
+        .borrow()
+        .bindings()
+        .filter(|b| !b.action().as_any().is::<NoAction>())
+        .map(|b| keymap::DefaultKey {
+            keys: b
+                .keystrokes()
+                .iter()
+                .map(keystroke_string)
+                .collect::<Vec<_>>()
+                .join(" "),
+            action: b.action().name().to_string(),
+            context: b.predicate().map(|p| p.to_string()),
+        })
+        .collect()
 }
 
 /// A `keymap.json` entry as a GPUI binding; the error names what GPUI rejects
@@ -642,6 +669,52 @@ mod tests {
         // And the reload still keeps the terminal's Tab bindings.
         assert_eq!(resolve(cx, "tab"), "terminal::Complete");
         assert_eq!(resolve(cx, "shift-tab"), "terminal::BackTab");
+    }
+
+    /// Keys a user entry or the leader take from another action are reported
+    /// with what they run now; the entry wins, even over a text field's key.
+    #[gpui::test]
+    fn replaced_keys_are_reported_with_what_they_run_now(cx: &mut TestAppContext) {
+        use gpui::{KeyContext, Keystroke};
+
+        cx.update(gpui_kit::init);
+        cx.update(|cx| cx.bind_keys([KeyBinding::new("ctrl-alt-9", Probe, Some("Input"))]));
+        let user = keymap::parse(
+            r#"{"leader": "ctrl-a", "bindings": [
+                {"keys": "leader x", "action": "gentle::NewTab"},
+                {"keys": "ctrl-alt-9", "action": "gentle::NewTab"},
+                {"keys": "leader q", "action": "gentle::ClosePane"}
+            ]}"#,
+        );
+        let messages = cx.update(|cx| bind_keys_from(user, cx));
+        assert_eq!(messages.len(), 3, "{messages:?}");
+        assert_eq!(
+            messages[0],
+            "keymap.json bindings[0]: \"ctrl-a x\" now runs gentle::NewTab instead of gentle::ClosePane"
+        );
+        assert_eq!(
+            messages[1],
+            "keymap.json bindings[1]: \"ctrl-alt-9\" now runs gentle::NewTab instead of keymap_test::Probe (in Input)"
+        );
+        assert!(
+            messages[2].starts_with(
+                "keymap.json: leader \"ctrl-a\" now starts the leader keys instead of "
+            ) && messages[2].ends_with("; press ctrl-a twice to run it"),
+            "{messages:?}"
+        );
+        let input = [
+            KeyContext::parse("GentleWorkspace").unwrap(),
+            KeyContext::parse("Input").unwrap(),
+        ];
+        let first = cx.update(|cx| {
+            cx.key_bindings()
+                .borrow()
+                .bindings_for_input(&[Keystroke::parse("ctrl-alt-9").unwrap()], &input)
+                .0
+                .first()
+                .map(|b| b.action().name().to_string())
+        });
+        assert_eq!(first.as_deref(), Some("gentle::NewTab"));
     }
 
     /// "Open keymap file" lists every action a keymap entry can name, with

@@ -1,7 +1,9 @@
 //! The ⌃Space leader: once the prefix is pressed it owns the sequence,
 //! whatever view had focus (terminal, composer, Files, Changes, the canvas),
 //! so a lone ⌃Space waits for the next key instead of timing out into that
-//! view. Esc cancels and gives focus back exactly as it was.
+//! view. The leader wins over a key of the focused view with the same keys
+//! (text fields bind `ctrl-a`); pressing it twice runs that key's action.
+//! Esc cancels and gives focus back exactly as it was.
 
 use super::*;
 use crate::app::leader;
@@ -54,8 +56,8 @@ impl LeaderSelection {
             return None;
         }
         let input = vec![key.clone()];
-        let (exact, pending) = map.bindings_for_input(&input, &context);
-        (exact.is_empty() && pending).then_some(Self { input, context })
+        let (_, pending) = map.bindings_for_input(&input, &context);
+        pending.then_some(Self { input, context })
     }
 
     fn choose(&mut self, key: &Keystroke, map: &Keymap) -> Choice {
@@ -71,6 +73,14 @@ impl LeaderSelection {
             return Choice::Dispatch(binding.action().boxed_clone());
         }
         self.input.pop();
+        // The leader twice: what the leader alone runs in the view it
+        // started from.
+        if self.input.len() == 1 && keystroke_string(&self.input[0]) == keystroke_string(key) {
+            let (bindings, _) = map.bindings_for_input(&self.input, &self.context);
+            if let Some(binding) = bindings.first() {
+                return Choice::Dispatch(binding.action().boxed_clone());
+            }
+        }
         Choice::Keep
     }
 }
@@ -214,5 +224,36 @@ mod tests {
             LeaderSelection::start(&fn_prefix, "fn-a", vec![], &fn_map).is_some(),
             "a function modifier must be formatted and matched"
         );
+    }
+
+    /// A leader a text field also binds (`ctrl-a` moves to line start) still
+    /// starts the guide there; its keys dispatch, and the leader pressed again
+    /// runs the field's own action.
+    #[gpui::test]
+    fn leader_wins_over_a_text_field_key_and_twice_runs_it(_cx: &mut TestAppContext) {
+        use crate::features::workspace::{ClosePane, FocusComposer};
+        use gpui_kit::KeyContext;
+
+        let map = Keymap::new(vec![
+            KeyBinding::new("ctrl-a", FocusComposer, Some("Input")),
+            KeyBinding::new("ctrl-a q", ClosePane, None),
+        ]);
+        let context = vec![
+            KeyContext::parse("GentleWorkspace").unwrap(),
+            KeyContext::parse("Input").unwrap(),
+        ];
+        let prefix = Keystroke::parse("ctrl-a").unwrap();
+        let mut selection =
+            LeaderSelection::start(&prefix, "ctrl-a", context.clone(), &map).unwrap();
+        let Choice::Dispatch(action) = selection.choose(&Keystroke::parse("q").unwrap(), &map)
+        else {
+            panic!("the leader key must dispatch");
+        };
+        assert_eq!(action.name(), ClosePane.name());
+        let mut selection = LeaderSelection::start(&prefix, "ctrl-a", context, &map).unwrap();
+        let Choice::Dispatch(action) = selection.choose(&prefix, &map) else {
+            panic!("the leader twice must run the field's action");
+        };
+        assert_eq!(action.name(), FocusComposer.name());
     }
 }

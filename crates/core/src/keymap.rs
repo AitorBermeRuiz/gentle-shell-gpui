@@ -101,7 +101,7 @@ pub fn parse(text: &str) -> Keymap {
         None | Some(Value::Null) => {}
         Some(Value::Array(entries)) => {
             for (index, entry) in entries.iter().enumerate() {
-                match binding(index, entry) {
+                match binding(index, entry, &keymap.leader) {
                     Ok(b) => keymap.bindings.push(b),
                     Err(message) => keymap.errors.push(Issue {
                         index: Some(index),
@@ -275,13 +275,27 @@ fn leader_ok(value: &Value) -> Result<String, String> {
     Ok(keys.into())
 }
 
-fn binding(index: usize, entry: &Value) -> Result<Binding, String> {
+/// The word that stands for the leader key in an entry's `keys`.
+pub const LEADER_WORD: &str = "leader";
+
+fn binding(index: usize, entry: &Value, leader: &str) -> Result<Binding, String> {
     let entry = entry.as_object().ok_or("expected an object")?;
     let keys = entry
         .get("keys")
         .and_then(Value::as_str)
         .ok_or("\"keys\" must be a string")?;
-    validate_keys(keys).map_err(|e| format!("keys {keys:?}: {e}"))?;
+    let keys = keys
+        .split_whitespace()
+        .map(|stroke| {
+            if stroke == LEADER_WORD {
+                leader
+            } else {
+                stroke
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    validate_keys(&keys).map_err(|e| format!("keys {keys:?}: {e}"))?;
     let action = match entry.get("action") {
         Some(Value::Null) => None,
         Some(Value::String(name)) if !name.trim().is_empty() => Some(name.trim().to_string()),
@@ -294,7 +308,7 @@ fn binding(index: usize, entry: &Value) -> Result<Binding, String> {
     };
     Ok(Binding {
         index,
-        keys: keys.split_whitespace().collect::<Vec<_>>().join(" "),
+        keys,
         action,
         context,
     })
@@ -364,7 +378,8 @@ fn json_error(e: &serde_json::Error) -> String {
     format!("not valid JSON at line {line}: {plain}; using the default shortcuts")
 }
 
-/// One default binding, as the template's reference lists it.
+/// One bound key: the template's reference lists the defaults, and the
+/// replace notices compare user entries and the leader against them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefaultKey {
     /// A keystroke or a space-separated sequence (`ctrl-space f`).
@@ -395,13 +410,17 @@ pub fn template(leader: &str, actions: &[String], defaults: &[DefaultKey]) -> St
          // After editing, run \"Reload keymap\" (palette or Configuration > Keyboard).\n\
          //\n\
          // \"leader\": the prefix of the leader keys (default \"{DEFAULT_LEADER}\"), one key with a\n\
-         //   modifier such as \"ctrl-a\". Every \"{leader} …\" key below follows it.\n\
+         //   modifier such as \"ctrl-a\". Every \"{leader} …\" key below follows it. It wins over\n\
+         //   a key with the same keys in the focused view (text fields use ctrl-a to go to\n\
+         //   line start); press the leader twice to run that key.\n\
          // \"bindings\": entries applied on top of the defaults, for example\n\
          //   {{ \"keys\": \"cmd-shift-p\", \"action\": \"gentle::OpenPalette\" }},\n\
-         //   {{ \"keys\": \"{leader} o\", \"action\": \"gentle::FocusFiles\", \"context\": \"GentleWorkspace\" }},\n\
+         //   {{ \"keys\": \"leader o\", \"action\": \"gentle::FocusFiles\", \"context\": \"GentleWorkspace\" }},\n\
          //   {{ \"keys\": \"cmd-l\", \"action\": null }}  (null unbinds those keys)\n\
+         //   An entry replaces whatever its keys ran; the Keymap pop-up lists what changed.\n\
          // \"keys\": modifiers (cmd, ctrl, alt, shift, fn) then the key, joined by \"-\";\n\
-         //   a space separates the keys of a sequence (\"{leader} o\").\n\
+         //   a space separates the keys of a sequence (\"leader o\"). The word leader stands\n\
+         //   for the leader key, so the entry follows it when you change it.\n\
          // \"context\" (optional; everywhere when omitted): GentleWorkspace (with pane_mode\n\
          //   while pane mode is on), GentleSession (an agent pane), Terminal, FileTree,\n\
          //   GentleChanges (both with Input while typing, vim with Vim keys on),\n\
@@ -503,6 +522,51 @@ pub fn contextual_override_warning(entry: &Binding, globals: &[String]) -> Optio
                 entry.keys
             ),
         })
+}
+
+/// The notice for an entry that takes keys already bound to another action
+/// where the entry applies (everywhere without a context, else in that same
+/// context): what the keys run now and what they ran. `None` for an unbind,
+/// the same action, or keys nothing else binds there.
+pub fn replaced_warning(entry: &Binding, bound: &[DefaultKey]) -> Option<Issue> {
+    let action = entry.action.as_deref()?;
+    let replaced = describe_bound(bound.iter().filter(|b| {
+        b.action != action
+            && same_keys(&b.keys, &entry.keys)
+            && (entry.context.is_none() || b.context == entry.context)
+    }));
+    (!replaced.is_empty()).then(|| Issue {
+        index: Some(entry.index),
+        message: format!("\"{}\" now runs {action} instead of {replaced}", entry.keys),
+    })
+}
+
+/// The notice for a leader that is also a key of its own somewhere (text
+/// fields bind `ctrl-a`): the leader wins, and pressing it twice runs the
+/// replaced action. `None` when nothing else binds it.
+pub fn leader_warning(leader: &str, bound: &[DefaultKey]) -> Option<Issue> {
+    let replaced = describe_bound(bound.iter().filter(|b| same_keys(&b.keys, leader)));
+    (!replaced.is_empty()).then(|| {
+        file_issue(format!(
+            "leader \"{leader}\" now starts the leader keys instead of {replaced}; \
+             press {leader} twice to run it"
+        ))
+    })
+}
+
+/// `action (in Context), …`, each once.
+fn describe_bound<'a>(bound: impl Iterator<Item = &'a DefaultKey>) -> String {
+    let mut shown: Vec<String> = Vec::new();
+    for b in bound {
+        let one = match &b.context {
+            Some(c) => format!("{} (in {c})", b.action),
+            None => b.action.clone(),
+        };
+        if !shown.contains(&one) {
+            shown.push(one);
+        }
+    }
+    shown.join(", ")
 }
 
 #[cfg(test)]
@@ -874,5 +938,86 @@ mod tests {
         assert_eq!(parsed.leader, "ctrl-a");
         assert!(text.contains("\"action\": null"), "{text}");
         assert!(text.contains("GentleWorkspace"), "{text}");
+    }
+
+    /// `leader` in `keys` stands for the leader key, so entries follow it when
+    /// the leader changes; without a `leader` the default one is used.
+    #[test]
+    fn leader_word_in_keys_follows_the_leader() {
+        let k = parse(
+            r#"{"leader": "ctrl-a", "bindings": [
+                {"keys": "leader q", "action": "gentle::ClosePane"},
+                {"keys": "ctrl-a  x", "action": "gentle::ClosePane"}
+            ]}"#,
+        );
+        assert!(k.errors.is_empty(), "{:?}", k.errors);
+        assert_eq!(k.bindings[0].keys, "ctrl-a q");
+        assert_eq!(k.bindings[1].keys, "ctrl-a x");
+        let k = parse(r#"{"bindings": [{"keys": "leader q", "action": "gentle::ClosePane"}]}"#);
+        assert_eq!(k.bindings[0].keys, "ctrl-space q");
+    }
+
+    /// An entry that takes keys already bound to another action says which
+    /// one it replaces and what the keys run now; the same action, an unbind,
+    /// a context the entry doesn't cover or other keys say nothing.
+    #[test]
+    fn replaced_warning_names_what_an_entry_takes_over() {
+        let bound = [
+            key("ctrl-space x", "gentle::ClosePane", None),
+            key("ctrl-a", "input::MoveHome", Some("Input")),
+            key("ctrl-a", "input::SelectAll", Some("Editor")),
+            key("cmd-l", "gentle::FocusComposer", None),
+        ];
+        let warn = |entry: Binding| replaced_warning(&entry, &bound).map(|i| i.describe());
+        assert_eq!(
+            warn(b(0, "ctrl-space x", Some("gentle::NewTab"), None)).as_deref(),
+            Some(
+                "keymap.json bindings[0]: \"ctrl-space x\" now runs gentle::NewTab instead of gentle::ClosePane"
+            )
+        );
+        assert_eq!(
+            warn(b(1, "ctrl-a", Some("gentle::NewTab"), None)).as_deref(),
+            Some(
+                "keymap.json bindings[1]: \"ctrl-a\" now runs gentle::NewTab instead of input::MoveHome (in Input), input::SelectAll (in Editor)"
+            )
+        );
+        assert_eq!(
+            warn(b(2, "ctrl-a", Some("gentle::NewTab"), Some("Input"))).as_deref(),
+            Some(
+                "keymap.json bindings[2]: \"ctrl-a\" now runs gentle::NewTab instead of input::MoveHome (in Input)"
+            )
+        );
+        assert_eq!(
+            warn(b(3, "ctrl-space x", Some("gentle::ClosePane"), None)),
+            None
+        );
+        assert_eq!(warn(b(4, "cmd-l", None, None)), None);
+        assert_eq!(
+            warn(b(5, "ctrl-a", Some("gentle::NewTab"), Some("Terminal"))),
+            None
+        );
+        assert_eq!(
+            warn(b(6, "ctrl-space q", Some("gentle::NewTab"), None)),
+            None
+        );
+    }
+
+    /// A leader that is also a key of its own says what it replaces and how
+    /// to reach that action now; a leader nothing else binds says nothing.
+    #[test]
+    fn leader_warning_names_what_the_leader_takes_over() {
+        let bound = [
+            key("ctrl-a", "input::MoveHome", Some("Input")),
+            key("ctrl-a x", "gentle::ClosePane", None),
+        ];
+        assert_eq!(
+            leader_warning("ctrl-a", &bound)
+                .map(|i| i.describe())
+                .as_deref(),
+            Some(
+                "keymap.json: leader \"ctrl-a\" now starts the leader keys instead of input::MoveHome (in Input); press ctrl-a twice to run it"
+            )
+        );
+        assert_eq!(leader_warning("ctrl-space", &bound), None);
     }
 }
