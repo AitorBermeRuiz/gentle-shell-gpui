@@ -565,6 +565,9 @@ pub struct Workspace {
     leader: Option<(Option<FocusHandle>, LeaderSelection)>,
     /// Panes and tabs closed, most recent last, to reopen.
     closed: Vec<closed::Closed>,
+    /// Folders last opened or closed as workspaces (canonical), most recent
+    /// first; saved with the workspaces.
+    recent_folders: Vec<PathBuf>,
     /// gentle-stream, behind the title bar's ♪ button.
     music: Entity<Music>,
     /// Simulators and emulators, docked at the right or floating.
@@ -721,6 +724,7 @@ impl Workspace {
             pane_mode_focus: cx.focus_handle(),
             leader: None,
             closed: Vec::new(),
+            recent_folders: saved.recent_folders,
             music,
             devices,
             focus: cx.focus_handle(),

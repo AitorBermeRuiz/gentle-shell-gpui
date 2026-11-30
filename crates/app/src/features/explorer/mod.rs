@@ -3,7 +3,8 @@
 //! `-` (or ←, or ⌫ with nothing typed) goes to the parent, `~` goes home and
 //! typing filters. ⌘↵ / Ctrl+↵ opens an agent tab in the selected folder (or
 //! the one shown), ⌥↵ / Alt+↵ a terminal; both show the workspace rooted
-//! there, creating it, like `gsd <folder>`.
+//! there, creating it, like `gsd <folder>`. The folders last opened or
+//! closed as workspaces top the folder it opens on while nothing is typed.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -37,6 +38,14 @@ pub enum ExplorerEvent {
 impl EventEmitter<ExplorerEvent> for ExplorerView {}
 
 pub struct ExplorerView {
+    /// The folder it opened on: the recent folders show there.
+    start: PathBuf,
+    /// Folders last opened or closed as workspaces, most recent first.
+    recent: Vec<PathBuf>,
+    /// How many of `recent` show now, before the entries: all of them on
+    /// `start` with nothing typed, else none. Selection indices count them
+    /// first.
+    recent_shown: usize,
     dir: PathBuf,
     entries: Vec<Entry>,
     /// Folders holding a `.git`, marked as repositories.
@@ -55,7 +64,16 @@ pub struct ExplorerView {
 }
 
 impl ExplorerView {
-    pub fn new(dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Opens on `dir`, with `recent` folders (most recent first) on top of
+    /// it; `dir` itself is left out of them, as Open here opens it.
+    pub fn new(
+        dir: PathBuf,
+        mut recent: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let shown = crate::features::workspaces::root_key(dir.clone());
+        recent.retain(|folder| *folder != shown);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter…"));
         filter.update(cx, |state, cx| state.focus(window, cx));
         let subscription = cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
@@ -64,6 +82,9 @@ impl ExplorerView {
             }
         });
         let mut this = Self {
+            start: dir.clone(),
+            recent,
+            recent_shown: 0,
             dir: PathBuf::new(),
             entries: Vec::new(),
             repos: HashSet::new(),
@@ -124,23 +145,51 @@ impl ExplorerView {
     fn refilter(&mut self, select: Option<String>, cx: &mut Context<Self>) {
         let filter = self.filter.read(cx).value();
         self.shown = visible(&self.entries, &filter);
+        self.recent_shown = if filter.is_empty() && self.dir == self.start {
+            self.recent.len()
+        } else {
+            0
+        };
         self.selected = select
             .and_then(|name| self.shown.iter().position(|e| e.name == name))
-            .unwrap_or(0);
+            .map_or(0, |i| i + self.recent_shown);
         self.scroll
-            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+            .scroll_to_item(self.list_index(self.selected), ScrollStrategy::Nearest);
         cx.notify();
     }
 
-    fn selected_entry(&self) -> Option<&Entry> {
-        self.shown.get(self.selected)
+    /// Selectable rows: the recent folders shown, then the entries.
+    fn rows(&self) -> usize {
+        self.recent_shown + self.shown.len()
     }
 
-    /// The folder an "open here" acts on: the selected folder, else the one
-    /// shown; none until the first folder is read.
+    /// Where selectable row `row` draws in the list: the recent folders sit
+    /// under a Recent header, the entries under one of their own.
+    fn list_index(&self, row: usize) -> usize {
+        match self.recent_shown {
+            0 => row,
+            recent if row < recent => row + 1,
+            _ => row + 2,
+        }
+    }
+
+    fn selected_recent(&self) -> Option<&PathBuf> {
+        self.recent[..self.recent_shown].get(self.selected)
+    }
+
+    fn selected_entry(&self) -> Option<&Entry> {
+        self.shown
+            .get(self.selected.checked_sub(self.recent_shown)?)
+    }
+
+    /// The folder an "open here" acts on: the selected recent folder or
+    /// folder, else the one shown; none until the first folder is read.
     fn target(&self) -> Option<PathBuf> {
         if self.dir.as_os_str().is_empty() {
             return None;
+        }
+        if let Some(folder) = self.selected_recent() {
+            return Some(folder.clone());
         }
         Some(match self.selected_entry() {
             Some(entry) if entry.is_dir => self.dir.join(&entry.name),
@@ -149,18 +198,28 @@ impl ExplorerView {
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.shown.is_empty() {
+        if self.rows() == 0 {
             return;
         }
-        let len = self.shown.len() as isize;
+        let len = self.rows() as isize;
         self.selected = (self.selected as isize + delta).rem_euclid(len) as usize;
         self.scroll
-            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+            .scroll_to_item(self.list_index(self.selected), ScrollStrategy::Nearest);
         cx.notify();
     }
 
+    /// Enter selectable row `index`: browse into a recent folder or a
+    /// folder, open a file.
     fn enter(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.shown.get(index).cloned() else {
+        if let Some(folder) = self.recent[..self.recent_shown].get(index).cloned() {
+            self.load(folder, None, window, cx);
+            return;
+        }
+        let Some(entry) = index
+            .checked_sub(self.recent_shown)
+            .and_then(|i| self.shown.get(i))
+            .cloned()
+        else {
             return;
         };
         let path = self.dir.join(&entry.name);
@@ -223,7 +282,11 @@ impl ExplorerView {
             "down" => self.move_selection(1, cx),
             "p" if m.control => self.move_selection(-1, cx),
             "n" if m.control => self.move_selection(1, cx),
-            "right" if !typed && self.selected_entry().is_some_and(|e| e.is_dir) => {
+            "right"
+                if !typed
+                    && (self.selected_recent().is_some()
+                        || self.selected_entry().is_some_and(|e| e.is_dir)) =>
+            {
                 self.enter(self.selected, window, cx)
             }
             "left" | "backspace" if !typed && !m.modified() => self.go_up(window, cx),
@@ -329,17 +392,75 @@ impl ExplorerView {
             )
     }
 
-    fn render_row(&self, i: usize, entry: &Entry, cx: &mut Context<Self>) -> Stateful<Div> {
-        let selected = i == self.selected;
-        let repo = entry.is_dir && self.repos.contains(&entry.name);
-        let icon = match (entry.is_dir, repo) {
-            (true, true) => IconName::FolderGit,
-            (true, false) => IconName::Folder,
-            _ => IconName::File,
+    /// A list header: "Recent", or the folder shown above its entries.
+    fn render_header(&self, recent: bool) -> Stateful<Div> {
+        let (id, label) = if recent {
+            ("explorer-recent-header", "Recent".to_string())
+        } else {
+            ("explorer-entries-header", ui::split_path(&self.dir).1)
         };
         h_flex()
-            .id(("explorer-row", i))
-            .debug_selector(move || format!("explorer-row-{i}"))
+            .id(id)
+            .debug_selector(move || id.into())
+            .w_full()
+            .h(px(32.))
+            .flex_none()
+            .items_end()
+            .px_3()
+            .pb_1p5()
+            .text_size(rems(12. / 16.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(ui::muted())
+            .child(div().min_w_0().truncate().child(label))
+    }
+
+    /// Recent folder `i` (also its selectable row): its name, and where it is.
+    fn render_recent(&self, i: usize, folder: &Path, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (parent, name) = ui::split_path(folder);
+        self.row_frame(
+            ("explorer-recent", i),
+            format!("explorer-recent-{i}"),
+            i,
+            cx,
+        )
+        .child(
+            Icon::new(IconName::FolderClock)
+                .small()
+                .text_color(ui::accent()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .max_w(relative(0.6))
+                .truncate()
+                .text_size(px(14.))
+                .text_color(ui::fg())
+                .child(format!("{name}/")),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(parent),
+        )
+    }
+
+    /// A selectable row's frame: selection, hover, click selects and a
+    /// double click enters.
+    fn row_frame(
+        &self,
+        id: (&'static str, usize),
+        selector: String,
+        row: usize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let selected = row == self.selected;
+        h_flex()
+            .id(id)
+            .debug_selector(move || selector)
             .w_full()
             .h(px(32.))
             .flex_none()
@@ -350,12 +471,29 @@ impl ExplorerView {
             .when(selected, |d| d.bg(ui::raised()))
             .when(!selected, |d| d.hover(|s| s.bg(ui::surface_hover())))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.selected = i;
+                this.selected = row;
                 if event.click_count() > 1 {
-                    this.enter(i, window, cx);
+                    this.enter(row, window, cx);
                 }
                 cx.notify();
             }))
+    }
+
+    /// Entry `i` of the folder, selectable row `row`.
+    fn render_row(
+        &self,
+        row: usize,
+        i: usize,
+        entry: &Entry,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let repo = entry.is_dir && self.repos.contains(&entry.name);
+        let icon = match (entry.is_dir, repo) {
+            (true, true) => IconName::FolderGit,
+            (true, false) => IconName::Folder,
+            _ => IconName::File,
+        };
+        self.row_frame(("explorer-row", i), format!("explorer-row-{i}"), row, cx)
             .child(Icon::new(icon).small().text_color(if entry.is_dir {
                 ui::accent()
             } else {
@@ -401,7 +539,7 @@ fn read_dir(dir: &Path) -> std::io::Result<(Vec<Entry>, HashSet<String>)> {
 impl Render for ExplorerView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Only the rows in view are built.
-        let list = if self.shown.is_empty() {
+        let list = if self.rows() == 0 {
             let text = match &self.error {
                 Some(error) => format!("Can't read this folder: {error}"),
                 None if self.entries.is_empty() => "Empty folder".into(),
@@ -425,12 +563,32 @@ impl Render for ExplorerView {
                 })
                 .into_any_element()
         } else {
+            // With recent folders: their header, them, the folder's header
+            // (when it has entries to show) and its entries.
+            let recent = self.recent_shown;
+            let len = match recent {
+                0 => self.shown.len(),
+                _ if self.shown.is_empty() => recent + 1,
+                _ => recent + 2 + self.shown.len(),
+            };
             uniform_list(
                 "explorer-list",
-                self.shown.len(),
-                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                len,
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                     range
-                        .map(|i| this.render_row(i, &this.shown[i], cx))
+                        .map(|at| match at.checked_sub(usize::from(recent > 0)) {
+                            _ if recent == 0 => this.render_row(at, at, &this.shown[at], cx),
+                            None => this.render_header(true),
+                            Some(i) if i < recent => {
+                                let folder = this.recent[i].clone();
+                                this.render_recent(i, &folder, cx)
+                            }
+                            Some(i) if i == recent => this.render_header(false),
+                            Some(_) => {
+                                let i = at - recent - 2;
+                                this.render_row(i + recent, i, &this.shown[i], cx)
+                            }
+                        })
                         .collect::<Vec<_>>()
                 }),
             )

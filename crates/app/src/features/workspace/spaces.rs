@@ -75,6 +75,37 @@ impl Workspace {
             self.activate(active, window, cx);
         }
         self.spaces[target].last_active = workspaces::now();
+        self.remember_folder(self.spaces[target].root.clone());
+    }
+
+    /// `root` was opened or closed as a workspace: it heads the recent
+    /// folders (saved with the workspaces).
+    fn remember_folder(&mut self, root: PathBuf) {
+        gentle_core::workspaces::remember_folder(
+            &mut self.recent_folders,
+            workspaces::root_key(root),
+        );
+    }
+
+    /// The recent folders that still exist, most recent first. One gone from
+    /// disk stays remembered (an unplugged drive may come back).
+    pub(super) fn recent_folders(&self) -> Vec<PathBuf> {
+        self.recent_folders
+            .iter()
+            .filter(|folder| folder.is_dir())
+            .cloned()
+            .collect()
+    }
+
+    /// [`Self::recent_folders`] without those a workspace is open at: the
+    /// palette lists the open workspaces already.
+    pub(super) fn recent_folders_without_workspace(&self) -> Vec<PathBuf> {
+        self.recent_folders()
+            .into_iter()
+            .filter(|folder| {
+                workspaces::find_root(self.spaces.iter().map(|s| &s.root), folder).is_none()
+            })
+            .collect()
     }
 
     pub(super) fn switch_workspace(
@@ -103,6 +134,7 @@ impl Workspace {
             self.focus_active(window, cx);
         }
         self.spaces[index].last_active = workspaces::now();
+        self.remember_folder(self.spaces[index].root.clone());
         if changed {
             cx.emit(WorkspaceEvent::RootChanged(self.spaces[index].root.clone()));
         }
@@ -325,6 +357,7 @@ impl Workspace {
             self.switch_workspace(next, window, cx);
         }
         let space = self.spaces.remove(index);
+        self.remember_folder(space.root.clone());
         self.forget_closed_in(index);
         for tab in space.tabs {
             for pane in tab.leaves() {
@@ -598,6 +631,54 @@ mod tests {
             assert_eq!(ws.spaces.len(), 2);
             assert_eq!(ws.current, 1);
             assert!(ws.overlay.is_none());
+        });
+    }
+
+    /// Showing a workspace and deleting one remember their folders, most
+    /// recent first, and save them. A folder gone from disk stays remembered
+    /// but isn't offered; the palette leaves out folders with a workspace.
+    #[gpui::test]
+    fn opened_and_closed_workspace_folders_are_remembered(cx: &mut TestAppContext) {
+        let a = Folder::new("recent-a");
+        let b = Folder::new("recent-b");
+        let c = Folder::new("recent-c");
+        let (a, b, c) = (a.0.clone(), b.0.clone(), c.0.clone());
+        let spaces = vec![
+            Space::new("A".into(), a.clone()),
+            Space::new("B".into(), b.clone()),
+            Space::new("C".into(), c.clone()),
+        ];
+        with_workspace(cx, spaces, 0, move |ws, window, cx| {
+            assert!(ws.snapshot(cx).recent_folders.is_empty());
+            ws.switch_workspace(1, window, cx);
+            ws.switch_workspace(2, window, cx);
+            // Shown again: still once, first.
+            ws.switch_workspace(1, window, cx);
+            ws.switch_workspace(2, window, cx);
+            ws.delete_workspace(0, window, cx);
+            let remembered = vec![a.clone(), c.clone(), b.clone()];
+            assert_eq!(ws.snapshot(cx).recent_folders, remembered);
+            assert_eq!(ws.recent_folders(), remembered);
+            assert_eq!(
+                ws.recent_folders_without_workspace(),
+                std::slice::from_ref(&a)
+            );
+
+            std::fs::remove_dir(&b).unwrap();
+            assert_eq!(ws.recent_folders(), [a.clone(), c.clone()]);
+            assert_eq!(ws.snapshot(cx).recent_folders, remembered);
+        });
+    }
+
+    /// A launch remembers the folder it shows.
+    #[gpui::test]
+    fn a_launch_remembers_the_folder_it_shows(cx: &mut TestAppContext) {
+        let folder = Folder::new("launch-recent");
+        let root = folder.0.clone();
+        let spaces = vec![Space::new("A".into(), root.clone())];
+        with_workspace(cx, spaces, 0, move |ws, window, cx| {
+            ws.show_launch(None, None, window, cx);
+            assert_eq!(ws.snapshot(cx).recent_folders, std::slice::from_ref(&root));
         });
     }
 
