@@ -154,6 +154,19 @@ impl SessionView {
         }
     }
 
+    /// The "stopped" card's Restart: a backend that exited or could not
+    /// start comes back on the tab's conversation. The composer is disabled
+    /// while there's no backend, so this is the way back short of closing
+    /// the tab.
+    pub(super) fn restart_stopped(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.backend.status,
+            BackendStatus::Exited(_) | BackendStatus::Failed(_)
+        ) {
+            self.restart_backend(window, cx);
+        }
+    }
+
     /// Restart the backend in another folder; the conversation starts fresh.
     pub fn change_cwd(&mut self, cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.paths = std::sync::Arc::new(super::view::PathLookup::new(cwd.clone()));
@@ -1101,6 +1114,98 @@ mod tests {
             assert!(matches!(view.backend.status, BackendStatus::Ready(_)));
             assert_eq!(view.session_file(), None);
         });
+        stop(&view, cx);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A fake `gentle-shell` in `dir` that logs each RPC launch with its
+    /// arguments, then stays up until its input closes.
+    #[cfg(unix)]
+    fn args_launcher(dir: &std::path::Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let program = dir.join("gentle-shell");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\ncase \" $* \" in\n\
+                 *' --mode rpc '*) echo \"rpc $*\" >> '{}/log'; exec cat > /dev/null ;;\n\
+                 *) exit 1 ;;\n\
+                 esac\n",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    /// A tab whose backend stopped after a conversation (a crash, the
+    /// process killed) starts again from its "stopped" card, on the same
+    /// conversation: the composer is disabled while it's stopped, so this
+    /// is the only way back short of closing the tab.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_tab_whose_backend_stopped_restarts_on_its_conversation(cx: &mut gpui::TestAppContext) {
+        use gentle_core::transcript::NoticeLevel;
+
+        let dir = temp_dir("stopped");
+        let program = args_launcher(&dir);
+        let conversation = dir.join("conversation.jsonl");
+
+        cx.executor().allow_parking();
+        let (view, cx) = tab_on(&program, cx);
+        view.update_in(cx, |view, window, cx| view.start(window, cx));
+        let started = within(|| {
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| view.backend.is_ready())
+        });
+        assert!(started, "the tab never started");
+        stop(&view, cx);
+
+        view.update_in(cx, |view, window, cx| {
+            view.session_file = Some(conversation.clone());
+            view.transcript
+                .notice(NoticeLevel::Info, "an earlier turn".into());
+            view.restart_stopped(window, cx);
+        });
+        let resumed = within(|| {
+            cx.run_until_parked();
+            log(&dir)
+                .iter()
+                .any(|line| line.contains(&format!("--session {}", conversation.display())))
+        });
+        assert!(
+            resumed,
+            "the stopped tab did not restart on its conversation"
+        );
+        view.read_with(cx, |view, _| assert!(view.backend.is_ready()));
+        stop(&view, cx);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The same card's Try again, on a backend that could not start: once
+    /// what was missing is back, the tab starts.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_tab_whose_backend_could_not_start_tries_again(cx: &mut gpui::TestAppContext) {
+        use super::BackendStatus;
+
+        let dir = temp_dir("failed");
+        let program = args_launcher(&dir);
+
+        cx.executor().allow_parking();
+        let (view, cx) = tab_on(&program, cx);
+        view.update_in(cx, |view, window, cx| {
+            view.backend.status = BackendStatus::Failed("not installed".into());
+            view.restart_stopped(window, cx);
+        });
+        let started = within(|| {
+            cx.run_until_parked();
+            log(&dir).iter().any(|line| line.starts_with("rpc "))
+        });
+        assert!(started, "Try again did not start the backend");
+        view.read_with(cx, |view, _| assert!(view.backend.is_ready()));
         stop(&view, cx);
         std::fs::remove_dir_all(&dir).unwrap();
     }

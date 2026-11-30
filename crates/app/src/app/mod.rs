@@ -77,6 +77,7 @@ pub fn run(
         crate::shared::kisses::init(cx);
         crate::features::genui::mode::init(cx);
         crate::features::session::input_style::init(cx);
+        crate::shared::vim_keys::init(cx);
         crate::features::backend::init(cx);
         workspace::last_tab::init(cx);
         crate::features::diagnostics::start(cx);
@@ -299,7 +300,7 @@ fn bind_keys(cx: &mut App) {
             .iter()
             .map(|keys| KeyBinding::new(keys, NoAction, Some("Terminal"))),
     );
-    files::FileView::bind_keys(cx);
+    files::bind_keys(cx);
     crate::features::canvas::bind_keys(cx);
 }
 
