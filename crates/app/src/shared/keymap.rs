@@ -1,5 +1,6 @@
 //! The user's keymap file on disk: `<data>/gentle-shell-gpui/keymap.json`.
-//! The app owns it and only creates it when the user runs "Open keymap file".
+//! The app owns it and only creates it when the user runs "Open keymap file"
+//! or changes a shortcut in Configuration → Keyboard.
 //! Parsing and validation live in `gentle_core::keymap`; the file accepts
 //! `//` and `/* */` comments and a comma before a closing bracket (JSONC).
 
@@ -42,6 +43,40 @@ pub fn ensure(template: impl FnOnce() -> String) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Rewrites the file with `change` applied to its text, creating it with
+/// `template()` first when missing. `change` refuses a file it can't parse,
+/// and then the file is left as it is.
+pub fn edit(
+    template: impl FnOnce() -> String,
+    change: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<(), String> {
+    let path = path().ok_or("no data folder on this system")?;
+    edit_at(&path, template, change)
+}
+
+fn edit_at(
+    path: &Path,
+    template: impl FnOnce() -> String,
+    change: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<(), String> {
+    create_if_missing(path, template)?;
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("couldn't read {}: {e}", path.display()))?;
+    let changed = change(&text)?;
+    if changed != text {
+        // Written beside it and renamed over it, so a failed write never
+        // leaves the user's file cut short.
+        let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        std::fs::write(&temp, changed)
+            .and_then(|()| std::fs::rename(&temp, path))
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&temp);
+                format!("couldn't write {}: {e}", path.display())
+            })?;
+    }
+    Ok(())
+}
+
 fn create_if_missing(path: &Path, template: impl FnOnce() -> String) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
@@ -64,7 +99,7 @@ fn create_if_missing(path: &Path, template: impl FnOnce() -> String) -> Result<(
 
 #[cfg(test)]
 mod tests {
-    use super::create_if_missing;
+    use super::{create_if_missing, edit_at};
     use gentle_core::keymap;
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -86,6 +121,46 @@ mod tests {
         std::fs::write(&file, "mine").unwrap();
         create_if_missing(&file, || unreachable!("the file exists")).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    /// An edit creates a missing file from the template first, rewrites a
+    /// file it can parse, and leaves one it can't byte for byte, returning
+    /// the reason.
+    #[test]
+    fn edits_create_rewrite_or_refuse() {
+        let file = scratch("edit");
+        let change = |text: &str| {
+            keymap::edit(
+                text,
+                "gentle::FocusFiles",
+                &keymap::Edit::Change("cmd-e".into()),
+                &[],
+            )
+        };
+        edit_at(&file, || keymap::template(Some("ctrl-a"), &[], &[]), change).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("// Gentle Shell GPUI keymap."), "{text}");
+        let parsed = keymap::parse(&text);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        assert_eq!(parsed.leader.as_deref(), Some("ctrl-a"));
+        assert_eq!(
+            parsed
+                .bindings
+                .iter()
+                .map(|b| (b.keys.as_str(), b.action.as_deref()))
+                .collect::<Vec<_>>(),
+            [("cmd-e", Some("gentle::FocusFiles"))]
+        );
+
+        let broken = "{ \"bindings\": [";
+        std::fs::write(&file, broken).unwrap();
+        assert_eq!(
+            edit_at(&file, || unreachable!("the file exists"), change),
+            Err("keymap.json: not valid JSON: the file ends too soon (a } or ] is missing); nothing was changed".into())
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
 
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
