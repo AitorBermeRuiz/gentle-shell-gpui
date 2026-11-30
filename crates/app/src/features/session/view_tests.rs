@@ -4139,6 +4139,27 @@ fn history_picker_searches_this_tab_and_recalls_without_sending(cx: &mut TestApp
     assert_eq!(sent_prompts(&tab.view, cx), 0);
 }
 
+/// A scrollable history must not compress its rows when it has many prompts.
+#[gpui::test]
+fn history_picker_keeps_rows_readable_with_many_prompts(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    tab.view.update_in(cx, |view, window, cx| {
+        for i in 0..30 {
+            view.prompt_history.record(&format!("Prompt {i}\nSecond line"));
+        }
+        view.open_history_picker(window, cx);
+    });
+    cx.run_until_parked();
+    let row = bounds(cx, "prompt-history-row-0");
+    assert!(row.size.height >= px(24.), "history rows must not shrink");
+
+    // The preview is only one line, but recalling it keeps the full prompt.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&tab.view, cx), "Prompt 29\nSecond line");
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
+}
+
 /// Invalid native commands keep the draft and never enter prompt history.
 #[gpui::test]
 fn native_commands_with_invalid_arguments_preserve_the_composer(cx: &mut TestAppContext) {

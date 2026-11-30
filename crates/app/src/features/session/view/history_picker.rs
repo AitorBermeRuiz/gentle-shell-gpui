@@ -95,22 +95,33 @@ impl SessionView {
         let rows = matches.into_iter().enumerate().map(|(index, prompt)| {
             let prompt = prompt.to_string();
             let picked = prompt.clone();
-            div()
+            let preview = prompt.lines().collect::<Vec<_>>().join(" ");
+            h_flex()
                 .id(("prompt-history-row", index))
+                .debug_selector(move || format!("prompt-history-row-{index}"))
+                .w_full()
+                // Rows must keep their height when the result list scrolls.
+                .flex_shrink_0()
+                .h(rems(32. / 16.))
+                .items_center()
                 .px_3()
-                .py_2()
                 .rounded_lg()
                 .cursor_pointer()
                 .when(index == self.live.history_cursor, |row| {
                     row.bg(ui::surface_hover())
                 })
                 .hover(|s| s.bg(ui::surface_hover()))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_sm()
-                .text_color(ui::fg())
-                .child(prompt)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_sm()
+                        .text_color(ui::fg())
+                        .child(preview),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.pick_history_prompt(picked.clone(), window, cx);
                 }))
@@ -145,6 +156,8 @@ impl SessionView {
                 .child(
                     v_flex()
                         .id("prompt-history-results")
+                        .w_full()
+                        .min_h_0()
                         .max_h(rems(240. / 16.))
                         .overflow_y_scroll()
                         .track_scroll(&self.live.history_scroll)
