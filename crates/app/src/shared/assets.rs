@@ -53,7 +53,7 @@ gpui_kit::assets::icon_assets!(
         Paperclip,
         // Configuration → Water reminder.
         Droplets,
-        // Configuration → Appearance → Keyboard.
+        // Configuration → Keyboard.
         Keyboard,
         // Architecture docs and the diagram renderer.
         BookOpen,

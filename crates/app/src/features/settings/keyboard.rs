@@ -1,4 +1,4 @@
-//! Keyboard section for Configuration → Appearance.
+//! Keyboard section for Configuration → Keyboard.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};

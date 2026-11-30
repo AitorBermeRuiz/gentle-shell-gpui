@@ -159,7 +159,7 @@ pub fn run(
             let workspace = cx
                 .new(|cx| Workspace::new(folder.clone(), prompt.clone(), url.clone(), window, cx));
             integration::attach_sidebar(&workspace, window, cx);
-            workspace.update(cx, |w, cx| w.report_keymap(&key_messages, cx));
+            workspace.update(cx, |w, cx| w.report_keymap(&key_messages, window, cx));
             // Closing the window quits: ask first when work would stop.
             let closing = workspace.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
@@ -366,6 +366,35 @@ fn keystroke_string(stroke: &gpui_kit::KeybindingKeystroke) -> String {
     stroke.inner().unparse(os)
 }
 
+/// The file "Open keymap file" creates: every registered action a keymap
+/// entry can name (actions that need data can't be built by name), with the
+/// keys bound to it right now. Only called while no file exists, so those
+/// are the defaults.
+pub fn keymap_template(leader: &str, cx: &App) -> String {
+    let actions: Vec<String> = cx
+        .all_action_names()
+        .iter()
+        .filter(|name| cx.build_action(name, None).is_ok())
+        .map(|name| name.to_string())
+        .collect();
+    let defaults: Vec<keymap::DefaultKey> = cx
+        .key_bindings()
+        .borrow()
+        .bindings()
+        .map(|b| keymap::DefaultKey {
+            keys: b
+                .keystrokes()
+                .iter()
+                .map(keystroke_string)
+                .collect::<Vec<_>>()
+                .join(" "),
+            action: b.action().name().to_string(),
+            context: b.predicate().map(|p| p.to_string()),
+        })
+        .collect();
+    keymap::template(leader, &actions, &defaults)
+}
+
 fn bind_defaults(cx: &mut App) {
     // Cmd on macOS, Ctrl elsewhere.
     macro_rules! key {
@@ -541,7 +570,9 @@ fn set_menus(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{bind_keys_from, keystroke_string, leader_bindings, pane_mode_bindings};
+    use super::{
+        bind_keys_from, keymap_template, keystroke_string, leader_bindings, pane_mode_bindings,
+    };
     use gentle_core::keymap::{self, DEFAULT_LEADER};
     use gpui_kit::{KeyBinding, OperatingSystem, TestAppContext};
 
@@ -611,6 +642,50 @@ mod tests {
         // And the reload still keeps the terminal's Tab bindings.
         assert_eq!(resolve(cx, "tab"), "terminal::Complete");
         assert_eq!(resolve(cx, "shift-tab"), "terminal::BackTab");
+    }
+
+    /// "Open keymap file" lists every action a keymap entry can name, with
+    /// the keys bound to it by default, and nothing the file can't bind.
+    #[gpui::test]
+    fn keymap_template_lists_every_bindable_action_with_its_keys(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| bind_keys_from(keymap::Keymap::default(), cx));
+        let text = cx.update(|cx| keymap_template(DEFAULT_LEADER, cx));
+        let reference: Vec<String> = text
+            .lines()
+            .skip_while(|l| !l.starts_with("// Every action"))
+            .skip(2)
+            .take_while(|l| l.starts_with("//   "))
+            .map(String::from)
+            .collect();
+        let line = |name: &str| {
+            reference
+                .iter()
+                .find(|l| l.split_whitespace().nth(1) == Some(name))
+                .cloned()
+        };
+        let files = line("gentle::FocusFiles").expect("FocusFiles is listed");
+        assert!(files.contains("ctrl-space f"), "{files}");
+        assert!(line("gentle::OpenPalette").is_some());
+        assert!(line("file_tree::SelectNext").is_some());
+        assert!(line("session::Abort").is_some());
+        // Actions that need data, terminal plumbing and other crates' actions
+        // can't be named in the file, so they aren't listed.
+        for absent in [
+            "gentle::ShowInPane",
+            "terminal::Complete",
+            "keymap_test::Probe",
+        ] {
+            assert!(line(absent).is_none(), "{absent} is listed");
+        }
+        cx.update(|cx| {
+            for l in &reference {
+                let name = l.split_whitespace().nth(1).unwrap();
+                assert!(cx.build_action(name, None).is_ok(), "{name} can't be bound");
+            }
+        });
+        let parsed = keymap::parse(&text);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     }
 
     /// A user keymap entry becomes a binding; an unknown action and a bad

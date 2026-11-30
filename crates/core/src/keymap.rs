@@ -70,18 +70,16 @@ pub fn parse(text: &str) -> Keymap {
     let sanitized = match strip_jsonc(text) {
         Ok(s) => s,
         Err(e) => {
-            keymap
-                .errors
-                .push(file_issue(format!("not valid JSON ({e})")));
+            keymap.errors.push(file_issue(format!(
+                "not valid JSON: {e}; using the default shortcuts"
+            )));
             return keymap;
         }
     };
     let root: Value = match serde_json::from_str(&sanitized) {
         Ok(v) => v,
         Err(e) => {
-            keymap
-                .errors
-                .push(file_issue(format!("not valid JSON ({e})")));
+            keymap.errors.push(file_issue(json_error(&e)));
             return keymap;
         }
     };
@@ -185,7 +183,7 @@ fn strip_comments(text: &str) -> Result<String, String> {
                     i += 1;
                 }
                 if !closed {
-                    return Err("unterminated block comment".into());
+                    return Err("a /* comment is never closed".into());
                 }
             }
             _ => {
@@ -330,19 +328,121 @@ fn validate_keystroke(stroke: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A minimal file for "Open keymap file": the current leader, an empty
-/// `bindings` array, and a comment on the format and where the action names
-/// are documented.
-pub fn template(leader: &str) -> String {
-    format!(
+/// A JSON syntax error in plain words, with the line it is on. serde_json
+/// reports an unclosed quote where the string hits the end of its line (the
+/// next line's column 0), so that case names the line before.
+fn json_error(e: &serde_json::Error) -> String {
+    let full = e.to_string();
+    let raw = full
+        .rsplit_once(" at line ")
+        .map_or(full.as_str(), |(m, _)| m);
+    if e.is_eof() {
+        return "not valid JSON: the file ends too soon (a } or ] is missing); \
+                using the default shortcuts"
+            .into();
+    }
+    let plain = if raw.starts_with("control character") {
+        "a quoted text is never closed (missing \")"
+    } else if raw.starts_with("expected `,` or `}`") {
+        "a comma or a } is missing"
+    } else if raw.starts_with("expected `,` or `]`") {
+        "a comma or a ] is missing"
+    } else if raw.starts_with("key must be a string") {
+        "a name is not in quotes"
+    } else if raw.starts_with("expected `:`") {
+        "a : is missing after a name"
+    } else if raw.starts_with("trailing characters") {
+        "there is text after the closing }"
+    } else {
+        raw
+    };
+    let line = if e.column() == 0 && e.line() > 1 {
+        e.line() - 1
+    } else {
+        e.line()
+    };
+    format!("not valid JSON at line {line}: {plain}; using the default shortcuts")
+}
+
+/// One default binding, as the template's reference lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultKey {
+    /// A keystroke or a space-separated sequence (`ctrl-space f`).
+    pub keys: String,
+    /// The action's registered name (`gentle::FocusFiles`).
+    pub action: String,
+    /// The key context predicate it is bound in, if any.
+    pub context: Option<String>,
+}
+
+/// Namespaces of the app's own actions, in the reference's order. Actions of
+/// other namespaces (text inputs, GPUI internals) are not listed.
+pub const APP_NAMESPACES: [&str; 6] = [
+    "gentle",
+    "session",
+    "canvas",
+    "file_view",
+    "file_tree",
+    "changes",
+];
+
+/// The file "Open keymap file" creates: how the format works, every app
+/// action among `actions` with its `defaults` (all as comments), then the
+/// current leader and an empty `bindings` array.
+pub fn template(leader: &str, actions: &[String], defaults: &[DefaultKey]) -> String {
+    let mut text = format!(
         "// Gentle Shell GPUI keymap. Comments and trailing commas are allowed.\n\
-         // \"leader\": the prefix key of the leader commands (default \"{DEFAULT_LEADER}\").\n\
-         // \"bindings\": entries like {{ \"keys\": \"ctrl-alt-p\", \"action\": \"gentle::OpenPalette\" }};\n\
-         // \"action\": null unbinds the keys, and an optional \"context\" limits where they apply.\n\
-         // Action names and contexts: \"Keymap file\" in docs/integrations.md.\n\
-         // After editing, run \"Reload keymap\" from the palette or Configuration.\n\
-         {{\n  \"leader\": {leader:?},\n  \"bindings\": []\n}}\n"
-    )
+         // After editing, run \"Reload keymap\" (palette or Configuration > Keyboard).\n\
+         //\n\
+         // \"leader\": the prefix of the leader keys (default \"{DEFAULT_LEADER}\"), one key with a\n\
+         //   modifier such as \"ctrl-a\". Every \"{leader} …\" key below follows it.\n\
+         // \"bindings\": entries applied on top of the defaults, for example\n\
+         //   {{ \"keys\": \"cmd-shift-p\", \"action\": \"gentle::OpenPalette\" }},\n\
+         //   {{ \"keys\": \"{leader} o\", \"action\": \"gentle::FocusFiles\", \"context\": \"GentleWorkspace\" }},\n\
+         //   {{ \"keys\": \"cmd-l\", \"action\": null }}  (null unbinds those keys)\n\
+         // \"keys\": modifiers (cmd, ctrl, alt, shift, fn) then the key, joined by \"-\";\n\
+         //   a space separates the keys of a sequence (\"{leader} o\").\n\
+         // \"context\" (optional; everywhere when omitted): GentleWorkspace (with pane_mode\n\
+         //   while pane mode is on), GentleSession (an agent pane), Terminal, FileTree,\n\
+         //   GentleChanges (both with Input while typing, vim with Vim keys on),\n\
+         //   GentleFileView, GentleCanvas. Combine them with &&, || and !.\n\
+         //\n\
+         // Every action you can bind, with its default keys [and context]:\n\
+         //\n"
+    );
+    let mut listed: Vec<(usize, &str)> = actions
+        .iter()
+        .filter_map(|action| {
+            let (namespace, _) = action.split_once("::")?;
+            let rank = APP_NAMESPACES.iter().position(|n| *n == namespace)?;
+            Some((rank, action.as_str()))
+        })
+        .collect();
+    listed.sort();
+    listed.dedup();
+    let width = listed.iter().map(|(_, a)| a.len()).max().unwrap_or(0);
+    for (_, action) in listed {
+        let mut keys: Vec<String> = Vec::new();
+        for d in defaults.iter().filter(|d| d.action == action) {
+            let shown = match &d.context {
+                Some(c) => format!("{} [{c}]", d.keys),
+                None => d.keys.clone(),
+            };
+            if !keys.contains(&shown) {
+                keys.push(shown);
+            }
+        }
+        let keys = if keys.is_empty() {
+            "(no default keys)".to_string()
+        } else {
+            keys.join(" · ")
+        };
+        text.push_str(&format!("//   {action:<width$}  {keys}\n"));
+    }
+    text.push_str(&format!(
+        "\n{{\n  \"leader\": {leader:?},\n  \"bindings\": []\n}}\n"
+    ));
+    text
 }
 
 /// One keystroke with its modifiers in a fixed order and their usual
@@ -610,6 +710,51 @@ mod tests {
         assert_eq!(k.errors.len(), 1);
         assert_eq!(k.errors[0].index, None);
         assert_eq!(k.leader, DEFAULT_LEADER);
+        assert_eq!(
+            k.errors[0].describe(),
+            "keymap.json: not valid JSON: a /* comment is never closed; using the default shortcuts"
+        );
+    }
+
+    #[test]
+    fn an_unclosed_quote_names_its_line_in_plain_words() {
+        // The quote after `gentle::OpenPalette` is missing on line 4; the
+        // parser only notices at the start of line 5.
+        let text = "{\n  \"leader\": \"ctrl-space\",\n  \"bindings\": [\n    { \"keys\": \"cmd-k\", \"action\": \"gentle::OpenPalette }\n  ]\n}\n";
+        let k = parse(text);
+        assert_eq!(k.errors.len(), 1);
+        assert_eq!(
+            k.errors[0].describe(),
+            "keymap.json: not valid JSON at line 4: a quoted text is never closed (missing \"); using the default shortcuts"
+        );
+    }
+
+    #[test]
+    fn json_syntax_errors_read_in_plain_words() {
+        let cases = [
+            (
+                "{\n  \"leader\": \"ctrl-a\"\n  \"bindings\": []\n}",
+                "not valid JSON at line 3: a comma or a } is missing; using the default shortcuts",
+            ),
+            (
+                "{ \"bindings\": [\n {\"keys\": \"cmd-k\"}\n {\"keys\": \"cmd-j\"} ] }",
+                "not valid JSON at line 3: a comma or a ] is missing; using the default shortcuts",
+            ),
+            (
+                "{\n  leader: \"ctrl-a\"\n}",
+                "not valid JSON at line 2: a name is not in quotes; using the default shortcuts",
+            ),
+            (
+                "{ \"bindings\": [",
+                "not valid JSON: the file ends too soon (a } or ] is missing); using the default shortcuts",
+            ),
+        ];
+        for (text, expected) in cases {
+            let k = parse(text);
+            assert_eq!(k.errors.len(), 1, "{text}");
+            assert_eq!(k.errors[0].message, expected, "{text}");
+            assert_eq!(k.leader, DEFAULT_LEADER);
+        }
     }
 
     #[test]
@@ -671,9 +816,63 @@ mod tests {
 
     #[test]
     fn template_parses_with_the_leader_and_no_bindings() {
-        let parsed = parse(&template("ctrl-a"));
+        let parsed = parse(&template("ctrl-a", &[], &[]));
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         assert_eq!(parsed.leader, "ctrl-a");
         assert!(parsed.bindings.is_empty());
+    }
+
+    fn key(keys: &str, action: &str, context: Option<&str>) -> DefaultKey {
+        DefaultKey {
+            keys: keys.into(),
+            action: action.into(),
+            context: context.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn template_lists_every_app_action_with_its_default_keys() {
+        let actions: Vec<String> = [
+            "file_tree::SelectNext",
+            "gentle::OpenSettings",
+            "input::Backspace",
+            "gentle::FocusFiles",
+            "session::Abort",
+        ]
+        .map(String::from)
+        .to_vec();
+        let defaults = [
+            key("cmd-shift-b", "gentle::FocusFiles", None),
+            key("ctrl-a f", "gentle::FocusFiles", None),
+            key("down", "file_tree::SelectNext", Some("FileTree")),
+            key(
+                "j",
+                "file_tree::SelectNext",
+                Some("FileTree && vim && !Input"),
+            ),
+            key("backspace", "input::Backspace", Some("Input")),
+        ];
+        let text = template("ctrl-a", &actions, &defaults);
+        let reference: Vec<&str> = text
+            .lines()
+            .skip_while(|l| !l.starts_with("// Every action"))
+            .skip(2)
+            .take_while(|l| l.starts_with("//   "))
+            .collect();
+        assert_eq!(
+            reference,
+            [
+                "//   gentle::FocusFiles     cmd-shift-b · ctrl-a f",
+                "//   gentle::OpenSettings   (no default keys)",
+                "//   session::Abort         (no default keys)",
+                "//   file_tree::SelectNext  down [FileTree] · j [FileTree && vim && !Input]",
+            ]
+        );
+        // The reference is all comments: the file still parses clean.
+        let parsed = parse(&text);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        assert_eq!(parsed.leader, "ctrl-a");
+        assert!(text.contains("\"action\": null"), "{text}");
+        assert!(text.contains("GentleWorkspace"), "{text}");
     }
 }

@@ -16,6 +16,7 @@ pub(super) enum SettingsPage {
     #[default]
     General,
     Appearance,
+    Keyboard,
     Agents,
     Models,
     Devices,
@@ -27,9 +28,10 @@ pub(super) enum SettingsPage {
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::General,
         Self::Appearance,
+        Self::Keyboard,
         Self::Agents,
         Self::Models,
         Self::Devices,
@@ -44,6 +46,7 @@ impl SettingsPage {
         match self {
             Self::General => "settings-nav-general",
             Self::Appearance => "settings-nav-appearance",
+            Self::Keyboard => "settings-nav-keyboard",
             Self::Agents => "settings-nav-agents",
             Self::Models => "settings-nav-models",
             Self::Devices => "settings-nav-devices",
@@ -59,6 +62,7 @@ impl SettingsPage {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
+            Self::Keyboard => "Keyboard",
             Self::Agents => "Agents",
             Self::Models => "Models",
             Self::Devices => "Devices",
@@ -74,6 +78,7 @@ impl SettingsPage {
         match self {
             Self::General => "Environment and setup",
             Self::Appearance => "Theme and window appearance",
+            Self::Keyboard => "Shortcuts, leader key and Vim keys",
             Self::Agents => "Agent behavior and background work",
             Self::Models => "Model and profile defaults",
             Self::Devices => "Development devices and the browser",
@@ -89,6 +94,7 @@ impl SettingsPage {
         match self {
             Self::General => IconName::Settings,
             Self::Appearance => IconName::Sparkles,
+            Self::Keyboard => IconName::Keyboard,
             Self::Agents => IconName::ShieldCheck,
             Self::Models => IconName::Cpu,
             Self::Devices => IconName::Smartphone,
@@ -108,7 +114,10 @@ impl SettingsPage {
                 "home setup requirements agent directory configuration launcher path environment initial diagnostics performance cpu memory slow record recording report backend wsl linux distro remote vm orbstack lima docker container where agents run status doctor dev binary assets routing workspace workspaces close closing last tab keep ask"
             }
             Self::Appearance => {
-                "theme color dark light import share transparency window opacity blur glass contrast readable readability accessibility interface zoom size font fonts family typeface nerd monospace code scene motion background picture animated library terminal banner rose text layout presets minimal expanded custom tools title bar reorder tabs vertical horizontal placement sidebar panels icon rail files expand compact hidden show hide visibility typing kisses hearts particles composer input style card bar prompt pill soft keyboard vim keys navigation lists changes"
+                "theme color dark light import share transparency window opacity blur glass contrast readable readability accessibility interface zoom size font fonts family typeface nerd monospace code scene motion background picture animated library terminal banner rose text layout presets minimal expanded custom tools title bar reorder tabs vertical horizontal placement sidebar panels icon rail files expand compact hidden show hide visibility typing kisses hearts particles composer input style card bar prompt pill soft"
+            }
+            Self::Keyboard => {
+                "keyboard shortcuts shortcut keys keymap keybindings bindings hotkeys leader ctrl space reload vim keys navigation lists changes"
             }
             Self::Agents => {
                 "background subagents gentle ai persona permissions helpers agent ui generative proactive when asked"
@@ -331,10 +340,10 @@ mod tests {
                 "settings page without description"
             );
         }
-        assert_eq!(ids.len(), 10);
-        assert_eq!(SettingsPage::ALL[7], SettingsPage::Extensions);
-        assert_eq!(SettingsPage::ALL[8], SettingsPage::Updates);
-        assert_eq!(SettingsPage::ALL[9], SettingsPage::About);
+        assert_eq!(ids.len(), 11);
+        assert_eq!(SettingsPage::ALL[8], SettingsPage::Extensions);
+        assert_eq!(SettingsPage::ALL[9], SettingsPage::Updates);
+        assert_eq!(SettingsPage::ALL[10], SettingsPage::About);
     }
 
     #[test]
@@ -370,6 +379,8 @@ mod tests {
         assert!(SettingsPage::Models.matches_query("thinking provider"));
         assert!(!SettingsPage::Appearance.matches_query("theme no-such-option"));
         assert!(!SettingsPage::Extensions.matches_query("theme"));
+        assert!(!SettingsPage::Appearance.matches_query("vim keys"));
+        assert!(!SettingsPage::Appearance.matches_query("keymap"));
         assert!(!SettingsPage::General.matches_query("this-setting-does-not-exist"));
 
         // Empty search returns all categories, so clearing it restores the rail.
@@ -396,6 +407,9 @@ mod tests {
             ("agent ui", SettingsPage::Agents),
             ("packages npm", SettingsPage::Extensions),
             ("engram", SettingsPage::Updates),
+            ("vim keys", SettingsPage::Keyboard),
+            ("keymap", SettingsPage::Keyboard),
+            ("leader", SettingsPage::Keyboard),
         ];
         for (query, owner) in locations {
             assert!(
