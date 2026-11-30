@@ -118,14 +118,7 @@ impl PiProcess {
             let tx = tx.clone();
             std::thread::Builder::new()
                 .name("pi-rpc-stderr".into())
-                .spawn(move || {
-                    for line in BufReader::new(stderr).lines() {
-                        let Ok(line) = line else { break };
-                        if tx.send_blocking(Incoming::Stderr(line)).is_err() {
-                            break;
-                        }
-                    }
-                })?;
+                .spawn(move || read_stderr(stderr, &tx))?;
         }
         {
             let pending = pending.clone();
@@ -306,6 +299,27 @@ pub enum UiAnswer {
     Cancelled,
 }
 
+/// Every line of the backend's stderr until it closes. A line that isn't
+/// UTF-8 is passed on with its bad bytes replaced: stopping there would close
+/// the pipe, and the backend's next write to stderr would fail or kill it.
+fn read_stderr(stderr: impl Read, tx: &async_channel::Sender<Incoming>) {
+    let mut reader = BufReader::new(stderr);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let text = line.strip_suffix(b"\n").unwrap_or(&line);
+        let text = text.strip_suffix(b"\r").unwrap_or(text);
+        let text = String::from_utf8_lossy(text).into_owned();
+        if tx.send_blocking(Incoming::Stderr(text)).is_err() {
+            return;
+        }
+    }
+}
+
 fn read_records(
     stdout: impl Read,
     pending: &Pending,
@@ -403,13 +417,29 @@ fn signal(signal: &str, target: &str) -> Option<Child> {
         .ok()
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stderr line that isn't UTF-8 (a tool printing in the console's code
+    /// page) is passed on and the reading goes on: stopping would close the
+    /// pipe, and the backend's next write to stderr would fail.
+    #[test]
+    fn a_stderr_line_that_is_not_utf8_does_not_end_the_reading() {
+        let (tx, rx) = async_channel::unbounded();
+        read_stderr(&b"bad \xff byte\r\nafter\n"[..], &tx);
+        let lines: Vec<String> = std::iter::from_fn(|| match rx.try_recv() {
+            Ok(Incoming::Stderr(line)) => Some(line),
+            _ => None,
+        })
+        .collect();
+        assert_eq!(lines, ["bad \u{FFFD} byte", "after"]);
+    }
 
     /// The first record's time is when the backend first wrote, not when
     /// it was spawned: a backend that only answers once spoken to has none
     /// until then.
+    #[cfg(unix)]
     #[test]
     fn the_first_record_is_stamped_when_the_backend_first_writes() {
         let spec = LaunchSpec {
