@@ -471,10 +471,11 @@ fn the_footer_keeps_close_in_the_panel_at_any_zoom(cx: &mut TestAppContext) {
     }
 }
 
-/// With agents in a WSL distro the header gains its button; the path
-/// yields to it, never Open here.
+/// With agents in a WSL distro the header gains the button that crosses
+/// trees (the distro's from here, Windows' once in the distro, as on
+/// Windows it starts there); the path yields to it, never Open here.
 #[gpui_kit::test]
-fn the_distro_button_keeps_open_here_in_the_panel_at_any_zoom(cx: &mut TestAppContext) {
+fn the_tree_switch_keeps_open_here_in_the_panel_at_any_zoom(cx: &mut TestAppContext) {
     let root = temp("distro");
     let (view, cx) = open_on(
         cx,
@@ -489,13 +490,13 @@ fn the_distro_button_keeps_open_here_in_the_panel_at_any_zoom(cx: &mut TestAppCo
         zoom(&view, rem, width, cx);
         let at = format!("{rem} px rem, {width} px window");
         let panel = bounds("explorer", cx);
-        let distro = bounds("explorer-distro", cx);
+        let switch = bounds("explorer-switch", cx);
         let open = bounds("explorer-open-agent", cx);
-        assert!(inside(distro, panel), "distro button clipped at {at}");
+        assert!(inside(switch, panel), "tree switch clipped at {at}");
         assert!(
-            inside(open, panel) && distro.right() <= open.left(),
+            inside(open, panel) && switch.right() <= open.left(),
             "Open here clipped at {at}"
         );
-        assert!(bounds("explorer-crumbs", cx).right() <= distro.left());
+        assert!(bounds("explorer-crumbs", cx).right() <= switch.left());
     }
 }

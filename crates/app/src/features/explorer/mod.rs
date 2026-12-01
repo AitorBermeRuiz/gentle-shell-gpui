@@ -668,7 +668,7 @@ impl ExplorerView {
                 .ghost()
                 .xsmall()
                 .flex_none()
-                .debug_selector(move || id.into())
+                .debug_selector(|| "explorer-switch".into())
                 .icon(Icon::new(icon))
                 .label(label)
                 .tooltip(tooltip)
