@@ -135,6 +135,7 @@ pub fn run(
         crate::shared::panel_borders::init(cx);
         crate::features::genui::mode::init(cx);
         crate::features::session::input_style::init(cx);
+        crate::shared::language::init(cx);
         crate::features::session::todo_style::init(cx);
         crate::shared::vim_keys::init(cx);
         crate::features::backend::init(cx);

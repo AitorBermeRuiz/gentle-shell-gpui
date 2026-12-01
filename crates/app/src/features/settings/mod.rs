@@ -27,6 +27,7 @@ mod hydration;
 mod input_style;
 mod interface;
 mod keyboard;
+mod language;
 mod layout;
 mod maestro;
 mod models;
