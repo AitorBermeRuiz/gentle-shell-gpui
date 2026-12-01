@@ -271,13 +271,17 @@ impl SessionView {
         let thumb = side(div())
             .id("rail-thumb")
             .absolute()
-            .w(px(10.))
+            .w(px(ui::SCROLL_THUMB_WIDTH))
             .top(px(thumb_top))
             .h(px(thumb_size))
             .rounded_full()
             .cursor_grab()
-            .bg(ui::fg().opacity(if dragging { 0.2 } else { 0.08 }))
-            .hover(|s| s.bg(ui::fg().opacity(0.16)))
+            .bg(ui::fg().opacity(if dragging {
+                ui::SCROLL_THUMB_HELD
+            } else {
+                ui::SCROLL_THUMB_REST
+            }))
+            .hover(|s| s.bg(ui::fg().opacity(ui::SCROLL_THUMB_HOVER)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
