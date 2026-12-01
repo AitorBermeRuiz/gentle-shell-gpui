@@ -12,6 +12,17 @@ use crate::shared::ui;
 use gentle_core::gentle_state::PermissionMode;
 
 impl SessionView {
+    pub(crate) fn open_permission_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_model_picker(false, window, cx);
+        self.live.effort_picker = false;
+        self.live.review_picker = false;
+        self.usage.context_details_open = false;
+        self.usage.session_details_expanded = false;
+        self.live.permission_picker = true;
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
     pub(super) fn render_mode_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         // The chip is this session's mode. Picking one switches it now over
         // Desktop RPC; on a Shell without it the backend restarts on the same
@@ -49,12 +60,30 @@ impl SessionView {
                 color
             })
             .tooltip(tooltip);
+        let toggle = weak.clone();
         Popover::new("mode-popover")
             .anchor(Anchor::BottomRight)
             .trigger(trigger)
+            .open(self.live.permission_picker)
+            .on_open_change(move |open, _, cx| {
+                let _ = toggle.update(cx, |this, cx| {
+                    this.live.permission_picker = *open;
+                    if !*open {
+                        this.live.escape_closed = Some(std::time::Instant::now());
+                    }
+                    cx.notify();
+                });
+            })
             .w(rems(340. / 16.))
             .appearance(false)
-            .content(move |_, _, cx| {
+            .content(move |_, window, cx| {
+                // ↑/↓ from the mode in force, Enter picks it, as a click.
+                let start = PermissionMode::ALL
+                    .iter()
+                    .position(|mode| default == Some(*mode))
+                    .unwrap_or(0);
+                let keys = ui::PopoverKeys::new("mode-keys", start, window, cx);
+                let cursor = keys.cursor(cx);
                 let rows = PermissionMode::ALL
                     .into_iter()
                     .enumerate()
@@ -72,7 +101,7 @@ impl SessionView {
                             .rounded(rems(ui::ISLAND_ROW / 16.))
                             .cursor_pointer()
                             .hover(|s| s.bg(ui::surface_hover()))
-                            .when(is_current, |this| this.bg(ui::surface_hover()))
+                            .when(i == cursor, |this| this.bg(ui::surface_hover()))
                             .child(
                                 div()
                                     .size(rems(28. / 16.))
@@ -144,6 +173,16 @@ impl SessionView {
                                 }
                             }),
                     );
+                let pick = weak.clone();
+                let content = keys.list(
+                    content,
+                    PermissionMode::ALL.len(),
+                    move |i, state, window, cx| {
+                        state.dismiss(window, cx);
+                        let mode = PermissionMode::ALL[i];
+                        let _ = pick.update(cx, |this, cx| this.choose_mode(mode, window, cx));
+                    },
+                );
                 ui::island(cx)
                     .w_full()
                     .child(ui::popover_in(

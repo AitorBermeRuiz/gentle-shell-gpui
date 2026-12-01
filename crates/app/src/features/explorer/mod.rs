@@ -1,9 +1,14 @@
 //! Folder explorer in the style of oil.nvim: one directory at a time, driven
 //! from the keyboard, to pick where Gentle Shell opens. ↵ enters a folder,
 //! `-` (or ←, or ⌫ with nothing typed) goes to the parent, `~` goes home and
-//! typing filters. ⌘↵ / Ctrl+↵ opens an agent tab in the selected folder (or
-//! the one shown), ⌥↵ / Alt+↵ a terminal; both show the workspace rooted
-//! there, creating it, like `gsd <folder>`.
+//! typing filters; an absolute path typed or pasted instead goes there on ↵.
+//! With agents running in a WSL distro it browses the distro's tree, read as
+//! Linux paths (`/home/me`), the way an editor attached to WSL does; a header
+//! button crosses to Windows folders and back.
+//! ⌘↵ / Ctrl+↵ opens an agent tab in the selected folder (or the one shown),
+//! ⌥↵ / Alt+↵ a terminal; both show the workspace rooted there, creating it,
+//! like `gsd <folder>`. The folders last opened or closed as workspaces top
+//! the folder it opens on while nothing is typed.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -15,7 +20,8 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use gentle_core::explorer::{Entry, visible};
+use gentle_core::backend::Backend;
+use gentle_core::explorer::{Entry, distro_crumbs, typed_path, visible};
 
 use crate::shared::ui;
 
@@ -37,6 +43,19 @@ pub enum ExplorerEvent {
 impl EventEmitter<ExplorerEvent> for ExplorerView {}
 
 pub struct ExplorerView {
+    /// The folder it opened on: the recent folders show there.
+    start: PathBuf,
+    /// Folders last opened or closed as workspaces, most recent first.
+    recent: Vec<PathBuf>,
+    /// How many of `recent` show now, before the entries: all of them on
+    /// `start` with nothing typed, else none. Selection indices count them
+    /// first.
+    recent_shown: usize,
+    /// Where agents run: in a WSL distro the explorer starts in its tree,
+    /// and a Linux path typed on Windows is in it.
+    backend: Backend,
+    /// The folder the filter names as an absolute path, which ↵ goes to.
+    typed: Option<PathBuf>,
     dir: PathBuf,
     entries: Vec<Entry>,
     /// Folders holding a `.git`, marked as repositories.
@@ -55,15 +74,42 @@ pub struct ExplorerView {
 }
 
 impl ExplorerView {
-    pub fn new(dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter…"));
+    /// Opens on `dir`, with `recent` folders (most recent first) on top of
+    /// it; `dir` itself is left out of them, as Open here opens it. `backend`
+    /// is where agents run.
+    pub fn new(
+        dir: PathBuf,
+        mut recent: Vec<PathBuf>,
+        backend: Backend,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let shown = crate::features::workspaces::root_key(dir.clone());
+        recent.retain(|folder| *folder != shown);
+        let filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter or paste a path…"));
         filter.update(cx, |state, cx| state.focus(window, cx));
         let subscription = cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
                 this.refilter(None, cx);
             }
         });
+        // Agents in a WSL distro: browse its tree, unless the folder it opens
+        // on is already there. The distro's home is found off the UI thread,
+        // and the folder first shown becomes the start.
+        let to_distro = cfg!(windows)
+            && matches!(backend, Backend::Wsl { .. })
+            && backend.distro_path(&dir.to_string_lossy()).is_none();
         let mut this = Self {
+            start: if to_distro {
+                PathBuf::new()
+            } else {
+                dir.clone()
+            },
+            recent,
+            recent_shown: 0,
+            backend,
+            typed: None,
             dir: PathBuf::new(),
             entries: Vec::new(),
             repos: HashSet::new(),
@@ -75,7 +121,11 @@ impl ExplorerView {
             listing: Task::ready(()),
             _subscription: subscription,
         };
-        this.load(dir, None, window, cx);
+        if to_distro {
+            this.go_distro(window, cx);
+        } else {
+            this.load(dir, None, window, cx);
+        }
         this
     }
 
@@ -88,16 +138,59 @@ impl ExplorerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.list(move || (dir, select), window, cx);
+    }
+
+    /// Show the folder `find` names, off the UI thread (it may ask the
+    /// backend or touch a slow share), with the entry it names selected.
+    fn list(
+        &mut self,
+        find: impl FnOnce() -> (PathBuf, Option<String>) + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.listing = cx.spawn_in(window, async move |this, cx| {
-            let listed = dir.clone();
-            let read = cx
+            let (dir, select, read) = cx
                 .background_executor()
-                .spawn(async move { read_dir(&listed) })
+                .spawn(async move {
+                    let (dir, select) = find();
+                    let read = read_dir(&dir);
+                    (dir, select, read)
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.show(dir, read, select, window, cx)
             });
         });
+    }
+
+    /// Go to `path`, a typed one: a file shows in its folder, selected.
+    fn go_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.list(
+            move || match (path.is_file(), path.parent(), path.file_name()) {
+                (true, Some(parent), Some(name)) => (
+                    parent.to_path_buf(),
+                    Some(name.to_string_lossy().into_owned()),
+                ),
+                _ => (path, None),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Browse the WSL distro agents run in: its user's home, else its root.
+    fn go_distro(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let backend = self.backend.clone();
+        self.list(
+            move || {
+                let home = crate::features::backend::remote_home(&backend);
+                let dir = backend.host_path(home.as_deref().unwrap_or("/"));
+                (PathBuf::from(dir), None)
+            },
+            window,
+            cx,
+        );
     }
 
     fn show(
@@ -112,6 +205,9 @@ impl ExplorerView {
             Ok((entries, repos)) => (entries, repos, None),
             Err(error) => (Vec::new(), HashSet::new(), Some(error.to_string())),
         };
+        if self.start.as_os_str().is_empty() {
+            self.start = dir.clone();
+        }
         self.dir = dir;
         self.entries = entries;
         self.repos = repos;
@@ -123,24 +219,57 @@ impl ExplorerView {
 
     fn refilter(&mut self, select: Option<String>, cx: &mut Context<Self>) {
         let filter = self.filter.read(cx).value();
-        self.shown = visible(&self.entries, &filter);
+        self.typed = typed_path(&filter, &self.backend, cfg!(windows)).map(PathBuf::from);
+        self.shown = match self.typed {
+            Some(_) => Vec::new(),
+            None => visible(&self.entries, &filter),
+        };
+        self.recent_shown = if filter.is_empty() && self.dir == self.start {
+            self.recent.len()
+        } else {
+            0
+        };
         self.selected = select
             .and_then(|name| self.shown.iter().position(|e| e.name == name))
-            .unwrap_or(0);
+            .map_or(0, |i| i + self.recent_shown);
         self.scroll
-            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+            .scroll_to_item(self.list_index(self.selected), ScrollStrategy::Nearest);
         cx.notify();
     }
 
-    fn selected_entry(&self) -> Option<&Entry> {
-        self.shown.get(self.selected)
+    /// Selectable rows: the recent folders shown, then the entries.
+    fn rows(&self) -> usize {
+        self.recent_shown + self.shown.len()
     }
 
-    /// The folder an "open here" acts on: the selected folder, else the one
-    /// shown; none until the first folder is read.
+    /// Where selectable row `row` draws in the list: the recent folders sit
+    /// under a Recent header, the entries under one of their own.
+    fn list_index(&self, row: usize) -> usize {
+        match self.recent_shown {
+            0 => row,
+            recent if row < recent => row + 1,
+            _ => row + 2,
+        }
+    }
+
+    fn selected_recent(&self) -> Option<&PathBuf> {
+        self.recent[..self.recent_shown].get(self.selected)
+    }
+
+    fn selected_entry(&self) -> Option<&Entry> {
+        self.shown
+            .get(self.selected.checked_sub(self.recent_shown)?)
+    }
+
+    /// The folder an "open here" acts on: the selected recent folder or
+    /// folder, else the one shown; none until the first folder is read, nor
+    /// while a path is typed (↵ goes there first).
     fn target(&self) -> Option<PathBuf> {
-        if self.dir.as_os_str().is_empty() {
+        if self.dir.as_os_str().is_empty() || self.typed.is_some() {
             return None;
+        }
+        if let Some(folder) = self.selected_recent() {
+            return Some(folder.clone());
         }
         Some(match self.selected_entry() {
             Some(entry) if entry.is_dir => self.dir.join(&entry.name),
@@ -149,18 +278,28 @@ impl ExplorerView {
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.shown.is_empty() {
+        if self.rows() == 0 {
             return;
         }
-        let len = self.shown.len() as isize;
+        let len = self.rows() as isize;
         self.selected = (self.selected as isize + delta).rem_euclid(len) as usize;
         self.scroll
-            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+            .scroll_to_item(self.list_index(self.selected), ScrollStrategy::Nearest);
         cx.notify();
     }
 
+    /// Enter selectable row `index`: browse into a recent folder or a
+    /// folder, open a file.
     fn enter(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.shown.get(index).cloned() else {
+        if let Some(folder) = self.recent[..self.recent_shown].get(index).cloned() {
+            self.load(folder, None, window, cx);
+            return;
+        }
+        let Some(entry) = index
+            .checked_sub(self.recent_shown)
+            .and_then(|i| self.shown.get(i))
+            .cloned()
+        else {
             return;
         };
         let path = self.dir.join(&entry.name);
@@ -182,10 +321,34 @@ impl ExplorerView {
         self.load(parent, from, window, cx);
     }
 
+    /// `~`: the home of the tree shown, the distro's or this computer's.
     fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_distro() {
+            self.go_distro(window, cx);
+        } else {
+            self.go_local_home(window, cx);
+        }
+    }
+
+    fn go_local_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(home) = dirs::home_dir() {
             self.load(home, None, window, cx);
         }
+    }
+
+    /// Whether the folder shown is in the WSL distro agents run in.
+    fn in_distro(&self) -> bool {
+        self.backend
+            .distro_path(&self.dir.to_string_lossy())
+            .is_some()
+    }
+
+    /// How `path` reads: its Linux path when it is in the WSL distro agents
+    /// run in, else as it is.
+    fn display_path(&self, path: &Path) -> PathBuf {
+        self.backend
+            .distro_path(&path.to_string_lossy())
+            .map_or_else(|| path.to_path_buf(), PathBuf::from)
     }
 
     fn open_agent(&mut self, cx: &mut Context<Self>) {
@@ -218,12 +381,19 @@ impl ExplorerView {
             "escape" => cx.emit(ExplorerEvent::Close),
             "enter" if secondary => self.open_agent(cx),
             "enter" if m.alt => self.open_terminal(cx),
-            "enter" => self.enter(self.selected, window, cx),
+            "enter" => match self.typed.clone() {
+                Some(path) => self.go_to(path, window, cx),
+                None => self.enter(self.selected, window, cx),
+            },
             "up" => self.move_selection(-1, cx),
             "down" => self.move_selection(1, cx),
             "p" if m.control => self.move_selection(-1, cx),
             "n" if m.control => self.move_selection(1, cx),
-            "right" if !typed && self.selected_entry().is_some_and(|e| e.is_dir) => {
+            "right"
+                if !typed
+                    && (self.selected_recent().is_some()
+                        || self.selected_entry().is_some_and(|e| e.is_dir)) =>
+            {
                 self.enter(self.selected, window, cx)
             }
             "left" | "backspace" if !typed && !m.modified() => self.go_up(window, cx),
@@ -235,61 +405,184 @@ impl ExplorerView {
         cx.stop_propagation();
     }
 
-    /// The path shown as clickable segments: click one to go there.
+    /// The path shown as clickable segments: click one to go there. The
+    /// current folder always shows whole (truncated only when it alone is
+    /// wider than the row); the earlier segments give way from the first.
     fn render_crumbs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut crumbs = Vec::new();
-        let mut path = PathBuf::new();
-        for component in self.dir.components() {
-            path.push(component);
-            let label = component.as_os_str().to_string_lossy().into_owned();
-            crumbs.push((label, path.clone()));
-        }
-        let last = crumbs.len().saturating_sub(1);
+        // In the distro: its name, then the Linux path's folders.
+        let mut crumbs: Vec<(String, PathBuf)> =
+            match distro_crumbs(&self.dir.to_string_lossy(), &self.backend) {
+                Some(crumbs) => crumbs
+                    .into_iter()
+                    .map(|crumb| (crumb.label, PathBuf::from(crumb.path)))
+                    .collect(),
+                None => {
+                    let mut path = PathBuf::new();
+                    self.dir
+                        .components()
+                        .map(|component| {
+                            path.push(component);
+                            let label = component.as_os_str().to_string_lossy().into_owned();
+                            (label, path.clone())
+                        })
+                        .collect()
+                }
+            };
+        let full = SharedString::from(self.display_path(&self.dir).display().to_string());
+        let current = crumbs.pop().map(|(label, path)| {
+            self.render_crumb(crumbs.len(), label, path, Some(full), cx)
+                // Never yields to the earlier segments, only to the row.
+                .flex_shrink_0()
+                .max_w_full()
+        });
+        let height = rems(24. / 16.);
         h_flex()
+            .debug_selector(|| "explorer-crumbs".into())
             .flex_1()
             .min_w_0()
             .overflow_hidden()
             .gap_0p5()
-            .text_size(px(13.))
-            .children(crumbs.into_iter().enumerate().map(|(i, (label, path))| {
-                let current = i == last;
+            .text_size(rems(13. / 16.))
+            .child(
+                // Laid out from the right in reverse, so the segments that
+                // don't fit are the first ones, wrapped onto a clipped line.
                 h_flex()
-                    .flex_none()
+                    .min_w_0()
+                    .h(height)
+                    .flex_row_reverse()
+                    .flex_wrap()
                     .gap_0p5()
-                    .when(i > 0, |d| {
-                        d.child(
-                            Icon::new(IconName::ChevronRight)
-                                .xsmall()
-                                .text_color(ui::muted()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id(("explorer-crumb", i))
-                            .px_1()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .text_color(if current { ui::fg() } else { ui::muted() })
-                            .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.load(path.clone(), None, window, cx)
-                            }))
-                            .child(label),
-                    )
-            }))
+                    .overflow_hidden()
+                    .children(
+                        crumbs
+                            .into_iter()
+                            .enumerate()
+                            .rev()
+                            .map(|(i, (label, path))| {
+                                self.render_crumb(i, label, path, None, cx)
+                                    .flex_none()
+                                    .h(height)
+                            }),
+                    ),
+            )
+            .children(current.map(|crumb| crumb.h(height)))
     }
 
-    fn render_row(&self, i: usize, entry: &Entry, cx: &mut Context<Self>) -> Stateful<Div> {
-        let selected = i == self.selected;
-        let repo = entry.is_dir && self.repos.contains(&entry.name);
-        let icon = match (entry.is_dir, repo) {
-            (true, true) => IconName::FolderGit,
-            (true, false) => IconName::Folder,
-            _ => IconName::File,
+    /// Segment `i` of the path: a chevron after the first, then its label,
+    /// with the full path in a tooltip when given.
+    fn render_crumb(
+        &self,
+        i: usize,
+        label: String,
+        path: PathBuf,
+        full: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let current = full.is_some();
+        h_flex()
+            .min_w_0()
+            .gap_0p5()
+            .when(i > 0, |d| {
+                d.child(
+                    Icon::new(IconName::ChevronRight)
+                        .xsmall()
+                        .flex_none()
+                        .text_color(ui::muted()),
+                )
+            })
+            .child(
+                div()
+                    .id(("explorer-crumb", i))
+                    .debug_selector(move || format!("explorer-crumb-{i}"))
+                    .min_w_0()
+                    .truncate()
+                    .px_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_color(if current { ui::fg() } else { ui::muted() })
+                    .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.load(path.clone(), None, window, cx)
+                    }))
+                    .when_some(full, |d, full| {
+                        d.tooltip(move |window, cx| ui::tooltip(full.clone()).build(window, cx))
+                    })
+                    .child(label),
+            )
+    }
+
+    /// A list header: "Recent", or the folder shown above its entries.
+    fn render_header(&self, recent: bool) -> Stateful<Div> {
+        let (id, label) = if recent {
+            ("explorer-recent-header", "Recent".to_string())
+        } else {
+            (
+                "explorer-entries-header",
+                ui::split_path(&self.display_path(&self.dir)).1,
+            )
         };
         h_flex()
-            .id(("explorer-row", i))
-            .debug_selector(move || format!("explorer-row-{i}"))
+            .id(id)
+            .debug_selector(move || id.into())
+            .w_full()
+            .h(px(32.))
+            .flex_none()
+            .items_end()
+            .px_3()
+            .pb_1p5()
+            .text_size(rems(12. / 16.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(ui::muted())
+            .child(div().min_w_0().truncate().child(label))
+    }
+
+    /// Recent folder `i` (also its selectable row): its name, and where it is.
+    fn render_recent(&self, i: usize, folder: &Path, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (parent, name) = ui::split_path(&self.display_path(folder));
+        self.row_frame(
+            ("explorer-recent", i),
+            format!("explorer-recent-{i}"),
+            i,
+            cx,
+        )
+        .child(
+            Icon::new(IconName::FolderClock)
+                .small()
+                .text_color(ui::accent()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .max_w(relative(0.6))
+                .truncate()
+                .text_size(px(14.))
+                .text_color(ui::fg())
+                .child(format!("{name}/")),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(parent),
+        )
+    }
+
+    /// A selectable row's frame: selection, hover, click selects and a
+    /// double click enters.
+    fn row_frame(
+        &self,
+        id: (&'static str, usize),
+        selector: String,
+        row: usize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let selected = row == self.selected;
+        h_flex()
+            .id(id)
+            .debug_selector(move || selector)
             .w_full()
             .h(px(32.))
             .flex_none()
@@ -300,12 +593,29 @@ impl ExplorerView {
             .when(selected, |d| d.bg(ui::raised()))
             .when(!selected, |d| d.hover(|s| s.bg(ui::surface_hover())))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.selected = i;
+                this.selected = row;
                 if event.click_count() > 1 {
-                    this.enter(i, window, cx);
+                    this.enter(row, window, cx);
                 }
                 cx.notify();
             }))
+    }
+
+    /// Entry `i` of the folder, selectable row `row`.
+    fn render_row(
+        &self,
+        row: usize,
+        i: usize,
+        entry: &Entry,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let repo = entry.is_dir && self.repos.contains(&entry.name);
+        let icon = match (entry.is_dir, repo) {
+            (true, true) => IconName::FolderGit,
+            (true, false) => IconName::Folder,
+            _ => IconName::File,
+        };
+        self.row_frame(("explorer-row", i), format!("explorer-row-{i}"), row, cx)
             .child(Icon::new(icon).small().text_color(if entry.is_dir {
                 ui::accent()
             } else {
@@ -330,6 +640,47 @@ impl ExplorerView {
                 d.child(div().text_xs().text_color(ui::muted()).child("repo"))
             })
     }
+
+    /// With agents in a WSL distro, the button that crosses trees: to this
+    /// computer's folders from the distro's, to the distro's from anywhere
+    /// else.
+    fn render_switch(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let Backend::Wsl { distro } = &self.backend else {
+            return None;
+        };
+        let (id, icon, label, tooltip) = if self.in_distro() {
+            (
+                "explorer-windows",
+                IconName::Monitor,
+                "Windows".to_string(),
+                "Browse this computer's folders".to_string(),
+            )
+        } else {
+            (
+                "explorer-distro",
+                IconName::Server,
+                distro.clone(),
+                format!("Browse {distro} (WSL), where agents run"),
+            )
+        };
+        Some(
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .flex_none()
+                .debug_selector(|| "explorer-switch".into())
+                .icon(Icon::new(icon))
+                .label(label)
+                .tooltip(tooltip)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.in_distro() {
+                        this.go_local_home(window, cx);
+                    } else {
+                        this.go_distro(window, cx);
+                    }
+                })),
+        )
+    }
 }
 
 /// `dir`'s entries (at most [`MAX_ENTRIES`]) and which folders are git repos.
@@ -348,24 +699,14 @@ fn read_dir(dir: &Path) -> std::io::Result<(Vec<Entry>, HashSet<String>)> {
     Ok((entries, repos))
 }
 
-fn hint(keys: impl IntoIterator<Item = impl IntoElement>, label: &'static str) -> Div {
-    h_flex().gap_1().children(keys).child(
-        div()
-            .pl_0p5()
-            .text_xs()
-            .text_color(ui::muted())
-            .child(label),
-    )
-}
-
 impl Render for ExplorerView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Only the rows in view are built.
-        let list = if self.shown.is_empty() {
-            let text = match &self.error {
-                Some(error) => format!("Can't read this folder: {error}"),
-                None if self.entries.is_empty() => "Empty folder".into(),
-                None => "No matches".into(),
+        let list = if self.rows() == 0 {
+            let text = match (&self.typed, &self.error) {
+                (Some(path), _) => format!("↵ goes to {}", self.display_path(path).display()),
+                (None, Some(error)) => format!("Can't read this folder: {error}"),
+                (None, None) if self.entries.is_empty() => "Empty folder".into(),
+                (None, None) => "No matches".into(),
             };
             v_flex()
                 .id("explorer-list")
@@ -385,12 +726,32 @@ impl Render for ExplorerView {
                 })
                 .into_any_element()
         } else {
+            // With recent folders: their header, them, the folder's header
+            // (when it has entries to show) and its entries.
+            let recent = self.recent_shown;
+            let len = match recent {
+                0 => self.shown.len(),
+                _ if self.shown.is_empty() => recent + 1,
+                _ => recent + 2 + self.shown.len(),
+            };
             uniform_list(
                 "explorer-list",
-                self.shown.len(),
-                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                len,
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                     range
-                        .map(|i| this.render_row(i, &this.shown[i], cx))
+                        .map(|at| match at.checked_sub(usize::from(recent > 0)) {
+                            _ if recent == 0 => this.render_row(at, at, &this.shown[at], cx),
+                            None => this.render_header(true),
+                            Some(i) if i < recent => {
+                                let folder = this.recent[i].clone();
+                                this.render_recent(i, &folder, cx)
+                            }
+                            Some(i) if i == recent => this.render_header(false),
+                            Some(_) => {
+                                let i = at - recent - 2;
+                                this.render_row(i + recent, i, &this.shown[i], cx)
+                            }
+                        })
                         .collect::<Vec<_>>()
                 }),
             )
@@ -408,8 +769,10 @@ impl Render for ExplorerView {
 
         let panel = v_flex()
             .id("explorer")
-            .w(px(680.))
-            .h(px(560.))
+            .debug_selector(|| "explorer".into())
+            .w(rems(680. / 16.))
+            .h(rems(560. / 16.))
+            .max_w_full()
             .max_h_full()
             .rounded_2xl()
             .border_1()
@@ -420,7 +783,7 @@ impl Render for ExplorerView {
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 h_flex()
-                    .h(px(48.))
+                    .h(rems(48. / 16.))
                     .flex_none()
                     .px_3()
                     .gap_2()
@@ -435,12 +798,16 @@ impl Render for ExplorerView {
                             .on_click(cx.listener(|this, _, window, cx| this.go_up(window, cx))),
                     )
                     .child(self.render_crumbs(cx))
+                    .children(self.render_switch(cx))
                     .child(
                         Button::new("explorer-open-agent")
                             .primary()
-                            .small()
+                            .xsmall()
+                            .flex_none()
+                            .debug_selector(|| "explorer-open-agent".into())
                             .icon(Icon::new(IconName::Bot))
-                            .label("Open Gentle Shell here")
+                            .label("Open here")
+                            .tooltip("Open Gentle Shell in this folder")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if !this.dir.as_os_str().is_empty() {
                                     cx.emit(ExplorerEvent::OpenAgent(this.dir.clone()))
@@ -467,28 +834,37 @@ impl Render for ExplorerView {
             .child(list)
             .child(
                 h_flex()
-                    .h(px(44.))
+                    .h(rems(44. / 16.))
                     .flex_none()
                     .px_4()
                     .gap_4()
                     .border_t_1()
                     .border_color(ui::border())
-                    .child(hint([ui::kbd("↵")], "enter"))
-                    .child(hint([ui::kbd("-")], "parent"))
-                    .child(hint([ui::kbd("~")], "home"))
-                    .child(hint(
-                        [ui::key_button("explorer-agent", format!("{secondary} ↵"))
-                            .on_click(cx.listener(|this, _, _, cx| this.open_agent(cx)))],
-                        "Gentle Shell",
-                    ))
-                    .child(hint(
-                        [ui::key_button("explorer-terminal", format!("{alt} ↵"))
-                            .on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx)))],
-                        "terminal",
-                    ))
-                    .child(div().flex_1())
-                    .child(hint(
+                    .child(
+                        ui::hint_row([
+                            ui::hint([ui::kbd("↵")], "enter"),
+                            ui::hint([ui::kbd("-")], "parent"),
+                            ui::hint([ui::kbd("~")], "home"),
+                            ui::hint(
+                                [ui::key_button("explorer-agent", format!("{secondary} ↵"))
+                                    .debug_selector(|| "explorer-agent".into())
+                                    .on_click(cx.listener(|this, _, _, cx| this.open_agent(cx)))],
+                                "Gentle Shell",
+                            ),
+                            ui::hint(
+                                [ui::key_button("explorer-terminal", format!("{alt} ↵"))
+                                    .debug_selector(|| "explorer-terminal".into())
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.open_terminal(cx)),
+                                    )],
+                                "terminal",
+                            ),
+                        ])
+                        .debug_selector(|| "explorer-hints".into()),
+                    )
+                    .child(ui::hint(
                         [ui::key_button("explorer-close", "esc")
+                            .debug_selector(|| "explorer-close".into())
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ExplorerEvent::Close)))],
                         "close",
                     )),
@@ -507,7 +883,7 @@ impl Render for ExplorerView {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ExplorerEvent::Close)))
             .child(ui::pop_in(
                 "explorer-in",
-                div().flex().max_h_full().child(panel),
+                div().flex().max_w_full().max_h_full().child(panel),
             ))
     }
 }

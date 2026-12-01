@@ -2,14 +2,21 @@
 //! the backend's slash commands.
 
 use gpui_kit::assets::IconName;
+use gpui_kit::{Action, App};
 
 use gentle_core::commands::{self, SlashCommand};
 
+use crate::features::{session, workspace as ws};
 use crate::shared::ui;
 
 use super::{BrowserCard, CardCommand, PaletteAction, Row, TabLayout};
 
-pub(super) fn screen_rows(tab_layout: TabLayout) -> Vec<Row> {
+/// The app's own rows; a row whose command has a shortcut names the keys
+/// bound to it right now (see `ui::action_keys`).
+pub(super) fn screen_rows(tab_layout: TabLayout, cx: &App) -> Vec<Row> {
+    let keyed = |detail: &str, action: &dyn Action| -> String {
+        ui::with_action_keys(detail, action, None, cx).into()
+    };
     let row = |icon, title: &str, detail: &str, action| Row {
         icon,
         title: title.into(),
@@ -20,13 +27,15 @@ pub(super) fn screen_rows(tab_layout: TabLayout) -> Vec<Row> {
         workspace: None,
         current: false,
     };
-    vec![
+    let mut rows = vec![
         row(
             IconName::Users,
             "Agents",
-            &format!(
-                "Helpers working for this session ({})",
-                ui::shortcut_shift("A")
+            &ui::with_action_keys(
+                "Helpers working for this session",
+                &session::ToggleAgents,
+                Some(session::CONTEXT),
+                cx,
             ),
             PaletteAction::Agents,
         ),
@@ -39,7 +48,7 @@ pub(super) fn screen_rows(tab_layout: TabLayout) -> Vec<Row> {
         row(
             IconName::RotateCcwClock,
             "Sessions",
-            "Resume a previous conversation",
+            &keyed("Resume a previous conversation", &ws::OpenSessions),
             PaletteAction::Sessions,
         ),
         row(
@@ -81,8 +90,20 @@ pub(super) fn screen_rows(tab_layout: TabLayout) -> Vec<Row> {
         row(
             IconName::Settings,
             "Settings",
-            "Gentle Shell configuration",
+            &keyed("Gentle Shell configuration", &ws::OpenSettings),
             PaletteAction::Settings,
+        ),
+        row(
+            IconName::Settings,
+            "Open keymap file",
+            "Your shortcuts and the leader key (keymap.json)",
+            PaletteAction::OpenKeymap,
+        ),
+        row(
+            IconName::RotateCcwClock,
+            "Reload keymap",
+            "Apply keymap.json now, without restarting",
+            PaletteAction::ReloadKeymap,
         ),
         row(
             IconName::CircleCheck,
@@ -99,9 +120,9 @@ pub(super) fn screen_rows(tab_layout: TabLayout) -> Vec<Row> {
         row(
             IconName::Folder,
             "Browse folders",
-            &format!(
-                "Open Gentle Shell in any folder, oil-style ({})",
-                ui::shortcut("O")
+            &keyed(
+                "Open Gentle Shell in any folder, oil-style",
+                &ws::OpenExplorer,
             ),
             PaletteAction::OpenExplorer,
         ),
@@ -114,30 +135,32 @@ pub(super) fn screen_rows(tab_layout: TabLayout) -> Vec<Row> {
         row(
             IconName::Plus,
             "New session",
-            &format!(
-                "Start a fresh conversation in this pane ({})",
-                ui::shortcut("N")
+            &ui::with_action_keys(
+                "A fresh conversation in a new agent tab",
+                &ws::NewTab,
+                Some(session::CONTEXT),
+                cx,
             ),
-            PaletteAction::NewSession,
+            PaletteAction::NewTab,
         ),
         row(
             IconName::Bot,
             "New agent tab",
-            &format!("Another agent in the same folder ({})", ui::shortcut("T")),
+            &keyed("Another agent in the same folder", &ws::NewTab),
             PaletteAction::NewTab,
         ),
         row(
             IconName::SquareTerminal,
             "New terminal tab",
-            "A shell in the same folder",
+            &keyed("A shell in the same folder", &ws::NewTerminalTab),
             PaletteAction::NewTerminalTab,
         ),
         row(
             IconName::PenTool,
             "New canvas tab",
-            &format!(
-                "A whiteboard for ink, shapes, notes and images ({})",
-                ui::platform_shortcut("⌘⇧E", "Ctrl+Alt+Shift+E")
+            &keyed(
+                "A whiteboard for ink, shapes, notes and images",
+                &ws::NewCanvasTab,
             ),
             PaletteAction::NewCanvasTab,
         ),
@@ -150,117 +173,138 @@ pub(super) fn screen_rows(tab_layout: TabLayout) -> Vec<Row> {
         row(
             IconName::LayoutDashboard,
             "New pane (tiled)",
-            &format!(
-                "Same kind of pane, tiled beside the focused one ({})",
-                ui::platform_shortcut("⌘D", "Ctrl+Shift+D")
+            &keyed(
+                "Same kind of pane, tiled beside the focused one",
+                &ws::TilePane,
             ),
             PaletteAction::TilePane,
         ),
         row(
             IconName::Columns2,
             "Split right",
-            "Same kind of pane to the right of this one",
+            &keyed(
+                "Same kind of pane to the right of this one",
+                &ws::SplitRight,
+            ),
             PaletteAction::SplitRight,
         ),
         row(
             IconName::Columns2,
             "Split left",
-            "Same kind of pane to the left of this one",
+            &keyed("Same kind of pane to the left of this one", &ws::SplitLeft),
             PaletteAction::SplitLeft,
         ),
         row(
             IconName::Rows2,
             "Split down",
-            &format!(
-                "Same kind of pane below this one ({})",
-                ui::platform_shortcut("⌘⇧D", "Ctrl+Shift+E")
-            ),
+            &keyed("Same kind of pane below this one", &ws::SplitDown),
             PaletteAction::SplitDown,
         ),
         row(
             IconName::Rows2,
             "Split up",
-            "Same kind of pane above this one",
+            &keyed("Same kind of pane above this one", &ws::SplitUp),
             PaletteAction::SplitUp,
         ),
         row(
             IconName::ArrowLeft,
             "Focus pane left",
-            "Move focus to the pane on the left",
+            &keyed("Move focus to the pane on the left", &ws::FocusPaneLeft),
             PaletteAction::FocusPaneLeft,
         ),
         row(
             IconName::ArrowRight,
             "Focus pane right",
-            "Move focus to the pane on the right",
+            &keyed("Move focus to the pane on the right", &ws::FocusPaneRight),
             PaletteAction::FocusPaneRight,
         ),
         row(
             IconName::ArrowUp,
             "Focus pane up",
-            "Move focus to the pane above",
+            &keyed("Move focus to the pane above", &ws::FocusPaneUp),
             PaletteAction::FocusPaneUp,
         ),
         row(
             IconName::ArrowDown,
             "Focus pane down",
-            "Move focus to the pane below",
+            &keyed("Move focus to the pane below", &ws::FocusPaneDown),
             PaletteAction::FocusPaneDown,
         ),
         row(
             IconName::ArrowLeftRight,
             "Resize pane left",
-            "Move the focused pane's left edge",
+            &keyed("Move the focused pane's left edge", &ws::ResizePaneLeft),
             PaletteAction::ResizePaneLeft,
         ),
         row(
             IconName::ArrowLeftRight,
             "Resize pane right",
-            "Move the focused pane's right edge",
+            &keyed("Move the focused pane's right edge", &ws::ResizePaneRight),
             PaletteAction::ResizePaneRight,
         ),
         row(
             IconName::ArrowUpDown,
             "Resize pane up",
-            "Move the focused pane's top edge",
+            &keyed("Move the focused pane's top edge", &ws::ResizePaneUp),
             PaletteAction::ResizePaneUp,
         ),
         row(
             IconName::ArrowUpDown,
             "Resize pane down",
-            "Move the focused pane's bottom edge",
+            &keyed("Move the focused pane's bottom edge", &ws::ResizePaneDown),
             PaletteAction::ResizePaneDown,
         ),
         row(
             IconName::LayoutDashboard,
             "Pane mode",
-            "Sticky keys: hjkl move, HJKL resize, v s split, x close, Esc exits",
+            &keyed(
+                "Sticky keys: hjkl move, HJKL resize, v s split, x close, Esc exits",
+                &ws::TogglePaneMode,
+            ),
             PaletteAction::TogglePaneMode,
         ),
         row(
             IconName::Bot,
             "New agent pane",
-            "Split with an agent beside the focused pane",
+            &keyed(
+                "Split with an agent beside the focused pane",
+                &ws::NewAgentPane,
+            ),
             PaletteAction::NewAgentPane,
         ),
         row(
             IconName::SquareTerminal,
             "New terminal pane",
-            "Split with a terminal beside the focused pane",
+            &keyed(
+                "Split with a terminal beside the focused pane",
+                &ws::NewTerminalPane,
+            ),
             PaletteAction::NewTerminalPane,
+        ),
+        row(
+            IconName::ExternalLink,
+            "Move pane to new tab",
+            "The focused pane leaves this split for a tab of its own",
+            PaletteAction::MoveToNewTab,
+        ),
+        row(
+            IconName::Ungroup,
+            "Unsplit tab",
+            "Every pane of this tab in a tab of its own",
+            PaletteAction::UnsplitTab,
         ),
         row(
             IconName::X,
             "Close pane",
-            &format!("The last pane closes its tab ({})", ui::shortcut("W")),
+            &keyed("The last pane closes its tab", &ws::ClosePane),
             PaletteAction::ClosePane,
         ),
         row(
             IconName::RotateCcwClock,
             "Reopen closed pane",
-            &format!(
-                "The last pane or tab closed, where it was ({})",
-                ui::platform_shortcut("⌥⌘T", "Ctrl+Alt+Shift+T")
+            &keyed(
+                "The last pane or tab closed, where it was",
+                &ws::ReopenClosed,
             ),
             PaletteAction::ReopenClosed,
         ),
@@ -305,13 +349,134 @@ pub(super) fn screen_rows(tab_layout: TabLayout) -> Vec<Row> {
         row(
             IconName::PanelRight,
             "Toggle Files sidebar",
-            &format!(
-                "Show or hide Files / Changes / Branches on the right ({})",
-                ui::shortcut("B")
+            &keyed(
+                "Show or hide Files / Changes / Branches on the right",
+                &ws::ToggleSidebar,
             ),
             PaletteAction::ToggleSidebar,
         ),
-    ]
+        row(
+            IconName::MessageSquare,
+            "Focus composer",
+            &keyed("Focus the active agent pane's composer", &ws::FocusComposer),
+            PaletteAction::FocusComposer,
+        ),
+        row(
+            IconName::Files,
+            "Focus Files",
+            &keyed(
+                "Show the Files sidebar and focus the file tree",
+                &ws::FocusFiles,
+            ),
+            PaletteAction::FocusFiles,
+        ),
+        row(
+            IconName::Diff,
+            "Focus Git changes",
+            &keyed(
+                "Show the Files sidebar and focus the changes list",
+                &ws::FocusChanges,
+            ),
+            PaletteAction::FocusChanges,
+        ),
+        row(
+            IconName::ArrowRight,
+            "Next tab",
+            &keyed("Switch to the next tab in this workspace", &ws::NextTab),
+            PaletteAction::NextTab,
+        ),
+        row(
+            IconName::ArrowLeft,
+            "Previous tab",
+            &keyed("Switch to the previous tab in this workspace", &ws::PrevTab),
+            PaletteAction::PrevTab,
+        ),
+        row(
+            IconName::ArrowRight,
+            "Next workspace",
+            &keyed(
+                "Switch to the next workspace in the sidebar",
+                &ws::NextWorkspace,
+            ),
+            PaletteAction::NextWorkspace,
+        ),
+        row(
+            IconName::ArrowLeft,
+            "Previous workspace",
+            &keyed(
+                "Switch to the previous workspace in the sidebar",
+                &ws::PrevWorkspace,
+            ),
+            PaletteAction::PrevWorkspace,
+        ),
+        row(
+            IconName::Bot,
+            "Next agent",
+            &keyed(
+                "Switch to the next agent tab in this workspace",
+                &ws::NextAgent,
+            ),
+            PaletteAction::NextAgent,
+        ),
+        row(
+            IconName::Bot,
+            "Previous agent",
+            &keyed(
+                "Switch to the previous agent tab in this workspace",
+                &ws::PrevAgent,
+            ),
+            PaletteAction::PrevAgent,
+        ),
+        row(
+            IconName::ArrowDown,
+            "Focus next pane",
+            &keyed(
+                "Move focus to the next pane in this tab",
+                &ws::FocusNextPane,
+            ),
+            PaletteAction::FocusNextPane,
+        ),
+        row(
+            IconName::ArrowUp,
+            "Focus previous pane",
+            &keyed(
+                "Move focus to the previous pane in this tab",
+                &ws::FocusPrevPane,
+            ),
+            PaletteAction::FocusPrevPane,
+        ),
+    ];
+    let tabs: [&dyn Action; 9] = [
+        &ws::ActivateTab1,
+        &ws::ActivateTab2,
+        &ws::ActivateTab3,
+        &ws::ActivateTab4,
+        &ws::ActivateTab5,
+        &ws::ActivateTab6,
+        &ws::ActivateTab7,
+        &ws::ActivateTab8,
+        &ws::ActivateTab9,
+    ];
+    for (n, action) in (1..=9).zip(tabs) {
+        rows.push(row(
+            IconName::Hash,
+            &format!("Go to tab {n}"),
+            &keyed("Switch to a tab by number; 9 is the last tab", action),
+            PaletteAction::ActivateTab(n),
+        ));
+    }
+    if tab_layout == TabLayout::Vertical {
+        rows.push(row(
+            IconName::PanelLeft,
+            "Compact or expand the tab sidebar",
+            &keyed(
+                "Switch the tab sidebar between its icon rail and the full panel",
+                &ws::ToggleCompactSidebar,
+            ),
+            PaletteAction::ToggleCompactSidebar,
+        ));
+    }
+    rows
 }
 
 /// The rows of the browser card that had the keyboard: what it can do now.
@@ -366,13 +531,14 @@ pub(super) fn card_rows(card: BrowserCard) -> Vec<Row> {
 }
 
 /// The row of a slash command: `None` for commands that do nothing over RPC;
-/// terminal-only Gentle Shell ones open their native screen instead of
-/// running, and Pi built-ins that only work in the terminal say so.
+/// terminal-only Gentle Shell ones open their native screen if available;
+/// unsupported commands stay visible as disabled SOON rows.
 pub(super) fn command_row(command: SlashCommand) -> Option<Row> {
+    let pending = command.is_soon();
     let SlashCommand {
         name,
         description: detail,
-        terminal,
+        ..
     } = command;
     if commands::hidden(&name) {
         return None;
@@ -391,8 +557,8 @@ pub(super) fn command_row(command: SlashCommand) -> Option<Row> {
     Some(Row {
         icon,
         title: format!("/{name}"),
-        meta: if terminal {
-            "terminal".to_string()
+        meta: if pending {
+            "SOON".to_string()
         } else {
             String::new()
         },
@@ -407,15 +573,35 @@ pub(super) fn command_row(command: SlashCommand) -> Option<Row> {
 #[cfg(test)]
 mod tests {
     use gentle_core::commands::{Screen, SlashCommand};
+    use gpui_kit::{KeyBinding, TestAppContext};
 
     use super::super::{BrowserCard, CardCommand, PaletteAction, TabLayout};
     use super::{card_rows, command_row, screen_rows};
+    use crate::features::session;
+    use crate::features::workspace::{
+        NewTab, NextAgent, NextWorkspace, ToggleCompactSidebar, ToggleSidebar,
+    };
+
+    /// A row's detail and action, from the rows for `layout` right now.
+    fn row(
+        cx: &mut TestAppContext,
+        layout: TabLayout,
+        title: &str,
+    ) -> Option<(String, PaletteAction)> {
+        cx.update(|cx| {
+            screen_rows(layout, cx)
+                .into_iter()
+                .find(|row| row.title == title)
+                .map(|row| (row.detail, row.action))
+        })
+    }
 
     fn command(name: &str, detail: &str, terminal: bool) -> SlashCommand {
         SlashCommand {
             name: name.into(),
             description: detail.into(),
             terminal,
+            pending: false,
         }
     }
 
@@ -423,8 +609,8 @@ mod tests {
         command_row(command(name, "detail", false)).map(|row| row.action)
     }
 
-    #[test]
-    fn tab_placement_command_matches_current_layout() {
+    #[gpui::test]
+    fn tab_placement_command_matches_current_layout(cx: &mut TestAppContext) {
         for (current, expected_title, target, absent) in [
             (
                 TabLayout::Horizontal,
@@ -439,7 +625,7 @@ mod tests {
                 "View: Show tabs vertically",
             ),
         ] {
-            let rows = screen_rows(current);
+            let rows = cx.update(|cx| screen_rows(current, cx));
             assert!(rows.iter().any(|row| {
                 row.title == expected_title && row.action == PaletteAction::SetTabLayout(target)
             }));
@@ -447,11 +633,70 @@ mod tests {
         }
     }
 
+    /// The workspace and agent commands show the keys bound to them now
+    /// (read from the live keymap), and none when unbound.
+    #[gpui::test]
+    fn workspace_and_agent_commands_show_their_live_keys(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.bind_keys([
+                KeyBinding::new("ctrl-alt-]", NextWorkspace, None),
+                KeyBinding::new("ctrl-space ]", NextAgent, None),
+            ])
+        });
+        let (chord, sequence) = if cfg!(target_os = "macos") {
+            ("⌃⌥]", "⌃Space ]")
+        } else {
+            ("Ctrl+Alt+]", "Ctrl+Space ]")
+        };
+        let layout = TabLayout::Horizontal;
+        assert_eq!(
+            row(cx, layout, "Next workspace"),
+            Some((
+                format!("Switch to the next workspace in the sidebar ({chord})"),
+                PaletteAction::NextWorkspace
+            ))
+        );
+        assert_eq!(
+            row(cx, layout, "Previous workspace"),
+            Some((
+                "Switch to the previous workspace in the sidebar".to_string(),
+                PaletteAction::PrevWorkspace
+            ))
+        );
+        assert_eq!(
+            row(cx, layout, "Next agent"),
+            Some((
+                format!("Switch to the next agent tab in this workspace ({sequence})"),
+                PaletteAction::NextAgent
+            ))
+        );
+        assert_eq!(
+            row(cx, layout, "Previous agent"),
+            Some((
+                "Switch to the previous agent tab in this workspace".to_string(),
+                PaletteAction::PrevAgent
+            ))
+        );
+    }
+
     #[test]
     fn backend_commands_skip_dead_ones_and_open_native_screens() {
+        assert_eq!(action("gentle:desktop"), None);
+        assert_eq!(action("gentle-ui:event"), None);
         assert_eq!(action("gentle:guide"), None);
-        assert_eq!(action("history"), None);
         assert_eq!(action("gentle:panel"), None);
+        assert_eq!(
+            command_row(command("tree", "Pending", false)).unwrap().meta,
+            "SOON"
+        );
+        let mut future = command("gentle:future-terminal", "Future", false);
+        future.pending = gentle_core::commands::extension_pending(&future.name, Some(false));
+        assert_eq!(command_row(future).unwrap().meta, "SOON");
+        let mut external = command("custom:command", "Third-party command", false);
+        external.pending = gentle_core::commands::extension_pending(&external.name, Some(false));
+        let row = command_row(external).unwrap();
+        assert!(row.meta.is_empty());
+        assert_eq!(row.action, PaletteAction::Command("custom:command".into()));
         assert_eq!(
             action("gentle:usage"),
             Some(PaletteAction::Screen(Screen::Usage))
@@ -497,10 +742,114 @@ mod tests {
         assert_eq!(actions(false, true), [hide, close]);
     }
 
+    /// "New session" opens it in a new agent tab (⌘N in an agent), never in
+    /// place of the conversation shown.
+    #[gpui::test]
+    fn new_session_opens_a_new_agent_tab(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.bind_keys([
+                KeyBinding::new("ctrl-alt-t", NewTab, None),
+                KeyBinding::new("ctrl-alt-n", NewTab, Some(session::CONTEXT)),
+            ])
+        });
+        let keys = if cfg!(target_os = "macos") {
+            "⌃⌥N"
+        } else {
+            "Ctrl+Alt+N"
+        };
+        assert_eq!(
+            row(cx, TabLayout::Horizontal, "New session"),
+            Some((
+                format!("A fresh conversation in a new agent tab ({keys})"),
+                PaletteAction::NewTab
+            ))
+        );
+    }
+
+    /// A row names the keys bound to its command right now: none while
+    /// nothing runs it, the bound keys once something does. Compacting the
+    /// tab sidebar is offered only with vertical tabs.
+    #[gpui::test]
+    fn rows_name_their_commands_live_keys(cx: &mut TestAppContext) {
+        let files = "Show or hide Files / Changes / Branches on the right";
+        let compact = "Switch the tab sidebar between its icon rail and the full panel";
+        assert_eq!(
+            row(cx, TabLayout::Horizontal, "Toggle Files sidebar"),
+            Some((files.to_string(), PaletteAction::ToggleSidebar))
+        );
+        assert_eq!(
+            row(cx, TabLayout::Vertical, "Compact or expand the tab sidebar"),
+            Some((compact.to_string(), PaletteAction::ToggleCompactSidebar))
+        );
+        assert_eq!(
+            row(
+                cx,
+                TabLayout::Horizontal,
+                "Compact or expand the tab sidebar"
+            ),
+            None
+        );
+        cx.update(|cx| {
+            cx.bind_keys([
+                KeyBinding::new("ctrl-alt-7", ToggleSidebar, None),
+                KeyBinding::new("ctrl-space shift-b", ToggleCompactSidebar, None),
+            ])
+        });
+        let (seven, leader) = if cfg!(target_os = "macos") {
+            ("⌃⌥7", "⌃Space ⇧B")
+        } else {
+            ("Ctrl+Alt+7", "Ctrl+Space Shift+B")
+        };
+        assert_eq!(
+            row(cx, TabLayout::Vertical, "Toggle Files sidebar"),
+            Some((format!("{files} ({seven})"), PaletteAction::ToggleSidebar))
+        );
+        assert_eq!(
+            row(cx, TabLayout::Vertical, "Compact or expand the tab sidebar"),
+            Some((
+                format!("{compact} ({leader})"),
+                PaletteAction::ToggleCompactSidebar
+            ))
+        );
+    }
+
     #[test]
     fn terminal_only_pi_built_ins_are_marked() {
-        let row = command_row(command("model", "Select model", true)).unwrap();
-        assert_eq!(row.meta, "terminal");
-        assert_eq!(row.action, PaletteAction::Command("model".into()));
+        let row = command_row(command("tree", "Navigate session tree", true)).unwrap();
+        assert_eq!(row.meta, "SOON");
+        assert_eq!(row.action, PaletteAction::Command("tree".into()));
+        assert_eq!(
+            command_row(command("tree", "Tree", false)).unwrap().meta,
+            "SOON"
+        );
+    }
+
+    #[test]
+    fn native_pi_screens_are_not_marked_terminal() {
+        for (name, screen) in [
+            ("model", Screen::Model),
+            ("thinking", Screen::Thinking),
+            ("settings", Screen::Settings),
+            ("resume", Screen::Resume),
+            ("login", Screen::Login),
+            ("logout", Screen::Logout),
+            ("session", Screen::SessionInfo),
+            ("fork", Screen::Fork),
+            ("hotkeys", Screen::Hotkeys),
+            ("changelog", Screen::Changelog),
+            ("bug", Screen::Bug),
+            ("gentle:music", Screen::Music),
+            ("gentle:customize", Screen::Settings),
+            ("history", Screen::PromptHistory),
+            ("gentle:persona", Screen::Persona),
+            ("gentle:status", Screen::Status),
+            ("gentle:mode", Screen::Permission),
+            ("gentle:yolo", Screen::Permission),
+            ("gentle:review-mode", Screen::ReviewMode),
+        ] {
+            let row = command_row(command(name, "Picker", true)).unwrap();
+            assert!(row.meta.is_empty());
+            assert_eq!(row.action, PaletteAction::Screen(screen));
+        }
     }
 }

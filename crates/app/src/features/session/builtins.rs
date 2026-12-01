@@ -10,6 +10,31 @@ use gentle_core::transcript::NoticeLevel;
 
 /// Pi built-ins the app runs itself, for the `/` menu and the palette.
 pub(super) const BUILTINS: &[(&str, &str)] = &[
+    ("model", "Select the model for this session"),
+    ("thinking", "Set the reasoning effort for this session"),
+    ("settings", "Open Configuration"),
+    ("resume", "Resume a previous conversation"),
+    ("login", "Sign in to a model provider"),
+    ("logout", "Sign out of a model provider"),
+    (
+        "session",
+        "Show this conversation's information and statistics",
+    ),
+    ("fork", "Fork a conversation from an earlier user message"),
+    ("hotkeys", "Show keyboard shortcuts in Configuration"),
+    ("changelog", "Browse release notes in Configuration"),
+    ("bug", "Prepare a bug report (optional description)"),
+    ("gentle:customize", "Open Desktop Configuration"),
+    ("history", "Search this agent's prompt history"),
+    ("gentle:persona", "Configure the Gentle AI persona"),
+    ("gentle:status", "Show Gentle Shell status"),
+    ("gentle:mode", "Select permission mode"),
+    ("gentle:yolo", "Select permission mode"),
+    ("gentle:review-mode", "Show review mode and its controls"),
+    (
+        "gentle:music",
+        "Open the music player (play, pause, next, stop, status or mood)",
+    ),
     (
         "compact",
         "Compact the conversation context (optional: what to keep)",
@@ -182,6 +207,20 @@ mod tests {
             classify("/compact"),
             Submit::Builtin(Builtin::Compact(None))
         );
+        assert_eq!(classify("/model"), Submit::Open(Screen::Model));
+        assert_eq!(classify("/thinking"), Submit::Open(Screen::Thinking));
+        assert_eq!(classify("/settings"), Submit::Open(Screen::Settings));
+        assert_eq!(classify("/resume"), Submit::Open(Screen::Resume));
+        assert_eq!(classify("/login"), Submit::Open(Screen::Login));
+        assert_eq!(classify("/logout"), Submit::Open(Screen::Logout));
+        assert_eq!(classify("/session"), Submit::Open(Screen::SessionInfo));
+        assert_eq!(classify("/fork"), Submit::Open(Screen::Fork));
+        assert_eq!(classify("/hotkeys"), Submit::Open(Screen::Hotkeys));
+        assert_eq!(classify("/changelog"), Submit::Open(Screen::Changelog));
+        assert_eq!(classify("/bug"), Submit::Open(Screen::Bug));
+        assert_eq!(classify("/bug a problem"), Submit::Open(Screen::Bug));
+        assert_eq!(classify("/logout extra"), Submit::Prompt);
+        assert_eq!(classify("/resume extra"), Submit::Prompt);
         assert_eq!(classify("/gentle:usage"), Submit::Open(Screen::Usage));
         assert_eq!(classify("/gentle:profiles"), Submit::Open(Screen::Profiles));
         // With arguments the profiles command works over RPC.

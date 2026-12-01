@@ -7,7 +7,7 @@ impl Workspace {
         self.focused_pane()
             .and_then(|id| self.panes.get(&id))
             .map(|pane| self.pane_cwd(pane, cx))
-            .unwrap_or_else(|| self.space().root.clone())
+            .unwrap_or_else(|| self.root())
     }
 
     /// The agent the screens act on: the focused pane's, else the first agent
@@ -20,7 +20,7 @@ impl Workspace {
             .or_else(|| tab.leaves().iter().find_map(session))
             .or_else(|| {
                 // Unbuilt tabs have no panes, so they are skipped.
-                self.space()
+                self.space()?
                     .tabs
                     .iter()
                     .flat_map(|t| t.leaves())
@@ -34,13 +34,15 @@ impl Workspace {
         if self.active_session().is_some() {
             return;
         }
-        let unbuilt = self.space().tabs.iter().position(|tab| {
-            tab.state.unbuilt().is_some_and(|saved| {
-                saved
-                    .layout
-                    .leaves()
-                    .iter()
-                    .any(|pane| pane.kind == PaneKind::Agent)
+        let unbuilt = self.space().and_then(|space| {
+            space.tabs.iter().position(|tab| {
+                tab.state.unbuilt().is_some_and(|saved| {
+                    saved
+                        .layout
+                        .leaves()
+                        .iter()
+                        .any(|pane| pane.kind == PaneKind::Agent)
+                })
             })
         });
         if let Some(index) = unbuilt {
@@ -118,6 +120,7 @@ impl Workspace {
             sidebar_compact: self.sidebar_compact,
             tabs_sidebar_hidden: self.tabs_sidebar_hidden,
             presentation: Some(self.presentation_snapshot(cx)),
+            recent_folders: self.recent_folders.clone(),
         }
     }
 

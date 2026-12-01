@@ -36,7 +36,7 @@ pub struct Notice {
 }
 
 /// The session a notice came from: its pane, and the conversation that pane
-/// showed then (a pane outlives its conversations: ⌘N, a resumed session).
+/// showed then (a pane outlives its conversations: /new, a resumed session).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Origin {
     pub pane: usize,

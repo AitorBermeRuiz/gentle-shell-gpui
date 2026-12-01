@@ -65,8 +65,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A tab lives in a workspace: with none open yet, the pane's folder
+        // becomes the first one, as if chosen in the explorer.
+        if self.spaces.is_empty() {
+            let folder = self
+                .panes
+                .get(&pane)
+                .map_or_else(|| self.root(), |p| self.pane_cwd(p, cx));
+            self.show_folder(folder, window, cx);
+        }
         let id = self.alloc_id();
-        let space = self.space_mut();
+        let Some(space) = self.space_mut() else {
+            return;
+        };
         space.tabs.push(Tab {
             id,
             pinned: false,
@@ -162,11 +173,54 @@ impl Workspace {
             title: SharedString::default(),
             running: false,
             needs_you: false,
+            todo: None,
             _subscriptions: subscriptions,
         };
         pane.sync_chrome(cx);
         self.panes.insert(id, pane);
         id
+    }
+
+    /// Keep the forked live process in a new tab, restoring the original
+    /// saved conversation in the old pane's layout.
+    fn finish_fork(
+        &mut self,
+        id: PaneId,
+        session: &Entity<SessionView>,
+        original: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .spaces
+            .iter()
+            .any(|space| space.tabs.iter().any(|tab| tab.state.contains(&id)))
+        {
+            return;
+        }
+        self.reveal_pane(id, window, cx);
+        let (cwd, backend) = {
+            let agent = session.read(cx);
+            (agent.cwd().clone(), agent.credential_backend())
+        };
+        let restored = self.new_agent_pane(cwd, None, Some(original), false, window, cx);
+        if let Some(agent) = self
+            .panes
+            .get(&restored)
+            .and_then(|pane| pane.session.clone())
+        {
+            agent.update(cx, |agent, _| agent.set_fork_backend(backend));
+        }
+        if let Some(tab) = self.tab_mut() {
+            if let Some(tree) = tab.built_tree_mut() {
+                tree.swap(&id, &restored);
+            }
+            if tab.focused() == Some(id) {
+                tab.state.set_focused(restored);
+            }
+        }
+        self.push_pane_tab(id, window, cx);
+        self.schedule_save(cx);
     }
 
     /// What an agent asks of the window: pane `id` shows it (its own pane, or
@@ -213,6 +267,9 @@ impl Workspace {
                 }
             }
             SessionEvent::AgentsPanelChanged => cx.notify(),
+            SessionEvent::OpenAgentActivity(helper) => {
+                self.open_agent_activity(id, session, helper.clone(), window, cx);
+            }
             SessionEvent::OpenProviders => self.open_providers(window, cx),
             // A double Ctrl+C on the idle agent closes its pane as ⌘W does.
             SessionEvent::CloseRequested => self.close_pane(id, window, cx),
@@ -221,14 +278,23 @@ impl Workspace {
                     .spaces
                     .iter()
                     .find(|space| space.tabs.iter().any(|tab| tab.state.contains(&id)))
-                    .unwrap_or_else(|| self.space())
-                    .root
-                    .clone();
+                    .map_or_else(|| self.root(), |space| space.root.clone());
                 session.update(cx, |session, cx| session.change_cwd(root, window, cx));
                 self.schedule_save(cx);
             }
             SessionEvent::OpenScreen(screen) => {
                 self.open_screen(*screen, Some(session.clone()), window, cx)
+            }
+            SessionEvent::BugReport(hint) => {
+                self.open_bug_report(hint, window, cx);
+            }
+            SessionEvent::MusicCommand(args) => self.open_music(args, window, cx),
+            SessionEvent::ForkCreated { original } => {
+                if matches!(&self.overlay, Some((Overlay::Fork(view), _)) if view.read(cx).is_for(session))
+                {
+                    self.close_overlay(window, cx);
+                }
+                self.finish_fork(id, session, original.clone(), window, cx);
             }
             SessionEvent::OpenMemory(target) => {
                 let cwd = session.read(cx).cwd().clone();
@@ -289,7 +355,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<PaneId> {
-        let root = self.space().root.clone();
+        let root = self.root();
         self.new_factory_pane_at(kind, target, &root, window, cx)
     }
 
@@ -383,6 +449,7 @@ impl Workspace {
             title: SharedString::default(),
             running: false,
             needs_you: false,
+            todo: None,
             _subscriptions: subscriptions,
         };
         pane.sync_chrome(cx);
@@ -426,7 +493,7 @@ impl Workspace {
         let cwd = path
             .parent()
             .map(Path::to_path_buf)
-            .unwrap_or_else(|| self.space().root.clone());
+            .unwrap_or_else(|| self.root());
         let mut pane = Pane {
             item,
             session: None,
@@ -437,6 +504,7 @@ impl Workspace {
             title: SharedString::default(),
             running: false,
             needs_you: false,
+            todo: None,
             _subscriptions: Vec::new(),
         };
         pane.sync_chrome(cx);
@@ -628,7 +696,9 @@ impl Workspace {
 
     pub(super) fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let space_index = self.current;
-        let space = self.space_mut();
+        let Some(space) = self.space_mut() else {
+            return;
+        };
         let index = index.min(space.tabs.len().saturating_sub(1));
         tab_panel::record_previous(space, index);
         space.active = index;
@@ -737,8 +807,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(focused) = self.focused_pane() else {
-            let root = self.space().root.clone();
-            self.open_tab(PaneKind::Agent, root, None, None, window, cx);
+            if !self.ask_for_workspace(window, cx) {
+                let root = self.root();
+                self.open_tab(PaneKind::Agent, root, None, None, window, cx);
+            }
             return;
         };
         let (kind, target) = match what {
@@ -883,6 +955,147 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Where tab `tab_id` dropped on pane `target` of the shown tab at `zone`
+    /// would land: that edge's side, or for the middle the longer side (as
+    /// ⌘D tiles). `None` when it can't: the shown tab itself, a tab of
+    /// another workspace, or a target too small to halve that way.
+    pub(super) fn tab_drop_zone(
+        &self,
+        tab_id: usize,
+        target: PaneId,
+        zone: DropZone,
+        window: &Window,
+    ) -> Option<DropZone> {
+        let tabs = &self.space()?.tabs;
+        let shown = self.tab()?;
+        if shown.id == tab_id
+            || !shown.state.contains(&target)
+            || !tabs.iter().any(|t| t.id == tab_id)
+        {
+            return None;
+        }
+        let (_, w, h) = self
+            .pane_sizes(window)
+            .into_iter()
+            .find(|(id, ..)| *id == target)?;
+        match zone.placement() {
+            Some((axis, _)) => fits_split(axis, w, h).then_some(zone),
+            None => tile_axis(w, h).map(|axis| match axis {
+                SplitAxis::Horizontal => DropZone::Right,
+                SplitAxis::Vertical => DropZone::Bottom,
+            }),
+        }
+    }
+
+    /// Tab `tab_id` dropped on pane `target` of the shown tab at `zone` (see
+    /// [`Self::tab_drop_zone`]): its panes leave it, keeping their layout,
+    /// and split `target` on that side; the emptied tab is gone and its
+    /// focused pane takes focus. Panes move as they are: agents keep their
+    /// running session.
+    pub(super) fn drop_tab_on_pane(
+        &mut self,
+        tab_id: usize,
+        target: PaneId,
+        zone: DropZone,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((axis, before)) = self
+            .tab_drop_zone(tab_id, target, zone, window)
+            .and_then(DropZone::placement)
+        else {
+            return;
+        };
+        let space = self.current;
+        let index_of = |this: &Self| this.spaces[space].tabs.iter().position(|t| t.id == tab_id);
+        // A tab not shown yet is built first (it may restore nothing).
+        if let Some(index) = index_of(self) {
+            self.ensure_tab_built(space, index, window, cx);
+        }
+        let Some(index) = index_of(self) else { return };
+        self.finish_tab_rename(true, window, cx);
+        let source = self.spaces[space].tabs.remove(index);
+        tab_panel::after_removal(&mut self.spaces[space], index);
+        self.prune_tab_selection(cx);
+        let TabState::Built { tree, focused } = source.state else {
+            return;
+        };
+        if let Some(shown) = self.tab_mut().and_then(|t| t.built_tree_mut()) {
+            graft(shown, &target, tree, axis, before);
+        }
+        self.start_shown(window, cx);
+        self.focus_pane(focused, window, cx);
+        self.schedule_save(cx);
+    }
+
+    /// Pane `pane` of the shown tab leaves it for a new tab right after it,
+    /// which is shown. A tab's only pane stays where it is.
+    pub(super) fn move_pane_to_new_tab(
+        &mut self,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.alloc_id();
+        let Some(space) = self.space_mut() else {
+            return;
+        };
+        let index = space.active;
+        let Some(tab) = space.tabs.get_mut(index) else {
+            return;
+        };
+        if !tab.state.remove_pane(&pane) {
+            return;
+        }
+        let pinned = tab.pinned;
+        space.tabs.insert(
+            index + 1,
+            Tab {
+                id,
+                pinned,
+                state: TabState::Built {
+                    tree: PaneTree::Leaf(pane),
+                    focused: pane,
+                },
+            },
+        );
+        self.activate(index + 1, window, cx);
+    }
+
+    /// Every pane of the shown tab in a tab of its own, in reading order
+    /// where the tab was: the tab keeps its first pane, the others follow
+    /// it, and the tab of the pane that had focus is shown.
+    pub(super) fn unsplit_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab() else { return };
+        let (leaves, focused, pinned) = (tab.leaves(), tab.focused(), tab.pinned);
+        let Some((&first, rest)) = leaves.split_first().filter(|(_, rest)| !rest.is_empty()) else {
+            return;
+        };
+        let ids: Vec<usize> = rest.iter().map(|_| self.alloc_id()).collect();
+        let Some(space) = self.space_mut() else {
+            return;
+        };
+        let index = space.active;
+        space.tabs[index]
+            .state
+            .set_built(PaneTree::Leaf(first), first);
+        for (offset, (&pane, id)) in rest.iter().zip(ids).enumerate() {
+            space.tabs.insert(
+                index + 1 + offset,
+                Tab {
+                    id,
+                    pinned,
+                    state: TabState::Built {
+                        tree: PaneTree::Leaf(pane),
+                        focused: pane,
+                    },
+                },
+            );
+        }
+        let shown = leaves.iter().position(|p| Some(*p) == focused);
+        self.activate(index + shown.unwrap_or(0), window, cx);
+    }
+
     /// Close `pane`, asking first when it holds unsaved edits or its agent
     /// is working or waiting on you.
     pub(super) fn close_pane(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
@@ -961,7 +1174,7 @@ impl Workspace {
                 names(&busy),
                 if busy.len() == 1 { "is" } else { "are" },
                 if busy.len() == 1 { "it" } else { "them" },
-                closed::REOPEN_KEY,
+                closed::reopen_keys(cx),
             ));
         }
         let description = lines.join(" ");
@@ -994,32 +1207,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let space = self.current;
         let Some(index) = self
             .space()
-            .tabs
-            .iter()
-            .position(|t| t.state.contains(&pane))
+            .and_then(|s| s.tabs.iter().position(|t| t.state.contains(&pane)))
         else {
             return;
         };
-        if self.space().tabs[index].state.len() == 1 {
+        if self.spaces[space].tabs[index].state.len() == 1 {
             self.close_tab_now(index, window, cx);
             return;
         }
-        let space = self.current;
         self.remember_close(space, index, &[pane], cx);
-        let active = index == self.space().active;
-        let tab = &mut self.space_mut().tabs[index];
-        let tree = tab.built_tree_mut().expect("pane belongs to a built tab");
-        let next = tree.focus_after_close(&pane);
-        if let Some(new_tree) = tree.clone().without(&pane) {
-            *tree = new_tree;
-        }
-        if tab.state.focused() == Some(pane)
-            && let Some(next) = next
-        {
-            tab.state.set_focused(next);
-        }
+        let active = index == self.spaces[space].active;
+        self.spaces[space].tabs[index].state.remove_pane(&pane);
         // Dropping a session drops its PiProcess, which shuts the backend down.
         self.panes.remove(&pane);
         if active {
@@ -1165,8 +1366,8 @@ impl Workspace {
         tab_panel::after_removal(&mut self.spaces[space], index);
         self.prune_tab_selection(cx);
         self.announce_close(window, cx);
-        if space == self.current && !self.space().tabs.is_empty() {
-            self.activate(self.space().active, window, cx);
+        if space == self.current && !self.spaces[space].tabs.is_empty() {
+            self.activate(self.spaces[space].active, window, cx);
         } else {
             // Closing the last tab leaves an empty workspace with no pane to
             // own the keyboard: keep the root handle focused so the
@@ -1200,11 +1401,263 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::TestAppContext;
     use gpui_kit::component::WindowExt as _;
+    use gpui_kit::{Context, EntityId, TestAppContext, Window};
 
     use super::super::tab_panel::tests::with_workspace;
-    use super::{PaneKind, SavedPane, Space};
+    use super::{
+        DropZone, PaneId, PaneKind, PaneTree, SavedPane, SavedTab, Space, SplitAxis, Tab, TabState,
+        Workspace,
+    };
+    use crate::features::palette::PaletteAction;
+
+    /// A new terminal tab, shown: its id and its pane.
+    fn open_terminal_tab(
+        ws: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> (usize, PaneId) {
+        let root = ws.space().unwrap().root.clone();
+        ws.open_tab(PaneKind::Terminal, root, None, None, window, cx);
+        let tab = ws.tab().unwrap();
+        (tab.id, tab.focused().unwrap())
+    }
+
+    fn views(ws: &Workspace, panes: &[PaneId]) -> Vec<EntityId> {
+        panes
+            .iter()
+            .map(|p| ws.panes[p].item.view.entity_id())
+            .collect()
+    }
+
+    fn leaf_split(axis: SplitAxis, first: PaneId, second: PaneId) -> PaneTree<PaneId> {
+        PaneTree::Split {
+            axis,
+            ratio: 0.5,
+            first: Box::new(PaneTree::Leaf(first)),
+            second: Box::new(PaneTree::Leaf(second)),
+        }
+    }
+
+    /// A tab dropped on a pane of the shown tab joins it on that edge's
+    /// side; the middle tiles along the longer side, as ⌘D does. The dragged
+    /// tab is gone and its pane, the same view, has focus.
+    #[gpui::test]
+    fn dropping_a_tab_on_a_pane_splits_it_on_that_side(cx: &mut TestAppContext) {
+        let space = Space::new("A".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            let cases = [
+                (DropZone::Left, SplitAxis::Horizontal, true),
+                (DropZone::Right, SplitAxis::Horizontal, false),
+                (DropZone::Top, SplitAxis::Vertical, true),
+                (DropZone::Bottom, SplitAxis::Vertical, false),
+                // The test window is wider than it is tall.
+                (DropZone::Center, SplitAxis::Horizontal, false),
+            ];
+            for (zone, axis, before) in cases {
+                let (shown, target) = open_terminal_tab(ws, window, cx);
+                let (dragged, moving) = open_terminal_tab(ws, window, cx);
+                let view = views(ws, &[moving]);
+                let tabs = ws.space().unwrap().tabs.len();
+                ws.activate(tabs - 2, window, cx);
+                ws.drop_tab_on_pane(dragged, target, zone, window, cx);
+                assert_eq!(ws.space().unwrap().tabs.len(), tabs - 1, "{zone:?}");
+                assert!(ws.space().unwrap().tabs.iter().all(|t| t.id != dragged));
+                let tab = ws.tab().unwrap();
+                assert_eq!(tab.id, shown);
+                let tree = if before {
+                    leaf_split(axis, moving, target)
+                } else {
+                    leaf_split(axis, target, moving)
+                };
+                assert_eq!(tab.built_tree(), Some(&tree), "{zone:?}");
+                assert_eq!(ws.focused_pane(), Some(moving));
+                assert_eq!(views(ws, &[moving]), view);
+            }
+        });
+    }
+
+    /// Dropping the shown tab on itself, a tab of another workspace, or on a
+    /// pane too small to halve that way changes nothing (and no zone shows);
+    /// the middle of a narrow, tall pane stacks instead.
+    #[gpui::test]
+    fn a_tab_dropped_where_it_cannot_split_changes_nothing(cx: &mut TestAppContext) {
+        let root = std::env::temp_dir();
+        let mut elsewhere = Space::new("B".into(), root.clone());
+        elsewhere.tabs.push(Tab {
+            id: 7,
+            pinned: false,
+            state: TabState::Unbuilt(SavedTab {
+                layout: PaneTree::Leaf(SavedPane {
+                    kind: PaneKind::Terminal,
+                    cwd: root.clone(),
+                    path: None,
+                    session: None,
+                    title: None,
+                }),
+                pinned: false,
+                focused: 0,
+            }),
+        });
+        let space = Space::new("A".into(), root);
+        with_workspace(cx, vec![space, elsewhere], 0, |ws, window, cx| {
+            let (shown, target) = open_terminal_tab(ws, window, cx);
+            ws.split(SplitAxis::Horizontal, None, false, window, cx);
+            ws.split(SplitAxis::Horizontal, None, false, window, cx);
+            let narrow = ws.focused_pane().unwrap();
+            let (other, moving) = open_terminal_tab(ws, window, cx);
+            ws.activate(0, window, cx);
+            let layout = |ws: &Workspace| {
+                let tabs: Vec<usize> = ws.space().unwrap().tabs.iter().map(|t| t.id).collect();
+                (
+                    tabs,
+                    ws.tab().unwrap().built_tree().cloned(),
+                    ws.focused_pane(),
+                )
+            };
+            let unchanged = layout(ws);
+            for (tab, pane, zone) in [
+                (shown, target, DropZone::Left),
+                (7, target, DropZone::Left),
+                (other, narrow, DropZone::Left),
+                (other, narrow, DropZone::Right),
+            ] {
+                assert_eq!(ws.tab_drop_zone(tab, pane, zone, window), None);
+                ws.drop_tab_on_pane(tab, pane, zone, window, cx);
+                assert_eq!(layout(ws), unchanged, "tab {tab} on {zone:?}");
+            }
+            assert_eq!(ws.spaces[1].tabs.len(), 1);
+            assert_eq!(
+                ws.tab_drop_zone(other, narrow, DropZone::Center, window),
+                Some(DropZone::Bottom)
+            );
+            ws.drop_tab_on_pane(other, narrow, DropZone::Center, window, cx);
+            assert_eq!(ws.space().unwrap().tabs.len(), 1);
+            let tree = ws.tab().unwrap().built_tree().unwrap();
+            assert_eq!(tree.leaves().last(), Some(&moving));
+            assert!(tree.contains(&narrow));
+        });
+    }
+
+    /// Unsplit: every pane of the shown tab in a tab of its own, in reading
+    /// order where the tab was; the same views, the focused one still
+    /// focused.
+    #[gpui::test]
+    fn unsplitting_gives_every_pane_its_own_tab(cx: &mut TestAppContext) {
+        let space = Space::new("A".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            let (left, _) = open_terminal_tab(ws, window, cx);
+            let (split, first) = open_terminal_tab(ws, window, cx);
+            ws.split(SplitAxis::Horizontal, None, false, window, cx);
+            let second = ws.focused_pane().unwrap();
+            ws.split(SplitAxis::Vertical, None, false, window, cx);
+            let third = ws.focused_pane().unwrap();
+            let (right, _) = open_terminal_tab(ws, window, cx);
+            ws.activate(1, window, cx);
+            ws.focus_pane(second, window, cx);
+            let before = views(ws, &[first, second, third]);
+            ws.unsplit_tab(window, cx);
+            let tabs = &ws.space().unwrap().tabs;
+            assert_eq!(tabs.len(), 5);
+            assert_eq!([tabs[0].id, tabs[1].id, tabs[4].id], [left, split, right]);
+            let trees: Vec<_> = tabs[1..4].iter().map(|t| t.built_tree().cloned()).collect();
+            assert_eq!(
+                trees,
+                [first, second, third].map(|p| Some(PaneTree::Leaf(p)))
+            );
+            assert_eq!(ws.space().unwrap().active, 2);
+            assert_eq!(ws.focused_pane(), Some(second));
+            assert_eq!(views(ws, &[first, second, third]), before);
+            // One pane: nothing to unsplit.
+            ws.unsplit_tab(window, cx);
+            assert_eq!(ws.space().unwrap().tabs.len(), 5);
+        });
+    }
+
+    /// Move to new tab: the pane leaves its tab for a new one right after
+    /// it, shown; a tab's only pane stays.
+    #[gpui::test]
+    fn moving_a_pane_to_a_new_tab(cx: &mut TestAppContext) {
+        let space = Space::new("A".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            let (split, first) = open_terminal_tab(ws, window, cx);
+            ws.split(SplitAxis::Horizontal, None, false, window, cx);
+            let second = ws.focused_pane().unwrap();
+            let (after, _) = open_terminal_tab(ws, window, cx);
+            ws.activate(0, window, cx);
+            let before = views(ws, &[second]);
+            ws.move_pane_to_new_tab(second, window, cx);
+            let tabs = &ws.space().unwrap().tabs;
+            assert_eq!(tabs.len(), 3);
+            assert_eq!([tabs[0].id, tabs[2].id], [split, after]);
+            assert_eq!(tabs[0].built_tree(), Some(&PaneTree::Leaf(first)));
+            assert_eq!(tabs[0].focused(), Some(first));
+            assert_eq!(tabs[1].built_tree(), Some(&PaneTree::Leaf(second)));
+            assert_eq!(ws.space().unwrap().active, 1);
+            assert_eq!(ws.focused_pane(), Some(second));
+            assert_eq!(views(ws, &[second]), before);
+            ws.move_pane_to_new_tab(second, window, cx);
+            assert_eq!(ws.space().unwrap().tabs.len(), 3);
+        });
+    }
+
+    /// The palette's "Move pane to new tab" takes the focused pane out and
+    /// "Unsplit tab" gives each pane of the shown tab its own.
+    #[gpui::test]
+    fn the_palette_moves_the_focused_pane_out_and_unsplits(cx: &mut TestAppContext) {
+        let space = Space::new("A".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            let (_, first) = open_terminal_tab(ws, window, cx);
+            ws.split(SplitAxis::Horizontal, None, false, window, cx);
+            let second = ws.focused_pane().unwrap();
+            ws.split(SplitAxis::Horizontal, None, false, window, cx);
+            let third = ws.focused_pane().unwrap();
+            ws.run_palette_action(PaletteAction::MoveToNewTab, window, cx);
+            let trees = |ws: &Workspace| -> Vec<_> {
+                let tabs = &ws.space().unwrap().tabs;
+                tabs.iter().map(|t| t.built_tree().cloned()).collect()
+            };
+            assert_eq!(
+                trees(ws),
+                [
+                    Some(leaf_split(SplitAxis::Horizontal, first, second)),
+                    Some(PaneTree::Leaf(third))
+                ]
+            );
+            assert_eq!(ws.focused_pane(), Some(third));
+            ws.activate(0, window, cx);
+            ws.run_palette_action(PaletteAction::UnsplitTab, window, cx);
+            assert_eq!(
+                trees(ws),
+                [first, second, third].map(|p| Some(PaneTree::Leaf(p)))
+            );
+            assert_eq!(ws.focused_pane(), Some(second));
+        });
+    }
+
+    /// A pane closed in a tab that later joined another one by dragging
+    /// reopens alone: the panes that stayed open aren't put in a second tab.
+    #[gpui::test]
+    fn reopening_after_a_tab_was_dropped_keeps_each_pane_in_one_tab(cx: &mut TestAppContext) {
+        let space = Space::new("A".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            let (_, shown) = open_terminal_tab(ws, window, cx);
+            let (dragged, kept) = open_terminal_tab(ws, window, cx);
+            ws.split(SplitAxis::Horizontal, None, false, window, cx);
+            let closing = ws.focused_pane().unwrap();
+            ws.close_pane_now(closing, window, cx);
+            ws.activate(0, window, cx);
+            ws.drop_tab_on_pane(dragged, shown, DropZone::Right, window, cx);
+            ws.reopen_closed(window, cx);
+            let tabs = &ws.space().unwrap().tabs;
+            assert_eq!(tabs.len(), 2);
+            for pane in ws.panes.keys() {
+                let holders = tabs.iter().filter(|t| t.state.contains(pane)).count();
+                assert_eq!(holders, 1, "pane {pane}");
+            }
+            assert!(tabs[0].state.contains(&kept));
+        });
+    }
 
     /// An agent tab restored in a folder that's gone (a removed worktree)
     /// stays there with its conversation, before and after it starts: it is

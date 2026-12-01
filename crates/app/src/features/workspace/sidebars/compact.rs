@@ -278,7 +278,21 @@ impl Workspace {
                         tab.running,
                         tab.needs_you,
                         cx.reduce_motion(),
-                    ));
+                    ))
+                    .when_some(
+                        tab.todo
+                            .as_ref()
+                            .filter(|_| crate::features::session::todo_style::tab_progress(cx)),
+                        |d, brief| {
+                            d.child(div().absolute().top(px(-2.)).right(px(-2.)).child(
+                                crate::features::workspace::view::tab_todo_ring(
+                                    ("compact-tab-todo", tab.id),
+                                    brief,
+                                    11.,
+                                ),
+                            ))
+                        },
+                    );
                 list = list.child(self.tab_row_behavior(row, &tab, cx));
             }
             // An empty workspace keeps its button, or expanding it would
@@ -322,16 +336,11 @@ impl Workspace {
                 d.child(self.sidebar_compact_button(true, cx))
             })
             .child(list)
-            .child(
-                Button::new("compact-new-workspace")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::FolderPlus))
-                    .tooltip("New workspace")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.pick_workspace_folder(None, window, cx);
-                    })),
-            )
+            .child(Self::new_workspace_button(
+                "compact-new-workspace",
+                IconName::FolderPlus,
+                cx,
+            ))
             .into_any_element()
     }
 }

@@ -16,6 +16,8 @@ mod agent_ui;
 mod app;
 mod background;
 mod browser;
+mod bug_report;
+mod changelog;
 mod claude;
 mod devices;
 mod diagnostics;
@@ -41,6 +43,7 @@ mod shell_status;
 mod sign_ins;
 mod snapshot;
 mod theme;
+mod todo_style;
 mod tower;
 mod upgrade;
 mod view;
@@ -74,6 +77,10 @@ pub struct SettingsView {
     body_scroll: ScrollHandle,
     settings_search: Entity<InputState>,
     _settings_search: Subscription,
+    shortcut_search: Entity<InputState>,
+    _shortcut_search: Subscription,
+    changelog: changelog::Changelog,
+    bug_report: bug_report::BugReport,
     compact_categories_open: bool,
     snapshot: Option<Snapshot>,
     /// Package input, progress, output and event subscription.
@@ -112,6 +119,8 @@ pub struct SettingsView {
     theme_share: theme::ThemeShare,
     /// Fonts: the open picker, its search and cursor.
     fonts: fonts::FontsUi,
+    /// Keyboard: the shortcuts list's search and key capture.
+    keymap: keyboard::KeymapUi,
     /// Active agent tab, if available, for the new Desktop RPC update status.
     session: Option<Entity<crate::features::session::SessionView>>,
     _session_sub: Option<Subscription>,
@@ -168,6 +177,16 @@ impl SettingsView {
                 _ => {}
             },
         );
+        let shortcut_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search shortcuts…"));
+        let shortcut_search_subscription = cx.subscribe(
+            &shortcut_search,
+            |_: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
         let setup = cx.new(crate::features::onboarding::OnboardingView::embedded);
         let setup_sub = cx.subscribe(&setup, |_, _, event, cx| {
             cx.emit(SettingsEvent::Setup(event.clone()));
@@ -183,6 +202,10 @@ impl SettingsView {
             body_scroll: ScrollHandle::new(),
             settings_search,
             _settings_search: settings_search_subscription,
+            shortcut_search,
+            _shortcut_search: shortcut_search_subscription,
+            changelog: changelog::Changelog::default(),
+            bug_report: bug_report::BugReport::new(window, cx),
             _workspace_sub: cx.observe(&workspace, |this, workspace, cx| {
                 this.sync_workspace(workspace, cx);
             }),
@@ -207,6 +230,7 @@ impl SettingsView {
             engram: upgrade::EngramUpdate::default(),
             theme_share: theme::ThemeShare::new(window, cx),
             fonts: fonts::FontsUi::new(window, cx),
+            keymap: keyboard::KeymapUi::new(window, cx),
             _session_sub: session
                 .as_ref()
                 .map(|session| cx.observe(session, |this, _, cx| this.session_changed(cx))),
@@ -287,12 +311,32 @@ impl SettingsView {
         self.navigate_to(SettingsPage::Updates, cx);
     }
 
+    /// `/hotkeys` opens the Keyboard category: the editable shortcuts and
+    /// the default shortcut reference.
+    pub(crate) fn show_hotkeys(&mut self, cx: &mut Context<Self>) {
+        self.navigate_to(SettingsPage::Keyboard, cx);
+    }
+
+    /// `/gentle:persona` opens the existing Agents category.
+    pub(crate) fn show_persona(&mut self, cx: &mut Context<Self>) {
+        self.navigate_to(SettingsPage::Agents, cx);
+    }
+
+    /// `/gentle:music` when the player is not installed or usable.
+    pub(crate) fn show_music(&mut self, cx: &mut Context<Self>) {
+        self.navigate_to(SettingsPage::Integrations, cx);
+    }
+
     /// Reuse a single navigation path for the sidebar, compact picker and search.
     fn navigate_to(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.compact_categories_open = false;
+        self.keymap.cancel_capture();
         if self.page != page {
             self.page = page;
             self.body_scroll.scroll_to_item(0);
+        }
+        if page == SettingsPage::Updates && self.changelog.needs_load() {
+            self.load_changelog(cx);
         }
         cx.notify();
     }

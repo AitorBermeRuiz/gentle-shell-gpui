@@ -189,6 +189,7 @@ impl Render for Workspace {
         {
             tab.state.set_focused(inside);
         }
+        self.sync_sidebar_cwd(cx);
         let has_files_sidebar = self.sidebar.is_some();
         let has_right_panel = self.right_sidebar_view().is_some();
         let profile = self.layout_profiles.current();
@@ -247,11 +248,14 @@ impl Render for Workspace {
             ),
             cx,
         );
-        let automatic_compact = geometry.compact && !self.sidebar_compact;
         let tabs_resizing = self.sidebar_drag_active(Side::Tabs, cx);
         let files_resizing = self.sidebar_drag_active(Side::Files, cx);
         let files_sidebar = self.right_sidebar_view().filter(|_| files_width > 0.);
         let floating_sidebar = self.right_sidebar_view().filter(|_| right_overlay);
+        self.sync_agents_dock(
+            self.sidebar_agents_active && (files_sidebar.is_some() || floating_sidebar.is_some()),
+            cx,
+        );
         let overlay_width = self.files_sidebar_width.min(floating_width);
         // Native web views would cover a screen or a dialog opened over
         // them, and swallow the pointer while a pane is dragged over them;
@@ -271,6 +275,13 @@ impl Render for Workspace {
             if self.pane_mode_focus.is_focused(window) {
                 self.focus_active(window, cx);
             }
+        }
+        // The leader guide keeps its own focus; anything that covers the
+        // window or takes focus away cancels it (Esc handled in the guide).
+        if self.leader.is_some()
+            && (covered || !window.is_window_active() || !self.pane_mode_focus.is_focused(window))
+        {
+            self.cancel_leader(window, cx);
         }
         self.set_stages_covered(covered, active_overlay, cx);
         self.sync_web_views(covered || active_overlay.is_some(), cx);
@@ -314,11 +325,14 @@ impl Render for Workspace {
         v_flex()
             .size_full()
             .text_color(ui::fg())
-            // Only an empty workspace needs the root to own the keyboard: a
-            // pane's or an overlay's own focusable elements take it in every
-            // other state, and an unconditional grab here would steal focus
-            // from a pane when the pointer hits blank chrome.
-            .when(self.tab().is_none(), |root| root.track_focus(&self.focus))
+            // Only an empty workspace and an overlay without a focusable root
+            // of its own (`show_overlay`) need the root to own the keyboard: a
+            // pane's own focusable elements take it in every other state, and
+            // an unconditional grab here would steal focus from a pane when
+            // the pointer hits blank chrome.
+            .when(self.tab().is_none() || self.overlay.is_some(), |root| {
+                root.track_focus(&self.focus)
+            })
             // A click in a web page (a device, the browser card) takes the
             // keyboard away from GPUI; any click that reaches GPUI takes it back.
             .capture_any_mouse_down(|_, window, _| {
@@ -335,6 +349,49 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_prev_tab))
+            .on_action(cx.listener(Self::on_activate_tab1))
+            .on_action(cx.listener(Self::on_activate_tab2))
+            .on_action(cx.listener(Self::on_activate_tab3))
+            .on_action(cx.listener(Self::on_activate_tab4))
+            .on_action(cx.listener(Self::on_activate_tab5))
+            .on_action(cx.listener(Self::on_activate_tab6))
+            .on_action(cx.listener(Self::on_activate_tab7))
+            .on_action(cx.listener(Self::on_activate_tab8))
+            .on_action(cx.listener(Self::on_activate_tab9))
+            .on_action(cx.listener(Self::on_next_workspace))
+            .on_action(cx.listener(Self::on_prev_workspace))
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace1, w, cx| this.go_to_workspace(1, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace2, w, cx| this.go_to_workspace(2, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace3, w, cx| this.go_to_workspace(3, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace4, w, cx| this.go_to_workspace(4, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace5, w, cx| this.go_to_workspace(5, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace6, w, cx| this.go_to_workspace(6, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace7, w, cx| this.go_to_workspace(7, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace8, w, cx| this.go_to_workspace(8, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToWorkspace9, w, cx| this.go_to_workspace(9, w, cx)),
+            )
+            .on_action(cx.listener(Self::on_next_agent))
+            .on_action(cx.listener(Self::on_prev_agent))
+            .on_action(cx.listener(Self::on_focus_composer))
+            .on_action(cx.listener(Self::on_focus_files))
+            .on_action(cx.listener(Self::on_focus_changes))
             .on_action(cx.listener(Self::on_split_right))
             .on_action(cx.listener(Self::on_tile_pane))
             .on_action(cx.listener(Self::on_split_down))
@@ -345,6 +402,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_focus_next_pane))
             .on_action(cx.listener(Self::on_focus_prev_pane))
             .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_toggle_compact_sidebar))
             .on_action(cx.listener(Self::on_open_providers))
             .on_action(cx.listener(Self::on_open_sessions))
             .on_action(cx.listener(Self::on_open_palette))
@@ -368,6 +426,9 @@ impl Render for Workspace {
                 "GentleWorkspace pane_mode"
             } else {
                 "GentleWorkspace"
+            })
+            .when(self.leader.is_some(), |this| {
+                this.track_focus(&self.pane_mode_focus)
             })
             .when(self.pane_mode, |this| {
                 this.track_focus(&self.pane_mode_focus)
@@ -418,9 +479,15 @@ impl Render for Workspace {
                                             this.open_empty_area_menu(event.position, window, cx);
                                         }),
                                     )
-                                    .child(self.render_workspace_chip(cx))
+                                    .children(self.render_workspace_chip(cx))
+                                    // New tabs sit at the sidebar's foot (Agent,
+                                    // Terminal) and on each rail workspace's +.
                                     .when(vertical_tabs, |row| {
-                                        row.child(self.new_tab_button("title-new-tab", None, cx))
+                                        row.child(Self::new_workspace_button(
+                                            "title-new-workspace",
+                                            IconName::Plus,
+                                            cx,
+                                        ))
                                     })
                                     .when(horizontal_tabs, |row| {
                                         row.child(
@@ -491,12 +558,14 @@ impl Render for Workspace {
                                             )
                                         },
                                     )
-                                    .when(title_utilities, |d| {
+                                    .when(title_utilities || self.music.read(cx).is_open(), |d| {
                                         d.children(crate::features::music::title_button(
                                             &self.music,
                                             cx,
                                         ))
-                                        .when(original_controls, |d| {
+                                    })
+                                    .when(title_utilities, |d| {
+                                        d.when(original_controls, |d| {
                                             d.children(self.render_devices_button(cx))
                                         })
                                         .children(self.render_tray(cx))
@@ -530,26 +599,6 @@ impl Render for Workspace {
                                                 ))
                                         })
                                     })
-                                    .when(vertical_tabs && !automatic_compact, |d| {
-                                        d.child(
-                                            Button::new("toggle-tab-sidebar")
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(Icon::new(if self.sidebar_compact {
-                                                    IconName::PanelLeftOpen
-                                                } else {
-                                                    IconName::PanelLeftClose
-                                                }))
-                                                .tooltip(if self.sidebar_compact {
-                                                    "Expand workspace sidebar"
-                                                } else {
-                                                    "Compact workspace sidebar"
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.toggle_sidebar_compact(cx)
-                                                })),
-                                        )
-                                    })
                                     .when(profile_has_title, |d| {
                                         d.child(self.render_title_shortcuts(cx))
                                     })
@@ -558,7 +607,12 @@ impl Render for Workspace {
                                             .ghost()
                                             .xsmall()
                                             .icon(Icon::new(IconName::Command))
-                                            .tooltip(format!("Commands ({})", ui::shortcut("K")))
+                                            .tooltip(ui::with_action_keys(
+                                                "Commands",
+                                                &OpenPalette,
+                                                None,
+                                                cx,
+                                            ))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.on_open_palette(&OpenPalette, window, cx)
                                             })),
@@ -582,16 +636,17 @@ impl Render for Workspace {
                                                         IconName::PanelRightOpen
                                                     },
                                                 ))
-                                                .tooltip(format!(
-                                                    "{} Files sidebar ({})",
+                                                .tooltip(ui::with_action_keys(
                                                     if self.sidebar_visible
                                                         && !self.files_sidebar_motion.suspended
                                                     {
-                                                        "Hide"
+                                                        "Hide Files sidebar"
                                                     } else {
-                                                        "Show"
+                                                        "Show Files sidebar"
                                                     },
-                                                    ui::shortcut("B")
+                                                    &ToggleSidebar,
+                                                    None,
+                                                    cx,
                                                 ))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.request_sidebar(cx)
@@ -794,6 +849,7 @@ impl Render for Workspace {
                 let (view, full_window) = match overlay {
                     Overlay::Providers(view) => (view.clone().into_any_element(), false),
                     Overlay::Sessions(view) => (view.clone().into_any_element(), false),
+                    Overlay::Fork(view) => (view.clone().into_any_element(), false),
                     Overlay::Palette(view) => (view.clone().into_any_element(), false),
                     Overlay::Explorer(view) => (view.clone().into_any_element(), false),
                     Overlay::Usage(view) => (view.clone().into_any_element(), false),

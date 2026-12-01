@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, point, px, size};
+use gpui_kit::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, point, px, rems, size};
+
+use gentle_core::backend::Backend;
 
 use super::{ExplorerEvent, ExplorerView};
 
@@ -48,8 +50,28 @@ fn init(cx: &mut TestAppContext) {
 }
 
 fn open(cx: &mut TestAppContext, dir: PathBuf) -> (Entity<ExplorerView>, &mut VisualTestContext) {
+    open_with(cx, dir, Vec::new())
+}
+
+fn open_with(
+    cx: &mut TestAppContext,
+    dir: PathBuf,
+    recent: Vec<PathBuf>,
+) -> (Entity<ExplorerView>, &mut VisualTestContext) {
+    open_on(cx, dir, recent, Backend::Local)
+}
+
+fn open_on(
+    cx: &mut TestAppContext,
+    dir: PathBuf,
+    recent: Vec<PathBuf>,
+    backend: Backend,
+) -> (Entity<ExplorerView>, &mut VisualTestContext) {
     init(cx);
-    cx.add_window_view(|window, cx| ExplorerView::new(dir, window, cx))
+    let (view, cx) =
+        cx.add_window_view(|window, cx| ExplorerView::new(dir, recent, backend, window, cx));
+    cx.run_until_parked();
+    (view, cx)
 }
 
 fn load(view: &Entity<ExplorerView>, dir: PathBuf, cx: &mut VisualTestContext) {
@@ -72,6 +94,27 @@ fn dir(view: &Entity<ExplorerView>, cx: &VisualTestContext) -> PathBuf {
 
 fn row(i: usize) -> &'static str {
     Box::leak(format!("explorer-row-{i}").into_boxed_str())
+}
+
+/// Redraw at `rem` px per rem (16 is 100 %, 24 is 150 %) in a window
+/// `width` px wide.
+fn zoom(view: &Entity<ExplorerView>, rem: f32, width: f32, cx: &mut VisualTestContext) {
+    cx.simulate_resize(size(px(width), px(900.)));
+    cx.update(|window, _| window.set_rem_size(px(rem)));
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+}
+
+fn bounds(selector: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    cx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not drawn"))
+}
+
+fn inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
+    inner.left() >= outer.left()
+        && inner.right() <= outer.right()
+        && inner.top() >= outer.top()
+        && inner.bottom() <= outer.bottom()
 }
 
 #[gpui_kit::test]
@@ -116,7 +159,9 @@ fn the_folder_is_read_off_the_ui_thread_keeping_the_previous_one_shown(cx: &mut 
 fn nothing_opens_before_the_first_folder_is_read(cx: &mut TestAppContext) {
     let root = temp("first");
     init(cx);
-    let window = cx.add_window(|window, cx| ExplorerView::new(root.0.clone(), window, cx));
+    let window = cx.add_window(|window, cx| {
+        ExplorerView::new(root.0.clone(), Vec::new(), Backend::Local, window, cx)
+    });
     let view = window.root(cx).unwrap();
     let opened = Rc::new(RefCell::new(Vec::new()));
     let seen = opened.clone();
@@ -190,6 +235,42 @@ fn an_unreadable_folder_says_why(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |this, _| this.error.clone()), Some(why));
 }
 
+/// A pasted absolute path is not a filter: the list says where ↵ goes,
+/// nothing opens until then, and ↵ shows that folder (a file in its folder,
+/// selected).
+#[gpui_kit::test]
+fn a_pasted_path_goes_there_on_enter(cx: &mut TestAppContext) {
+    let root = temp("paste");
+    project(&root.0);
+    let (view, cx) = open(cx, root.0.join("src"));
+
+    cx.simulate_input(&root.0.join("repo").display().to_string());
+    cx.run_until_parked();
+    view.read_with(cx, |this, _| {
+        assert_eq!(this.typed.as_deref(), Some(root.0.join("repo").as_path()));
+        assert!(this.shown.is_empty());
+        assert_eq!(this.target(), None);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(dir(&view, cx), root.0.join("repo"));
+    view.read_with(cx, |this, cx| {
+        assert_eq!(this.filter.read(cx).value(), "");
+        assert_eq!(this.typed, None);
+    });
+
+    cx.simulate_input(&root.0.join("notes.txt").display().to_string());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(dir(&view, cx), root.0);
+    view.read_with(cx, |this, _| {
+        assert_eq!(
+            this.selected_entry().map(|e| e.name.as_str()),
+            Some("notes.txt")
+        );
+    });
+}
+
 #[gpui_kit::test]
 fn a_long_folder_draws_the_rows_in_view_and_follows_the_selection(cx: &mut TestAppContext) {
     let root = temp("long");
@@ -214,4 +295,208 @@ fn a_long_folder_draws_the_rows_in_view_and_follows_the_selection(cx: &mut TestA
     assert_eq!(view.read_with(cx, |this, _| this.selected), 299);
     assert!(cx.debug_bounds(row(299)).is_some());
     assert!(cx.debug_bounds(row(0)).is_none());
+}
+
+/// What ⌘↵ would open now.
+fn opens(view: &Entity<ExplorerView>, cx: &mut VisualTestContext) -> Vec<PathBuf> {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let seen = opened.clone();
+    let _subscription = cx.update(|_, cx| {
+        cx.subscribe(view, move |_, event: &ExplorerEvent, _| {
+            if let ExplorerEvent::OpenAgent(folder) = event {
+                seen.borrow_mut().push(folder.clone());
+            }
+        })
+    });
+    view.update(cx, |this, cx| this.open_agent(cx));
+    opened.take()
+}
+
+fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    cx.debug_bounds(selector).is_some()
+}
+
+/// The recent folders top the folder the explorer opened on while nothing is
+/// typed, under a Recent header, the first one selected: ⌘↵ opens it and ↵
+/// browses into it. Typing or browsing elsewhere lists only the folder's
+/// entries; coming back brings them again, keeping the folder left selected.
+#[gpui_kit::test]
+fn recent_folders_top_the_folder_it_opened_on(cx: &mut TestAppContext) {
+    let root = temp("recent");
+    project(&root.0);
+    let elsewhere = temp("recent-elsewhere");
+    std::fs::create_dir_all(elsewhere.0.join("inner")).unwrap();
+    let other = root.0.join("repo");
+    // The folder shown is no recent row of its own (Open here opens it),
+    // however it was reached.
+    let itself = dunce::canonicalize(&root.0).unwrap();
+    let recent = vec![elsewhere.0.clone(), itself, other.clone()];
+    let (view, cx) = open_with(cx, root.0.clone(), recent);
+
+    assert!(drawn("explorer-recent-header", cx));
+    assert!(drawn("explorer-recent-0", cx));
+    assert!(drawn("explorer-recent-1", cx));
+    assert!(!drawn("explorer-recent-2", cx));
+    assert!(drawn("explorer-row-0", cx), "the folder's entries follow");
+    // The recent rows draw above the entries.
+    assert!(bounds("explorer-recent-1", cx).bottom() <= bounds("explorer-row-0", cx).top());
+    assert_eq!(opens(&view, cx), std::slice::from_ref(&elsewhere.0));
+
+    // ↓ moves to the second recent folder, then into the entries.
+    cx.simulate_keystrokes("down");
+    assert_eq!(opens(&view, cx), std::slice::from_ref(&other));
+    cx.simulate_keystrokes("down");
+    let first_entry = shown(&view, cx)[0].trim_end_matches('/').to_string();
+    assert_eq!(opens(&view, cx), [root.0.join(&first_entry)]);
+
+    // Typing filters the entries only.
+    cx.simulate_input("src");
+    assert!(!drawn("explorer-recent-0", cx));
+    assert!(!drawn("explorer-recent-header", cx));
+    assert_eq!(shown(&view, cx), ["src/"]);
+    assert_eq!(opens(&view, cx), [root.0.join("src")]);
+    // Esc clears the filter and they come back.
+    cx.simulate_keystrokes("escape");
+    assert!(drawn("explorer-recent-0", cx));
+
+    // ↵ on a recent folder browses into it, without the recent rows.
+    view.update_in(cx, |this, window, cx| {
+        this.selected = 0;
+        this.enter(0, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(dir(&view, cx), elsewhere.0);
+    assert_eq!(shown(&view, cx), ["inner/"]);
+    assert!(!drawn("explorer-recent-0", cx));
+    assert_eq!(opens(&view, cx), [elsewhere.0.join("inner")]);
+
+    // Back on the folder it opened on, from `src`: they show again and
+    // `src` stays selected.
+    load(&view, root.0.join("src"), cx);
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| this.go_up(window, cx));
+    cx.run_until_parked();
+    assert!(drawn("explorer-recent-0", cx));
+    assert_eq!(opens(&view, cx), [root.0.join("src")]);
+}
+
+/// With no recent folder the list is the folder's entries alone.
+#[gpui_kit::test]
+fn without_recent_folders_no_header_shows(cx: &mut TestAppContext) {
+    let root = temp("no-recent");
+    project(&root.0);
+    let (_view, cx) = open(cx, root.0.clone());
+    assert!(!drawn("explorer-recent-header", cx));
+    assert!(drawn("explorer-row-0", cx));
+}
+
+/// How wide `text` draws in the crumbs' type at the window's zoom.
+fn crumb_text_width(text: &str, cx: &mut VisualTestContext) -> Pixels {
+    let text = text.to_string();
+    cx.update(|window, _| {
+        let size = rems(13. / 16.).to_pixels(window.rem_size());
+        let run = window.text_style().to_run(text.len());
+        window
+            .text_system()
+            .shape_line(text.into(), size, &[run], None)
+            .width
+    })
+}
+
+#[gpui_kit::test]
+fn a_deep_path_shows_the_whole_current_folder_dropping_the_first_crumbs(cx: &mut TestAppContext) {
+    let root = temp("deep");
+    let mut deep = root.0.clone();
+    for i in 0..8 {
+        deep.push(format!("a-rather-long-folder-name-{i}"));
+    }
+    deep.push("the-current-folder");
+    std::fs::create_dir_all(&deep).unwrap();
+    let last = deep.components().count() - 1;
+    let current: &'static str = Box::leak(format!("explorer-crumb-{last}").into_boxed_str());
+    let (view, cx) = open(cx, deep);
+
+    for (rem, width) in [(12.8, 1920.), (16., 1920.), (24., 1920.), (24., 800.)] {
+        zoom(&view, rem, width, cx);
+        let crumbs = bounds("explorer-crumbs", cx);
+        let shown = bounds(current, cx);
+        let at = format!("{rem} px rem, {width} px window");
+        assert!(inside(shown, crumbs), "current folder clipped at {at}");
+        assert!(
+            shown.right() <= bounds("explorer-open-agent", cx).left(),
+            "current folder under the button at {at}"
+        );
+        assert!(
+            shown.size.width >= crumb_text_width("the-current-folder", cx),
+            "current folder truncated at {at}"
+        );
+        // The earliest crumbs are the ones that give way.
+        assert!(
+            !inside(bounds("explorer-crumb-0", cx), crumbs),
+            "first crumb still shown at {at}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn the_footer_keeps_close_in_the_panel_at_any_zoom(cx: &mut TestAppContext) {
+    let root = temp("footer");
+    let (view, cx) = open(cx, root.0.clone());
+
+    for (rem, width) in [
+        (24., 1920.),
+        (24., 800.),
+        (16., 560.),
+        (16., 1920.),
+        (12.8, 1920.),
+    ] {
+        zoom(&view, rem, width, cx);
+        let at = format!("{rem} px rem, {width} px window");
+        let panel = bounds("explorer", cx);
+        let close = bounds("explorer-close", cx);
+        assert!(
+            inside(close, panel) && close.right() <= px(width),
+            "esc close clipped at {at}"
+        );
+        // Every other hint shows whole or not at all (dropped off the row).
+        let hints = bounds("explorer-hints", cx);
+        for key in ["explorer-agent", "explorer-terminal"] {
+            let key_bounds = bounds(key, cx);
+            assert!(
+                inside(key_bounds, hints) || key_bounds.top() >= hints.bottom(),
+                "{key} cut at {at}"
+            );
+        }
+    }
+}
+
+/// With agents in a WSL distro the header gains the button that crosses
+/// trees (the distro's from here, Windows' once in the distro, as on
+/// Windows it starts there); the path yields to it, never Open here.
+#[gpui_kit::test]
+fn the_tree_switch_keeps_open_here_in_the_panel_at_any_zoom(cx: &mut TestAppContext) {
+    let root = temp("distro");
+    let (view, cx) = open_on(
+        cx,
+        root.0.clone(),
+        Vec::new(),
+        Backend::Wsl {
+            distro: "Ubuntu-24.04".into(),
+        },
+    );
+
+    for (rem, width) in [(24., 1920.), (24., 800.), (16., 560.), (12.8, 1920.)] {
+        zoom(&view, rem, width, cx);
+        let at = format!("{rem} px rem, {width} px window");
+        let panel = bounds("explorer", cx);
+        let switch = bounds("explorer-switch", cx);
+        let open = bounds("explorer-open-agent", cx);
+        assert!(inside(switch, panel), "tree switch clipped at {at}");
+        assert!(
+            inside(open, panel) && switch.right() <= open.left(),
+            "Open here clipped at {at}"
+        );
+        assert!(bounds("explorer-crumbs", cx).right() <= switch.left());
+    }
 }

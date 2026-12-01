@@ -8,6 +8,7 @@
 use std::time::Instant;
 
 use gentle_core::genui::diagram::{Direction, EdgeStyle, Node, NodeKind, Status};
+use gentle_core::genui::form::{Field, Form};
 use gentle_core::genui::layout::{self, GROUP_PAD, Rect};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -1318,6 +1319,12 @@ pub(super) fn event_card(details: &serde_json::Value) -> AnyElement {
     const SHOWN: usize = 6;
     let more = summary.len().saturating_sub(SHOWN);
     let note = details["note"].as_str().filter(|n| !n.trim().is_empty());
+    // A submitted form reads as its fields, each label over its answers;
+    // the summary line (what the agent got) is one long sentence.
+    let form = (details["kind"] == "form" && details["inserted"] != true)
+        .then(|| Form::parse(&details["spec"]).ok())
+        .flatten()
+        .filter(|form| form.submitted);
     ui::card()
         .w_full()
         .child(
@@ -1348,18 +1355,26 @@ pub(super) fn event_card(details: &serde_json::Value) -> AnyElement {
                 .gap_0p5()
                 .text_size(rems(12. / 16.))
                 .text_color(ui::muted())
-                .children(summary.iter().take(SHOWN).map(|line| {
-                    h_flex()
-                        .gap_1p5()
-                        .child(div().text_color(ui::faint()).child("•"))
-                        .child(div().min_w_0().whitespace_normal().child(line.to_string()))
-                }))
-                .when(more > 0, |d| {
-                    d.child(
-                        div()
-                            .text_color(ui::faint())
-                            .child(format!("… {more} more")),
-                    )
+                .map(|d| match &form {
+                    Some(form) => d.gap_1p5().children(
+                        form.fields
+                            .iter()
+                            .map(|field| form_answer(field, &form.value(&field.id))),
+                    ),
+                    None => d
+                        .children(summary.iter().take(SHOWN).map(|line| {
+                            h_flex()
+                                .gap_1p5()
+                                .child(div().text_color(ui::faint()).child("•"))
+                                .child(div().min_w_0().whitespace_normal().child(line.to_string()))
+                        }))
+                        .when(more > 0, |d| {
+                            d.child(
+                                div()
+                                    .text_color(ui::faint())
+                                    .child(format!("… {more} more")),
+                            )
+                        }),
                 })
                 .when_some(note, |d, note| {
                     d.child(
@@ -1371,5 +1386,31 @@ pub(super) fn event_card(details: &serde_json::Value) -> AnyElement {
                     )
                 }),
         )
+        .into_any_element()
+}
+
+/// A submitted form's field in its event card: the label, then the answer
+/// (a multiselect's options one per line), both wrapping whole.
+fn form_answer(field: &Field, value: &serde_json::Value) -> AnyElement {
+    let answers = field.answers(value);
+    let listed = answers.len() > 1;
+    v_flex()
+        .min_w_0()
+        .child(div().whitespace_normal().child(field.label.clone()))
+        .children(answers.into_iter().map(|answer| {
+            h_flex()
+                .items_start()
+                .gap_1p5()
+                .when(listed, |d| {
+                    d.child(div().text_color(ui::faint()).child("•"))
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_color(ui::fg())
+                        .whitespace_normal()
+                        .child(answer),
+                )
+        }))
         .into_any_element()
 }

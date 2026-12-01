@@ -2,6 +2,8 @@
 //! the shell as an interrupt; two in quick succession at an idle prompt also
 //! close the pane. Pure: callers pass the clock reading and whether the
 //! shell sits idle at its prompt (nothing running in the foreground).
+//! An agent tab paces Esc's stop the same way: `idle` is "a turn runs",
+//! and the second press stops it.
 
 use std::time::{Duration, Instant};
 

@@ -1,11 +1,33 @@
 //! Gentle Shell slash commands whose UI only exists in the terminal: over RPC
 //! `ctx.ui.custom()` returns nothing, so they either show nothing or warn
 //! "requires TUI mode". The app routes the ones it has a native screen for and
-//! hides the rest from the palette and the composer's `/` menu.
+//! marks unavailable user commands SOON in both menus.
 
 /// A native screen a slash command opens instead of reaching the backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
+    /// The originating agent's model picker.
+    Model,
+    /// The originating agent's reasoning effort picker.
+    Thinking,
+    /// The native Configuration screen.
+    Settings,
+    /// The native Sessions selector.
+    Resume,
+    /// Sign in through the Providers screen.
+    Login,
+    /// Select a provider to sign out of, with confirmation.
+    Logout,
+    /// Information and statistics for the originating conversation.
+    SessionInfo,
+    /// Choose a previous user message to fork the conversation.
+    Fork,
+    /// Keyboard shortcuts in Configuration.
+    Hotkeys,
+    /// Release history in Configuration.
+    Changelog,
+    /// Prepare a local bug report in Configuration.
+    Bug,
     /// Usage, Subscription tab.
     Usage,
     /// Usage, Local stats tab.
@@ -21,12 +43,24 @@ pub enum Screen {
     Changes,
     /// Gentle Tower, in a tab of its own instead of the system browser.
     Tower,
+    /// The existing gentle-stream player.
+    Music,
+    /// Search the originating agent's prompt history.
+    PromptHistory,
+    /// Configuration's Agents page.
+    Persona,
+    /// Configuration's General page and Shell status.
+    Status,
+    /// The existing permission mode picker.
+    Permission,
+    /// The existing review-mode picker.
+    ReviewMode,
 }
 
 /// The native screen for a typed or picked slash command. `text` is what
 /// follows the `/` (a leading `/` is tolerated): the name plus any arguments.
-/// Arguments matter only for `gentle:profiles`, whose subcommands (`export`,
-/// `import`, …) work over RPC and so are not routed.
+/// Pi's native UI commands open without arguments. Profiles subcommands
+/// (`export`, `import`, …) work over RPC and so are not routed.
 pub fn route(text: &str) -> Option<Screen> {
     let text = text.trim().trim_start_matches('/');
     let (name, args) = match text.split_once(char::is_whitespace) {
@@ -34,6 +68,17 @@ pub fn route(text: &str) -> Option<Screen> {
         None => (text, ""),
     };
     Some(match name {
+        "model" if args.is_empty() => Screen::Model,
+        "thinking" if args.is_empty() => Screen::Thinking,
+        "settings" if args.is_empty() => Screen::Settings,
+        "resume" if args.is_empty() => Screen::Resume,
+        "login" if args.is_empty() => Screen::Login,
+        "logout" if args.is_empty() => Screen::Logout,
+        "session" if args.is_empty() => Screen::SessionInfo,
+        "fork" if args.is_empty() => Screen::Fork,
+        "hotkeys" if args.is_empty() => Screen::Hotkeys,
+        "changelog" if args.is_empty() => Screen::Changelog,
+        "bug" => Screen::Bug,
         "gentle:usage" => Screen::Usage,
         "gentle:stats" => Screen::Stats,
         "gentle:agents" => Screen::Agents,
@@ -42,68 +87,138 @@ pub fn route(text: &str) -> Option<Screen> {
         "gentle:commands" => Screen::Palette,
         "gentle:changes" => Screen::Changes,
         "gentle:tower" => Screen::Tower,
+        "gentle:music" => Screen::Music,
+        "gentle:customize" if args.is_empty() => Screen::Settings,
+        "history" if args.is_empty() => Screen::PromptHistory,
+        "gentle:persona" if args.is_empty() => Screen::Persona,
+        "gentle:status" if args.is_empty() => Screen::Status,
+        "gentle:mode" | "gentle:yolo" if args.is_empty() => Screen::Permission,
+        "gentle:review-mode" if args.is_empty() => Screen::ReviewMode,
         _ => return None,
     })
 }
 
-/// Commands that do nothing useful over RPC and have no native screen yet,
-/// plus `gentle-ui:event`, the app's channel to its generative UI extension:
-/// hidden from the palette and the composer's `/` menu. `name` may carry a
-/// leading `/`; arguments are ignored.
+/// Internal transport commands and terminal surfaces intentionally omitted from Desktop.
 pub fn hidden(name: &str) -> bool {
     let name = name.trim().trim_start_matches('/');
     let name = name.split_whitespace().next().unwrap_or_default();
     matches!(
         name,
-        "gentle:customize"
-            | "gentle:guide"
-            | "gentle:voice"
-            | "gentle:music"
-            | "gentle:panel"
-            | "history"
-            | "gentle-ui:event"
+        "gentle:desktop" | "gentle-ui:event" | "gentle:guide" | "gentle:panel"
     )
 }
 
-/// One row of the composer's `/` menu and the palette's command list.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SlashCommand {
-    /// Without the leading `/`.
-    pub name: String,
-    pub description: String,
-    /// A Pi built-in that shows its result or picker only in Gentle Shell's
-    /// terminal (the session feed's `terminal` flag): listed, never sent.
-    pub terminal: bool,
+/// Known commands without a Desktop implementation, also on older peers.
+const SOON: &[(&str, &str)] = &[
+    ("tree", "Navigate session tree (switch branches)"),
+    ("scoped-models", "Enable or disable models for cycling"),
+    ("import", "Import a JSONL session"),
+    ("share", "Share a session"),
+    ("trust", "Save project trust decision"),
+    ("gentle:voice", "Local voice dictation"),
+    ("gentle:images", "List cached draft image paths"),
+    (
+        "gentle:review-session-permission",
+        "Manage terminal review session permission",
+    ),
+];
+
+pub fn soon(name: &str) -> bool {
+    SOON.iter().any(|(pending, _)| *pending == name)
 }
 
-/// The commands to offer, in menu order: the built-ins the app runs itself,
-/// then the Pi built-ins Gentle Shell's session feed lists (the app's own
-/// win by name), then the backend's `get_commands` list without the hidden
-/// ones, as before. `pi` is empty on a Shell without the feed.
+/// Some older or incomplete declarations omit working handlers. Keep the
+/// notification-only doctor and interactive RPC permission commands usable.
+pub fn extension_pending(name: &str, rpc: Option<bool>) -> bool {
+    if soon(name) {
+        return true;
+    }
+    if route(name).is_some() || matches!(name, "gentle:doctor" | "gentle:mode" | "gentle:yolo") {
+        return false;
+    }
+    // The Shell's RPC allowlist only describes its own commands. Third-party
+    // extensions (and legacy peers without a declaration) keep get_commands behavior.
+    name.starts_with("gentle:") && rpc == Some(false)
+}
+
+/// One row of the composer's slash menu and command palette.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlashCommand {
+    pub name: String,
+    pub description: String,
+    /// Raw terminal flag for Pi built-ins.
+    pub terminal: bool,
+    /// The backend or native catalog identifies this command as unavailable.
+    pub pending: bool,
+}
+
+impl SlashCommand {
+    pub fn is_soon(&self) -> bool {
+        soon(&self.name) || (self.pending && route(&self.name).is_none())
+    }
+}
+
+/// Merge native built-ins, feed built-ins and extension capabilities with
+/// the backend registry. Native screens take precedence, and names are unique.
+/// On older peers the feed lists are empty or omit the RPC declaration.
 pub fn menu(
     app: &[(&str, &str)],
     pi: &[SlashCommand],
+    extensions: &[SlashCommand],
     backend: &[(String, String)],
 ) -> Vec<SlashCommand> {
-    let own = |name: &str| app.iter().any(|(own, _)| *own == name);
-    app.iter()
-        .map(|(name, description)| SlashCommand {
-            name: (*name).to_string(),
-            description: (*description).to_string(),
+    let mut seen = std::collections::HashSet::new();
+    let mut rows = Vec::new();
+    let mut push = |command: SlashCommand| {
+        if !hidden(&command.name) && seen.insert(command.name.clone()) {
+            rows.push(command);
+        }
+    };
+    for (name, description) in app {
+        push(SlashCommand {
+            name: (*name).into(),
+            description: (*description).into(),
             terminal: false,
-        })
-        .chain(pi.iter().filter(|command| !own(&command.name)).cloned())
-        .chain(
-            backend
-                .iter()
-                .filter(|(name, _)| !hidden(name))
-                .map(|(name, description)| SlashCommand {
-                    name: name.clone(),
-                    description: description.clone(),
-                    terminal: false,
-                }),
-        )
-        .collect()
+            pending: false,
+        });
+    }
+    for command in pi {
+        let mut command = command.clone();
+        if route(&command.name).is_some() {
+            command.pending = false;
+        } else if matches!(pi_builtin(&command), PiBuiltin::Elsewhere { .. }) {
+            command.pending = true;
+        }
+        push(command);
+    }
+    for (name, description) in SOON {
+        push(SlashCommand {
+            name: (*name).into(),
+            description: (*description).into(),
+            terminal: true,
+            pending: true,
+        });
+    }
+    for (name, description) in backend {
+        let mut command = extensions
+            .iter()
+            .find(|command| command.name == *name)
+            .cloned()
+            .unwrap_or_else(|| SlashCommand {
+                name: name.clone(),
+                description: description.clone(),
+                terminal: false,
+                pending: false,
+            });
+        if !description.is_empty() {
+            command.description = description.clone();
+        }
+        push(command);
+    }
+    for command in extensions {
+        push(command.clone());
+    }
+    rows
 }
 
 /// What submitting a Pi built-in the feed lists does in the app, once the
@@ -136,6 +251,7 @@ mod tests {
             name: name.into(),
             description: format!("{name} (Pi)"),
             terminal,
+            pending: false,
         }
     }
 
@@ -145,11 +261,12 @@ mod tests {
         let feed = [pi("new", false), pi("compact", true), pi("model", true)];
         let backend = vec![
             ("gentle:doctor".to_string(), "Doctor".to_string()),
-            ("history".to_string(), "hidden".to_string()),
+            ("tree".to_string(), "pending".to_string()),
         ];
-        let menu = menu(&app, &feed, &backend);
+        let menu = menu(&app, &feed, &[], &backend);
         let rows: Vec<(&str, &str, bool)> = menu
             .iter()
+            .filter(|command| !soon(&command.name))
             .map(|c| (c.name.as_str(), c.description.as_str(), c.terminal))
             .collect();
         assert_eq!(
@@ -167,11 +284,97 @@ mod tests {
     #[test]
     fn without_the_feed_the_menu_is_the_apps_then_the_backends() {
         let backend = vec![("skill:x".to_string(), "X".to_string())];
-        let names: Vec<String> = menu(&[("copy", "c")], &[], &backend)
+        let names: Vec<String> = menu(&[("copy", "c")], &[], &[], &backend)
             .into_iter()
             .map(|c| c.name)
             .collect();
-        assert_eq!(names, ["copy", "skill:x"]);
+        assert_eq!(names.first().map(String::as_str), Some("copy"));
+        assert_eq!(names.last().map(String::as_str), Some("skill:x"));
+        assert_eq!(names.iter().filter(|name| soon(name)).count(), SOON.len());
+    }
+
+    #[test]
+    fn pending_commands_are_visible_once_and_do_not_overlap_native_routes() {
+        let rows = menu(
+            &[],
+            &[pi("tree", true)],
+            &[],
+            &[("tree".into(), "duplicate".into())],
+        );
+        assert_eq!(rows.iter().filter(|row| row.name == "tree").count(), 1);
+        for (name, _) in SOON {
+            assert!(soon(name));
+            assert_eq!(route(name), None);
+        }
+        for name in [
+            "model", "thinking", "settings", "resume", "login", "logout", "session", "fork", "new",
+            "clone", "compact", "hotkeys",
+        ] {
+            assert!(!soon(name));
+        }
+    }
+
+    #[test]
+    fn rpc_capabilities_and_native_routes_determine_availability() {
+        let extensions = [
+            ("future:terminal", Some(false)),
+            ("gentle:future-terminal", Some(false)),
+            ("gentle:future-rpc", Some(true)),
+            ("gentle:legacy", None),
+            ("custom-command", Some(false)),
+            ("future:rpc", Some(true)),
+            ("legacy:extension", None),
+            ("gentle:doctor", Some(false)),
+            ("gentle:mode", Some(false)),
+            ("gentle:yolo", Some(false)),
+            ("gentle:usage", Some(false)),
+            ("gentle:desktop", Some(false)),
+        ]
+        .map(|(name, rpc)| SlashCommand {
+            name: name.into(),
+            description: String::new(),
+            terminal: false,
+            pending: extension_pending(name, rpc),
+        });
+        let backend = vec![("future:terminal".into(), "Registered".into())];
+        let rows = menu(&[], &[pi("future-builtin", false)], &extensions, &backend);
+        let pending = |name: &str| rows.iter().find(|row| row.name == name).unwrap().is_soon();
+        assert!(pending("gentle:future-terminal"));
+        assert!(pending("future-builtin"));
+        for name in [
+            "future:terminal",
+            "future:rpc",
+            "gentle:future-rpc",
+            "gentle:legacy",
+            "custom-command",
+            "legacy:extension",
+            "gentle:doctor",
+            "gentle:mode",
+            "gentle:yolo",
+            "gentle:usage",
+        ] {
+            assert!(!pending(name), "{name}");
+        }
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.name == "future:terminal")
+                .count(),
+            1
+        );
+        assert!(!rows.iter().any(|row| row.name == "gentle:desktop"));
+        let excluded = [
+            ("gentle:guide".into(), "Guide".into()),
+            ("gentle:panel".into(), "Panel".into()),
+        ];
+        assert!(
+            menu(&[], &[], &[], &excluded)
+                .iter()
+                .all(|row| !hidden(&row.name))
+        );
+        for (name, _) in SOON {
+            assert!(pending(name));
+            assert!(!hidden(name));
+        }
     }
 
     #[test]
@@ -194,6 +397,60 @@ mod tests {
     }
 
     #[test]
+    fn model_and_thinking_route_only_without_arguments() {
+        assert_eq!(route("/model"), Some(Screen::Model));
+        assert_eq!(route(" /thinking  "), Some(Screen::Thinking));
+        assert_eq!(route("model custom"), None);
+        assert_eq!(route("thinking high"), None);
+        assert_eq!(route("models"), None);
+    }
+
+    #[test]
+    fn settings_and_resume_route_only_without_arguments() {
+        assert_eq!(route("/settings"), Some(Screen::Settings));
+        assert_eq!(route(" /resume  "), Some(Screen::Resume));
+        assert_eq!(route("settings extra"), None);
+        assert_eq!(route("resume extra"), None);
+    }
+
+    #[test]
+    fn login_and_logout_route_only_without_arguments() {
+        assert_eq!(route("/login"), Some(Screen::Login));
+        assert_eq!(route(" /logout  "), Some(Screen::Logout));
+        assert_eq!(route("login extra"), None);
+        assert_eq!(route("logout extra"), None);
+    }
+
+    #[test]
+    fn session_info_routes_only_without_arguments() {
+        assert_eq!(route("/session"), Some(Screen::SessionInfo));
+        assert_eq!(route("session extra"), None);
+    }
+
+    #[test]
+    fn changelog_and_bug_route_to_configuration() {
+        assert_eq!(route("/changelog"), Some(Screen::Changelog));
+        assert_eq!(route("changelog extra"), None);
+        assert_eq!(route("/bug"), Some(Screen::Bug));
+        assert_eq!(route("/bug a description"), Some(Screen::Bug));
+        assert!(!soon("changelog"));
+        assert!(!soon("bug"));
+    }
+
+    #[test]
+    fn hotkeys_routes_only_without_arguments() {
+        assert_eq!(route("/hotkeys"), Some(Screen::Hotkeys));
+        assert_eq!(route("hotkeys extra"), None);
+        assert!(!soon("hotkeys"));
+    }
+
+    #[test]
+    fn fork_routes_only_without_arguments() {
+        assert_eq!(route("/fork"), Some(Screen::Fork));
+        assert_eq!(route("fork extra"), None);
+    }
+
+    #[test]
     fn routes_terminal_only_commands_to_native_screens() {
         assert_eq!(route("gentle:usage"), Some(Screen::Usage));
         assert_eq!(route("gentle:stats"), Some(Screen::Stats));
@@ -203,6 +460,23 @@ mod tests {
         assert_eq!(route("gentle:commands"), Some(Screen::Palette));
         assert_eq!(route("gentle:changes"), Some(Screen::Changes));
         assert_eq!(route("gentle:tower"), Some(Screen::Tower));
+        assert_eq!(route("gentle:music"), Some(Screen::Music));
+        assert_eq!(route("/gentle:music pause"), Some(Screen::Music));
+        assert!(!extension_pending("gentle:music", Some(false)));
+        assert!(!soon("gentle:music"));
+        for (name, screen) in [
+            ("gentle:customize", Screen::Settings),
+            ("history", Screen::PromptHistory),
+            ("gentle:persona", Screen::Persona),
+            ("gentle:status", Screen::Status),
+            ("gentle:mode", Screen::Permission),
+            ("gentle:yolo", Screen::Permission),
+            ("gentle:review-mode", Screen::ReviewMode),
+        ] {
+            assert_eq!(route(name), Some(screen));
+            assert!(!soon(name));
+            assert_eq!(route(&format!("{name} status")), None);
+        }
     }
 
     #[test]
@@ -210,8 +484,8 @@ mod tests {
         assert_eq!(route("/gentle:usage"), Some(Screen::Usage));
         assert_eq!(route("  /gentle:changes  "), Some(Screen::Changes));
         assert_eq!(route("/gentle:profiles   "), Some(Screen::Profiles));
-        assert!(hidden("/gentle:guide"));
-        assert!(hidden(" history "));
+        assert!(hidden("/gentle:desktop"));
+        assert!(!hidden(" history "));
     }
 
     #[test]
@@ -243,15 +517,12 @@ mod tests {
     }
 
     #[test]
-    fn hides_dead_commands_only() {
+    fn hides_internal_and_excluded_terminal_commands() {
         for name in [
-            "gentle:customize",
+            "gentle:desktop",
+            "/gentle:desktop request",
             "gentle:guide",
-            "gentle:voice",
-            "gentle:music",
-            "gentle:music next",
             "gentle:panel",
-            "history",
             "gentle-ui:event",
             "/gentle-ui:event {\"id\":\"ui-1\"}",
         ] {
@@ -282,14 +553,7 @@ mod tests {
         ] {
             assert!(!hidden(name), "{name}");
         }
-        for name in [
-            "gentle:customize",
-            "gentle:guide",
-            "gentle:voice",
-            "gentle:music",
-            "gentle:panel",
-            "history",
-        ] {
+        for name in ["gentle:guide", "gentle:voice", "gentle:panel"] {
             assert_eq!(route(name), None, "{name}");
         }
     }

@@ -290,7 +290,7 @@ impl SessionView {
         });
         let question = sections.question_pending();
         if let Some(tasks) = todo {
-            self.todo.apply(tasks);
+            self.apply_todo(tasks, cx);
         }
         if context_changed && let Some(context) = context {
             let (percent, tokens, window) = context.unwrap_or((None, None, None));
@@ -850,7 +850,7 @@ impl SessionView {
             Preload::Shown(file) if file.messages == messages => {}
             Preload::Shown(file) => {
                 self.prompt_history = file.history;
-                self.todo.apply(file.todo);
+                self.todo.load(file.todo);
                 if messages.is_empty() {
                     self.transcript.load_messages(&[]);
                 }
@@ -907,11 +907,17 @@ impl SessionView {
     pub(super) fn refresh_stats(&mut self, cx: &mut Context<Self>) {
         self.usage.context_revision = self.usage.context_revision.wrapping_add(1);
         let revision = self.usage.context_revision;
+        let generation = self.usage.session_stats_generation;
+        let conversation = self.conversation();
         self.request(
             json!({"type": "get_session_stats"}),
             cx,
             move |this, result, cx| {
-                this.apply_stats_at(revision, result, cx);
+                if this.usage.session_stats_generation == generation
+                    && this.conversation() == conversation
+                {
+                    this.apply_stats_at(revision, result, cx);
+                }
             },
         );
     }
@@ -928,6 +934,15 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         self.usage.context_stats_received = true;
+        if self
+            .usage
+            .session_stats_revision
+            .is_none_or(|last| revision >= last)
+        {
+            self.usage.session_stats_revision = Some(revision);
+            self.usage.session_stats_failed = result.is_err();
+            self.usage.session_stats = result.as_ref().ok().map(gentle_core::session_stats::rows);
+        }
         if let Ok(stats) = result {
             self.usage.cost = stats["cost"].as_f64().unwrap_or(0.0);
             let percent = stats["contextUsage"]["percent"].as_f64();
@@ -991,7 +1006,7 @@ impl SessionView {
                 && name == "todo"
                 && let Some(tasks) = gentle_core::tools::todo_tasks(details)
             {
-                self.todo.apply(tasks);
+                self.todo.load(tasks);
                 return;
             }
         }
@@ -1044,6 +1059,10 @@ impl SessionView {
     /// command list): Pi replaces the session on the same backend, so the
     /// conversation and the channel start over on the one it reports.
     pub(super) fn replace_session(&mut self, command: Value, cx: &mut Context<Self>) {
+        if self.fork_pending {
+            self.note("Wait for the conversation fork to finish.".into(), cx);
+            return;
+        }
         // Counted when asked, not on the answer: what the backend says while
         // it switches (the new session's startup notices) is the new one's.
         let before = self.conversation;
@@ -1064,6 +1083,10 @@ impl SessionView {
 
     /// RPC `switch_session` to a saved conversation.
     pub fn open_session(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.fork_pending {
+            self.note("Wait for the conversation fork to finish.".into(), cx);
+            return;
+        }
         // Another conversation, counted when asked (see `replace_session`);
         // resuming the one shown (at launch, on a restart) is not.
         let before = self.conversation;

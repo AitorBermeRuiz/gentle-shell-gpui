@@ -2,7 +2,7 @@
 //! workspace, so their open state can suppress tooltips and hide native web
 //! views under them.
 
-use super::tab_panel::{MultiTabMenu, TabMenu};
+use super::tab_panel::{MultiTabMenu, TabMenu, keyed_menu_item};
 use super::*;
 
 /// A context menu built and positioned by the workspace. Kept here instead
@@ -225,7 +225,9 @@ impl Workspace {
                     .on_click(move |_, window, cx| {
                         let _ = agent.update(cx, |this, cx| {
                             this.switch_workspace(index, window, cx);
-                            let root = this.space().root.clone();
+                            let Some(root) = this.space().map(|s| s.root.clone()) else {
+                                return;
+                            };
                             this.open_tab(PaneKind::Agent, root, None, None, window, cx);
                         });
                     }),
@@ -236,7 +238,9 @@ impl Workspace {
                     .on_click(move |_, window, cx| {
                         let _ = terminal.update(cx, |this, cx| {
                             this.switch_workspace(index, window, cx);
-                            let root = this.space().root.clone();
+                            let Some(root) = this.space().map(|s| s.root.clone()) else {
+                                return;
+                            };
                             this.open_tab(PaneKind::Terminal, root, None, None, window, cx);
                         });
                     }),
@@ -247,7 +251,9 @@ impl Workspace {
                     .on_click(move |_, window, cx| {
                         let _ = canvas.update(cx, |this, cx| {
                             this.switch_workspace(index, window, cx);
-                            let root = this.space().root.clone();
+                            let Some(root) = this.space().map(|s| s.root.clone()) else {
+                                return;
+                            };
                             this.open_tab(PaneKind::Canvas, root, None, None, window, cx);
                         });
                     }),
@@ -274,7 +280,7 @@ impl Workspace {
                     .icon(Icon::new(IconName::FolderPlus))
                     .on_click(move |_, window, cx| {
                         let _ = new_space
-                            .update(cx, |this, cx| this.pick_workspace_folder(None, window, cx));
+                            .update(cx, |this, cx| this.open_workspace_switcher(window, cx));
                     }),
             )
             .separator()
@@ -330,7 +336,9 @@ impl Workspace {
         }
     }
 
-    /// Primary workspace menu stays available in either placement.
+    /// Primary workspace menu stays available in either placement. It lists
+    /// the workspaces used most recently (the shown one always), in the
+    /// window's order; Search workspaces… reaches the rest.
     pub(super) fn open_workspace_selector(
         &mut self,
         position: Point<Pixels>,
@@ -341,12 +349,20 @@ impl Workspace {
         let layout = self.tab_layout;
         let current = self.current;
         let compact = self.sidebar_compact;
-        let names: Vec<_> = self.spaces.iter().map(|s| s.name.clone()).collect();
+        let last_active: Vec<u64> = self.spaces.iter().map(|s| s.last_active).collect();
+        let names: Vec<_> = gentle_core::workspaces::chip_workspaces(
+            &last_active,
+            current,
+            gentle_core::workspaces::CHIP_WORKSPACES,
+        )
+        .into_iter()
+        .map(|index| (index, self.spaces[index].name.clone()))
+        .collect();
         self.open_owned_menu(
             "workspace-selector",
             position,
             move |mut menu, _, _| {
-                for (index, name) in names.into_iter().enumerate() {
+                for (index, name) in names {
                     let weak = workspace.clone();
                     menu = menu.item(PopupMenuItem::new(name).checked(index == current).on_click(
                         move |_, window, cx| {
@@ -356,11 +372,14 @@ impl Workspace {
                     ));
                 }
                 let weak = workspace.clone();
-                menu = menu.item(PopupMenuItem::new("Search workspaces…").on_click(
-                    move |_, window, cx| {
-                        let _ = weak.update(cx, |ws, cx| ws.open_workspace_switcher(window, cx));
-                    },
-                ));
+                menu = menu.item(
+                    keyed_menu_item("Search workspaces…", &OpenWorkspaces).on_click(
+                        move |_, window, cx| {
+                            let _ =
+                                weak.update(cx, |ws, cx| ws.open_workspace_switcher(window, cx));
+                        },
+                    ),
+                );
                 Self::tab_placement_menu(menu.separator(), layout, compact, workspace)
             },
             window,

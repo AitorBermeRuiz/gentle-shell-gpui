@@ -74,7 +74,10 @@ impl LayoutTool {
         }
     }
     pub fn docked(self) -> bool {
-        matches!(self, Self::Files | Self::Git | Self::History | Self::Engram)
+        matches!(
+            self,
+            Self::Files | Self::Git | Self::History | Self::Engram | Self::Agents
+        )
     }
 
     /// Configuration tools stay at the bottom of vertical activity rails,
@@ -513,6 +516,35 @@ mod tests {
         p.normalize(LayoutPreset::Minimal);
         assert_eq!(p.shortcuts.len(), LayoutTool::ALL.len());
         assert_eq!(p.dock, LayoutTool::Files);
+    }
+
+    #[test]
+    fn agents_is_a_docked_tool_that_survives_a_reopen() {
+        let docked: Vec<LayoutTool> = LayoutTool::ALL
+            .into_iter()
+            .filter(|tool| tool.docked())
+            .collect();
+        assert_eq!(
+            docked,
+            [
+                LayoutTool::Files,
+                LayoutTool::Git,
+                LayoutTool::History,
+                LayoutTool::Engram,
+                LayoutTool::Agents,
+            ]
+        );
+        let mut profiles = LayoutProfiles::default();
+        profiles.minimal.dock = LayoutTool::Agents;
+        profiles.expanded.dock = LayoutTool::Agents;
+        let saved = SavedState {
+            presentation: Some(profiles.clone()),
+            ..SavedState::default()
+        };
+        let restored = LayoutProfiles::from_saved(&saved);
+        assert_eq!(restored.minimal.dock, LayoutTool::Agents);
+        assert_eq!(restored.expanded.dock, LayoutTool::Agents);
+        assert_eq!(restored, profiles);
     }
 
     #[test]

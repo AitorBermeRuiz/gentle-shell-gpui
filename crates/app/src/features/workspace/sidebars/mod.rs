@@ -4,7 +4,6 @@
 
 use super::badge::Mark;
 use super::tab_panel::TabMenu;
-use super::view::new_tab_menu;
 use super::*;
 
 mod accordion;
@@ -31,6 +30,8 @@ pub(super) struct TabEntry {
     pub needs_you: bool,
     /// Panes tiled in the tab.
     pub panes: usize,
+    /// Its agent's task list (drawn while Progress on tab is on).
+    pub todo: Option<crate::features::session::TodoBrief>,
 }
 
 impl TabEntry {
@@ -201,6 +202,7 @@ impl Workspace {
                             running: false,
                             needs_you: false,
                             panes: saved.layout.len(),
+                            todo: None,
                         }
                     }
                     TabState::Built { tree, focused } => {
@@ -222,6 +224,7 @@ impl Workspace {
                                 .iter()
                                 .any(|pane| self.panes.get(pane).is_some_and(|p| p.needs_you)),
                             panes: leaves.len(),
+                            todo: self.tab_todo(tab),
                         }
                     }
                 }
@@ -366,27 +369,24 @@ impl Workspace {
         Icon::new(tab.kind.icon()).small().text_color(tab.tone())
     }
 
-    /// The + that opens the new-tab menu (Agent, Terminal, Canvas, Tower),
-    /// with `label` beside it when there is room.
-    pub(super) fn new_tab_button(
-        &self,
+    /// A New workspace button: the workspace switcher, like Search
+    /// workspaces, its tooltip with the switcher's shortcut.
+    pub(super) fn new_workspace_button(
         id: &'static str,
-        label: Option<&'static str>,
+        icon: IconName,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let weak = cx.entity().downgrade();
+    ) -> Button {
         Button::new(id)
             .ghost()
             .xsmall()
-            .icon(Icon::new(IconName::Plus))
-            .when_some(label, |b, label| b.label(label))
-            .tooltip("New tab")
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .dropdown_menu(move |menu, window, _| new_tab_menu(menu, weak.clone(), window))
-            .on_open_change(move |open, window, cx| {
-                crate::features::browser::popover_open(id, *open, window, cx)
-            })
-            .into_any_element()
+            .icon(Icon::new(icon))
+            .tooltip(ui::with_action_keys(
+                "New workspace",
+                &OpenWorkspaces,
+                None,
+                cx,
+            ))
+            .on_click(cx.listener(|this, _, window, cx| this.open_workspace_switcher(window, cx)))
     }
 
     /// Open the workspace switcher, where workspaces are made and removed.
@@ -408,16 +408,14 @@ impl Workspace {
                 agent,
                 IconName::Bot,
                 "Agent",
-                ui::platform_shortcut("⌘T", "Ctrl+T"),
-                "New agent tab",
+                ui::with_action_keys("New agent tab", &NewTab, None, cx),
                 cx.listener(|this, _, window, cx| this.on_new_tab(&NewTab, window, cx)),
             ))
             .child(Self::new_tab_tile(
                 terminal,
                 IconName::SquareTerminal,
                 "Terminal",
-                ui::platform_shortcut("⌘⇧T", "Ctrl+Shift+T"),
-                "New terminal tab",
+                ui::with_action_keys("New terminal tab", &NewTerminalTab, None, cx),
                 cx.listener(|this, _, window, cx| {
                     this.on_new_terminal_tab(&NewTerminalTab, window, cx)
                 }),

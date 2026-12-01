@@ -13,11 +13,31 @@ use crate::features::session::SessionView;
 use crate::shared::ui;
 
 impl SessionView {
+    /// Open the same effort card as the composer's thinking button.
+    pub(crate) fn open_effort_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.models.current.as_ref().is_some_and(|m| m.reasoning)
+            || self.models.thinking_levels.is_empty()
+        {
+            self.note(
+                "The current model does not offer reasoning effort levels.".into(),
+                cx,
+            );
+            return;
+        }
+        self.set_model_picker(false, window, cx);
+        self.focus_composer(window, cx);
+        self.usage.context_details_open = false;
+        self.usage.session_details_expanded = false;
+        self.live.effort_picker = true;
+        cx.notify();
+    }
+
     /// The effort (thinking level) control: the level's icon and name in
     /// the composer bar (the name drops only in a tiny pane, where the
     /// tooltip still says it). It opens a card with a slider in Gentle
     /// Shell's rose gradient, one stop per level the model accepts; click,
-    /// drag or pick a label below it.
+    /// drag or pick a label below it; or ←/→ (↓/↑) a level at a time, and
+    /// Enter or Esc to close it.
     pub(super) fn render_effort_picker(
         &self,
         tiny: bool,
@@ -42,12 +62,37 @@ impl SessionView {
             .icon(Icon::new(effort_icon(&current)))
             .tooltip(format!("Effort: {current}. How long the model thinks"))
             .when(!tiny, |b| b.label(current.clone()));
+        let toggle = weak.clone();
         Popover::new("effort-popover")
             .anchor(Anchor::BottomLeft)
             .trigger(trigger)
+            .open(self.live.effort_picker)
+            .on_open_change(move |open, _, cx| {
+                let _ = toggle.update(cx, |this, cx| {
+                    this.live.effort_picker = *open;
+                    if *open {
+                        this.live.model_picker = false;
+                        this.usage.context_details_open = false;
+                        this.usage.session_details_expanded = false;
+                    } else {
+                        this.live.escape_closed = Some(Instant::now());
+                    }
+                    cx.notify();
+                });
+            })
             .w(rems(EFFORT_W / 16.))
             .appearance(false)
-            .content(move |_, _, cx| {
+            .content(move |_, window, cx| {
+                let keys = ui::PopoverKeys::new("effort-keys", 0, window, cx);
+                let step = {
+                    let (levels, current, weak) = (levels.clone(), current.clone(), weak.clone());
+                    move |up: bool, _: &mut Window, cx: &mut App| {
+                        if let Some(level) = effort_step(&levels, &current, up) {
+                            let level = level.to_string();
+                            let _ = weak.update(cx, |this, cx| this.set_thinking(level, cx));
+                        }
+                    }
+                };
                 let (title, detail) = effort_copy(&current);
                 let card = v_flex()
                     .p(rems(EFFORT_PAD / 16.))
@@ -92,6 +137,7 @@ impl SessionView {
                         &levels, &current, fraction, from, moves, &weak,
                     ))
                     .child(effort_labels(&levels, index, &weak));
+                let card = keys.slider(card, step);
                 ui::island(cx)
                     .w_full()
                     .child(ui::popover_in(ElementId::Name("effort-in".into()), card))
@@ -165,6 +211,19 @@ const EFFORT_SPARKLES: [(f32, f32, f32, f32); 16] = [
 
 fn effort_index(levels: &[String], level: &str) -> usize {
     levels.iter().position(|l| l == level).unwrap_or(0)
+}
+
+/// The level an arrow moves to from `level`: one stop up or down, staying
+/// at the ends. `None` when the model has no levels.
+fn effort_step<'a>(levels: &'a [String], level: &str, up: bool) -> Option<&'a str> {
+    let stops = vec![true; levels.len()];
+    let at = Some(effort_index(levels, level));
+    let to = if up {
+        gentle_core::list_nav::next(at, &stops)
+    } else {
+        gentle_core::list_nav::prev(at, &stops)
+    }?;
+    levels.get(to).map(String::as_str)
 }
 
 /// Where `level` sits along the slider: 0 at the lowest stop, 1 at the
@@ -405,8 +464,21 @@ fn effort_labels(levels: &[String], index: usize, weak: &WeakEntity<SessionView>
 #[cfg(test)]
 mod tests {
     use super::{
-        EFFORT_INSET, EFFORT_KNOB, EFFORT_TRACK_W, effort_fill_w, effort_fraction, effort_stop_x,
+        EFFORT_INSET, EFFORT_KNOB, EFFORT_TRACK_W, effort_fill_w, effort_fraction, effort_step,
+        effort_stop_x,
     };
+
+    #[test]
+    fn arrows_step_one_level_and_stop_at_the_ends() {
+        let levels: Vec<String> = ["off", "low", "medium", "high"].map(String::from).to_vec();
+        assert_eq!(effort_step(&levels, "low", true), Some("medium"));
+        assert_eq!(effort_step(&levels, "low", false), Some("off"));
+        // A slider doesn't wrap: the ends stay where they are.
+        assert_eq!(effort_step(&levels, "high", true), Some("high"));
+        assert_eq!(effort_step(&levels, "off", false), Some("off"));
+        // A model without levels has nothing to step through.
+        assert_eq!(effort_step(&[], "off", true), None);
+    }
 
     #[test]
     fn effort_stops_span_the_track_and_unknown_levels_sit_at_the_start() {

@@ -10,7 +10,9 @@ mod appearance;
 mod devices;
 mod extensions;
 mod general;
+mod hotkeys;
 mod integrations;
+mod keyboard;
 mod models;
 mod notifications;
 mod updates;
@@ -20,6 +22,12 @@ use crate::shared::ui;
 use gpui_kit::*;
 
 impl SettingsView {
+    /// The Keyboard page needs no configuration snapshot, so `/hotkeys`
+    /// shows it while the rest of Configuration is still being read.
+    pub(super) fn render_keyboard(&self, cx: &mut Context<Self>) -> AnyElement {
+        ui::appear("settings-content", keyboard::render(self, cx).p_4()).into_any_element()
+    }
+
     pub(super) fn render_page(
         &self,
         page: SettingsPage,
@@ -32,6 +40,7 @@ impl SettingsView {
         let sections: Div = match page {
             SettingsPage::General => general::render(self, snapshot, cx),
             SettingsPage::Appearance => appearance::render(self, snapshot, cx),
+            SettingsPage::Keyboard => keyboard::render(self, cx),
             SettingsPage::Agents => agents::render(self, snapshot, cx),
             SettingsPage::Models => models::render(self, snapshot, cx),
             SettingsPage::Devices => devices::render(self, cx),

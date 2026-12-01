@@ -3,8 +3,8 @@
 //! reading of a dropped or picked path. The rules that need neither GPUI nor
 //! the filesystem (files named by path in the prompt as the tab's backend
 //! reads them, the paths a prompt block can't carry, the warnings a refused
-//! or gone file gives, the long-paste limits and the `[Pasted text #N]`
-//! tokens that stand for them, the `[Image #N]` chips of older messages) live
+//! or gone file gives, the long-paste limits, and the `[Pasted text #N]` and
+//! `[Image #N]` tokens that stand for the pastes and the images) live
 //! in [`gentle_core::attachments`] and are re-exported here for this
 //! feature's callers.
 
@@ -21,9 +21,9 @@ use serde_json::{Value, json};
 use gentle_core::transcript::{UserImage, image_key};
 
 pub use gentle_core::attachments::{
-    AttachedFile, PastedText, Rejection, chip_text, expand, file_name, find_tokens, human_size,
-    is_long_paste, missing_files, needs_lead, present, rejection_warning, remove_token, renumber,
-    split_files, summary, token, unprintable, with_files,
+    AttachedFile, Kind, PastedText, Rejection, chip_text, expand, file_name, find_tokens,
+    human_size, is_long_paste, missing_files, needs_lead, present, rejection_warning, remove_token,
+    renumber, split_files, summary, token, unprintable, with_files,
 };
 
 /// Largest image accepted, before base64.

@@ -16,26 +16,31 @@ use gentle_core::double_interrupt::{self, Outcome};
 use gentle_core::transcript::{NoticeLevel, Transcript};
 
 mod agents;
+mod agents_dock;
 mod attachments;
 mod builtins;
 mod events;
+mod fork;
 pub mod input_style;
 mod lifecycle;
 mod reads;
 mod rpc;
 mod state;
 mod submit;
+pub mod todo_style;
 mod view;
+pub use view::todo_styles::{TodoBrief, tab_ring};
 #[cfg(test)]
 mod view_tests;
 
 pub use agents::{AgentsPanel, AgentsTab};
+pub(crate) use fork::{ForkEvent, ForkView};
 pub(crate) use reads::READ_DECIDE_WAIT;
 pub(crate) use state::desktop::reads::{
     ReadFailure, ReadOutcome, ReadRequest, ReadSupport, ReadTicket,
 };
 
-actions!(session, [Abort, Stop, ToggleAgents, NewSession]);
+actions!(session, [Abort, Stop, ToggleAgents]);
 
 pub const CONTEXT: &str = "GentleSession";
 
@@ -63,9 +68,21 @@ pub enum SessionEvent {
     ChromeChanged,
     /// The session's Agents window was opened or closed.
     AgentsPanelChanged,
+    /// A helper was picked in the composer's Helpers card: show its
+    /// activity in the docked Agents panel when it is open, else in the
+    /// Agents window ([`SessionView::show_agent_activity`]).
+    OpenAgentActivity(String),
     /// A Gentle Shell command whose UI is terminal-only was run (typed or
     /// from the palette): open the app's own screen for it instead.
     OpenScreen(gentle_core::commands::Screen),
+    /// A typed /bug description, kept in the local report draft.
+    BugReport(String),
+    /// Explicit music controls or mood text, handled by the window's player.
+    MusicCommand(String),
+    /// Pi forked this process; restore the original in its old layout.
+    ForkCreated {
+        original: PathBuf,
+    },
     /// The session's Engram status was clicked: the Memory screen on the
     /// project and memory it names.
     OpenMemory(gentle_core::engram::MemoryTarget),
@@ -112,6 +129,7 @@ struct Chrome {
     conversation: u64,
     models: u64,
     skills: usize,
+    todo: Option<TodoBrief>,
 }
 
 pub struct SessionView {
@@ -174,7 +192,8 @@ pub struct SessionView {
     /// references are inline text, so nothing here becomes a tile.
     path_menu: view::PathMenu,
     /// Images waiting to go with the next prompt, shown as the numbered
-    /// thumbnails of its strip and sent in that order.
+    /// thumbnails of its strip and sent in that order; the N-th is the one
+    /// the text's `[Image #N]` token names.
     attachments: Vec<attachments::Attachment>,
     /// Regular files waiting to go with the next prompt, shown as cards in
     /// the same strip and sent as paths in the prompt's `message`.
@@ -197,6 +216,7 @@ pub struct SessionView {
     dialog_input: Entity<TextareaState>,
     activity: state::TurnActivity,
     agents_panel: AgentsPanel,
+    agents_dock: agents::AgentsDockState,
     /// This session's live permission mode (Gentle Shell's `gentle:mode`
     /// status), and the default new sessions start in. Both follow Desktop
     /// RPC's `get_permission_mode` / `set_permission_mode` /
@@ -219,8 +239,9 @@ pub struct SessionView {
     skill_dirs: Vec<(String, PathBuf)>,
     session_name: Option<String>,
     session_file: Option<PathBuf>,
+    fork_pending: bool,
     /// Which conversation the tab shows, counting each time another one
-    /// replaces it on this backend (⌘N, `/new`, `/clone`, switching to
+    /// replaces it on this backend (`/new`, `/clone`, switching to
     /// another session); a restart or resume on the same one keeps it.
     conversation: u64,
     title: Option<String>,
@@ -263,6 +284,7 @@ pub struct SessionView {
     /// View-only state: live timers, the prompt in flight, picker highlights.
     live: view::Live,
     model_search: Entity<InputState>,
+    history_search: Entity<InputState>,
     /// The `notify` output of the extension command last sent.
     capture: Option<builtins::Capture>,
     /// Numbers [`builtins::Capture`]s, to match Pi's replies.
@@ -299,6 +321,8 @@ impl SessionView {
         });
         let dialog_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8));
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models…"));
+        let history_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search prompts…"));
         // GPUI keeps decoded images until told to drop them.
         cx.on_release(|this, cx| {
             this.image_cache.release_all(cx);
@@ -316,7 +340,7 @@ impl SessionView {
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
                     InputEvent::Change => {
-                        this.sync_pasted(window, cx);
+                        this.sync_tokens(window, cx);
                         this.blow_kiss(cx);
                         cx.notify();
                     }
@@ -351,20 +375,30 @@ impl SessionView {
                     }
                 },
             ),
+            cx.subscribe(&history_search, |this, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    this.live.history_cursor = 0;
+                    this.live.history_scroll.scroll_to_item(0);
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&model_search, |this, _, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
                     this.model_query_changed(cx);
                 }
             }),
             // Ctrl+C must beat Copy (Ctrl+C off macOS) unless text is
-            // selected, and every other key drops its pending first press.
+            // selected, and every other key drops its pending first press
+            // (and a pending first Esc).
             // The model picker's, the `@` file menu's and the `/` menu's
             // ↑/↓/Enter must beat the focused search field and composer (and
             // the `@` menu's arrows beat ↑/↓ prompt history).
             cx.intercept_keystrokes(move |event, window, cx| {
                 let consumed = weak
                     .update(cx, |this, cx| {
+                        this.escape_key(&event.keystroke, cx);
                         this.interrupt_key(&event.keystroke, window, cx)
+                            || this.history_picker_key(&event.keystroke, window, cx)
                             || this.model_picker_key(&event.keystroke, window, cx)
                             || this.path_menu_key(&event.keystroke, window, cx)
                             || this.history_key(&event.keystroke, window, cx)
@@ -386,6 +420,8 @@ impl SessionView {
             cx.observe_global::<crate::shared::themes::Themes>(|this, cx| this.redraw_diagrams(cx)),
             // Configuration › Appearance › Input style changed: draw in it.
             input_style::follow(cx),
+            // Configuration › Appearance › Task list changed: show it so.
+            todo_style::follow(cx),
         ];
         let live_slots = crate::shared::overlay::LiveSlots::default();
         let live_layer = cx.new(|_| crate::shared::overlay::LiveLayer::new(live_slots.clone()));
@@ -424,6 +460,7 @@ impl SessionView {
             dialog_input,
             activity: state::TurnActivity::default(),
             agents_panel: AgentsPanel::default(),
+            agents_dock: agents::AgentsDockState::default(),
             mode: None,
             default_mode: crate::shared::gentle_state::read_default_mode(
                 &pi_rpc::resolve_homes().config,
@@ -441,6 +478,7 @@ impl SessionView {
             skill_dirs: Vec::new(),
             session_name: None,
             session_file: None,
+            fork_pending: false,
             conversation: 0,
             title: None,
             restored_title: None,
@@ -462,6 +500,7 @@ impl SessionView {
             _subscriptions: subscriptions,
             live: view::Live::default(),
             model_search,
+            history_search,
             capture: None,
             capture_seq: 0,
             window_handle: window.window_handle(),
@@ -517,6 +556,21 @@ impl SessionView {
 
     pub fn cwd(&self) -> &PathBuf {
         &self.cwd
+    }
+
+    /// Credentials belong to the backend fixed when this agent starts, not
+    /// necessarily the choice currently saved for newly opened agents.
+    pub(crate) fn credential_backend(&self) -> gentle_core::backend::Backend {
+        self.runs_on
+            .clone()
+            .unwrap_or_else(|| crate::features::backend::for_tab(&self.cwd))
+    }
+
+    /// A restored fork origin must run on the same backend as its source.
+    pub(crate) fn set_fork_backend(&mut self, backend: gentle_core::backend::Backend) {
+        if !self.backend.started {
+            self.runs_on = Some(backend);
+        }
     }
 
     /// Pairs this agent with a canvas; set before its backend starts.
@@ -585,15 +639,51 @@ impl SessionView {
     }
 
     /// Commands for the `/` menu and the palette: Pi's built-ins the app
-    /// runs, then the other Pi built-ins Gentle Shell's session feed lists
-    /// (terminal-only ones marked), then Gentle Shell's, without the ones
-    /// that do nothing here.
+    /// runs, then the session's Pi and extension commands. Unsupported user
+    /// commands remain visible as SOON; internal channels are excluded.
     pub fn commands(&self) -> Vec<gentle_core::commands::SlashCommand> {
         gentle_core::commands::menu(
             builtins::BUILTINS,
             &self.desktop.sections().pi_commands(),
+            &self.desktop.sections().extension_commands(),
             &self.commands,
         )
+    }
+
+    /// The same availability policy used by the menus and direct submission.
+    fn command_pending(&self, name: &str) -> bool {
+        matches!(name, "gentle:guide" | "gentle:panel")
+            || gentle_core::commands::soon(name)
+            || self
+                .commands()
+                .iter()
+                .any(|command| command.name == name && command.is_soon())
+    }
+
+    /// Legacy native-screen fallback: only dispatch a command the backend registered.
+    pub(crate) fn run_registered_extension(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.commands.iter().any(|(command, _)| command == name)
+            && !self
+                .desktop
+                .sections()
+                .extension_commands()
+                .iter()
+                .any(|command| command.name == name)
+        {
+            self.note(
+                format!("/{name} is not available on this agent's backend."),
+                cx,
+            );
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        self.run_extension_command(format!("/{name}"), cx, move |result, cx| {
+            if let Err(error) = result {
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |this, cx| this.note(error, cx));
+                });
+            }
+        });
     }
 
     /// Where skill `name` lives, if this tab's Gentle Shell has it.
@@ -685,6 +775,7 @@ impl SessionView {
             conversation: self.conversation,
             models: self.models.rev,
             skills: self.skill_dirs.len(),
+            todo: self.todo_brief(),
         };
         if self.chrome.as_ref() != Some(&chrome) {
             self.chrome = Some(chrome);
@@ -735,10 +826,6 @@ impl SessionView {
             .unwrap_or(false)
     }
 
-    fn on_new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_session(window, cx);
-    }
-
     fn toggle_agents(&mut self, _: &ToggleAgents, _: &mut Window, cx: &mut Context<Self>) {
         if self.agents_panel.open {
             self.close_agents(cx);
@@ -747,16 +834,32 @@ impl SessionView {
         }
     }
 
-    /// Esc: close what's open (the Agents panel, then a dialog, then an
+    /// Esc: close what's open (the session information card, the effort
+    /// picker, the Agents panel, then a dialog, then an
     /// expanded generative UI surface that doesn't have the keyboard; the
     /// `/` menu and the model picker close earlier, from the composer), and
-    /// with nothing open stop the running turn or `!command`, as in Gentle
-    /// Shell's terminal. An Esc right after one that closed something only
-    /// propagates: a quick run of presses to close things never stops the
-    /// agent by accident.
+    /// with nothing open stop the running turn or `!command` on a double
+    /// press: the first shows "Press Esc again to stop" for
+    /// [`double_interrupt::WINDOW`] and a second within it stops. Any other
+    /// key or a held Esc starts over, and an Esc that closes something never
+    /// arms. An Esc right after one that closed something only propagates: a
+    /// quick run of presses to close things never stops the agent by
+    /// accident.
     fn abort(&mut self, _: &Abort, window: &mut Window, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
-        let closed = if self.agents_panel.open {
+        let held = std::mem::replace(&mut self.live.escape_down, true);
+        let closed = if self.usage.context_details_open {
+            self.usage.context_details_open = false;
+            self.usage.session_details_expanded = false;
+            self.focus_composer(window, cx);
+            cx.notify();
+            true
+        } else if self.live.effort_picker {
+            self.live.effort_picker = false;
+            self.focus_composer(window, cx);
+            cx.notify();
+            true
+        } else if self.agents_panel.open {
             self.close_agents(cx);
             true
         } else if !self.extension.dialogs.is_empty() {
@@ -771,16 +874,50 @@ impl SessionView {
         };
         if closed {
             self.live.escape_closed = Some(now);
+            // A press armed before (a dialog came meanwhile) goes with it.
+            if self.live.escape_stop.reset() {
+                cx.notify();
+            }
             return;
         }
         let settling = self
             .live
             .escape_closed
             .is_some_and(|at| now.duration_since(at) < ESCAPE_SETTLE);
-        if self.stoppable() && !settling {
-            self.stop(cx);
-        } else {
-            cx.propagate();
+        let stoppable = self.stoppable() && !settling;
+        match self.live.escape_stop.press(now, stoppable, held) {
+            Outcome::Close => self.stop(cx),
+            Outcome::Hint => {
+                self.live.close_hints += 1;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(double_interrupt::WINDOW)
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.live.escape_stop.armed() == Some(now) {
+                            this.live.escape_stop.reset();
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            // A held Esc while something runs: neither stops nor leaves.
+            Outcome::Interrupt if stoppable => {}
+            Outcome::Interrupt => cx.propagate(),
+        }
+        cx.notify();
+    }
+
+    /// Any key but Esc, ahead of the key bindings: a pending first Esc
+    /// starts over (its hint goes) and the next Esc is a new press.
+    fn escape_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
+        if keystroke.key == "escape" && !keystroke.modifiers.modified() {
+            return;
+        }
+        self.live.escape_down = false;
+        if self.live.escape_stop.reset() {
+            cx.notify();
         }
     }
 
@@ -794,7 +931,7 @@ impl SessionView {
     }
 
     /// Ctrl+C in this tab, ahead of the key bindings. While a turn or
-    /// `!command` runs it only stops it, as Esc does, and never arms the
+    /// `!command` runs it only stops it, as ⌘. does, and never arms the
     /// close; on the idle agent the first press shows the close hint for
     /// [`double_interrupt::WINDOW`] and a second within it asks the window to
     /// close the pane, as ⌘W does. Nothing reaches the agent. Off macOS
@@ -862,9 +999,11 @@ impl SessionView {
                 .is_empty()
     }
 
-    /// A key came up: a Ctrl+C after it is a new press, not a key repeat.
+    /// A key came up: a Ctrl+C or Esc after it is a new press, not a key
+    /// repeat.
     fn on_key_up(&mut self, _: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.live.interrupt_held = false;
+        self.live.escape_down = false;
     }
 }
 

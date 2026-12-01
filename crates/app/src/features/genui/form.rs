@@ -400,7 +400,7 @@ impl PanelView {
                     .gap_1()
                     .child(
                         h_flex().child(
-                            div().debug_selector(move || selector).child(
+                            div().min_w_0().debug_selector(move || selector).child(
                                 Checkbox::new(SharedString::from(format!(
                                     "genui-field-{}",
                                     field.id
@@ -431,7 +431,8 @@ impl PanelView {
                             .id((SharedString::from(format!("genui-radio-{}", field.id)), i))
                             .debug_selector(move || selector)
                             .gap_2()
-                            .h(rems(24. / 16.))
+                            .min_h(rems(24. / 16.))
+                            .py_0p5()
                             .px_1()
                             .rounded_md()
                             .cursor_pointer()
@@ -451,6 +452,9 @@ impl PanelView {
                             )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_normal()
                                     .text_size(rems(12.5 / 16.))
                                     .text_color(if on { ui::fg() } else { ui::muted() })
                                     .child(option.label.clone()),
@@ -481,7 +485,9 @@ impl PanelView {
                             .debug_selector(move || selector)
                             .gap_1()
                             .px_2p5()
-                            .h(rems(26. / 16.))
+                            .min_h(rems(26. / 16.))
+                            .py_0p5()
+                            .max_w_full()
                             .rounded_lg()
                             .border_1()
                             .cursor_pointer()
@@ -501,7 +507,12 @@ impl PanelView {
                                     Icon::new(IconName::Check).xsmall().text_color(ui::accent()),
                                 )
                             })
-                            .child(option.label.clone())
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .child(option.label.clone()),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if multiple {
                                     this.toggle_option(&id, &value, cx)
@@ -518,11 +529,17 @@ impl PanelView {
             .debug_selector(move || selector)
             .child(
                 h_flex()
+                    .items_start()
                     .gap_1()
                     .text_size(rems(12.5 / 16.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ui::fg())
-                    .child(field.label.clone())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child(field.label.clone()),
+                    )
                     .when(field.required, |d| {
                         d.child(div().text_color(ui::danger()).child("*"))
                     }),
@@ -649,7 +666,7 @@ fn answer_row(field: &Field, value: &Value) -> AnyElement {
                 .w(rems(140. / 16.))
                 .flex_shrink_0()
                 .text_color(ui::muted())
-                .truncate()
+                .whitespace_normal()
                 .child(field.label.clone()),
         )
         .child(

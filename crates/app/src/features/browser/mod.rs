@@ -245,7 +245,7 @@ const PUMP_EVERY: Duration = Duration::from_millis(16);
 const PUMP_IDLE: Duration = Duration::from_millis(100);
 
 /// `bounds` (window coordinates) as `wry` takes them.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn logical_rect(bounds: Bounds<Pixels>) -> wry::Rect {
     wry::Rect {
         position: wry::dpi::LogicalPosition::new(

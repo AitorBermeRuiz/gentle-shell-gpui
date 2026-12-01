@@ -108,6 +108,66 @@ impl Job {
     }
 }
 
+impl JobOutcome {
+    /// `running`, `done` or `failed`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Succeeded => "done",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// A job's status on one row: `running`, `done`, or `failed · exit 2` when
+/// a failure reports its exit code.
+pub fn job_status(outcome: JobOutcome, exit_code: Option<i64>) -> String {
+    match (outcome, exit_code) {
+        (JobOutcome::Failed, Some(code)) => format!("failed · exit {code}"),
+        _ => outcome.word().to_string(),
+    }
+}
+
+/// How long a job has run: to its end, or to `now_ms` while it runs. `None`
+/// without a start time (the legacy records carry none).
+pub fn job_elapsed_ms(started_at: Option<u64>, ended_at: Option<u64>, now_ms: u64) -> Option<u64> {
+    Some(ended_at.unwrap_or(now_ms).saturating_sub(started_at?))
+}
+
+/// Jobs newest first by start time; jobs without one keep their order, after
+/// the dated ones.
+pub fn newest_first<T>(jobs: &mut [T], started_at: impl Fn(&T) -> Option<u64>) {
+    jobs.sort_by_key(|job| std::cmp::Reverse(started_at(job)));
+}
+
+/// The composer's Jobs chip: how many jobs run, of how many the session has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct JobTally {
+    pub running: usize,
+    pub total: usize,
+}
+
+impl JobTally {
+    pub fn of(outcomes: impl IntoIterator<Item = JobOutcome>) -> Self {
+        outcomes
+            .into_iter()
+            .fold(Self::default(), |tally, outcome| Self {
+                running: tally.running + usize::from(outcome == JobOutcome::Running),
+                total: tally.total + 1,
+            })
+    }
+
+    /// The chip's label: the running count (`0` at rest).
+    pub fn label(self) -> String {
+        self.running.to_string()
+    }
+
+    /// The chip shows while the session has any job, running or ended.
+    pub fn shows(self) -> bool {
+        self.total > 0
+    }
+}
+
 /// `details.gentleJobs` on `bash_background`/`monitor`/`job_*` results and on
 /// `gentle-jobs.notice` messages (lib/background-jobs-tools.ts).
 pub fn job_from_details(details: &Value) -> Option<Job> {
@@ -404,6 +464,64 @@ mod tests {
         assert_eq!(job("", "running", None).display_label(), "job 7");
         assert_eq!(job("", "exited", Some(1)).state_text(), "exit 1");
         assert_eq!(job("", "running", None).state_text(), "running");
+    }
+
+    #[test]
+    fn the_jobs_chip_counts_running_jobs_of_all() {
+        let tally = JobTally::of([
+            JobOutcome::Running,
+            JobOutcome::Failed,
+            JobOutcome::Running,
+            JobOutcome::Succeeded,
+        ]);
+        assert_eq!(
+            tally,
+            JobTally {
+                running: 2,
+                total: 4
+            }
+        );
+        assert_eq!(tally.label(), "2");
+        assert!(tally.shows());
+        // Ended jobs still show the chip, at rest.
+        let rest = JobTally::of([JobOutcome::Succeeded]);
+        assert_eq!(rest.label(), "0");
+        assert!(rest.shows());
+        assert!(!JobTally::of([]).shows());
+    }
+
+    #[test]
+    fn a_job_status_names_the_exit_code_of_a_failure() {
+        assert_eq!(job_status(JobOutcome::Running, None), "running");
+        assert_eq!(job_status(JobOutcome::Running, Some(0)), "running");
+        assert_eq!(job_status(JobOutcome::Succeeded, Some(0)), "done");
+        assert_eq!(job_status(JobOutcome::Succeeded, None), "done");
+        assert_eq!(job_status(JobOutcome::Failed, Some(2)), "failed · exit 2");
+        assert_eq!(job_status(JobOutcome::Failed, None), "failed");
+    }
+
+    #[test]
+    fn a_jobs_elapsed_time_runs_to_its_end_or_to_now() {
+        assert_eq!(job_elapsed_ms(Some(1_000), None, 4_500), Some(3_500));
+        assert_eq!(job_elapsed_ms(Some(1_000), Some(2_000), 9_000), Some(1_000));
+        // A clock behind the start never goes negative.
+        assert_eq!(job_elapsed_ms(Some(5_000), None, 4_000), Some(0));
+        // Legacy records carry no start.
+        assert_eq!(job_elapsed_ms(None, None, 4_000), None);
+    }
+
+    #[test]
+    fn jobs_list_newest_first_and_undated_ones_keep_their_order() {
+        let mut jobs = vec![
+            ("a", Some(1)),
+            ("b", Some(3)),
+            ("x", None),
+            ("c", Some(2)),
+            ("y", None),
+        ];
+        newest_first(&mut jobs, |job| job.1);
+        let order: Vec<&str> = jobs.iter().map(|job| job.0).collect();
+        assert_eq!(order, ["b", "c", "a", "x", "y"]);
     }
 
     #[test]

@@ -20,7 +20,7 @@ impl PaletteView {
         let all = self.category == Category::All;
         let mut rows = Vec::new();
         if matches!(self.category, Category::All | Category::Workspaces) {
-            rows.extend(self.workspace_rows(all));
+            rows.extend(self.workspace_rows(all, cx));
         }
         if matches!(self.category, Category::All | Category::Commands) {
             rows.extend(self.command_rows(if all { 12 } else { 80 }));
@@ -38,7 +38,7 @@ impl PaletteView {
         self.rows = rows;
     }
 
-    fn workspace_rows(&self, all: bool) -> Vec<Row> {
+    fn workspace_rows(&self, all: bool, cx: &App) -> Vec<Row> {
         let query = self.needle.text.as_str();
         let mut scored: Vec<(usize, &WorkspaceRow)> = self
             .workspaces
@@ -87,44 +87,45 @@ impl PaletteView {
                     group: "Workspaces",
                     action: PaletteAction::CreateWorkspace {
                         name: query.to_string(),
-                        pick_folder: false,
                     },
                     workspace: None,
                     current: false,
                 },
             );
         }
+        // The explorer opens a folder's workspace, creating it when there is
+        // none: the one way to make a workspace from another folder.
         rows.push(Row {
             icon: IconName::Folder,
             title: "Browse folders…".into(),
             meta: String::new(),
-            detail: format!("Open Gentle Shell in any folder ({})", ui::shortcut("O")),
+            detail: ui::with_action_keys(
+                "Open or create a workspace in any folder",
+                &crate::features::workspace::OpenExplorer,
+                None,
+                cx,
+            )
+            .into(),
             group: "Workspaces",
             action: PaletteAction::OpenExplorer,
             workspace: None,
             current: false,
         });
-        rows.push(Row {
-            icon: IconName::FolderOpen,
-            title: "Create workspace from folder…".into(),
-            meta: String::new(),
-            detail: if query.is_empty() {
-                "Named after the folder".into()
-            } else {
-                format!("Named \u{201c}{query}\u{201d}")
-            },
-            group: "Workspaces",
-            action: PaletteAction::CreateWorkspace {
-                name: if exists {
-                    String::new()
-                } else {
-                    query.to_string()
-                },
-                pick_folder: true,
-            },
-            workspace: None,
-            current: false,
-        });
+        // Folders last opened or closed as workspaces, most recent first.
+        rows.extend(self.recent.iter().filter_map(|folder| {
+            let (parent, name) = ui::split_path(folder);
+            fuzzy_score(&self.needle.lower, &name)?;
+            Some(Row {
+                icon: IconName::FolderClock,
+                title: name,
+                meta: String::new(),
+                detail: parent,
+                group: "Recent folders",
+                action: PaletteAction::OpenFolder(folder.clone()),
+                workspace: None,
+                current: false,
+            })
+        }));
         rows
     }
 
@@ -245,5 +246,208 @@ impl PaletteView {
             lines.push(Line::Row(i));
         }
         lines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
+    use gpui_kit::{Entity, KeyBinding, TestAppContext, VisualTestContext};
+
+    use std::path::PathBuf;
+
+    use super::super::{Category, PaletteAction, PaletteInput, PaletteView, WorkspaceRow};
+    use crate::features::workspaces::TabLayout;
+
+    fn workspaces(cx: &mut TestAppContext) -> (Entity<PaletteView>, &mut VisualTestContext) {
+        open(cx, Category::Workspaces, Vec::new(), Vec::new())
+    }
+
+    fn open(
+        cx: &mut TestAppContext,
+        category: Category,
+        workspaces: Vec<WorkspaceRow>,
+        recent: Vec<PathBuf>,
+    ) -> (Entity<PaletteView>, &mut VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let input = PaletteInput {
+            commands: Vec::new(),
+            workspaces,
+            recent,
+            root: std::env::temp_dir(),
+            category,
+            tab_layout: TabLayout::Horizontal,
+            browser_card: None,
+        };
+        cx.add_window_view(|window, cx| PaletteView::new(input, window, cx))
+    }
+
+    fn search(view: &Entity<PaletteView>, query: &str, cx: &mut VisualTestContext) {
+        view.update_in(cx, |this, window, cx| {
+            this.query
+                .update(cx, |state, cx| state.set_value(query, window, cx));
+            this.refresh_rows(cx);
+        });
+    }
+
+    fn groups(view: &Entity<PaletteView>, cx: &VisualTestContext) -> Vec<&'static str> {
+        view.read_with(cx, |this, _| {
+            this.rows.iter().map(|row| row.group).collect()
+        })
+    }
+
+    /// Recent folders follow the workspaces in their own group, most recent
+    /// first, and open (or create) the workspace there; a query filters them
+    /// by folder name. The open workspaces keep their rows as they were.
+    #[gpui::test]
+    fn recent_folders_follow_the_workspaces(cx: &mut TestAppContext) {
+        let alpha = WorkspaceRow {
+            index: 0,
+            name: "alpha".into(),
+            tabs: 1,
+            current: true,
+            activity: Default::default(),
+        };
+        let notes = PathBuf::from("/x/notes-app");
+        let beta = PathBuf::from("/y/beta");
+        let (view, cx) = open(
+            cx,
+            Category::Workspaces,
+            vec![alpha],
+            vec![notes.clone(), beta.clone()],
+        );
+        assert_eq!(
+            titled(&view, cx),
+            [
+                ("alpha".into(), PaletteAction::SwitchWorkspace(0)),
+                ("Browse folders…".into(), PaletteAction::OpenExplorer),
+                ("notes-app".into(), PaletteAction::OpenFolder(notes)),
+                ("beta".into(), PaletteAction::OpenFolder(beta.clone())),
+            ]
+        );
+        assert_eq!(
+            groups(&view, cx),
+            [
+                "Workspaces",
+                "Workspaces",
+                "Recent folders",
+                "Recent folders"
+            ]
+        );
+
+        search(&view, "beta", cx);
+        let rows = titled(&view, cx);
+        let recent: Vec<_> = rows
+            .iter()
+            .filter(|(_, action)| matches!(action, PaletteAction::OpenFolder(_)))
+            .collect();
+        assert_eq!(
+            recent,
+            [&("beta".to_string(), PaletteAction::OpenFolder(beta))]
+        );
+        assert_eq!(rows.last().map(|(title, _)| title.as_str()), Some("beta"));
+    }
+
+    /// All keeps to the open workspaces: recent folders are a Workspaces row.
+    #[gpui::test]
+    fn recent_folders_stay_out_of_all(cx: &mut TestAppContext) {
+        let (view, cx) = open(
+            cx,
+            Category::All,
+            Vec::new(),
+            vec![PathBuf::from("/x/notes-app")],
+        );
+        for query in ["", "notes"] {
+            search(&view, query, cx);
+            assert!(
+                !titled(&view, cx)
+                    .iter()
+                    .any(|(_, action)| matches!(action, PaletteAction::OpenFolder(_))),
+                "query {query:?}"
+            );
+        }
+    }
+
+    fn titled(view: &Entity<PaletteView>, cx: &VisualTestContext) -> Vec<(String, PaletteAction)> {
+        view.read_with(cx, |this, _| {
+            this.rows
+                .iter()
+                .map(|row| (row.title.clone(), row.action.clone()))
+                .collect()
+        })
+    }
+
+    /// The details of the rows that run `action`.
+    fn details(
+        view: &Entity<PaletteView>,
+        cx: &VisualTestContext,
+        action: &PaletteAction,
+    ) -> Vec<String> {
+        view.read_with(cx, |this, _| {
+            this.rows
+                .iter()
+                .filter(|row| row.action == *action)
+                .map(|row| row.detail.clone())
+                .collect()
+        })
+    }
+
+    /// Making a workspace from a folder is the folder explorer (⌘O), the
+    /// same as Browse folders: one row opens it, typed query or not, and
+    /// none opens the system's folder dialog. A typed name still offers a
+    /// workspace by that name in the current folder.
+    #[gpui::test]
+    fn a_workspace_from_a_folder_opens_the_explorer(cx: &mut TestAppContext) {
+        let (view, cx) = workspaces(cx);
+        for query in ["", "notes"] {
+            view.update_in(cx, |this, window, cx| {
+                this.query
+                    .update(cx, |state, cx| state.set_value(query, window, cx));
+                this.refresh_rows(cx);
+            });
+            let rows = titled(&view, cx);
+            let explorer: Vec<_> = rows
+                .iter()
+                .filter(|(_, action)| *action == PaletteAction::OpenExplorer)
+                .map(|(title, _)| title.as_str())
+                .collect();
+            assert_eq!(explorer, ["Browse folders…"], "query {query:?}");
+            assert!(
+                !rows
+                    .iter()
+                    .any(|(title, _)| title == "Create workspace from folder…"),
+                "query {query:?}: {rows:?}"
+            );
+            let named = rows
+                .iter()
+                .any(|(title, _)| title == "Create workspace \u{201c}notes\u{201d}");
+            assert_eq!(named, !query.is_empty(), "query {query:?}");
+        }
+    }
+
+    /// Browse folders names the explorer's keys bound right now, none while
+    /// nothing runs it.
+    #[gpui::test]
+    fn browse_folders_names_the_explorers_live_keys(cx: &mut TestAppContext) {
+        let (view, cx) = workspaces(cx);
+        let detail = "Open or create a workspace in any folder";
+        assert_eq!(details(&view, cx, &PaletteAction::OpenExplorer), [detail]);
+        cx.update(|_, cx| {
+            cx.bind_keys([KeyBinding::new(
+                "ctrl-alt-o",
+                crate::features::workspace::OpenExplorer,
+                None,
+            )])
+        });
+        view.update(cx, |this, cx| this.refresh_rows(cx));
+        let keys = if cfg!(target_os = "macos") {
+            "⌃⌥O"
+        } else {
+            "Ctrl+Alt+O"
+        };
+        assert_eq!(
+            details(&view, cx, &PaletteAction::OpenExplorer),
+            [format!("{detail} ({keys})")]
+        );
     }
 }

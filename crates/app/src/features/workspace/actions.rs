@@ -45,6 +45,9 @@ impl Workspace {
     }
 
     pub(super) fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ask_for_workspace(window, cx) {
+            return;
+        }
         let cwd = self.active_cwd(cx);
         self.open_tab(PaneKind::Agent, cwd, None, None, window, cx);
     }
@@ -55,6 +58,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.ask_for_workspace(window, cx) {
+            return;
+        }
         let cwd = self.active_cwd(cx);
         self.open_tab(PaneKind::Terminal, cwd, None, None, window, cx);
     }
@@ -65,6 +71,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.ask_for_workspace(window, cx) {
+            return;
+        }
         let cwd = self.active_cwd(cx);
         self.open_tab(PaneKind::Canvas, cwd, None, None, window, cx);
     }
@@ -75,21 +84,173 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let active = self.space().active;
+        let Some(active) = self.space().map(|space| space.active) else {
+            return;
+        };
         self.close_tab(active, window, cx);
     }
 
+    pub(super) fn on_activate_tab1(
+        &mut self,
+        _: &ActivateTab1,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate(0, window, cx);
+    }
+
+    pub(super) fn on_activate_tab2(
+        &mut self,
+        _: &ActivateTab2,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate(1, window, cx);
+    }
+
+    pub(super) fn on_activate_tab3(
+        &mut self,
+        _: &ActivateTab3,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate(2, window, cx);
+    }
+
+    pub(super) fn on_activate_tab4(
+        &mut self,
+        _: &ActivateTab4,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate(3, window, cx);
+    }
+
+    pub(super) fn on_activate_tab5(
+        &mut self,
+        _: &ActivateTab5,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate(4, window, cx);
+    }
+
+    pub(super) fn on_activate_tab6(
+        &mut self,
+        _: &ActivateTab6,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate(5, window, cx);
+    }
+
+    pub(super) fn on_activate_tab7(
+        &mut self,
+        _: &ActivateTab7,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate(6, window, cx);
+    }
+
+    pub(super) fn on_activate_tab8(
+        &mut self,
+        _: &ActivateTab8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate(7, window, cx);
+    }
+
+    /// Go to tab 9: the last tab (9 only when there are nine or more).
+    pub(super) fn on_activate_tab9(
+        &mut self,
+        _: &ActivateTab9,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let last = self.space().map_or(0, |s| s.tabs.len()).saturating_sub(1);
+        self.activate(last.min(8), window, cx);
+    }
+
+    pub(super) fn on_focus_composer(
+        &mut self,
+        _: &FocusComposer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The agent pane's focus handle is its composer; for other pane kinds
+        // this still focuses the active pane.
+        self.focus_active(window, cx);
+    }
+
+    pub(super) fn on_focus_files(
+        &mut self,
+        _: &FocusFiles,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reveal_right_tool(LayoutTool::Files, window, cx);
+        cx.emit(WorkspaceEvent::FocusSidebar(SidebarFocus::Files));
+    }
+
+    pub(super) fn on_focus_changes(
+        &mut self,
+        _: &FocusChanges,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reveal_right_tool(LayoutTool::Git, window, cx);
+        cx.emit(WorkspaceEvent::FocusSidebar(SidebarFocus::Changes));
+    }
+
     pub(super) fn on_next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
-        let space = self.space();
+        let Some(space) = self.space() else { return };
         let next = (space.active + 1) % space.tabs.len().max(1);
         self.activate(next, window, cx);
     }
 
     pub(super) fn on_prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
-        let space = self.space();
+        let Some(space) = self.space() else { return };
         let len = space.tabs.len().max(1);
         let prev = (space.active + len - 1) % len;
         self.activate(prev, window, cx);
+    }
+
+    pub(super) fn on_next_workspace(
+        &mut self,
+        _: &NextWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_workspace(true, window, cx);
+    }
+
+    pub(super) fn on_prev_workspace(
+        &mut self,
+        _: &PrevWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_workspace(false, window, cx);
+    }
+
+    pub(super) fn on_next_agent(
+        &mut self,
+        _: &NextAgent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_agent(true, window, cx);
+    }
+
+    pub(super) fn on_prev_agent(
+        &mut self,
+        _: &PrevAgent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_agent(false, window, cx);
     }
 
     pub(super) fn on_split_right(
@@ -194,6 +355,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.request_sidebar(cx);
+    }
+
+    /// Compact the vertical tab sidebar to its icon rail, or expand it.
+    pub(super) fn on_toggle_compact_sidebar(
+        &mut self,
+        _: &ToggleCompactSidebar,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_sidebar_compact(cx);
     }
 
     pub(super) fn request_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -335,7 +506,10 @@ impl Workspace {
 
     /// Files and Git only poll while their shared view is visible.
     pub fn files_sidebar_visible(&self) -> bool {
-        self.sidebar_visible && !self.sidebar_memory_active && !self.sidebar_history_active
+        self.sidebar_visible
+            && !self.sidebar_memory_active
+            && !self.sidebar_history_active
+            && !self.sidebar_agents_active
     }
 
     pub(super) fn on_open_providers(

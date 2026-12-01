@@ -11,7 +11,7 @@ use gentle_core::notifications::{self, FileState, Policy};
 use gpui_kit::*;
 use pi_rpc::desktop_rpc::{
     ConfigErrorCode, ConfigState, ConfigStatus, ConfigStore, ConfigWrite, ConfigWriteTarget,
-    NotificationsData,
+    NotificationsData, PersonaMode,
 };
 
 use super::SettingsView;
@@ -48,6 +48,7 @@ pub(super) struct ShellConfig {
     /// Asked while the tab's probe had not answered: asked again once it
     /// does.
     awaiting: bool,
+    pub(super) persona_note: Option<String>,
 }
 
 impl ShellConfig {
@@ -60,7 +61,7 @@ impl ShellConfig {
     }
 
     /// Whether a write of `store` is waiting for its answer.
-    fn writing(&self, store: ConfigStore) -> bool {
+    pub(super) fn writing(&self, store: ConfigStore) -> bool {
         self.tickets
             .values()
             .any(|asked| *asked == Asked::Write(store))
@@ -238,25 +239,46 @@ impl SettingsView {
                 session.take_config_changes(),
             )
         });
+        let changed = !outcomes.is_empty() || !changes.is_empty();
         let mut adopted = false;
         let mut reread = Vec::new();
         for (ticket, outcome) in outcomes {
+            let persona_write =
+                self.shell_config.tickets.get(&ticket) == Some(&Asked::Write(ConfigStore::Persona));
             match land(&mut self.shell_config, ticket, outcome) {
                 Landed::Ignored | Landed::ReadFailed => {}
                 Landed::Adopted => {
                     adopted = true;
-                    self.notifications.note = None;
+                    if persona_write {
+                        self.shell_config.persona_note = Some(
+                            "Saved. Reload or start a new session for the persona to take effect."
+                                .into(),
+                        );
+                    } else {
+                        self.notifications.note = None;
+                    }
                 }
-                Landed::Files(_) => adopted = true,
+                Landed::Files(_) => {
+                    adopted = true;
+                    if persona_write {
+                        self.shell_config.persona_note = Some("This backend does not support saving persona here; use its command instead.".into());
+                    }
+                }
                 Landed::Conflict(store) => {
-                    self.notifications.note = Some(
-                        "Not saved: notifications changed in Gentle Shell meanwhile. Showing the latest; choose again."
-                            .into(),
-                    );
+                    let message = "Not saved: configuration changed in Gentle Shell meanwhile. Showing the latest; choose again.".to_string();
+                    if persona_write {
+                        self.shell_config.persona_note = Some(message);
+                    } else {
+                        self.notifications.note = Some(message);
+                    }
                     reread.push(store);
                 }
                 Landed::WriteFailed(message) => {
-                    self.notifications.note = Some(format!("Not saved: {message}"));
+                    if persona_write {
+                        self.shell_config.persona_note = Some(format!("Not saved: {message}"));
+                    } else {
+                        self.notifications.note = Some(format!("Not saved: {message}"));
+                    }
                 }
             }
         }
@@ -275,7 +297,44 @@ impl SettingsView {
         }
         if adopted {
             self.adopt_shell(cx);
+        } else if changed {
+            cx.notify();
         }
+    }
+
+    /// Use the same guarded settings RPC as notifications; do not write local files for remote agents.
+    pub(super) fn set_persona(&mut self, mode: PersonaMode, cx: &mut Context<Self>) {
+        let store = ConfigStore::Persona;
+        if self.shell_config.writing(store) {
+            return;
+        }
+        let (Some(session), Some(state)) = (self.session.clone(), self.shell_config.state(store))
+        else {
+            return;
+        };
+        let Some(revision) = state
+            .write_revision(ConfigWriteTarget::Global)
+            .map(str::to_string)
+        else {
+            self.shell_config.persona_note =
+                Some("Gentle Shell offered no way to save this.".into());
+            cx.notify();
+            return;
+        };
+        match session.update(cx, |session, cx| {
+            session.config_set(ConfigWrite::Persona(mode), revision, cx)
+        }) {
+            Ok(ticket) => {
+                self.shell_config
+                    .tickets
+                    .insert(ticket, Asked::Write(store));
+                self.shell_config.persona_note = None;
+            }
+            Err(error) => {
+                self.shell_config.persona_note = Some(format!("Not saved: {}", error.message()))
+            }
+        }
+        cx.notify();
     }
 
     /// The notification policy the section shows: Gentle Shell's when it

@@ -51,13 +51,50 @@ fn gone_texts(reach: Reach) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// A row's click, and Enter on it: mark it read, then jump to its session
+/// or say why it can't.
+fn open_notice(
+    id: u64,
+    store: &Entity<Notices>,
+    on_select: &OnSelect,
+    reach: &ReachOf,
+    state: &mut PopoverState,
+    window: &mut Window,
+    cx: &mut Context<PopoverState>,
+) {
+    store.update(cx, |s, cx| {
+        s.mark_read(id);
+        cx.notify();
+    });
+    // Asked again: the pane may have moved on since the list drew.
+    let target = store
+        .read(cx)
+        .iter()
+        .find(|n| n.id == id)
+        .and_then(|n| n.origin.as_ref())
+        .map(|origin| (origin.pane, reach(origin, cx)));
+    if let Some((pane, reach)) = target {
+        state.dismiss(window, cx);
+        match gone_texts(reach) {
+            None => on_select(pane, window, cx),
+            Some((_, why)) => window.push_notification(Notification::info(why), cx),
+        }
+    }
+    cx.notify();
+}
+
 pub(super) fn panel(
     store: &Entity<Notices>,
     on_select: OnSelect,
     reach: ReachOf,
+    window: &mut Window,
     cx: &mut Context<PopoverState>,
 ) -> Div {
+    // ↑/↓ through the notices, Enter opens one, as a click.
+    let keys = ui::PopoverKeys::new("notices-keys", 0, window, cx);
+    let cursor = keys.cursor(cx);
     let notices = store.read(cx);
+    let ids: Vec<u64> = notices.iter().map(|notice| notice.id).collect();
     let unread = notices.unread();
     let now = Instant::now();
     let action = |id: &'static str, label: &'static str| {
@@ -131,7 +168,7 @@ pub(super) fn panel(
             .child(div().text_size(rems(12. / 16.)).child("No notifications"))
             .into_any_element()
     } else {
-        let rows = notices.iter().map(|notice| {
+        let rows = notices.iter().enumerate().map(|(i, notice)| {
             let (icon, color) = level_style(notice.level);
             let id = notice.id;
             let gone = notice
@@ -165,26 +202,9 @@ pub(super) fn panel(
                 .rounded(rems(8. / 16.))
                 .cursor_pointer()
                 .hover(|s| s.bg(ui::surface_hover()))
+                .when(i == cursor, |d| d.bg(ui::surface_hover()))
                 .on_click(cx.listener(move |state: &mut PopoverState, _, window, cx| {
-                    store.update(cx, |s, cx| {
-                        s.mark_read(id);
-                        cx.notify();
-                    });
-                    // Asked again: the pane may have moved on since the list drew.
-                    let target = store
-                        .read(cx)
-                        .iter()
-                        .find(|n| n.id == id)
-                        .and_then(|n| n.origin.as_ref())
-                        .map(|origin| (origin.pane, reach(origin, cx)));
-                    if let Some((pane, reach)) = target {
-                        state.dismiss(window, cx);
-                        match gone_texts(reach) {
-                            None => on_select(pane, window, cx),
-                            Some((_, why)) => window.push_notification(Notification::info(why), cx),
-                        }
-                    }
-                    cx.notify();
+                    open_notice(id, &store, &on_select, &reach, state, window, cx)
                 }))
                 .child(
                     div()
@@ -233,18 +253,23 @@ pub(super) fn panel(
             .id("notices-list")
             .max_h(rems(420. / 16.))
             .overflow_y_scroll()
+            .track_scroll(&keys.scroll(cx))
             .px_1()
             .pb_1()
             .children(rows)
             .into_any_element()
     };
 
-    v_flex()
+    let panel = v_flex()
         .w_full()
         .font_family(cx.theme().font_family.clone())
         .child(header)
         .child(div().h(px(1.)).bg(ui::border()))
-        .child(div().pt_1().child(body))
+        .child(div().pt_1().child(body));
+    let store = store.clone();
+    keys.list(panel, ids.len(), move |i, state, window, cx| {
+        open_notice(ids[i], &store, &on_select, &reach, state, window, cx)
+    })
 }
 
 #[cfg(test)]
