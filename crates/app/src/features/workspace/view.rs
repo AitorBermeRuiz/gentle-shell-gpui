@@ -430,6 +430,7 @@ impl Workspace {
             .trim_end_matches(" •")
             .to_string();
         div()
+            .debug_selector(|| "title-layout-trigger".into())
             // Clicks here are not title-bar drags.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
@@ -456,6 +457,7 @@ impl Workspace {
                             let keys = ui::action_keys(&ClosePane, None, cx);
                             PopupMenuItem::element(move |_, _| {
                                 h_flex()
+                                    .debug_selector(|| "layout-close".into())
                                     .gap_2p5()
                                     .py_0p5()
                                     .w_full()
@@ -500,6 +502,24 @@ impl Workspace {
                                 "Same kind, below",
                                 ui::action_keys(&SplitDown, None, cx),
                                 |this, window, cx| this.on_split_down(&SplitDown, window, cx),
+                            ))
+                            .item(entry(
+                                IconName::Bot,
+                                "Split with agent",
+                                "New agent pane",
+                                None,
+                                |this, window, cx| {
+                                    this.on_new_agent_pane(&NewAgentPane, window, cx)
+                                },
+                            ))
+                            .item(entry(
+                                IconName::SquareTerminal,
+                                "Split with terminal",
+                                "New terminal pane",
+                                None,
+                                |this, window, cx| {
+                                    this.on_new_terminal_pane(&NewTerminalPane, window, cx)
+                                },
                             ));
                         // Back out of a split: only a tab with several panes has one.
                         let menu = if split {
@@ -1037,6 +1057,7 @@ pub(super) fn menu_row(
     keys: Option<SharedString>,
 ) -> impl IntoElement {
     h_flex()
+        .debug_selector(move || label.into())
         .gap_2p5()
         .py_0p5()
         .w_full()
@@ -1109,14 +1130,9 @@ mod tests {
 
     use super::super::{DevicePanel, Music, Notices, PaneFactories, Space, TabLayout, Workspace};
 
-    /// The workspace's own root focus handle keeps the window-level
-    /// shortcuts (⌘T / ⌘⇧T / ⌘O) reachable when there is no pane to own the
-    /// keyboard. Before the fix, an empty workspace renders only a button and
-    /// a message, nothing registers a focusable element, and the window has
-    /// no focused element, so the dispatch path starts at the actionless
-    /// root and none of those bindings reaches the workspace's listeners.
-    #[gpui::test]
-    fn empty_workspace_shortcuts_reach_the_root_focus_handle(cx: &mut TestAppContext) {
+    fn workspace_window(
+        cx: &mut TestAppContext,
+    ) -> (gpui_kit::Entity<Workspace>, gpui_kit::VisualTestContext) {
         cx.update(gpui_kit::init);
         cx.update(|cx| {
             // Register every global the workspace render reads, with the
@@ -1197,7 +1213,21 @@ mod tests {
                 })
             })
             .unwrap();
-        let mut cx = gpui_kit::VisualTestContext::from_window(window_handle, cx);
+        (
+            workspace,
+            gpui_kit::VisualTestContext::from_window(window_handle, cx),
+        )
+    }
+
+    /// The workspace's own root focus handle keeps the window-level
+    /// shortcuts (⌘T / ⌘⇧T / ⌘O) reachable when there is no pane to own the
+    /// keyboard. Before the fix, an empty workspace renders only a button and
+    /// a message, nothing registers a focusable element, and the window has
+    /// no focused element, so the dispatch path starts at the actionless
+    /// root and none of those bindings reaches the workspace's listeners.
+    #[gpui::test]
+    fn empty_workspace_shortcuts_reach_the_root_focus_handle(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = workspace_window(cx);
         cx.run_until_parked();
         // Draw the empty workspace A so the rendered dispatch tree is current.
         cx.update(|window, cx| {
@@ -1229,5 +1259,212 @@ mod tests {
             assert!(window.is_action_available_in(&super::super::NewTerminalTab, &focus));
             assert!(window.is_action_available_in(&super::super::OpenExplorer, &focus));
         });
+
+        // Make a tab available and open the actual title-bar dropdown.
+        cx.update(|_, cx| {
+            workspace.update(cx, |workspace, cx| {
+                use super::super::{Tab, TabState};
+                use crate::features::workspaces::{SavedPane, SavedTab};
+                use crate::shared::pane::{PaneKind, PaneTree};
+                workspace.spaces[1].tabs.push(Tab {
+                    id: 1,
+                    pinned: false,
+                    state: TabState::Unbuilt(SavedTab {
+                        layout: PaneTree::Leaf(SavedPane {
+                            kind: PaneKind::Terminal,
+                            cwd: std::env::temp_dir(),
+                            path: None,
+                            session: None,
+                            title: None,
+                        }),
+                        pinned: false,
+                        focused: 0,
+                    }),
+                });
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let at = cx
+            .debug_bounds("title-layout-trigger")
+            .expect("layout button")
+            .center();
+        cx.simulate_click(at, gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        for label in [
+            "New pane, tiled",
+            "Split right",
+            "Split down",
+            "layout-close",
+        ] {
+            assert!(
+                cx.debug_bounds(label).is_some(),
+                "missing menu entry: {label}"
+            );
+        }
+        let missing: Vec<_> = ["Split with agent", "Split with terminal"]
+            .into_iter()
+            .filter(|label| cx.debug_bounds(label).is_none())
+            .collect();
+        assert!(missing.is_empty(), "missing menu entries: {missing:?}");
+    }
+
+    // Each interaction runs in its own process: SessionView reads its homes and
+    // starts a launcher, neither of which may point at the user's installation.
+    fn isolated(name: &str) -> bool {
+        const MARKER: &str = "GPUI_LAYOUT_MENU_TEST_CHILD";
+        if std::env::var(MARKER).ok().as_deref() == Some(name) {
+            return false;
+        }
+        let leaf = name.rsplit("::").next().unwrap();
+        let root = std::env::temp_dir().join(format!("gpui-menu-{}-{leaf}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let launcher = root.join(if cfg!(windows) {
+            "launcher.cmd"
+        } else {
+            "launcher"
+        });
+        std::fs::write(
+            &launcher,
+            if cfg!(windows) {
+                "@exit /b 0\r\n"
+            } else {
+                "#!/bin/sh\nexit 0\n"
+            },
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.arg(name).arg("--exact").arg("--nocapture");
+        for key in [
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "GENTLE_SHELL_GPUI_DATA_DIR",
+            "GENTLE_SHELL_HOME",
+            "PI_CODING_AGENT_DIR",
+            "GENTLE_PI_CONFIG_HOME",
+            "GENTLE_SHELL_USER_PI_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_DATA_HOME",
+        ] {
+            command.env(key, root.join(key));
+        }
+        command
+            .env("GENTLE_SHELL_CONFIG", root.join("config.json"))
+            .env("GENTLE_SHELL_BIN", &launcher)
+            .env("SHELL", &launcher)
+            .env("PATH", &root)
+            .env("TEMP", &root)
+            .env("TMP", &root)
+            .env("TMPDIR", &root)
+            .env("GENTLE_SHELL_ARGS", "")
+            .env(MARKER, name)
+            .current_dir(&root);
+        let status = command.status().expect("run isolated menu test");
+        assert!(status.success(), "isolated menu test failed: {status}");
+        true
+    }
+
+    fn activate_split(
+        cx: &mut TestAppContext,
+        label: &'static str,
+        expected: super::super::PaneKind,
+    ) {
+        use std::rc::Rc;
+
+        use super::super::{Invisible, PaneItem, PaneKind};
+        let starts = Rc::new(std::cell::Cell::new(0));
+        let (workspace, mut cx) = workspace_window(cx);
+        cx.update(|window, cx| {
+            if expected == PaneKind::Agent {
+                cx.set_global(crate::features::session::InertTestBackend(starts.clone()));
+            }
+            crate::features::files::init(cx);
+            cx.set_global(PaneFactories {
+                terminal: Some(Rc::new(|_, _, cx| PaneItem {
+                    kind: PaneKind::Terminal,
+                    view: cx.new(|_| Invisible).into(),
+                    focus: cx.focus_handle(),
+                    title: Rc::new(|_| "Terminal".into()),
+                    unsaved: None,
+                })),
+                ..Default::default()
+            });
+            workspace.update(cx, |ws, cx| {
+                let pane = ws
+                    .new_factory_pane(PaneKind::Terminal, std::env::temp_dir(), window, cx)
+                    .unwrap();
+                ws.push_pane_tab(pane, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let original = workspace.read_with(&cx, |ws, _| ws.focused_pane().unwrap());
+        let at = cx
+            .debug_bounds("title-layout-trigger")
+            .expect("layout button")
+            .center();
+        cx.simulate_click(at, gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let at = cx.debug_bounds(label).expect("split menu entry").center();
+        cx.simulate_click(at, gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        workspace.read_with(&cx, |ws, _| {
+            let leaves = ws.tab().unwrap().leaves();
+            assert_eq!(leaves.len(), 2);
+            assert!(leaves.contains(&original), "original pane preserved");
+            assert_eq!(ws.panes[&original].item.kind, PaneKind::Terminal);
+            let added = *leaves.iter().find(|id| **id != original).unwrap();
+            assert_eq!(ws.panes[&added].item.kind, expected);
+            if expected == PaneKind::Agent {
+                assert!(ws.panes[&added].session.is_some(), "real session view");
+            }
+        });
+        assert_eq!(starts.get(), usize::from(expected == PaneKind::Agent));
+    }
+
+    #[gpui::test]
+    fn layout_menu_split_with_agent_activates(cx: &mut TestAppContext) {
+        if isolated("features::workspace::view::tests::layout_menu_split_with_agent_activates") {
+            return;
+        }
+        activate_split(cx, "Split with agent", super::super::PaneKind::Agent);
+    }
+
+    #[gpui::test]
+    fn layout_menu_split_with_terminal_activates(cx: &mut TestAppContext) {
+        if isolated("features::workspace::view::tests::layout_menu_split_with_terminal_activates") {
+            return;
+        }
+        activate_split(cx, "Split with terminal", super::super::PaneKind::Terminal);
     }
 }
