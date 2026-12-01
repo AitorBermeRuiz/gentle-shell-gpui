@@ -23,7 +23,7 @@ use super::listing::{Entry, list_dir};
 use super::ops::{self, ClipMode};
 use super::refs::{RefsEvent, RefsView};
 use super::{FileDrag, file_icon, status_color};
-use crate::features::git::GitSnapshot;
+use crate::features::git::{self, GitSnapshot};
 use crate::platform::ides;
 use crate::shared::{themes, ui};
 
@@ -211,6 +211,8 @@ pub struct FileTreeView {
     refs: Entity<RefsView>,
     /// Code editors installed here, for the ⋯ menu's "Open in …".
     ides: Rc<Vec<ides::Installed>>,
+    /// Resolving the work tree a focused tab's folder is in ([`Self::follow_cwd`]).
+    _follow: Task<()>,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -285,6 +287,7 @@ impl FileTreeView {
             changes,
             refs,
             ides: Rc::default(),
+            _follow: Task::ready(()),
             _poll: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -339,6 +342,44 @@ impl FileTreeView {
     ) {
         self.refs
             .update(cx, |refs, _| refs.set_workspace(workspace));
+    }
+
+    /// Point Changes and Branches at the work tree of `cwd`, the focused
+    /// tab's folder: another worktree of the root's repository when the tab
+    /// works in one, else the root's. A newer folder replaces one still
+    /// resolving.
+    pub fn follow_cwd(&mut self, cwd: PathBuf, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        let known = self
+            .git
+            .as_ref()
+            .and_then(|g| g.as_ref())
+            .map(|g| g.toplevel.clone());
+        self._follow = cx.spawn(async move |this, cx| {
+            let shown = cx
+                .background_executor()
+                .spawn(async move {
+                    let toplevel = known.or_else(|| git::toplevel(&root))?;
+                    let other = (cwd != root)
+                        .then(|| git::other_worktree_at(&toplevel, &cwd))
+                        .flatten();
+                    Some(match other {
+                        Some(tree) => (tree, true),
+                        None => (toplevel, false),
+                    })
+                })
+                .await;
+            let Some((toplevel, other)) = shown else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.changes.update(cx, |changes, cx| {
+                    changes.show_worktree(toplevel.clone(), other, cx)
+                });
+                this.refs
+                    .update(cx, |refs, cx| refs.show_worktree(toplevel, cx));
+            });
+        });
     }
 
     /// Pause polling while the sidebar is hidden; showing it refreshes.
