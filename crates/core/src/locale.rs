@@ -69,15 +69,18 @@ pub fn normalize(value: &str) -> String {
         )
 }
 
-/// The language a saved `settings.json` value means. A value that is not the
-/// JSON string the app writes reads as [`DEFAULT`].
-pub fn from_json(value: &str) -> String {
-    normalize(&serde_json::from_str::<String>(value).unwrap_or_default())
+/// The language a saved `settings.json` value means. A value that is not a
+/// string the app wrote reads as [`DEFAULT`].
+pub fn from_json(value: &serde_json::Value) -> String {
+    value
+        .as_str()
+        .map(normalize)
+        .unwrap_or_else(|| DEFAULT.to_string())
 }
 
 /// The `settings.json` value for a language.
-pub fn to_json(code: &str) -> String {
-    serde_json::to_string(&normalize(code)).unwrap_or_else(|_| format!("\"{DEFAULT}\""))
+pub fn to_json(code: &str) -> serde_json::Value {
+    serde_json::Value::from(normalize(code))
 }
 
 /// The text of every language, parsed once and then looked up by key.
@@ -157,15 +160,17 @@ mod tests {
 
     #[test]
     fn the_saved_value_round_trips_and_anything_else_means_the_default() {
+        use serde_json::Value;
+
         assert_eq!(from_json(&to_json("es")), "es");
         assert_eq!(from_json(&to_json(DEFAULT)), DEFAULT);
-        assert_eq!(to_json("es"), "\"es\"");
-        assert_eq!(from_json("\"es-AR\""), "es");
-        assert_eq!(from_json("\"fr\""), DEFAULT);
-        assert_eq!(from_json("\"\\u{0}\""), DEFAULT);
-        assert_eq!(from_json("not json"), DEFAULT);
-        assert_eq!(from_json(""), DEFAULT);
-        assert_eq!(to_json("nonsense"), format!("\"{DEFAULT}\""));
+        assert_eq!(to_json("es"), Value::from("es"));
+        assert_eq!(from_json(&Value::from("es-AR")), "es");
+        assert_eq!(from_json(&Value::from("fr")), DEFAULT);
+        assert_eq!(from_json(&Value::Null), DEFAULT);
+        assert_eq!(from_json(&Value::from(3)), DEFAULT);
+        assert_eq!(from_json(&Value::Array(vec![])), DEFAULT);
+        assert_eq!(to_json("nonsense"), Value::from(DEFAULT));
     }
 
     #[test]
