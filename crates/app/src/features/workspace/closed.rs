@@ -394,6 +394,7 @@ mod tests {
                     pane_mode: false,
                     pane_mode_focus: cx.focus_handle(),
                     leader: None,
+                    which_key: None,
                     closed: vec![closed],
                     recent_folders: Vec::new(),
                     music: cx.new(|cx| Music::new(window, cx)),
