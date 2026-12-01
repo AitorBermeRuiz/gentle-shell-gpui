@@ -1835,7 +1835,7 @@ impl SessionView {
     #[allow(clippy::too_many_arguments)]
     fn step_row(
         &self,
-        id: impl Into<ElementId>,
+        id: (&'static str, usize),
         spec: &CardSpec,
         icon: AnyElement,
         style: StepRowStyle,
@@ -1843,8 +1843,14 @@ impl SessionView {
         fold: Option<(usize, bool)>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let id: ElementId = id.into();
-        let path_id = SharedString::from(format!("{id:?}-path"));
+        let path_id = (
+            if id.0 == "step" {
+                "step-path"
+            } else {
+                "tool-path"
+            },
+            id.1,
+        );
         let (title_color, title_weight, subject_color) = match style {
             StepRowStyle::Quiet => (ui::muted(), FontWeight::NORMAL, ui::faint()),
             StepRowStyle::Card => (ui::champagne(), FontWeight::SEMIBOLD, ui::muted()),
@@ -1880,7 +1886,10 @@ impl SessionView {
                 this.child(ui::chip(chip, ui::info()).flex_shrink_0())
             })
             .child({
-                let found = self.paths.find(&spec.subject);
+                let found = spec
+                    .path_subject
+                    .then(|| self.paths.lookup_cached_or_spawn(&spec.subject, cx))
+                    .flatten();
                 let subject = div()
                     .flex_1()
                     .min_w_0()
@@ -1902,9 +1911,12 @@ impl SessionView {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |event, _, cx| {
                             cx.stop_propagation();
-                            let with_system =
-                                event.modifiers().control || event.modifiers().platform;
-                            paths::open_path(&open, with_system, &view, cx);
+                            paths::open_path(
+                                &open,
+                                paths::system_open_modifier(event.modifiers()),
+                                &view,
+                                cx,
+                            );
                         })
                         .context_menu(move |menu, _, _| paths::menu_for(menu, &found, &menu_view))
                         .into_any_element()
@@ -2771,6 +2783,8 @@ struct CardSpec {
     has_output: bool,
     /// Output is the point of the tool (commands): show it without a click.
     always_output: bool,
+    /// Whether `subject` names a file or folder path (as opposed to a command or pattern).
+    path_subject: bool,
     status: ToolStatus,
     /// The code well's and the output's lines as drawn.
     input_rows: BodyLines,
@@ -2973,6 +2987,8 @@ fn card_spec(item: &Item) -> Option<CardSpec> {
             // A chip that only repeats the title ("bash" next to "Bash") is
             // noise; one that adds information stays.
             let chip = chip.filter(|chip| !chip.eq_ignore_ascii_case(&title));
+            let path_subject =
+                matches!(name.as_str(), "read" | "edit" | "write" | "ls") && arg("path").is_some();
             Some(CardSpec {
                 icon: tool_icon(name),
                 title: title.into(),
@@ -2984,6 +3000,7 @@ fn card_spec(item: &Item) -> Option<CardSpec> {
                 output_lines,
                 has_output,
                 always_output: command_like,
+                path_subject,
                 status: *status,
                 input_rows: BodyLines::default(),
                 output_rows: BodyLines::default(),
@@ -3005,6 +3022,7 @@ fn card_spec(item: &Item) -> Option<CardSpec> {
             output_lines,
             has_output,
             always_output: true,
+            path_subject: false,
             status: match (running, exit_code) {
                 (true, _) => ToolStatus::Running,
                 (false, Some(0)) => ToolStatus::Done,

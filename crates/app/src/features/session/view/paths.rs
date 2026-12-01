@@ -7,7 +7,7 @@
 //! ([`gentle_core::markdown::paths`] says where to look).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,7 @@ const NAME: &str = "answer-path";
 /// reparses an answer's last block per chunk, and a file the agent names
 /// before writing it shows once it's there.
 const RECHECK: Duration = Duration::from_secs(5);
+const MAX_SEEN: usize = 512;
 
 /// The places the answers of a tab name, under its folder: whether each
 /// exists, asked once per [`RECHECK`] (parsing runs off the main thread;
@@ -73,8 +74,66 @@ impl PathLookup {
             line: span.line,
             dir: meta.is_dir(),
         });
-        seen.insert(text.to_string(), (now, found.clone()));
+        Self::cache_insert(&mut seen, text.to_string(), now, found.clone());
         found
+    }
+
+    /// Non-blocking lookup for UI rendering: returns cached results and
+    /// schedules `std::fs::metadata` on the background executor when missing or stale.
+    pub(super) fn lookup_cached_or_spawn(
+        self: &Arc<Self>,
+        text: &str,
+        cx: &mut Context<SessionView>,
+    ) -> Option<Found> {
+        let span = paths::resolve(text, &self.cwd, self.home.as_deref())?;
+        let now = Instant::now();
+        let mut seen = self.seen.lock().ok()?;
+        if let Some((at, found)) = seen.get(text)
+            && now.duration_since(*at) < RECHECK
+        {
+            return found.clone();
+        }
+        let stale = seen.get(text).and_then(|(_, found)| found.clone());
+        // Mark as freshly queued so repeated frames don't spawn duplicate metadata tasks.
+        Self::cache_insert(&mut seen, text.to_string(), now, stale.clone());
+        drop(seen);
+
+        let lookup = Arc::clone(self);
+        let key = text.to_string();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    std::fs::metadata(&span.path).ok().map(|meta| Found {
+                        path: span.path,
+                        line: span.line,
+                        dir: meta.is_dir(),
+                    })
+                })
+                .await;
+            if let Ok(mut seen) = lookup.seen.lock() {
+                Self::cache_insert(&mut seen, key, Instant::now(), found);
+            }
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+
+        stale
+    }
+
+    fn cache_insert(
+        seen: &mut HashMap<String, (Instant, Option<Found>)>,
+        key: String,
+        at: Instant,
+        found: Option<Found>,
+    ) {
+        if seen.len() >= MAX_SEEN && !seen.contains_key(&key) {
+            seen.retain(|_, (ts, _)| at.duration_since(*ts) < RECHECK);
+            if seen.len() >= MAX_SEEN {
+                seen.clear();
+            }
+        }
+        seen.insert(key, (at, found));
     }
 }
 
@@ -163,24 +222,72 @@ impl MarkdownPlugin for AnswerPaths {
             .font_family(cx.theme().font_family.clone())
             .child(chip)
             .on_click(move |event, _, cx| {
-                let with_system = event.modifiers().control || event.modifiers().platform;
-                open_path(&open, with_system, &view, cx);
+                open_path(&open, system_open_modifier(event.modifiers()), &view, cx);
             })
             .context_menu(move |menu, _, _| menu_for(menu, &found, &menu_view));
         Some(InlineElement::new(span).with_baseline(baseline))
     }
 }
 
-/// A click on a path: `Ctrl+click` (or `⌘+click` on macOS) opens with the
-/// system's default application; a plain click opens a file in the file
-/// viewer (at its line) and a folder in the file manager.
+/// Platform-appropriate modifier for opening a path in the system's default app
+/// (`Cmd` on macOS so `Ctrl+click` keeps its secondary-click convention; `Ctrl` elsewhere).
+pub(super) fn system_open_modifier(modifiers: Modifiers) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        modifiers.platform
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        modifiers.control
+    }
+}
+
+fn is_executable_target(path: &Path) -> bool {
+    let ext_exec = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "sh" | "bash"
+                    | "zsh"
+                    | "fish"
+                    | "command"
+                    | "app"
+                    | "bat"
+                    | "cmd"
+                    | "ps1"
+                    | "vbs"
+                    | "exe"
+                    | "msi"
+                    | "appimage"
+                    | "run"
+            )
+        });
+    if ext_exec {
+        return true;
+    }
+    #[cfg(unix)]
+    if let Ok(meta) = std::fs::metadata(path)
+        && meta.is_file()
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        return meta.permissions().mode() & 0o111 != 0;
+    }
+    false
+}
+
+/// A click on a path: `Ctrl+click` (or `⌘+click` on macOS) opens non-executable
+/// files with the system's default application; a plain click (or modifier-click on
+/// an executable file) opens a file in the file viewer (at its line) and a folder
+/// in the file manager.
 pub(super) fn open_path(
     found: &Found,
     with_system: bool,
     view: &WeakEntity<SessionView>,
     cx: &mut App,
 ) {
-    if found.dir || with_system {
+    if found.dir || (with_system && !is_executable_target(&found.path)) {
         cx.open_with_system(&found.path);
         return;
     }
@@ -328,5 +435,36 @@ mod tests {
             Some("see build/ui.js and origin/dev now")
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn path_lookup_cache_is_bounded() {
+        let dir = std::env::temp_dir().join(format!("path-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lookup = PathLookup::new(dir.clone());
+        let mut map = super::HashMap::new();
+        let now = super::Instant::now();
+        for i in 0..(super::MAX_SEEN + 10) {
+            PathLookup::cache_insert(&mut map, format!("src/file_{i}.rs"), now, None);
+        }
+        assert!(map.len() <= super::MAX_SEEN);
+        drop(lookup);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn executable_targets_are_detected() {
+        assert!(super::is_executable_target(super::Path::new(
+            "/tmp/deploy.sh"
+        )));
+        assert!(super::is_executable_target(super::Path::new(
+            "/tmp/Tool.APP"
+        )));
+        assert!(super::is_executable_target(super::Path::new(
+            "/tmp/run.command"
+        )));
+        assert!(!super::is_executable_target(super::Path::new(
+            "/tmp/readme.md"
+        )));
     }
 }
