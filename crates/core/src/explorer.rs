@@ -1,5 +1,8 @@
 //! Pure rules for the folder explorer (oil.nvim style): which entries of a
-//! directory show, in what order, for a filter.
+//! directory show, in what order, for a filter, and which folder a typed or
+//! pasted absolute path names.
+
+use crate::backend::Backend;
 
 /// One directory entry as the explorer lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,9 +32,45 @@ pub fn visible(entries: &[Entry], filter: &str) -> Vec<Entry> {
     shown.into_iter().map(|(_, _, e)| e.clone()).collect()
 }
 
+/// The folder `typed` names when it is an absolute path rather than a
+/// filter, as this computer reads it: a pasted `C:\a`, `\\server\share\a`
+/// or `\\wsl.localhost\<distro>\a` on Windows (either slash, quoted as
+/// "Copy as path" puts it), any `/a` elsewhere. On Windows a `/a` is a path
+/// in `backend`'s WSL distro (`/mnt/c/a` is `C:\a`), and names nothing on
+/// another backend. `windows` is whether this computer runs Windows.
+pub fn typed_path(typed: &str, backend: &Backend, windows: bool) -> Option<String> {
+    let typed = typed.trim();
+    let typed = ['"', '\'']
+        .iter()
+        .find_map(|q| typed.strip_prefix(*q)?.strip_suffix(*q))
+        .unwrap_or(typed)
+        .trim();
+    if !windows {
+        return typed.starts_with('/').then(|| typed.to_string());
+    }
+    if typed.starts_with('/') && !typed.starts_with("//") {
+        return matches!(backend, Backend::Wsl { .. }).then(|| backend.host_path(typed));
+    }
+    let unc =
+        typed.len() > 2 && typed.starts_with(['\\', '/']) && typed[1..].starts_with(['\\', '/']);
+    let mut chars = typed.chars();
+    let drive = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars
+            .as_str()
+            .strip_prefix(':')
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['\\', '/']));
+    if !(unc || drive) {
+        return None;
+    }
+    let path = typed.replace('/', r"\");
+    // `C:` alone is the drive's current folder; its root is meant.
+    Some(if path.len() == 2 { path + r"\" } else { path })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Entry, visible};
+    use super::{Entry, typed_path, visible};
+    use crate::backend::Backend;
 
     fn entry(name: &str, is_dir: bool) -> Entry {
         Entry {
@@ -74,5 +113,73 @@ mod tests {
             ["cargo-notes", "Cargo.lock"]
         );
         assert!(visible(&entries, "zzz").is_empty());
+    }
+
+    fn wsl() -> Backend {
+        Backend::Wsl {
+            distro: "Ubuntu-24.04".into(),
+        }
+    }
+
+    #[test]
+    fn a_pasted_windows_path_names_a_folder_on_windows_only() {
+        for (typed, folder) in [
+            (r"C:\Users\me\code", r"C:\Users\me\code"),
+            ("c:/Users/me", r"c:\Users\me"),
+            ("D:", r"D:\"),
+            (r#"  "C:\Program Files\app"  "#, r"C:\Program Files\app"),
+            (
+                r"\\wsl.localhost\Ubuntu-24.04\home\me",
+                r"\\wsl.localhost\Ubuntu-24.04\home\me",
+            ),
+            ("//wsl$/Debian/srv", r"\\wsl$\Debian\srv"),
+            (r"\\server\share", r"\\server\share"),
+        ] {
+            assert_eq!(
+                typed_path(typed, &Backend::Local, true).as_deref(),
+                Some(folder),
+                "{typed}"
+            );
+            assert_eq!(typed_path(typed, &wsl(), true).as_deref(), Some(folder));
+        }
+        // Filters, not paths.
+        for typed in ["src", "C:relative", "ab:", r"\", "", "  ", ".git", "~"] {
+            assert_eq!(typed_path(typed, &wsl(), true), None, "{typed}");
+        }
+        assert_eq!(typed_path(r"C:\Users", &Backend::Local, false), None);
+    }
+
+    #[test]
+    fn a_linux_path_on_windows_is_in_the_selected_distro() {
+        assert_eq!(
+            typed_path("/home/me/project", &wsl(), true).as_deref(),
+            Some(r"\\wsl.localhost\Ubuntu-24.04\home\me\project")
+        );
+        assert_eq!(
+            typed_path("'/'", &wsl(), true).as_deref(),
+            Some(r"\\wsl.localhost\Ubuntu-24.04\")
+        );
+        assert_eq!(
+            typed_path("/mnt/c/Users/me", &wsl(), true).as_deref(),
+            Some(r"C:\Users\me")
+        );
+        // No distro to read it in.
+        assert_eq!(typed_path("/home/me", &Backend::Local, true), None);
+        let command = Backend::Command {
+            prefix: vec!["orb".into()],
+        };
+        assert_eq!(typed_path("/home/me", &command, true), None);
+    }
+
+    #[test]
+    fn elsewhere_any_absolute_path_names_a_folder() {
+        assert_eq!(
+            typed_path(" /home/me/code ", &Backend::Local, false).as_deref(),
+            Some("/home/me/code")
+        );
+        assert_eq!(typed_path("/", &wsl(), false).as_deref(), Some("/"));
+        for typed in ["src", "~/code", ".config"] {
+            assert_eq!(typed_path(typed, &Backend::Local, false), None, "{typed}");
+        }
     }
 }

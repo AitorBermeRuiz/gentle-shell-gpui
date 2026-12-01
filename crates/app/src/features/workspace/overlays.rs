@@ -333,7 +333,8 @@ impl Workspace {
         }
         let dir = self.active_cwd(cx);
         let recent = self.recent_folders();
-        let view = cx.new(|cx| ExplorerView::new(dir, recent, window, cx));
+        let backend = crate::features::backend::saved();
+        let view = cx.new(|cx| ExplorerView::new(dir, recent, backend, window, cx));
         let subscription = cx.subscribe_in(
             &view,
             window,

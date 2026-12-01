@@ -1,10 +1,12 @@
 //! Folder explorer in the style of oil.nvim: one directory at a time, driven
 //! from the keyboard, to pick where Gentle Shell opens. ↵ enters a folder,
 //! `-` (or ←, or ⌫ with nothing typed) goes to the parent, `~` goes home and
-//! typing filters. ⌘↵ / Ctrl+↵ opens an agent tab in the selected folder (or
-//! the one shown), ⌥↵ / Alt+↵ a terminal; both show the workspace rooted
-//! there, creating it, like `gsd <folder>`. The folders last opened or
-//! closed as workspaces top the folder it opens on while nothing is typed.
+//! typing filters; an absolute path typed or pasted instead goes there on ↵.
+//! With agents running in a WSL distro, a header button browses its home.
+//! ⌘↵ / Ctrl+↵ opens an agent tab in the selected folder (or the one shown),
+//! ⌥↵ / Alt+↵ a terminal; both show the workspace rooted there, creating it,
+//! like `gsd <folder>`. The folders last opened or closed as workspaces top
+//! the folder it opens on while nothing is typed.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -16,7 +18,8 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use gentle_core::explorer::{Entry, visible};
+use gentle_core::backend::Backend;
+use gentle_core::explorer::{Entry, typed_path, visible};
 
 use crate::shared::ui;
 
@@ -46,6 +49,11 @@ pub struct ExplorerView {
     /// `start` with nothing typed, else none. Selection indices count them
     /// first.
     recent_shown: usize,
+    /// Where agents run: a WSL distro gets its button, and a Linux path
+    /// typed on Windows is in it.
+    backend: Backend,
+    /// The folder the filter names as an absolute path, which ↵ goes to.
+    typed: Option<PathBuf>,
     dir: PathBuf,
     entries: Vec<Entry>,
     /// Folders holding a `.git`, marked as repositories.
@@ -65,16 +73,19 @@ pub struct ExplorerView {
 
 impl ExplorerView {
     /// Opens on `dir`, with `recent` folders (most recent first) on top of
-    /// it; `dir` itself is left out of them, as Open here opens it.
+    /// it; `dir` itself is left out of them, as Open here opens it. `backend`
+    /// is where agents run.
     pub fn new(
         dir: PathBuf,
         mut recent: Vec<PathBuf>,
+        backend: Backend,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let shown = crate::features::workspaces::root_key(dir.clone());
         recent.retain(|folder| *folder != shown);
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter…"));
+        let filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter or paste a path…"));
         filter.update(cx, |state, cx| state.focus(window, cx));
         let subscription = cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
@@ -85,6 +96,8 @@ impl ExplorerView {
             start: dir.clone(),
             recent,
             recent_shown: 0,
+            backend,
+            typed: None,
             dir: PathBuf::new(),
             entries: Vec::new(),
             repos: HashSet::new(),
@@ -109,16 +122,59 @@ impl ExplorerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.list(move || (dir, select), window, cx);
+    }
+
+    /// Show the folder `find` names, off the UI thread (it may ask the
+    /// backend or touch a slow share), with the entry it names selected.
+    fn list(
+        &mut self,
+        find: impl FnOnce() -> (PathBuf, Option<String>) + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.listing = cx.spawn_in(window, async move |this, cx| {
-            let listed = dir.clone();
-            let read = cx
+            let (dir, select, read) = cx
                 .background_executor()
-                .spawn(async move { read_dir(&listed) })
+                .spawn(async move {
+                    let (dir, select) = find();
+                    let read = read_dir(&dir);
+                    (dir, select, read)
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.show(dir, read, select, window, cx)
             });
         });
+    }
+
+    /// Go to `path`, a typed one: a file shows in its folder, selected.
+    fn go_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.list(
+            move || match (path.is_file(), path.parent(), path.file_name()) {
+                (true, Some(parent), Some(name)) => (
+                    parent.to_path_buf(),
+                    Some(name.to_string_lossy().into_owned()),
+                ),
+                _ => (path, None),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Browse the WSL distro agents run in: its user's home, else its root.
+    fn go_distro(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let backend = self.backend.clone();
+        self.list(
+            move || {
+                let home = crate::features::backend::remote_home(&backend);
+                let dir = backend.host_path(home.as_deref().unwrap_or("/"));
+                (PathBuf::from(dir), None)
+            },
+            window,
+            cx,
+        );
     }
 
     fn show(
@@ -144,7 +200,11 @@ impl ExplorerView {
 
     fn refilter(&mut self, select: Option<String>, cx: &mut Context<Self>) {
         let filter = self.filter.read(cx).value();
-        self.shown = visible(&self.entries, &filter);
+        self.typed = typed_path(&filter, &self.backend, cfg!(windows)).map(PathBuf::from);
+        self.shown = match self.typed {
+            Some(_) => Vec::new(),
+            None => visible(&self.entries, &filter),
+        };
         self.recent_shown = if filter.is_empty() && self.dir == self.start {
             self.recent.len()
         } else {
@@ -183,9 +243,10 @@ impl ExplorerView {
     }
 
     /// The folder an "open here" acts on: the selected recent folder or
-    /// folder, else the one shown; none until the first folder is read.
+    /// folder, else the one shown; none until the first folder is read, nor
+    /// while a path is typed (↵ goes there first).
     fn target(&self) -> Option<PathBuf> {
-        if self.dir.as_os_str().is_empty() {
+        if self.dir.as_os_str().is_empty() || self.typed.is_some() {
             return None;
         }
         if let Some(folder) = self.selected_recent() {
@@ -277,7 +338,10 @@ impl ExplorerView {
             "escape" => cx.emit(ExplorerEvent::Close),
             "enter" if secondary => self.open_agent(cx),
             "enter" if m.alt => self.open_terminal(cx),
-            "enter" => self.enter(self.selected, window, cx),
+            "enter" => match self.typed.clone() {
+                Some(path) => self.go_to(path, window, cx),
+                None => self.enter(self.selected, window, cx),
+            },
             "up" => self.move_selection(-1, cx),
             "down" => self.move_selection(1, cx),
             "p" if m.control => self.move_selection(-1, cx),
@@ -538,12 +602,12 @@ fn read_dir(dir: &Path) -> std::io::Result<(Vec<Entry>, HashSet<String>)> {
 
 impl Render for ExplorerView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Only the rows in view are built.
         let list = if self.rows() == 0 {
-            let text = match &self.error {
-                Some(error) => format!("Can't read this folder: {error}"),
-                None if self.entries.is_empty() => "Empty folder".into(),
-                None => "No matches".into(),
+            let text = match (&self.typed, &self.error) {
+                (Some(path), _) => format!("↵ goes to {}", path.display()),
+                (None, Some(error)) => format!("Can't read this folder: {error}"),
+                (None, None) if self.entries.is_empty() => "Empty folder".into(),
+                (None, None) => "No matches".into(),
             };
             v_flex()
                 .id("explorer-list")
@@ -635,6 +699,27 @@ impl Render for ExplorerView {
                             .on_click(cx.listener(|this, _, window, cx| this.go_up(window, cx))),
                     )
                     .child(self.render_crumbs(cx))
+                    .when_some(
+                        match &self.backend {
+                            Backend::Wsl { distro } => Some(distro.clone()),
+                            _ => None,
+                        },
+                        |d, distro| {
+                            d.child(
+                                Button::new("explorer-distro")
+                                    .ghost()
+                                    .xsmall()
+                                    .flex_none()
+                                    .debug_selector(|| "explorer-distro".into())
+                                    .icon(Icon::new(IconName::Server))
+                                    .label(distro.clone())
+                                    .tooltip(format!("Browse {distro} (WSL), where agents run"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.go_distro(window, cx)
+                                    })),
+                            )
+                        },
+                    )
                     .child(
                         Button::new("explorer-open-agent")
                             .primary()
