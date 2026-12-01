@@ -23,6 +23,14 @@ mod events;
 mod fork;
 pub mod input_style;
 mod lifecycle;
+
+// A UI test can keep a real session view without launching an RPC process.
+#[cfg(test)]
+pub(crate) struct InertTestBackend(pub std::rc::Rc<std::cell::Cell<usize>>);
+
+#[cfg(test)]
+impl Global for InertTestBackend {}
+
 mod reads;
 mod rpc;
 mod state;

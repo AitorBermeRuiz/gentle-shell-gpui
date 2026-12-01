@@ -376,6 +376,11 @@ impl SessionView {
         self.shutdown_backend();
         self.backend.started = true;
         self.backend.status = BackendStatus::Starting;
+        #[cfg(test)]
+        if let Some(inert) = cx.try_global::<super::InertTestBackend>() {
+            inert.0.set(inert.0.get() + 1);
+            return;
+        }
         // Asked again of the new backend: until it answers, the tab runs no
         // known version.
         self.backend.version = None;

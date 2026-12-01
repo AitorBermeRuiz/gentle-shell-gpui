@@ -1393,8 +1393,12 @@ mod tests {
         use std::rc::Rc;
 
         use super::super::{Invisible, PaneItem, PaneKind};
+        let starts = Rc::new(std::cell::Cell::new(0));
         let (workspace, mut cx) = workspace_window(cx);
         cx.update(|window, cx| {
+            if expected == PaneKind::Agent {
+                cx.set_global(crate::features::session::InertTestBackend(starts.clone()));
+            }
             crate::features::files::init(cx);
             cx.set_global(PaneFactories {
                 terminal: Some(Rc::new(|_, _, cx| PaneItem {
@@ -1430,6 +1434,10 @@ mod tests {
         let at = cx.debug_bounds(label).expect("split menu entry").center();
         cx.simulate_click(at, gpui_kit::Modifiers::none());
         cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
         workspace.read_with(&cx, |ws, _| {
             let leaves = ws.tab().unwrap().leaves();
             assert_eq!(leaves.len(), 2);
@@ -1437,7 +1445,11 @@ mod tests {
             assert_eq!(ws.panes[&original].item.kind, PaneKind::Terminal);
             let added = *leaves.iter().find(|id| **id != original).unwrap();
             assert_eq!(ws.panes[&added].item.kind, expected);
+            if expected == PaneKind::Agent {
+                assert!(ws.panes[&added].session.is_some(), "real session view");
+            }
         });
+        assert_eq!(starts.get(), usize::from(expected == PaneKind::Agent));
     }
 
     #[gpui::test]
