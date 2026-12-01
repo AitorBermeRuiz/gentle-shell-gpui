@@ -97,15 +97,19 @@ impl ImageZoom {
 /// Scale factor that fits `image` inside `viewport` (minus `padding` on each axis),
 /// capped at `1.0` so small images are not blown up when fitting.
 pub fn fit_scale(image: (u32, u32), viewport: (f32, f32), padding: f32) -> f32 {
-    if image.0 == 0 || image.1 == 0 {
+    if image.0 == 0
+        || image.1 == 0
+        || !viewport.0.is_finite()
+        || !viewport.1.is_finite()
+        || !padding.is_finite()
+    {
         return 1.0;
     }
     let avail_w = (viewport.0 - padding).max(1.0);
     let avail_h = (viewport.1 - padding).max(1.0);
-    let scale = (avail_w / image.0 as f32)
+    (avail_w / image.0 as f32)
         .min(avail_h / image.1 as f32)
-        .min(1.0);
-    ImageZoom::clamp(scale)
+        .min(1.0)
 }
 
 /// Format image dimensions and byte size for the viewer header.
@@ -181,7 +185,7 @@ fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    if bytes.len() < 30 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+    if bytes.len() < 25 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
         return None;
     }
     match &bytes[12..16] {
@@ -237,10 +241,16 @@ fn ico_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 fn svg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    let head = std::str::from_utf8(&bytes[..bytes.len().min(4096)]).ok()?;
-    let start = head.find("<svg")?;
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+    let start = find_svg_open_tag(&head)?;
     let end = head[start..].find('>')? + start;
     let tag = &head[start..=end];
+    if let (Some(w), Some(h)) = (
+        attr_value(tag, "width").and_then(parse_svg_len),
+        attr_value(tag, "height").and_then(parse_svg_len),
+    ) {
+        return Some((w, h));
+    }
     if let Some(vb) = attr_value(tag, "viewBox").or_else(|| attr_value(tag, "viewbox")) {
         let nums: Vec<f32> = vb
             .split(|c: char| c.is_whitespace() || c == ',')
@@ -251,19 +261,60 @@ fn svg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
             return Some((nums[2].round() as u32, nums[3].round() as u32));
         }
     }
-    let w = attr_value(tag, "width").and_then(parse_svg_len)?;
-    let h = attr_value(tag, "height").and_then(parse_svg_len)?;
-    (w > 0 && h > 0).then_some((w, h))
+    None
+}
+
+fn find_svg_open_tag(head: &str) -> Option<usize> {
+    let mut offset = 0;
+    while let Some(pos) = head[offset..].find("<svg") {
+        let idx = offset + pos;
+        let after = head.get(idx + 4..).and_then(|s| s.chars().next());
+        if after.is_some_and(|c| c.is_ascii_whitespace() || c == '>' || c == '/') {
+            return Some(idx);
+        }
+        offset = idx + 4;
+    }
+    None
 }
 
 fn attr_value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let idx = tag.find(name)?;
-    let rest = tag[idx + name.len()..].trim_start();
-    let rest = rest.strip_prefix('=')?.trim_start();
-    let quote = rest.chars().next().filter(|&c| c == '"' || c == '\'')?;
-    let inner = &rest[1..];
-    let close = inner.find(quote)?;
-    Some(&inner[..close])
+    let mut rest = tag.strip_prefix("<svg")?;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        if rest.is_empty() || rest.starts_with('>') || rest.starts_with("/>") {
+            return None;
+        }
+        let name_end = rest
+            .find(|c: char| c.is_ascii_whitespace() || matches!(c, '=' | '>' | '/'))
+            .unwrap_or(rest.len());
+        let attr_name = &rest[..name_end];
+        rest = &rest[name_end..];
+        if attr_name.is_empty() {
+            rest = &rest[1..];
+            continue;
+        }
+        let after_ws = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let Some(after_eq) = after_ws.strip_prefix('=') else {
+            rest = after_ws;
+            continue;
+        };
+        let val_start = after_eq.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let (val, next) =
+            if let Some(quote) = val_start.chars().next().filter(|&c| c == '"' || c == '\'') {
+                let inner = &val_start[1..];
+                let close = inner.find(quote)?;
+                (&inner[..close], &inner[close + 1..])
+            } else {
+                let end = val_start
+                    .find(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '/'))
+                    .unwrap_or(val_start.len());
+                (&val_start[..end], &val_start[end..])
+            };
+        if attr_name == name {
+            return Some(val);
+        }
+        rest = next;
+    }
 }
 
 fn parse_svg_len(raw: &str) -> Option<u32> {
@@ -311,6 +362,15 @@ mod tests {
             ImageZoom::Scale(0.01).effective(None, (100.0, 100.0), 0.0),
             MIN_ZOOM
         );
+        // Fit mode is not clamped to MIN_ZOOM so large images fit in small panes.
+        let small_fit = fit_scale((4000, 3000), (300.0, 300.0), 40.0);
+        assert!((small_fit - 0.065).abs() < 1e-6);
+        assert_eq!(
+            ImageZoom::Fit.effective(Some((4000, 3000)), (300.0, 300.0), 40.0),
+            small_fit
+        );
+        assert_eq!(ImageZoom::Fit.display_percent(small_fit), 7);
+        assert_eq!(ImageZoom::Fit.display_percent(0.002), 1);
     }
 
     #[test]
@@ -328,20 +388,49 @@ mod tests {
         ];
         assert_eq!(dimensions(ImageKind::Jpeg, &jpg), Some((640, 480)));
 
-        let mut webp = vec![0u8; 30];
-        webp[0..4].copy_from_slice(b"RIFF");
-        webp[8..12].copy_from_slice(b"WEBP");
-        webp[12..16].copy_from_slice(b"VP8X");
+        let mut webp_vp8x = vec![0u8; 30];
+        webp_vp8x[0..4].copy_from_slice(b"RIFF");
+        webp_vp8x[8..12].copy_from_slice(b"WEBP");
+        webp_vp8x[12..16].copy_from_slice(b"VP8X");
         // width - 1 = 799 (0x031F), height - 1 = 599 (0x0257)
-        webp[24..27].copy_from_slice(&[0x1F, 0x03, 0x00]);
-        webp[27..30].copy_from_slice(&[0x57, 0x02, 0x00]);
-        assert_eq!(dimensions(ImageKind::Webp, &webp), Some((800, 600)));
+        webp_vp8x[24..27].copy_from_slice(&[0x1F, 0x03, 0x00]);
+        webp_vp8x[27..30].copy_from_slice(&[0x57, 0x02, 0x00]);
+        assert_eq!(dimensions(ImageKind::Webp, &webp_vp8x), Some((800, 600)));
+
+        let mut webp_vp8 = vec![0u8; 30];
+        webp_vp8[0..4].copy_from_slice(b"RIFF");
+        webp_vp8[8..12].copy_from_slice(b"WEBP");
+        webp_vp8[12..16].copy_from_slice(b"VP8 ");
+        webp_vp8[23..26].copy_from_slice(b"\x9d\x01\x2a");
+        webp_vp8[26..28].copy_from_slice(&1024u16.to_le_bytes());
+        webp_vp8[28..30].copy_from_slice(&768u16.to_le_bytes());
+        assert_eq!(dimensions(ImageKind::Webp, &webp_vp8), Some((1024, 768)));
+
+        let mut webp_vp8l = vec![0u8; 25];
+        webp_vp8l[0..4].copy_from_slice(b"RIFF");
+        webp_vp8l[8..12].copy_from_slice(b"WEBP");
+        webp_vp8l[12..16].copy_from_slice(b"VP8L");
+        webp_vp8l[20] = 0x2F;
+        let packed = (511u32) | ((255u32) << 14);
+        webp_vp8l[21..25].copy_from_slice(&packed.to_le_bytes());
+        assert_eq!(dimensions(ImageKind::Webp, &webp_vp8l), Some((512, 256)));
 
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60"></svg>"#;
         assert_eq!(dimensions(ImageKind::Svg, svg), Some((120, 60)));
 
         let svg_px = br#"<svg width="48px" height="24"></svg>"#;
         assert_eq!(dimensions(ImageKind::Svg, svg_px), Some((48, 24)));
+
+        // Explicit width/height take priority over viewBox, and attribute names
+        // are matched exactly (ignoring stroke-width or values containing width=).
+        let svg_explicit = br#"<svg stroke-width="2" data-x="width='9'" width="800" height="400" viewBox="0 0 80 40"></svg>"#;
+        assert_eq!(dimensions(ImageKind::Svg, svg_explicit), Some((800, 400)));
+
+        let svg_pct_fallback = br#"<svg width="100%" height="100%" viewBox="0 0 120 60"></svg>"#;
+        assert_eq!(
+            dimensions(ImageKind::Svg, svg_pct_fallback),
+            Some((120, 60))
+        );
 
         // ICO with 16x16 and 256x256 (0 means 256) entries.
         let mut ico = vec![0u8; 6 + 32];
@@ -352,5 +441,64 @@ mod tests {
         ico[22] = 0;
         ico[23] = 0;
         assert_eq!(dimensions(ImageKind::Ico, &ico), Some((256, 256)));
+    }
+
+    #[test]
+    fn rejects_truncated_and_malformed_headers() {
+        for kind in [
+            ImageKind::Png,
+            ImageKind::Jpeg,
+            ImageKind::Webp,
+            ImageKind::Ico,
+            ImageKind::Svg,
+        ] {
+            assert_eq!(dimensions(kind, b""), None);
+            assert_eq!(dimensions(kind, b"tiny"), None);
+        }
+
+        // PNG without IHDR or with 0x0 dims.
+        let mut bad_png = vec![0u8; 24];
+        bad_png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        assert_eq!(dimensions(ImageKind::Png, &bad_png), None);
+
+        // JPEG without SOF or with invalid segment length (< 2).
+        let bad_jpg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01, 0x00];
+        assert_eq!(dimensions(ImageKind::Jpeg, &bad_jpg), None);
+
+        // WebP VP8 without 0x9d 0x01 0x2a start code, and VP8L without 0x2F.
+        let mut bad_vp8 = vec![0u8; 30];
+        bad_vp8[0..4].copy_from_slice(b"RIFF");
+        bad_vp8[8..12].copy_from_slice(b"WEBP");
+        bad_vp8[12..16].copy_from_slice(b"VP8 ");
+        assert_eq!(dimensions(ImageKind::Webp, &bad_vp8), None);
+
+        let mut bad_vp8l = vec![0u8; 25];
+        bad_vp8l[0..4].copy_from_slice(b"RIFF");
+        bad_vp8l[8..12].copy_from_slice(b"WEBP");
+        bad_vp8l[12..16].copy_from_slice(b"VP8L");
+        assert_eq!(dimensions(ImageKind::Webp, &bad_vp8l), None);
+
+        // ICO with count = 0.
+        let bad_ico = [
+            0u8, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        assert_eq!(dimensions(ImageKind::Ico, &bad_ico), None);
+
+        // SVG without <svg> or with 0/percentage-only dimensions.
+        assert_eq!(
+            dimensions(ImageKind::Svg, b"<svgfoo width=\"10\" height=\"10\">"),
+            None
+        );
+        assert_eq!(
+            dimensions(ImageKind::Svg, b"<svg width=\"0\" height=\"10\"></svg>"),
+            None
+        );
+        assert_eq!(
+            dimensions(
+                ImageKind::Svg,
+                b"<svg width=\"100%\" height=\"100%\"></svg>"
+            ),
+            None
+        );
     }
 }
