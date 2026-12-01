@@ -111,10 +111,10 @@ impl Catalog {
     pub fn text<'a>(&'a self, locale: &str, key: &'a str) -> &'a str {
         let locale = normalize(locale);
         for code in [locale.as_str(), DEFAULT] {
-            if let Some(text) = self.texts.get(code).and_then(|texts| texts.get(key)) {
-                if !text.is_empty() {
-                    return text;
-                }
+            if let Some(text) = self.texts.get(code).and_then(|texts| texts.get(key))
+                && !text.is_empty()
+            {
+                return text;
             }
         }
         // Only a key missing from the English file gets here, which a test
