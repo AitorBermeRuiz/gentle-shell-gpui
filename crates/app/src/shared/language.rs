@@ -91,8 +91,12 @@ mod tests {
             "the choice survives the next start"
         );
 
-        crate::shared::themes::write_key(&path, locale::SETTINGS_KEY, "\"fr\"".to_string())
-            .unwrap();
+        crate::shared::themes::write_key(
+            &path,
+            locale::SETTINGS_KEY,
+            serde_json::Value::from("fr"),
+        )
+        .unwrap();
         assert_eq!(
             read_saved(Some(&path)),
             locale::DEFAULT,
