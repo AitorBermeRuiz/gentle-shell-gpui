@@ -23,7 +23,7 @@ use super::listing::{Entry, list_dir};
 use super::ops::{self, ClipMode};
 use super::refs::{RefsEvent, RefsView};
 use super::{FileDrag, file_icon, status_color};
-use crate::features::git::GitSnapshot;
+use crate::features::git::{self, GitSnapshot};
 use crate::platform::ides;
 use crate::shared::{themes, ui};
 
@@ -180,6 +180,18 @@ struct GitState {
     /// `git status` paths are relative to this, not to the tree root.
     toplevel: PathBuf,
     snapshot: GitSnapshot,
+    /// The state of the other worktree a focused tab works in
+    /// ([`FileTreeView::followed`]): the branch and count the footer shows.
+    /// The tree's own marks stay the root's.
+    followed: Option<GitSnapshot>,
+}
+
+impl GitState {
+    /// What the footer and the Changes badge describe: the worktree the
+    /// focused tab works in.
+    fn shown(&self) -> &GitSnapshot {
+        self.followed.as_ref().unwrap_or(&self.snapshot)
+    }
 }
 
 pub struct FileTreeView {
@@ -211,6 +223,11 @@ pub struct FileTreeView {
     refs: Entity<RefsView>,
     /// Code editors installed here, for the ⋯ menu's "Open in …".
     ides: Rc<Vec<ides::Installed>>,
+    /// Resolving the work tree a focused tab's folder is in ([`Self::follow_cwd`]).
+    _follow: Task<()>,
+    /// The other worktree of the root's repository the focused tab works
+    /// in; `None` while it works in the root's.
+    followed: Option<PathBuf>,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -285,6 +302,8 @@ impl FileTreeView {
             changes,
             refs,
             ides: Rc::default(),
+            _follow: Task::ready(()),
+            followed: None,
             _poll: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -339,6 +358,49 @@ impl FileTreeView {
     ) {
         self.refs
             .update(cx, |refs, _| refs.set_workspace(workspace));
+    }
+
+    /// Point Changes and Branches at the work tree of `cwd`, the focused
+    /// tab's folder: another worktree of the root's repository when the tab
+    /// works in one, else the root's. A newer folder replaces one still
+    /// resolving.
+    pub fn follow_cwd(&mut self, cwd: PathBuf, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        let known = self
+            .git
+            .as_ref()
+            .and_then(|g| g.as_ref())
+            .map(|g| g.toplevel.clone());
+        self._follow = cx.spawn(async move |this, cx| {
+            let shown = cx
+                .background_executor()
+                .spawn(async move {
+                    let toplevel = known.or_else(|| git::toplevel(&root))?;
+                    let other = (cwd != root)
+                        .then(|| git::other_worktree_at(&toplevel, &cwd))
+                        .flatten();
+                    Some(match other {
+                        Some(tree) => (tree, true),
+                        None => (toplevel, false),
+                    })
+                })
+                .await;
+            let Some((toplevel, other)) = shown else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let followed = other.then(|| toplevel.clone());
+                if this.followed != followed {
+                    this.followed = followed;
+                    this.refresh_git(cx);
+                }
+                this.changes.update(cx, |changes, cx| {
+                    changes.show_worktree(toplevel.clone(), other, cx)
+                });
+                this.refs
+                    .update(cx, |refs, cx| refs.show_worktree(toplevel, cx));
+            });
+        });
     }
 
     /// Pause polling while the sidebar is hidden; showing it refreshes.
@@ -518,10 +580,16 @@ impl FileTreeView {
             .as_ref()
             .and_then(|g| g.as_ref())
             .map(|g| g.toplevel.clone());
+        let followed = self.followed.clone();
         async move {
             let toplevel = toplevel.or_else(|| show_toplevel(&root))?;
             let snapshot = crate::features::git::snapshot(&root)?;
-            Some(GitState { toplevel, snapshot })
+            let followed = followed.and_then(|tree| crate::features::git::snapshot(&tree));
+            Some(GitState {
+                toplevel,
+                snapshot,
+                followed,
+            })
         }
     }
 
@@ -1622,7 +1690,7 @@ impl Render for FileTreeView {
         // live: the Changes view on its tab, the tree's own snapshot elsewhere.
         let change_count = match (&self.tab, &self.git) {
             (Tab::Changes, _) | (_, None) => self.changes.read(cx).change_count(),
-            (_, Some(state)) => state.as_ref().map_or(0, |s| s.snapshot.files.len()),
+            (_, Some(state)) => state.as_ref().map_or(0, |s| s.shown().files.len()),
         };
         let tabs = h_flex()
             .flex_none()
@@ -1670,15 +1738,16 @@ impl Render for FileTreeView {
         });
         // The repository at a glance, where the eye ends: the branch (a
         // click shows the branches) and what's changed (a click, the
-        // changes).
+        // changes), of the worktree the focused tab works in; the count is
+        // the badge's, so the two never disagree.
         let footer =
             self.git.as_ref().and_then(|git| git.as_ref()).map(|state| {
                 let branch = state
-                    .snapshot
+                    .shown()
                     .branch
                     .clone()
                     .unwrap_or_else(|| "detached".into());
-                let changed = state.snapshot.files.len();
+                let changed = change_count;
                 h_flex()
                     .flex_none()
                     .h(rems(34. / 16.))

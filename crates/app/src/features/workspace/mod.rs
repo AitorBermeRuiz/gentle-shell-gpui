@@ -507,6 +507,9 @@ pub struct Workspace {
     /// `sync_web_views`).
     web_shown: std::collections::HashSet<PaneId>,
     sidebar: Option<Entity<FileTreeView>>,
+    /// The focused tab's folder [`Self::sidebar`]'s Changes and Branches
+    /// last followed (see `sync_sidebar_cwd`).
+    sidebar_cwd: Option<PathBuf>,
     sidebar_memory_active: bool,
     sidebar_memory: Option<(Entity<MemoryView>, Subscription)>,
     /// The right sidebar shows the docked Agents panel.
@@ -704,6 +707,7 @@ impl Workspace {
             overlay: None,
             web_shown: Default::default(),
             sidebar: None,
+            sidebar_cwd: None,
             sidebar_memory_active: presentation.dock == LayoutTool::Engram,
             sidebar_memory: None,
             sidebar_agents_active: presentation.dock == LayoutTool::Agents,
@@ -905,6 +909,7 @@ impl Workspace {
             tree.set_visible(visible, cx);
         });
         self.sidebar = Some(view);
+        self.sidebar_cwd = None;
         self.sidebar_memory = None;
         self.sidebar_history = None;
         if self.sidebar_memory_active {
@@ -915,6 +920,23 @@ impl Workspace {
             self.ensure_sidebar_agents(window, cx);
         }
         cx.notify();
+    }
+
+    /// Point the sidebar's Changes and Branches at the focused tab's folder
+    /// when it moved (another tab, pane or workspace, or a tab's folder
+    /// changed): a tab working in another worktree of the root's repository
+    /// shows that worktree. Runs on render, which every focus change brings;
+    /// git only runs once the folder differs.
+    pub(super) fn sync_sidebar_cwd(&mut self, cx: &mut App) {
+        let Some(sidebar) = self.sidebar.clone() else {
+            return;
+        };
+        let cwd = self.active_cwd(cx);
+        if self.sidebar_cwd.as_ref() == Some(&cwd) {
+            return;
+        }
+        self.sidebar_cwd = Some(cwd.clone());
+        sidebar.update(cx, |tree, cx| tree.follow_cwd(cwd, cx));
     }
 
     /// The shown workspace's root folder; the launch folder (where the
