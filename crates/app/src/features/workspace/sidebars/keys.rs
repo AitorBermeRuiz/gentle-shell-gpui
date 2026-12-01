@@ -6,6 +6,7 @@
 use std::cell::Cell;
 
 use super::*;
+use crate::features::palette::TabRow;
 
 actions!(
     tab_list,
@@ -65,8 +66,8 @@ impl TabList {
 
 impl Workspace {
     /// The tab sidebar takes the keyboard. With horizontal tabs, the rail or
-    /// no room for the panel there is no list to browse: the workspace
-    /// switcher opens instead.
+    /// no room for the panel there is no list to browse: the palette lists
+    /// the tabs instead.
     pub(in super::super) fn on_browse_tabs(
         &mut self,
         _: &BrowseTabs,
@@ -83,7 +84,7 @@ impl Workspace {
             && !layout.compact
             && layout.tabs.0 > 0.;
         if !listed {
-            self.open_palette(Category::Workspaces, window, cx);
+            self.open_palette(Category::Tabs, window, cx);
             return;
         }
         if self.tab_list.browsing() {
@@ -142,13 +143,44 @@ impl Workspace {
             return;
         };
         self.tab_list.browsing = None;
-        if tab.space == self.current {
-            self.activate(tab.index, window, cx);
+        self.go_to_tab(tab.id, window, cx);
+    }
+
+    /// Show a tab of any workspace. Nothing happens when it closed meanwhile.
+    pub(in super::super) fn go_to_tab(
+        &mut self,
+        id: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self.spaces.iter().enumerate().find_map(|(space, s)| {
+            let index = s.tabs.iter().position(|tab| tab.id == id)?;
+            Some((space, index))
+        });
+        let Some((space, index)) = found else {
+            return;
+        };
+        if space == self.current {
+            self.activate(index, window, cx);
         } else {
             // Its active tab first, so only that one is built.
-            self.spaces[tab.space].active = tab.index;
-            self.switch_workspace(tab.space, window, cx);
+            self.spaces[space].active = index;
+            self.switch_workspace(space, window, cx);
         }
+    }
+
+    /// Every workspace's tabs, for the palette.
+    pub(in super::super) fn palette_tabs(&self) -> Vec<TabRow> {
+        (0..self.spaces.len())
+            .flat_map(|space| self.sidebar_tabs(space))
+            .map(|tab| TabRow {
+                id: tab.id,
+                title: tab.title.to_string(),
+                workspace: self.spaces[tab.space].name.clone(),
+                icon: tab.kind.icon(),
+                current: tab.shown,
+            })
+            .collect()
     }
 
     fn cancel_browsing(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
@@ -418,32 +450,32 @@ mod tests {
         });
     }
 
-    /// With no list on screen the workspace switcher opens and the layout
+    /// With no list on screen the palette lists the tabs and the layout
     /// stays as the user left it.
     #[::gpui::test]
-    fn without_the_list_the_workspace_switcher_opens(cx: &mut TestAppContext) {
+    fn without_the_list_the_palette_lists_the_tabs(cx: &mut TestAppContext) {
         let (ws, mut cx) = fixture(cx);
         let cx = &mut cx;
-        let switcher = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        let picker = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
             press(cx, "ctrl-alt-w");
             ws.read_with(cx, |ws, cx| {
                 assert!(!ws.tab_list.browsing());
                 let Some((Overlay::Palette(view), _)) = &ws.overlay else {
-                    panic!("the workspace switcher opens");
+                    panic!("the palette opens");
                 };
                 let view: &PaletteView = view.read(cx);
-                assert!(view.category() == Category::Workspaces);
+                assert!(view.category() == Category::Tabs);
             });
             cx.update(|window, cx| ws.update(cx, |ws, cx| ws.close_overlay(window, cx)));
             draw(cx);
         };
         ws.update(cx, |ws, cx| ws.set_sidebar_compact(true, cx));
         draw(cx);
-        switcher(&ws, cx);
+        picker(&ws, cx);
         ws.read_with(cx, |ws, _| assert!(ws.sidebar_compact));
         ws.update(cx, |ws, cx| ws.set_tab_layout(TabLayout::Horizontal, cx));
         draw(cx);
-        switcher(&ws, cx);
+        picker(&ws, cx);
         ws.read_with(cx, |ws, _| assert!(ws.tab_layout == TabLayout::Horizontal));
     }
 
@@ -462,7 +494,7 @@ mod tests {
     }
 
     /// A window too narrow for the panel compacts it without touching the
-    /// saved choice; at every interface size that means the switcher.
+    /// saved choice; at every interface size that means the palette.
     #[::gpui::test]
     fn automatic_compaction_counts_as_no_list(cx: &mut TestAppContext) {
         let (ws, mut cx) = fixture(cx);
@@ -513,5 +545,41 @@ mod tests {
         assert_eq!(highlighted(&ws, cx), Some(12));
         press(cx, "escape");
         assert_eq!(cx.update(|window, cx| window.focused(cx)), before);
+    }
+
+    /// Enter in the picker shows that tab, building only it, across
+    /// workspaces and within one; Esc leaves everything as it was.
+    #[::gpui::test]
+    fn the_picker_shows_the_chosen_tab(cx: &mut TestAppContext) {
+        let (ws, mut cx) = fixture(cx);
+        let cx = &mut cx;
+        ws.update(cx, |ws, cx| ws.set_tab_layout(TabLayout::Horizontal, cx));
+        draw(cx);
+        let before = cx.update(|window, cx| window.focused(cx));
+        press(cx, "ctrl-alt-w down down");
+        press(cx, "escape");
+        assert_eq!(shown(&ws, cx), 11);
+        assert!(ws.read_with(cx, |ws, _| ws.overlay.is_none()));
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), before);
+
+        press(cx, "ctrl-alt-w");
+        press(cx, "down down down enter");
+        assert_eq!(shown(&ws, cx), 22);
+        ws.read_with(cx, |ws, _| {
+            assert!(ws.overlay.is_none());
+            assert!(ws.tab_layout == TabLayout::Horizontal);
+            assert!(!ws.spaces[1].tabs[0].is_built());
+        });
+        press(cx, "ctrl-alt-w");
+        press(cx, "down down enter");
+        assert_eq!(shown(&ws, cx), 21);
+        // Reordered while the picker is open: the id still names the tab.
+        press(cx, "ctrl-alt-w");
+        ws.update(cx, |ws, _| ws.spaces[0].tabs.swap(0, 1));
+        press(cx, "enter");
+        assert_eq!(shown(&ws, cx), 11);
+        // Closed while it is open: nothing moves.
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.go_to_tab(999, window, cx)));
+        assert_eq!(shown(&ws, cx), 11);
     }
 }

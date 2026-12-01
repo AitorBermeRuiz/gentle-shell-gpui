@@ -58,6 +58,7 @@ impl Workspace {
             .unwrap_or_default();
         let workspaces = self.workspace_rows();
         let input = PaletteInput {
+            tabs: self.palette_tabs(),
             commands,
             workspaces,
             recent: self.recent_folders_without_workspace(),
@@ -305,6 +306,7 @@ impl Workspace {
                 }
             }
             PaletteAction::Screen(screen) => self.open_screen(screen, tab, window, cx),
+            PaletteAction::GoToTab(id) => self.go_to_tab(id, window, cx),
             PaletteAction::SwitchWorkspace(index) => self.switch_workspace(index, window, cx),
             PaletteAction::RenameWorkspace { index, name } => {
                 self.rename_workspace(index, name, cx)
