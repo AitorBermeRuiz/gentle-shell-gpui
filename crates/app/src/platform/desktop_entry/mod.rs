@@ -8,6 +8,9 @@ const ENTRY: &str = "applications/gentle-shell-gpui.desktop";
 const ICON: &str = "icons/hicolor/512x512/apps/gentle-shell-gpui.png";
 const TEMPLATE: &str = include_str!("../../../../../packaging/linux/gentle-shell-gpui.desktop");
 const ICON_BYTES: &[u8] = include_bytes!("../../../../../packaging/icons/icon-512.png");
+// Keep the original bundle frozen, just like launcher-v1.desktop. Ownership
+// requires an exact match to a marked release, not merely a PNG with the marker.
+const ICON_V1: &[u8] = include_bytes!("icon-v1.png");
 const MARKER: &str = "# Gentle Shell launcher: ";
 
 fn launcher(template: &str, exe: &Path) -> io::Result<String> {
@@ -49,12 +52,12 @@ fn render_launcher(template: &str, path: &str, wrap: bool) -> String {
         )
 }
 
-fn marked_icon() -> Vec<u8> {
+fn marked_icon(bundle: &[u8]) -> Vec<u8> {
     // Insert a PNG tEXt ownership marker (length, type/data, CRC) before the final IEND.
     // The plain packaged image, even when identical in appearance, is not ours to remove.
     const CHUNK: &[u8] =
         b"\0\0\x001tEXtSoftware\0Gentle Shell GPUI per-user launcher icon\xd3\x81\x7b\x30";
-    let (image, end) = ICON_BYTES.split_at(ICON_BYTES.len() - 12);
+    let (image, end) = bundle.split_at(bundle.len() - 12);
     [image, CHUNK, end].concat()
 }
 
@@ -89,14 +92,15 @@ enum Change {
 }
 
 fn change(data: &Path, exe: Option<&Path>, install: bool) -> io::Result<Change> {
-    change_with_template(data, exe, install, TEMPLATE)
+    change_with_assets(data, exe, install, TEMPLATE, ICON_BYTES)
 }
 
-fn change_with_template(
+fn change_with_assets(
     data: &Path,
     exe: Option<&Path>,
     install: bool,
     template: &str,
+    bundle: &[u8],
 ) -> io::Result<Change> {
     let generated = if install {
         Some(launcher(
@@ -108,7 +112,7 @@ fn change_with_template(
     };
     let entry_path = data.join(ENTRY);
     let icon_path = data.join(ICON);
-    let icon = marked_icon();
+    let icon = marked_icon(bundle);
     let previous_entry = existing(&entry_path)?;
     let previous_icon = existing(&icon_path)?;
 
@@ -130,20 +134,20 @@ fn change_with_template(
         }
         outcome = Change::PreservedUnmarked;
     }
-    if previous_icon
-        .as_deref()
-        .is_some_and(|p| p != ICON_BYTES && p != icon.as_slice())
-    {
-        return Err(conflict(&icon_path));
-    }
+    let previous_icon = previous_icon.as_deref();
+    let owned_icon = match previous_icon {
+        None => false,
+        Some(bytes) if bytes == bundle || bytes == ICON_V1 => false,
+        Some(bytes) if bytes == icon || bytes == marked_icon(ICON_V1) => true,
+        Some(_) => return Err(conflict(&icon_path)),
+    };
 
     let previous_entry = previous_entry.as_deref();
-    let previous_icon = previous_icon.as_deref();
     let owned_destination = matches!(outcome, Change::Applied);
     let mut updates = Vec::new();
     if let Some(generated) = generated.as_deref() {
-        if previous_icon.is_none() {
-            updates.push(Update::prepare(&icon_path, None, Some(&icon))?);
+        if previous_icon.is_none() || (owned_icon && previous_icon != Some(icon.as_slice())) {
+            updates.push(Update::prepare(&icon_path, previous_icon, Some(&icon))?);
         }
         if owned_destination && previous_entry != Some(generated.as_bytes()) {
             updates.push(Update::prepare(
@@ -156,7 +160,7 @@ fn change_with_template(
         if let Some(previous) = previous_entry.filter(|_| owned_destination) {
             updates.push(Update::prepare(&entry_path, Some(previous), None)?);
         }
-        if previous_icon == Some(icon.as_slice()) {
+        if owned_icon {
             updates.push(Update::prepare(&icon_path, previous_icon, None)?);
         }
     }

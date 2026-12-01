@@ -180,26 +180,92 @@ fn a_new_template_can_update_or_remove_the_original_launcher() {
     let original = include_str!("launcher-v1.desktop");
     let next = original.replace("Name=Gentle Shell", "Name=Gentle Shell Desktop");
     assert_ne!(next, original);
-    change_with_template(&root.0, Some(&exe), true, original).unwrap();
+    change_with_assets(&root.0, Some(&exe), true, original, ICON_BYTES).unwrap();
     let installed = fs::read_to_string(&entry).unwrap();
     let installed_icon = fs::read(&icon).unwrap();
     let edited = format!("{installed}Keywords=custom;\n");
     fs::write(&entry, &edited).unwrap();
     for install in [true, false] {
-        assert!(change_with_template(&root.0, Some(&exe), install, &next).is_err());
+        assert!(change_with_assets(&root.0, Some(&exe), install, &next, ICON_BYTES).is_err());
         assert_eq!(fs::read_to_string(&entry).unwrap(), edited);
         assert_eq!(fs::read(&icon).unwrap(), installed_icon);
     }
     fs::write(&entry, &installed).unwrap();
-    change_with_template(&root.0, Some(&exe), true, &next).unwrap();
+    change_with_assets(&root.0, Some(&exe), true, &next, ICON_BYTES).unwrap();
     assert_eq!(
         fs::read_to_string(&entry).unwrap(),
         installed.replace("Name=Gentle Shell", "Name=Gentle Shell Desktop")
     );
     assert_eq!(fs::read(&icon).unwrap(), installed_icon);
     fs::write(&entry, installed).unwrap();
-    change_with_template(&root.0, None, false, &next).unwrap();
+    change_with_assets(&root.0, None, false, &next, ICON_BYTES).unwrap();
     assert!(!entry.exists() && !icon.exists());
+}
+
+const ORIGINAL_ICON: &[u8] = include_bytes!("icon-v1.png");
+const NEXT_ICON: &[u8] = include_bytes!("../../../../../packaging/icons/icon-1024.png");
+
+#[test]
+fn a_new_bundle_can_update_or_remove_the_original_icon() {
+    for install in [true, false] {
+        let root = DataHome::new();
+        let exe = root.exe("Gentle Shell");
+        let moved = root.exe("Gentle Shell moved");
+        let icon = root.0.join(ICON);
+        let entry = root.0.join(ENTRY);
+        change_with_assets(&root.0, Some(&exe), true, TEMPLATE, ORIGINAL_ICON).unwrap();
+        let installed = fs::read(&icon).unwrap();
+        assert_ne!(installed, marked_icon(NEXT_ICON));
+        assert!(matches!(
+            change_with_assets(&root.0, Some(&moved), install, TEMPLATE, NEXT_ICON).unwrap(),
+            Change::Applied
+        ));
+        if install {
+            assert_eq!(fs::read(&icon).unwrap(), marked_icon(NEXT_ICON));
+            assert_eq!(
+                fs::read_to_string(&entry).unwrap(),
+                launcher(TEMPLATE, &moved).unwrap()
+            );
+        } else {
+            assert!(!icon.exists() && !entry.exists());
+        }
+    }
+}
+
+#[test]
+fn a_new_bundle_does_not_take_ownership_of_unmarked_or_customized_icons() {
+    let root = DataHome::new();
+    let exe = root.exe("Gentle Shell");
+    let moved = root.exe("Gentle Shell moved");
+    let icon = root.0.join(ICON);
+    let entry = root.0.join(ENTRY);
+    change_with_assets(&root.0, Some(&exe), true, TEMPLATE, ORIGINAL_ICON).unwrap();
+    let mut customized = fs::read(&icon).unwrap();
+    customized[20] ^= 1;
+    fs::write(&icon, &customized).unwrap();
+    let installed_entry = fs::read(&entry).unwrap();
+    for install in [true, false] {
+        let Err(error) = change_with_assets(&root.0, Some(&moved), install, TEMPLATE, NEXT_ICON)
+        else {
+            panic!("customized icon must block the change");
+        };
+        assert_eq!(error.to_string(), conflict(&icon).to_string());
+        assert_eq!(fs::read(&icon).unwrap(), customized);
+        assert_eq!(fs::read(&entry).unwrap(), installed_entry);
+    }
+    fs::write(&icon, ORIGINAL_ICON).unwrap();
+    for install in [true, false] {
+        change_with_assets(&root.0, Some(&moved), install, TEMPLATE, NEXT_ICON).unwrap();
+        assert_eq!(fs::read(&icon).unwrap(), ORIGINAL_ICON);
+        if install {
+            assert_eq!(
+                fs::read_to_string(&entry).unwrap(),
+                launcher(TEMPLATE, &moved).unwrap()
+            );
+        } else {
+            assert!(!entry.exists());
+        }
+    }
 }
 
 #[test]
