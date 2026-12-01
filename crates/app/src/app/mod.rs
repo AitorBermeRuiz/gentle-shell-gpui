@@ -54,6 +54,8 @@ fn leader_bindings(prefix: &str) -> Vec<(String, Box<dyn Action>)> {
         entry(p, "c", NewTab),
         entry(p, "t", NewTerminalTab),
         entry(p, "shift-c", NewCanvasTab),
+        entry(p, "shift-a", workspace::NewAgentPane),
+        entry(p, "shift-t", workspace::NewTerminalPane),
         entry(p, "n", NextTab),
         entry(p, "p", PrevTab),
         entry(p, "1", ActivateTab1),
@@ -875,6 +877,44 @@ mod tests {
         );
     }
 
+    /// The leader's ⇧A and ⇧T split the focused pane with an agent or a
+    /// terminal; the keys the pane menu and the palette show for them follow
+    /// the leader in use.
+    #[gpui::test]
+    fn leader_splits_with_an_agent_or_a_terminal(cx: &mut TestAppContext) {
+        use crate::features::workspace::{NewAgentPane, NewTerminalPane};
+        use crate::shared::ui::action_keys;
+        use gpui::{KeyContext, Keystroke};
+        use gpui_kit::component::kbd::Kbd;
+
+        cx.update(gpui_kit::init);
+        for leader in [DEFAULT_LEADER, "ctrl-a"] {
+            let user = keymap::parse(&format!(r#"{{"leader": "{leader}"}}"#));
+            cx.update(|cx| bind_keys_from(user, cx));
+            let workspace = [KeyContext::parse("GentleWorkspace").unwrap()];
+            for (key, action) in [
+                ("shift-a", &NewAgentPane as &dyn gpui_kit::Action),
+                ("shift-t", &NewTerminalPane),
+            ] {
+                let input = [leader, key].map(|k| Keystroke::parse(k).unwrap());
+                cx.update(|cx| {
+                    let map = cx.key_bindings();
+                    let (found, pending) = map.borrow().bindings_for_input(&input, &workspace);
+                    assert!(!pending);
+                    assert_eq!(
+                        found.first().map(|b| b.action().name()),
+                        Some(action.name()),
+                        "{leader} {key}"
+                    );
+                    assert_eq!(
+                        action_keys(action, None, cx).map(String::from),
+                        Some(input.each_ref().map(Kbd::format).join(" ")),
+                    );
+                });
+            }
+        }
+    }
+
     /// A user keymap entry becomes a binding; an unknown action and a bad
     /// context are reported as per-entry errors, not fatal.
     #[gpui::test]
@@ -1013,9 +1053,9 @@ mod tests {
             .map(|(keys, _)| keys)
             .collect();
         let expected: Vec<String> = [
-            "h", "j", "k", "l", "v", "s", "x", "u", "c", "t", "shift-c", "n", "p", "1", "2", "3",
-            "4", "5", "6", "7", "8", "9", "i", "f", "g", "b", "shift-b", ":", "shift-;", "shift-w",
-            "]", "[", "}", "shift-]", "{", "shift-[", "space",
+            "h", "j", "k", "l", "v", "s", "x", "u", "c", "t", "shift-c", "shift-a", "shift-t", "n",
+            "p", "1", "2", "3", "4", "5", "6", "7", "8", "9", "i", "f", "g", "b", "shift-b", ":",
+            "shift-;", "shift-w", "]", "[", "}", "shift-]", "{", "shift-[", "space",
         ]
         .into_iter()
         .map(|key| format!("{DEFAULT_LEADER} {key}"))

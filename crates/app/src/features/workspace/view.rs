@@ -507,7 +507,7 @@ impl Workspace {
                                 IconName::Bot,
                                 "Split with agent",
                                 "New agent pane",
-                                None,
+                                ui::action_keys(&NewAgentPane, None, cx),
                                 |this, window, cx| {
                                     this.on_new_agent_pane(&NewAgentPane, window, cx)
                                 },
@@ -516,7 +516,7 @@ impl Workspace {
                                 IconName::SquareTerminal,
                                 "Split with terminal",
                                 "New terminal pane",
-                                None,
+                                ui::action_keys(&NewTerminalPane, None, cx),
                                 |this, window, cx| {
                                     this.on_new_terminal_pane(&NewTerminalPane, window, cx)
                                 },
