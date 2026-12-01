@@ -21,6 +21,7 @@ use super::{CONTEXT, SessionView};
 use crate::shared::overlay::LiveSlots;
 use crate::shared::ui;
 use gentle_core::input_style::InputStyle;
+use gentle_core::todo_view::TodoStyle;
 use gentle_core::tools;
 use gentle_core::transcript::steps::{self, StepKind};
 use gentle_core::transcript::{Block, Item, NoticeLevel, ToolStatus, assistant_visible};
@@ -30,6 +31,7 @@ mod cards;
 mod composer;
 mod dialogs;
 mod effort;
+mod history_picker;
 mod live;
 mod model_picker;
 mod path_menu;
@@ -38,8 +40,12 @@ mod permissions;
 mod plan_limits;
 mod rail;
 mod review;
+mod session_details;
 mod slash_menu;
 mod todo_island;
+/// Room the message rail takes on the conversation's left edge.
+const RAIL_GUTTER: f32 = 18.;
+pub(super) mod todo_styles;
 mod transcript_list;
 
 pub(super) use activity::parse_rate_limit;
@@ -106,7 +112,7 @@ pub(super) const DROP_VEIL: &str = "drop-veil";
 /// conversation shows it, with `drawn` Mermaid diagrams as images),
 /// appending when it only grew (streaming). Blocks not drawn yet have no
 /// state: it is made when they first show ([`ensure_markdown_block`]).
-fn sync_markdown_block(
+pub(super) fn sync_markdown_block(
     markdown: &mut HashMap<(usize, usize), (Entity<TextViewState>, usize, usize)>,
     key: (usize, usize),
     (shown, drawn): (&str, usize),
@@ -131,7 +137,7 @@ fn sync_markdown_block(
 }
 
 /// The Markdown for `key`, made from `shown` the first time it shows.
-fn ensure_markdown_block(
+pub(super) fn ensure_markdown_block(
     markdown: &mut HashMap<(usize, usize), (Entity<TextViewState>, usize, usize)>,
     key: (usize, usize),
     (shown, drawn): (&str, usize),
@@ -153,13 +159,13 @@ fn has_mermaid(text: &str) -> bool {
 }
 
 /// What the renderer needs to know from the app, read once per sync.
-struct DiagramEnv {
+pub(super) struct DiagramEnv {
     dark: bool,
     cli: Option<std::path::PathBuf>,
 }
 
 impl DiagramEnv {
-    fn read(cx: &App) -> Self {
+    pub(super) fn read(cx: &App) -> Self {
         Self {
             dark: crate::features::files::mermaid_dark(cx),
             cli: crate::features::files::diagram_renderer_cli(cx),
@@ -170,7 +176,7 @@ impl DiagramEnv {
 /// `text` as the conversation shows it: Mermaid blocks drawn as images once
 /// the renderer has drawn them (the others as their source), how many are
 /// drawn, and the diagrams still to draw, added to `jobs`.
-fn shown_markdown<'a>(
+pub(super) fn shown_markdown<'a>(
     diagrams: &crate::features::files::MermaidDiagrams,
     env: &DiagramEnv,
     text: &'a str,
@@ -358,8 +364,8 @@ impl SessionView {
     }
 
     /// Draw `jobs` off the UI thread, then show what they drew.
-    fn draw_diagrams(
-        &mut self,
+    pub(super) fn draw_diagrams(
+        &self,
         jobs: Vec<crate::features::files::MermaidJob>,
         cx: &mut Context<Self>,
     ) {
@@ -1459,15 +1465,7 @@ impl SessionView {
                 }
                 .map(|cell| cell.get_or_init(|| text.trim().to_string().into()).clone())
                 .unwrap_or_else(|| text.trim().to_string().into());
-                this.child(
-                    div()
-                        .ml(rems(5. / 16.))
-                        .pl_3()
-                        .text_size(rems(13. / 16.))
-                        .italic()
-                        .text_color(ui::muted())
-                        .child(shown),
-                )
+                this.child(thought_text(shown))
             })
     }
 
@@ -2413,6 +2411,9 @@ impl Render for SessionView {
         if !veil {
             self.drop_over = false;
         }
+        // Where the task list shows (Configuration › Appearance).
+        let todo_look = self.todo_style_now(rem_size, cx);
+        let todo_floats = self.todo_panel_floats(rem_size);
         let main = v_flex()
             .relative()
             .flex_1()
@@ -2455,6 +2456,14 @@ impl Render for SessionView {
                 .absolute()
                 .size_full(),
             )
+            // The progress line sits over the conversation, in its flow, so
+            // it never covers a message.
+            .when_some(
+                (todo_look == TodoStyle::Line && !surface_open)
+                    .then(|| self.render_todo_line())
+                    .flatten(),
+                |main, line| main.child(line),
+            )
             .map(|main| match expanded {
                 Some(surface) => main.child(
                     div()
@@ -2481,14 +2490,20 @@ impl Render for SessionView {
                         // A wheel or trackpad scroll takes over from a glide and
                         // shows the rail's thumb.
                         .on_scroll(cx.listener(|this, _, _, cx| this.on_user_scroll(cx)))
+                        // A gutter for the message rail on the left edge.
                         .child(
-                            list(
-                                self.list.state(),
-                                cx.processor(|this, ix, window, cx| {
-                                    this.render_row(ix, window, cx)
-                                }),
-                            )
-                            .size_full(),
+                            div()
+                                .size_full()
+                                .when(self.todo_rail_left(cx), |d| d.pl(px(RAIL_GUTTER)))
+                                .child(
+                                    list(
+                                        self.list.state(),
+                                        cx.processor(|this, ix, window, cx| {
+                                            this.render_row(ix, window, cx)
+                                        }),
+                                    )
+                                    .size_full(),
+                                ),
                         )
                         .children(self.render_rail(&scroll, cx))
                         // Text fades out as it reaches the composer, after
@@ -2514,7 +2529,23 @@ impl Render for SessionView {
                             )
                         })
                         .children(self.render_jump_down(cx))
-                        .children(self.render_close_hint(cx)),
+                        .children(self.render_close_hint(cx))
+                        // The corner widget: dropped anywhere on the
+                        // conversation, it goes to the nearest corner.
+                        .when(todo_look == TodoStyle::Corner, |d| {
+                            let area = self.todo.area.clone();
+                            d.child(
+                                canvas(move |bounds, _, _| area.set(Some(bounds)), |_, _, _, _| {})
+                                    .absolute()
+                                    .size_full(),
+                            )
+                            .on_drop(cx.listener(
+                                |this, _: &todo_styles::TodoCornerDrag, window, cx| {
+                                    this.drop_todo_corner(window, cx);
+                                },
+                            ))
+                            .children(self.render_todo_corner(cx))
+                        }),
                 ),
             })
             .map(|main| {
@@ -2539,10 +2570,14 @@ impl Render for SessionView {
                         .child(
                             // The `@` menu opens over the composer, above it.
                             v_flex()
+                                .relative()
                                 .flex_1()
                                 .min_w_0()
                                 .max_w(rems(720. / 16.))
                                 .gap_1p5()
+                                .when(todo_look == TodoStyle::Card && !surface_open, |d| {
+                                    d.children(self.render_todo_card(cx))
+                                })
                                 .children(self.render_path_menu(cx))
                                 .child(composer),
                         ),
@@ -2553,11 +2588,22 @@ impl Render for SessionView {
             // an expanded surface keeps its header controls (collapse among
             // them): it steps aside while one is expanded.
             .when_some(
-                (!surface_open)
+                (!surface_open && todo_look == TodoStyle::Line)
+                    .then(|| self.render_todo_line_bar(narrow, cx))
+                    .flatten(),
+                |this, list| this.child(list),
+            )
+            .when_some(
+                (!surface_open && todo_look == TodoStyle::Island)
                     .then(|| self.render_todo_island(rem_size, cx))
                     .flatten(),
                 |this, island| this.child(island),
             )
+            // A wide pane keeps the conversation centered: the task panel
+            // floats over its right side.
+            .when(todo_floats, |d| {
+                d.children(self.render_todo_panel(rem_size, true, cx))
+            })
             .children(self.genui.render_templates(self.live_slots.cover(), cx))
             // Last, so it lies over the conversation and the composer both.
             // No `occlude()`: a drop anywhere on the tab must still reach it.
@@ -2569,12 +2615,14 @@ impl Render for SessionView {
             .on_action(cx.listener(Self::abort))
             .on_action(cx.listener(Self::on_stop))
             .on_action(cx.listener(Self::toggle_agents))
-            .on_action(cx.listener(Self::on_new_session))
             .capture_key_down(cx.listener(Self::on_dialog_key))
             .capture_key_up(cx.listener(Self::on_key_up))
             .relative()
             .size_full()
             .child(main)
+            .when(!todo_floats, |d| {
+                d.children(self.render_todo_panel(rem_size, false, cx))
+            })
             .children(self.genui.render_pinned(cx))
     }
 }
@@ -2583,18 +2631,30 @@ impl Render for SessionView {
 
 impl SessionView {
     /// "Press ⌃C again to close" in the conversation's corner, above the
-    /// composer, while a second Ctrl+C would close the pane.
+    /// composer, while a second Ctrl+C would close the pane; "Press Esc again
+    /// to stop" there while a second Esc would stop the turn.
     fn render_close_hint(&self, cx: &App) -> Option<AnyElement> {
-        self.live.double_interrupt.armed()?;
+        let font = cx.theme().font_family.clone();
+        let hint = if self.live.double_interrupt.armed().is_some() {
+            ui::close_hint(self.live.close_hints, font).into_any_element()
+        } else if self.live.escape_stop.armed().is_some() && self.stoppable() {
+            div()
+                .debug_selector(|| "escape-stop-hint".into())
+                .child(ui::press_again_hint(
+                    self.live.close_hints,
+                    "Press Esc again to stop".into(),
+                    font,
+                ))
+                .into_any_element()
+        } else {
+            return None;
+        };
         Some(
             div()
                 .absolute()
                 .bottom(rems(12. / 16.))
                 .right(rems(1.))
-                .child(ui::close_hint(
-                    self.live.close_hints,
-                    cx.theme().font_family.clone(),
-                ))
+                .child(hint)
                 .into_any_element(),
         )
     }
@@ -3594,6 +3654,18 @@ fn code_preview(code: &str, language: Option<&str>) -> Option<(String, usize)> {
         ),
         lines.len(),
     ))
+}
+
+/// A thought's text as the conversation shows it: plain, set in under its
+/// header, italic and muted.
+pub(super) fn thought_text(text: SharedString) -> Div {
+    div()
+        .ml(rems(5. / 16.))
+        .pl_3()
+        .text_size(rems(13. / 16.))
+        .italic()
+        .text_color(ui::muted())
+        .child(text)
 }
 
 /// Along the top of a fenced block in an answer, after Tern's: its

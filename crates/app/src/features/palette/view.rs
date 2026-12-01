@@ -51,7 +51,8 @@ impl PaletteView {
     }
 
     fn render_row(&self, i: usize, row: &Row, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = i == self.selected;
+        let pending = row.meta == "SOON";
+        let selected = i == self.selected && !pending;
         let action = row.action.clone();
         let renaming = self
             .renaming
@@ -72,12 +73,14 @@ impl PaletteView {
             .pr_2()
             .gap_3()
             .rounded_lg()
-            .cursor_pointer()
+            .when(!pending, |d| d.cursor_pointer())
             .when(selected, |d| d.bg(ui::raised()))
-            .when(!selected, |d| d.hover(|s| s.bg(ui::surface_hover())))
+            .when(!selected && !pending, |d| {
+                d.hover(|s| s.bg(ui::surface_hover()))
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.renaming.is_none() {
-                    Self::run(&action, cx);
+                    Self::run(&action, pending, cx);
                 }
             }))
             .when(selected, |d| {
@@ -103,7 +106,9 @@ impl PaletteView {
                     .border_1()
                     .border_color(ui::border_strong())
                     .bg(ui::well())
-                    .text_color(if selected || row.current {
+                    .text_color(if pending {
+                        ui::faint()
+                    } else if selected || row.current {
                         ui::accent()
                     } else {
                         ui::muted()
@@ -138,7 +143,7 @@ impl PaletteView {
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .text_size(rems(14. / 16.))
-                                .text_color(ui::fg())
+                                .text_color(if pending { ui::faint() } else { ui::fg() })
                                 .child(row.title.clone()),
                         )
                         .when(!row.meta.is_empty(), |d| {
@@ -159,7 +164,7 @@ impl PaletteView {
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .text_xs()
-                                .text_color(ui::muted())
+                                .text_color(if pending { ui::faint() } else { ui::muted() })
                                 .child(row.detail.clone()),
                         ),
                 ),
@@ -258,16 +263,6 @@ fn activity_badge(activity: Activity) -> Option<Div> {
     )
 }
 
-fn hint(keys: impl IntoIterator<Item = impl IntoElement>, label: &'static str) -> Div {
-    h_flex().gap_1().children(keys).child(
-        div()
-            .pl_0p5()
-            .text_xs()
-            .text_color(ui::muted())
-            .child(label),
-    )
-}
-
 impl Render for PaletteView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = self.rows.is_empty();
@@ -308,6 +303,7 @@ impl Render for PaletteView {
             .id("palette")
             .w(rems(680. / 16.))
             .h(rems(560. / 16.))
+            .max_w_full()
             .max_h_full()
             .rounded_2xl()
             .border_1()
@@ -351,23 +347,28 @@ impl Render for PaletteView {
                     .gap_4()
                     .border_t_1()
                     .border_color(ui::border())
-                    .child(hint(["↑", "↓"].map(ui::kbd), "navigate"))
-                    .child(hint(
-                        [ui::key_button("palette-run", "↵").on_click(
-                            cx.listener(|this, _, window, cx| this.press_enter(window, cx)),
-                        )],
-                        "run",
-                    ))
-                    .child(hint(["←", "→"].map(ui::kbd), "category"))
-                    .child(hint(
-                        switch_keys.iter().map(|k| ui::kbd(*k)),
-                        "switch workspaces",
-                    ))
-                    .child(div().flex_1())
-                    .child(hint(
-                        [ui::key_button("palette-close", "esc").on_click(
-                            cx.listener(|this, _, window, cx| this.press_escape(window, cx)),
-                        )],
+                    .child(
+                        ui::hint_row([
+                            ui::hint(["↑", "↓"].map(ui::kbd), "navigate"),
+                            ui::hint(
+                                [ui::key_button("palette-run", "↵")
+                                    .debug_selector(|| "palette-run".into())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.press_enter(window, cx)
+                                    }))],
+                                "run",
+                            ),
+                            ui::hint(["←", "→"].map(ui::kbd), "category"),
+                            ui::hint(switch_keys.iter().map(|k| ui::kbd(*k)), "switch workspaces"),
+                        ])
+                        .debug_selector(|| "palette-hints".into()),
+                    )
+                    .child(ui::hint(
+                        [ui::key_button("palette-close", "esc")
+                            .debug_selector(|| "palette-esc".into())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.press_escape(window, cx)),
+                            )],
                         "close",
                     )),
             );
@@ -387,7 +388,7 @@ impl Render for PaletteView {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Close)))
             .child(ui::pop_in(
                 "palette-in",
-                div().flex().max_h_full().child(panel),
+                div().flex().max_w_full().max_h_full().child(panel),
             ))
     }
 }

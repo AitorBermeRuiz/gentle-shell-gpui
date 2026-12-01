@@ -1,5 +1,5 @@
 //! The activity line over the composer: turn timer, phase, current tool and
-//! the session's status chips (jobs, widgets, usage, helpers, rate limits).
+//! the session's status chips (widgets, usage, helpers, jobs, rate limits).
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -11,8 +11,9 @@ use gpui_kit::*;
 
 use super::{TINY, clock};
 use crate::features::session::SessionView;
-use crate::features::session::agents::{JobRow, JobTail, job_row};
+use crate::features::session::agents::now_ms;
 use crate::shared::ui;
+use gentle_core::gentle_state::JobOutcome;
 use gentle_core::tools;
 use gentle_core::transcript::{Item, ToolStatus, format_tokens};
 
@@ -24,6 +25,9 @@ impl SessionView {
         rem_size: Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // The task panel lists the helpers and jobs: their chips step aside.
+        let panel = self.todo_style_now(rem_size, cx) == gentle_core::todo_view::TodoStyle::Panel
+            && self.todo_panel_has_content();
         let busy = self.busy();
         let waiting = self.live.pending.as_ref().filter(|p| !p.started);
         let since = self.turn_since();
@@ -209,9 +213,6 @@ impl SessionView {
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
                 )
             })
-            .when(self.jobs_visible(), |this| {
-                this.child(self.render_jobs_chip(cx))
-            })
             // The working tree has changes: `±` and the count; a click
             // opens the review.
             .when(!collapse, |this| {
@@ -222,6 +223,9 @@ impl SessionView {
             .when_some(memory, |this, (status, target)| {
                 this.child(render_memory_button(status, target, cx))
             })
+            // Drawer: the task list's ring, which raises the list from
+            // behind the composer.
+            .children(self.render_todo_ring(cx))
             .when(self.activity.queued > 0, |this| {
                 this.child(ui::chip(
                     format!("{} queued", self.activity.queued),
@@ -232,9 +236,11 @@ impl SessionView {
             // side panel. The task list floats at the top of the
             // conversation instead (see `render_todo_island`).
             .when(!collapse, |this| this.children(self.render_widget_chips()))
-            .when(self.helpers_visible(), |this| {
+            .when(self.helpers_visible() && !panel, |this| {
                 this.child(self.render_helpers_chip(cx))
             })
+            // Background jobs right after the helpers: how many run.
+            .when(!panel, |this| this.children(self.render_jobs_chip(cx)))
             .children(
                 self.extension
                     .rate_limits
@@ -258,7 +264,9 @@ impl SessionView {
             )
             // The review switch sits with the permission chip: both are this
             // workspace's rules for the agent (Gentle Shell `main`).
-            .when(!collapse, |this| this.children(self.render_review_chip(cx)))
+            .when(!collapse || self.live.review_picker, |this| {
+                this.children(self.render_review_chip(cx))
+            })
             .child(self.render_mode_picker(cx));
 
         h_flex()
@@ -277,7 +285,7 @@ impl SessionView {
     //    panel lives in small chips over the composer, each opening a card) ──
 
     /// Whether the jobs chip has anything to show (structured or legacy).
-    fn jobs_visible(&self) -> bool {
+    pub(super) fn jobs_visible(&self) -> bool {
         if self.desktop.jobs_ready() {
             !self.desktop.jobs().is_empty()
         } else {
@@ -286,7 +294,7 @@ impl SessionView {
     }
 
     /// Whether the helpers chip has anything to show (structured or legacy).
-    fn helpers_visible(&self) -> bool {
+    pub(super) fn helpers_visible(&self) -> bool {
         if self.desktop.subagents_ready() {
             !self.desktop.subagents().is_empty()
         } else {
@@ -297,53 +305,102 @@ impl SessionView {
         }
     }
 
-    /// Background jobs: a spinner and "2 running" or "Jobs 3", with the
-    /// latest 20 on click (the Agents window's Jobs tab lists all), a cancel
-    /// action for running jobs once the peer offers `cancel_job`, and each
-    /// job's output on click once it offers `get_job_output`.
-    fn render_jobs_chip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Background jobs, while the session has any: the running count, in
+    /// accent while one runs and muted at rest. The card lists the latest
+    /// 20 newest first (label, status, elapsed); a row opens that job's
+    /// output in the Agents window's Jobs tab, which lists them all.
+    fn render_jobs_chip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         // Counts use the full list, never the truncated display rows, so a
         // >20-job session still reports its real running/total.
-        let all = self.job_rows();
-        let running = all.iter().filter(|row| row.is_running()).count();
-        let total = all.len();
-        let rows: Vec<(JobRow, JobTail)> = all
-            .into_iter()
+        let tally = self.job_tally();
+        if !tally.shows() {
+            return None;
+        }
+        let now = now_ms();
+        let rows: Vec<(String, String, String, Hsla, Option<String>)> = self
+            .job_rows()
+            .iter()
             .take(20)
             .map(|row| {
-                let tail = self.job_tail(row.id());
-                (row, tail)
+                let color = match row.outcome() {
+                    JobOutcome::Running => ui::accent(),
+                    JobOutcome::Succeeded => ui::success(),
+                    JobOutcome::Failed => ui::danger(),
+                };
+                (
+                    row.id().to_string(),
+                    row.label().to_string(),
+                    row.status(),
+                    color,
+                    row.elapsed(now),
+                )
             })
             .collect();
-        let cancel = self.desktop.cancel_job_supported();
-        let color = if running > 0 {
+        let color = if tally.running > 0 {
             ui::accent()
         } else {
             ui::muted()
         };
-        let label = if running > 0 {
-            format!("{running} running")
-        } else {
-            format!("Jobs {total}")
-        };
         let weak = cx.entity().downgrade();
-        let closing = weak.clone();
-        chip_popover(
-            ChipPopoverOptions::new("jobs", IconName::Activity, color, label)
+        let ids: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
+        Some(chip_popover(
+            ChipPopoverOptions::new("jobs", IconName::Activity, color, tally.label())
                 .title("Background jobs")
-                .count(format!("{running}/{total}")),
+                .count(format!("{}/{}", tally.running, tally.total))
+                .row_click(std::rc::Rc::new(move |ix, _, cx| {
+                    if let Some(id) = ids.get(ix) {
+                        let _ = weak.update(cx, |this, cx| this.show_job(id, cx));
+                    }
+                })),
             move || {
                 rows.iter()
-                    .map(|(row, tail)| job_row(row, cancel, tail.clone(), &weak))
+                    .map(|(id, label, status, color, elapsed)| {
+                        let selector = format!("jobs-card-row-{id}");
+                        v_flex()
+                            .debug_selector(move || selector.clone())
+                            .gap_0p5()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .text_size(rems(12. / 16.))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .size(rems(6. / 16.))
+                                            .rounded_full()
+                                            .bg(*color),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(ui::mono())
+                                            .text_size(ui::code_rems(12.))
+                                            .text_color(ui::fg())
+                                            .child(label.clone()),
+                                    )
+                                    .child(
+                                        div().flex_none().text_color(*color).child(status.clone()),
+                                    ),
+                            )
+                            .when_some(elapsed.clone(), |d, elapsed| {
+                                d.child(
+                                    div()
+                                        .pl_4()
+                                        .min_w_0()
+                                        .text_size(ui::code_rems(11.))
+                                        .font_family(ui::mono())
+                                        .text_color(ui::faint())
+                                        .child(elapsed),
+                                )
+                            })
+                            .into_any_element()
+                    })
                     .collect()
             },
-        )
-        // A closed card shows no output: stop reading it.
-        .on_open_change(move |open, _, cx| {
-            if !*open {
-                let _ = closing.update(cx, |this, cx| this.stop_job_output(cx));
-            }
-        })
+        ))
     }
 
     /// Extension widgets (`setWidget`): one chip each, its lines on click.
@@ -384,31 +441,29 @@ impl SessionView {
             .collect()
     }
 
-    /// Helpers (subagents): "1/3" active of total; the card lists each with
-    /// its status, task (or, from the structured list, its model) and last
-    /// step, and opens the full Agents window.
-    fn render_helpers_chip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (active, rows) = if self.desktop.subagents_ready() {
+    /// The helpers (subagents) to list, and how many are active: the
+    /// structured list once the channel seeded it, the widget otherwise.
+    pub(super) fn helper_rows(&self) -> (usize, Vec<HelperRow>) {
+        if self.desktop.subagents_ready() {
             let agents = self.desktop.subagents();
             (
                 agents
                     .iter()
-                    .filter(|agent| {
-                        matches!(agent.status.as_str(), "running" | "queued" | "waiting")
-                    })
+                    .filter(|agent| gentle_core::activity::is_active_status(&agent.status))
                     .count(),
                 agents
                     .iter()
                     .take(20)
                     .map(|agent| {
                         (
+                            agent.id.clone(),
                             agent.agent.clone(),
                             agent.status.clone(),
                             crate::features::session::agents::status_color(&agent.status),
-                            agent.model.as_ref().map(|model| match &agent.thinking {
-                                Some(thinking) => format!("{model} · {thinking}"),
-                                None => model.clone(),
-                            }),
+                            gentle_core::activity::model_effort(
+                                agent.model.as_deref(),
+                                agent.thinking.as_deref(),
+                            ),
                             Some(agent.last_step.to_string()),
                         )
                     })
@@ -426,6 +481,7 @@ impl SessionView {
                         .map(|task| {
                             let s = &task.summary;
                             (
+                                s.id.clone(),
                                 s.agent.clone(),
                                 s.status.clone(),
                                 crate::features::session::agents::status_color(&s.status),
@@ -439,8 +495,28 @@ impl SessionView {
                 ),
                 None => (0, Vec::new()),
             }
-        };
-        let total = rows.len();
+        }
+    }
+
+    /// How many helpers there are, past the rows [`Self::helper_rows`] lists.
+    fn helper_total(&self) -> usize {
+        if self.desktop.subagents_ready() {
+            self.desktop.subagents().len()
+        } else {
+            self.activity
+                .agents
+                .as_ref()
+                .map_or(0, |activity| activity.tasks.len())
+        }
+    }
+
+    /// Helpers (subagents): "1/3" active of total; the card lists each with
+    /// its status, task (or, from the structured list, its model) and last
+    /// step, and opens the full Agents window. A row opens that helper's
+    /// activity ([`super::super::SessionEvent::OpenAgentActivity`]).
+    fn render_helpers_chip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (active, rows) = self.helper_rows();
+        let total = self.helper_total();
         let color = if active > 0 {
             ui::warning()
         } else {
@@ -448,6 +524,7 @@ impl SessionView {
         };
         let weak = cx.entity().downgrade();
         let open_agents = weak.clone();
+        let ids: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
         chip_popover(
             ChipPopoverOptions::new(
                 "helpers",
@@ -456,16 +533,35 @@ impl SessionView {
                 format!("{active}/{total}"),
             )
             .title("Helpers")
-            .count(format!("{active} active"))
+            .pill(
+                format!("{active} active"),
+                if active > 0 {
+                    ui::warning()
+                } else {
+                    ui::muted()
+                },
+            )
+            .pill(format!("{total} total"), ui::muted())
+            .row_click(std::rc::Rc::new(move |ix, _, cx| {
+                if let Some(id) = ids.get(ix).cloned() {
+                    let _ = weak.update(cx, |_, cx| {
+                        cx.emit(super::super::SessionEvent::OpenAgentActivity(id));
+                    });
+                }
+            }))
             .footer_action(Box::new(move |_window, cx| {
                 h_flex()
-                    .pt_1()
                     .child(
                         Button::new("helpers-open-agents")
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Users))
-                            .label(format!("Open Agents ({})", ui::shortcut_shift("A")))
+                            .label(ui::with_action_keys(
+                                "Open Agents",
+                                &crate::features::session::ToggleAgents,
+                                Some(crate::features::session::CONTEXT),
+                                cx,
+                            ))
                             .on_click(cx.listener({
                                 let open_agents = open_agents.clone();
                                 move |state: &mut PopoverState, _, window, cx| {
@@ -479,8 +575,10 @@ impl SessionView {
             })),
             move || {
                 rows.iter()
-                    .map(|(agent, status, color, label, step)| {
+                    .map(|(id, agent, status, color, label, step)| {
+                        let selector = format!("helper-row-{id}");
                         v_flex()
+                            .debug_selector(move || selector.clone())
                             .gap_0p5()
                             .child(
                                 h_flex()
@@ -679,6 +777,9 @@ pub(super) type ChipHeaderAction =
 /// popover from its click handler.
 pub(super) type ChipFooterAction = ChipHeaderAction;
 
+/// What a click on the card's row at this index does; the card closes first.
+pub(super) type ChipRowClick = std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
 /// The slots of a chip card's header, shared by every chip popover: the
 /// trigger's id, icon and color, its label, the card's title, and either a
 /// count in `ui::mono()` or a header action where the count would sit.
@@ -689,8 +790,10 @@ pub(super) struct ChipPopoverOptions {
     label: SharedString,
     title: SharedString,
     count: SharedString,
+    pills: Vec<(SharedString, Hsla)>,
     action: Option<ChipHeaderAction>,
     footer_action: Option<ChipFooterAction>,
+    row_click: Option<ChipRowClick>,
     mono: bool,
     ring: Option<(
         f32,
@@ -716,8 +819,10 @@ impl ChipPopoverOptions {
             label: label.into(),
             title: "".into(),
             count: "".into(),
+            pills: Vec::new(),
             action: None,
             footer_action: None,
+            row_click: None,
             mono: false,
             ring: None,
         }
@@ -732,6 +837,13 @@ impl ChipPopoverOptions {
     /// A right-side count in `ui::mono()` ("2/3", "3.4k of 200k").
     pub(super) fn count(mut self, count: impl Into<SharedString>) -> Self {
         self.count = count.into();
+        self
+    }
+
+    /// A right-side count pill (`ui::chip`); several sit side by side, as
+    /// Helpers' active and total.
+    pub(super) fn pill(mut self, text: impl Into<SharedString>, color: Hsla) -> Self {
+        self.pills.push((text.into(), color));
         self
     }
 
@@ -761,9 +873,16 @@ impl ChipPopoverOptions {
         self
     }
 
-    /// A bottom control inside the card body (see [`ChipFooterAction`]).
+    /// A bottom control under the card's list, kept in view while it scrolls
+    /// (see [`ChipFooterAction`]).
     pub(super) fn footer_action(mut self, action: ChipFooterAction) -> Self {
         self.footer_action = Some(action);
+        self
+    }
+
+    /// Rows that act on click (see [`ChipRowClick`]).
+    pub(super) fn row_click(mut self, click: ChipRowClick) -> Self {
+        self.row_click = Some(click);
         self
     }
 
@@ -788,8 +907,10 @@ pub(super) fn chip_popover(
         label,
         title,
         count,
+        pills,
         action,
         footer_action,
+        row_click,
         mono,
         ring,
     } = options;
@@ -831,10 +952,17 @@ pub(super) fn chip_popover(
                             .build(window, cx)
                         })
                     })
-                    .child(context_ring(percent, color, hovered && !compacting)),
+                    .child(ui::progress_ring(
+                        percent / 100.,
+                        color,
+                        hovered && !compacting,
+                        rems(25. / 16.),
+                    )),
             )
     } else {
-        Button::new(SharedString::from(format!("{id}-chip")))
+        let selector = format!("{id}-chip");
+        Button::new(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
             .ghost()
             .xsmall()
             .text_color(color)
@@ -851,20 +979,83 @@ pub(super) fn chip_popover(
             popover.open(open).on_open_change(move |open, _, cx| {
                 let _ = session.update(cx, |session, cx| {
                     session.usage.context_details_open = *open && !session.usage.compacting;
+                    if !session.usage.context_details_open {
+                        session.usage.session_details_expanded = false;
+                        session.live.escape_closed = Some(std::time::Instant::now());
+                    }
                     cx.notify();
                 });
             })
         })
         .content(move |_, window, cx| {
+            // The card never outgrows the window: the list yields first,
+            // the header and footer stay.
+            let card_max = window.viewport_size().height * 0.6;
+            let rows = body();
+            // Rows that act on click take the keyboard too: ↑/↓ move a
+            // highlight, Enter does what a click on it does.
+            let keys = row_click.as_ref().map(|click| {
+                let keys =
+                    ui::PopoverKeys::new(SharedString::from(format!("{id}-keys")), 0, window, cx);
+                (keys, click.clone())
+            });
+            let cursor = keys.as_ref().map(|(keys, _)| keys.cursor(cx));
+            let scroll = match &keys {
+                Some((keys, _)) => keys.scroll(cx),
+                None => window
+                    .use_keyed_state(
+                        SharedString::from(format!("{id}-popover-scroll")),
+                        cx,
+                        |_, _| ScrollHandle::new(),
+                    )
+                    .read(cx)
+                    .clone(),
+            };
+            let len = rows.len();
+            let list = v_flex()
+                .id(SharedString::from(format!("{id}-popover-list")))
+                .min_h_0()
+                .flex_shrink(1.)
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
+                .gap_1p5()
+                .children(rows.into_iter().enumerate().map(|(ix, row)| {
+                    let Some(click) = row_click.clone() else {
+                        return row;
+                    };
+                    div()
+                        .id((SharedString::from(format!("{id}-row")), ix))
+                        .px_1()
+                        .py_0p5()
+                        .rounded(px(ui::ISLAND_ROW))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(ui::surface_hover()))
+                        .when(cursor == Some(ix), |d| d.bg(ui::surface_hover()))
+                        .on_click(cx.listener(move |state: &mut PopoverState, _, window, cx| {
+                            state.dismiss(window, cx);
+                            click(ix, window, cx);
+                        }))
+                        .child(row)
+                        .into_any_element()
+                }));
+            let list = match keys {
+                Some((keys, click)) => keys.list(list, len, move |ix, state, window, cx| {
+                    state.dismiss(window, cx);
+                    click(ix, window, cx);
+                }),
+                None => list,
+            };
             ui::island(cx)
                 .w_full()
                 .child(ui::popover_in(
                     ElementId::Name(format!("{id}-content-in").into()),
                     v_flex()
+                        .max_h(card_max)
                         .p_3()
                         .gap_2()
                         .child(
                             h_flex()
+                                .flex_none()
                                 .gap_2()
                                 .child(Icon::new(icon).small().text_color(
                                     if id == "context-ring" {
@@ -894,79 +1085,37 @@ pub(super) fn chip_popover(
                                             .child(count.clone()),
                                     )
                                 })
+                                .when(!pills.is_empty(), |d| {
+                                    d.child(h_flex().flex_none().gap_1().children(
+                                        pills.iter().map(|(text, color)| {
+                                            let selector = format!("{id}-pill-{text}");
+                                            ui::chip(text.clone(), *color)
+                                                .debug_selector(move || selector.clone())
+                                        }),
+                                    ))
+                                })
                                 .when_some(action.as_ref(), |d, build| d.child(build(window, cx))),
                         )
                         .child(
                             v_flex()
-                                .id(SharedString::from(format!("{id}-popover-list")))
+                                .relative()
+                                .min_h_0()
+                                .flex_shrink(1.)
                                 .max_h(rems(380. / 16.))
-                                .overflow_y_scroll()
-                                .gap_1p5()
-                                .children(body())
-                                .when_some(footer_action.as_ref(), |d, build| {
-                                    d.child(build(window, cx))
-                                }),
-                        ),
+                                .child(list)
+                                .child(div().absolute().inset_0().child(ui::scrollbar(&scroll))),
+                        )
+                        .when_some(footer_action.as_ref(), |d, build| {
+                            d.child(div().flex_none().child(build(window, cx)))
+                        }),
                 ))
                 .into_any_element()
         })
 }
 
-fn context_ring(percent: f32, color: Hsla, hovered: bool) -> impl IntoElement {
-    let fraction = if percent.is_finite() {
-        percent.clamp(0., 100.) / 100.
-    } else {
-        0.
-    };
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let center = bounds.center();
-            let radius = bounds.size.width.min(bounds.size.height) * (17. / 25.) / 2. - px(1.5);
-            if hovered {
-                window.paint_quad(
-                    fill(bounds, ui::surface_hover().opacity(0.6))
-                        .corner_radii(bounds.size.width.min(bounds.size.height) / 2.),
-                );
-            }
-            let outer_radius = radius + px(1.);
-            let track_bounds = Bounds::new(
-                point(center.x - outer_radius, center.y - outer_radius),
-                size(outer_radius * 2., outer_radius * 2.),
-            );
-            window.paint_quad(
-                outline(track_bounds, ui::border_strong(), BorderStyle::Solid)
-                    .border_widths(px(2.))
-                    .corner_radii(outer_radius),
-            );
-            let draw = |window: &mut Window, fraction: f32, color: Hsla| {
-                if fraction <= 0. {
-                    return;
-                }
-                let segments = (64. * fraction).ceil() as usize;
-                let mut path = PathBuilder::stroke(px(2.));
-                for i in 0..=segments {
-                    let angle = -std::f32::consts::FRAC_PI_2
-                        + std::f32::consts::TAU * fraction * i as f32 / segments as f32;
-                    let point = point(
-                        center.x + radius * angle.cos(),
-                        center.y + radius * angle.sin(),
-                    );
-                    if i == 0 {
-                        path.move_to(point);
-                    } else {
-                        path.line_to(point);
-                    }
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            };
-            draw(window, fraction, color);
-        },
-    )
-    .size(rems(25. / 16.))
-}
+/// A helper as its rows show it: id, name, status, status color, task or
+/// model, last step.
+pub(super) type HelperRow = (String, String, String, Hsla, Option<String>, Option<String>);
 
 /// `Claude rate limit warning: 51% used (seven_day)` → (51, `seven_day`).
 pub(in crate::features::session) fn parse_rate_limit(message: &str) -> Option<(u32, String)> {

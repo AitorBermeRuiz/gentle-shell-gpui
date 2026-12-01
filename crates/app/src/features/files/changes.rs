@@ -135,6 +135,13 @@ pub struct ChangesView {
     root: PathBuf,
     /// `None` until the first read, `Some(None)` outside a git work tree.
     repo: Option<Option<Repo>>,
+    /// The work tree shown once the sidebar picked it from the focused tab
+    /// ([`Self::show_worktree`]); until then the root's, found by the first
+    /// read.
+    worktree: Option<PathBuf>,
+    /// [`Self::worktree`]'s shortened path when it is another worktree than
+    /// the root's, named over the list.
+    worktree_label: Option<String>,
     /// Group by folder (the default) or the flat list; the choice is saved
     /// in the app's settings as `changesGroupByFolder`.
     tree_mode: bool,
@@ -197,6 +204,8 @@ impl ChangesView {
         let mut this = Self {
             root,
             repo: None,
+            worktree: None,
+            worktree_label: None,
             tree_mode: themes::store_path()
                 .as_deref()
                 .is_none_or(read_group_by_folder),
@@ -261,8 +270,20 @@ impl ChangesView {
         self.repo.as_ref()?.as_ref().map(|repo| &repo.tree)
     }
 
-    fn repository_path(&self) -> Option<String> {
-        self.repo.as_ref()?.as_ref()?.repository.clone()
+    /// The line over the list saying where the changes are: another
+    /// worktree the focused tab works in, or the repository the root is
+    /// nested in.
+    fn location(&self) -> Option<String> {
+        let repo = self.repo.as_ref()?.as_ref()?;
+        match &self.worktree_label {
+            Some(label) if self.worktree.as_ref() == Some(&repo.toplevel) => {
+                Some(format!("Worktree: {label}"))
+            }
+            _ => repo
+                .repository
+                .as_ref()
+                .map(|path| format!("Repository: {path}")),
+        }
     }
 
     fn toplevel(&self) -> Option<PathBuf> {
@@ -270,6 +291,25 @@ impl ChangesView {
             .as_ref()?
             .as_ref()
             .map(|repo| repo.toplevel.clone())
+    }
+
+    /// Show the work tree at `toplevel`: the root's, or (`other`) another
+    /// worktree of its repository the focused tab works in.
+    pub fn show_worktree(&mut self, toplevel: PathBuf, other: bool, cx: &mut Context<Self>) {
+        if self.worktree.as_ref() == Some(&toplevel) {
+            return;
+        }
+        self.worktree_label = other.then(|| git::short_path(&toplevel));
+        let moved = self.toplevel().as_ref() != Some(&toplevel);
+        self.worktree = Some(toplevel);
+        if moved {
+            // An error from the work tree shown before is not this one's.
+            self.error = None;
+            if self.visible {
+                self.refresh(cx);
+            }
+        }
+        cx.notify();
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -283,15 +323,23 @@ impl ChangesView {
 
     fn status_job(&self) -> impl Future<Output = Option<Repo>> + Send + 'static + use<> {
         let root = self.root.clone();
-        let known = self.toplevel();
+        let known = self.worktree.clone().or_else(|| self.toplevel());
         async move {
             let toplevel = known.or_else(|| git::toplevel(&root))?;
             Repo::read(&root, toplevel)
         }
     }
 
+    /// Adopt a read; one of a work tree no longer shown
+    /// ([`Self::show_worktree`]) is dropped.
     fn apply(&mut self, repo: Option<Repo>, cx: &mut Context<Self>) {
-        if self.repo.as_ref() == Some(&repo) {
+        if self.repo.as_ref() == Some(&repo)
+            || repo.as_ref().is_some_and(|repo| {
+                self.worktree
+                    .as_ref()
+                    .is_some_and(|shown| *shown != repo.toplevel)
+            })
+        {
             return;
         }
         let before = self.change_count();
@@ -1475,10 +1523,9 @@ impl Render for ChangesView {
             .on_action(cx.listener(Self::stage_selected))
             .on_action(cx.listener(Self::unstage_selected))
             .child(self.render_header(cx))
-            .when_some(self.repository_path(), |d, path| {
-                let line = format!("Repository: {path}");
-                // The tail (the repository's own name) is what a narrow
-                // sidebar cuts, so the tooltip carries the whole line.
+            .when_some(self.location(), |d, line| {
+                // The tail (the repository's or worktree's own name) is what
+                // a narrow sidebar cuts, so the tooltip carries the whole line.
                 let tip = line.clone();
                 d.child(
                     div()
@@ -1700,6 +1747,50 @@ mod tests {
                         "Untracked c.txt"
                     ]
                 );
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn a_followed_worktree_drops_reads_of_the_one_shown_before(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join("shop");
+        let linked = std::env::temp_dir().join("shop.worktrees").join("login");
+        let (view, cx) =
+            cx.add_window_view(|window, cx| ChangesView::new(root.clone(), window, cx));
+        let repo = |toplevel: &std::path::PathBuf, file: &str| Repo {
+            toplevel: toplevel.clone(),
+            tree: parse_status_v2(&format!("? {file}\0")),
+            repository: None,
+            stashes: 0,
+        };
+        let files = |view: &ChangesView| -> Vec<String> {
+            rows(view)
+                .into_iter()
+                .filter(|row| !row.contains("folded"))
+                .collect()
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                // Hidden, so no git runs on these made-up folders.
+                view.visible = false;
+                view.tree_mode = false;
+                view.apply(Some(repo(&root, "root.txt")), cx);
+                view.show_worktree(linked.clone(), true, cx);
+                // A read of the root still running when the tab moved.
+                view.apply(Some(repo(&root, "late.txt")), cx);
+                assert_eq!(files(view), ["Untracked root.txt"]);
+                view.apply(Some(repo(&linked, "login.txt")), cx);
+                assert_eq!(files(view), ["Untracked login.txt"]);
+                let location = view.location().unwrap();
+                assert!(location.starts_with("Worktree: ") && location.ends_with("login"));
+                // Back on a tab at the root.
+                view.show_worktree(root.clone(), false, cx);
+                view.apply(Some(repo(&linked, "login-late.txt")), cx);
+                assert_eq!(files(view), ["Untracked login.txt"]);
+                view.apply(Some(repo(&root, "root.txt")), cx);
+                assert_eq!(files(view), ["Untracked root.txt"]);
+                assert_eq!(view.location(), None);
             });
         });
     }

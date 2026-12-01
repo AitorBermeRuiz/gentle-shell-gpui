@@ -2391,7 +2391,7 @@ dependencies = [
 
 [[package]]
 name = "gentle-core"
-version = "0.1.28"
+version = "0.1.30"
 dependencies = [
  "markdown",
  "regex",
@@ -2401,7 +2401,7 @@ dependencies = [
 
 [[package]]
 name = "gentle-shell-gpui"
-version = "0.1.28"
+version = "0.1.30"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -5668,7 +5668,7 @@ dependencies = [
 
 [[package]]
 name = "pi-rpc"
-version = "0.1.28"
+version = "0.1.30"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -9831,8 +9831,6 @@ checksum = "163b33ed8786455e2fa5d72f554057ce3f3182425434f756cd39c99839d88e23"
 [[package]]
 name = "xim-ctext"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ac61a7062c40f3c37b6e82eeeef835d5cc7824b632a72784a89b3963c33284c"
 dependencies = [
  "encoding_rs",
 ]

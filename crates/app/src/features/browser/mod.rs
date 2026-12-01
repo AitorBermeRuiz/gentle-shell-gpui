@@ -245,7 +245,7 @@ const PUMP_EVERY: Duration = Duration::from_millis(16);
 const PUMP_IDLE: Duration = Duration::from_millis(100);
 
 /// `bounds` (window coordinates) as `wry` takes them.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn logical_rect(bounds: Bounds<Pixels>) -> wry::Rect {
     wry::Rect {
         position: wry::dpi::LogicalPosition::new(
@@ -1176,6 +1176,8 @@ impl Render for BrowserPanel {
                 .size_full()
                 .rounded_xl()
                 .bg(ui::panel())
+                .border_1()
+                .border_color(crate::shared::panel_borders::edge(cx))
                 .overflow_hidden()
                 .child(self.header(cx))
                 .child(self.body(cx))

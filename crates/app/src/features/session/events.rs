@@ -146,7 +146,7 @@ impl SessionView {
                     && self.desktop.sections().todo().is_none()
                     && let Some(tasks) = tools::todo_tasks(details)
                 {
-                    self.todo.apply(tasks);
+                    self.apply_todo(tasks, cx);
                 }
                 self.activity.tool_ended(event);
                 if event["toolName"] == "gentle_design"
@@ -315,8 +315,10 @@ impl SessionView {
             UiMethod::SetEditorText { text } => {
                 self.composer
                     .update(cx, |state, cx| state.set_value(text, window, cx));
-                // The whole text was replaced: no paste's token is left in it.
+                // The whole text was replaced: no paste's or image's token is
+                // left in it.
                 self.pasted.clear();
+                self.attachments.clear();
             }
             _ => {}
         }

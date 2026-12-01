@@ -39,6 +39,7 @@ pub struct MemoryView {
     /// loaded; loading more keeps it there until a page holds it.
     extra: Option<i64>,
     list_scroll: ScrollHandle,
+    detail_scroll: ScrollHandle,
     error: Option<String>,
     loading: bool,
     _load: Task<()>,
@@ -75,6 +76,7 @@ impl MemoryView {
             focus: target.observation,
             extra: None,
             list_scroll: ScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
             error: None,
             loading: false,
             _load: Task::ready(()),

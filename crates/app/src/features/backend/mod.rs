@@ -281,8 +281,9 @@ pub fn arch(choice: &Backend) -> Option<&'static str> {
     }
 }
 
-/// The backend user's home folder, asked once per backend.
-fn remote_home(choice: &Backend) -> Option<String> {
+/// The backend user's home folder, as the backend reads it, asked once per
+/// backend. Blocking.
+pub fn remote_home(choice: &Backend) -> Option<String> {
     static HOMES: LazyLock<Mutex<HashMap<Backend, String>>> = LazyLock::new(Mutex::default);
     if let Some(home) = HOMES.lock().ok()?.get(choice) {
         return Some(home.clone());

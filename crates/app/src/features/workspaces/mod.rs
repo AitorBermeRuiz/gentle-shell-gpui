@@ -33,6 +33,10 @@ pub struct SavedPane {
     /// The conversation an agent pane had, resumed when it still exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<PathBuf>,
+    /// What the pane was called (an agent's session name or first prompt),
+    /// shown on its tab until the pane is built again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -304,6 +308,10 @@ pub struct SavedState {
         deserialize_with = "known_or_none"
     )]
     pub presentation: Option<LayoutProfiles>,
+    /// Folders last opened or closed as workspaces (canonical roots), most
+    /// recent first: the explorer's and the palette's recent folders.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_folders: Vec<PathBuf>,
 }
 
 // Read both spellings independently so a mixed-version file is not rejected
@@ -330,6 +338,8 @@ struct SavedStateOnDisk {
     tabs_sidebar_hidden: bool,
     #[serde(default, deserialize_with = "known_or_none")]
     presentation: Option<LayoutProfiles>,
+    #[serde(default)]
+    recent_folders: Vec<PathBuf>,
 }
 
 impl From<SavedStateOnDisk> for SavedState {
@@ -348,6 +358,7 @@ impl From<SavedStateOnDisk> for SavedState {
             sidebar_compact: state.sidebar_compact,
             tabs_sidebar_hidden: state.tabs_sidebar_hidden,
             presentation: state.presentation,
+            recent_folders: state.recent_folders,
         }
     }
 }
@@ -374,6 +385,7 @@ impl Default for SavedState {
             sidebar_compact: false,
             tabs_sidebar_hidden: false,
             presentation: None,
+            recent_folders: Vec::new(),
         }
     }
 }

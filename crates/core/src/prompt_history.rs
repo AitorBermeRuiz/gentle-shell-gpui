@@ -71,6 +71,17 @@ impl PromptHistory {
         }
     }
 
+    /// Search this tab's existing history, newest first, without changing its cursor.
+    pub fn search(&self, query: &str) -> Vec<&str> {
+        let query = query.trim().to_lowercase();
+        self.entries
+            .iter()
+            .rev()
+            .filter(|entry| entry.as_str() != "/history" && entry.to_lowercase().contains(&query))
+            .map(String::as_str)
+            .collect()
+    }
+
     /// Whether the composer shows a recalled prompt rather than the draft.
     pub fn browsing(&self) -> bool {
         self.at.is_some()
@@ -140,6 +151,15 @@ mod tests {
         h.seed(["old one", "older two", "new one"]);
         assert_eq!(h.newer(), Some("older two"));
         assert_eq!(h.newer(), Some(""));
+    }
+
+    #[test]
+    fn search_is_case_insensitive_newest_first_and_keeps_cursor() {
+        let mut h = history(&["Fix tests", "another prompt", "fix formatting", "/history"]);
+        assert_eq!(h.search(" FIX "), vec!["fix formatting", "Fix tests"]);
+        assert_eq!(h.search("").len(), 3);
+        assert!(!h.browsing());
+        assert_eq!(h.older("draft"), Some("/history"));
     }
 
     #[test]

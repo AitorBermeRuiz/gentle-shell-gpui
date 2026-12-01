@@ -290,7 +290,7 @@ impl SessionView {
         });
         let question = sections.question_pending();
         if let Some(tasks) = todo {
-            self.todo.apply(tasks);
+            self.apply_todo(tasks, cx);
         }
         if context_changed && let Some(context) = context {
             let (percent, tokens, window) = context.unwrap_or((None, None, None));
@@ -850,7 +850,7 @@ impl SessionView {
             Preload::Shown(file) if file.messages == messages => {}
             Preload::Shown(file) => {
                 self.prompt_history = file.history;
-                self.todo.apply(file.todo);
+                self.todo.load(file.todo);
                 if messages.is_empty() {
                     self.transcript.load_messages(&[]);
                 }
@@ -907,11 +907,17 @@ impl SessionView {
     pub(super) fn refresh_stats(&mut self, cx: &mut Context<Self>) {
         self.usage.context_revision = self.usage.context_revision.wrapping_add(1);
         let revision = self.usage.context_revision;
+        let generation = self.usage.session_stats_generation;
+        let conversation = self.conversation();
         self.request(
             json!({"type": "get_session_stats"}),
             cx,
             move |this, result, cx| {
-                this.apply_stats_at(revision, result, cx);
+                if this.usage.session_stats_generation == generation
+                    && this.conversation() == conversation
+                {
+                    this.apply_stats_at(revision, result, cx);
+                }
             },
         );
     }
@@ -928,6 +934,15 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         self.usage.context_stats_received = true;
+        if self
+            .usage
+            .session_stats_revision
+            .is_none_or(|last| revision >= last)
+        {
+            self.usage.session_stats_revision = Some(revision);
+            self.usage.session_stats_failed = result.is_err();
+            self.usage.session_stats = result.as_ref().ok().map(gentle_core::session_stats::rows);
+        }
         if let Ok(stats) = result {
             self.usage.cost = stats["cost"].as_f64().unwrap_or(0.0);
             let percent = stats["contextUsage"]["percent"].as_f64();
@@ -991,7 +1006,7 @@ impl SessionView {
                 && name == "todo"
                 && let Some(tasks) = gentle_core::tools::todo_tasks(details)
             {
-                self.todo.apply(tasks);
+                self.todo.load(tasks);
                 return;
             }
         }
@@ -1044,6 +1059,10 @@ impl SessionView {
     /// command list): Pi replaces the session on the same backend, so the
     /// conversation and the channel start over on the one it reports.
     pub(super) fn replace_session(&mut self, command: Value, cx: &mut Context<Self>) {
+        if self.fork_pending {
+            self.note("Wait for the conversation fork to finish.".into(), cx);
+            return;
+        }
         // Counted when asked, not on the answer: what the backend says while
         // it switches (the new session's startup notices) is the new one's.
         let before = self.conversation;
@@ -1064,6 +1083,10 @@ impl SessionView {
 
     /// RPC `switch_session` to a saved conversation.
     pub fn open_session(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.fork_pending {
+            self.note("Wait for the conversation fork to finish.".into(), cx);
+            return;
+        }
         // Another conversation, counted when asked (see `replace_session`);
         // resuming the one shown (at launch, on a restart) is not.
         let before = self.conversation;
@@ -1111,6 +1134,51 @@ impl SessionView {
                 // `sync_chrome` (after this) tells the window.
                 this.session_name = Some(name);
             }
+        });
+    }
+
+    /// The first prompt of a conversation without a name: ask the tab's
+    /// model, once, for a short title (as Tern names its tabs), and name the
+    /// session with it, unless a name arrived meanwhile or the conversation
+    /// changed. Commands and `!shell` lines are not prompts to title.
+    fn ask_title(&mut self, text: &str, cx: &mut Context<Self>) {
+        let text = text.trim();
+        let first = !self
+            .transcript
+            .items
+            .iter()
+            .any(|item| matches!(item, gentle_core::transcript::Item::User { .. }));
+        if text.is_empty()
+            || text.starts_with('/')
+            || text.starts_with('!')
+            || !first
+            || self.session_name.is_some()
+            || self.title_asked == Some(self.conversation)
+        {
+            return;
+        }
+        let conversation = self.conversation;
+        self.title_asked = Some(conversation);
+        let cwd = self.cwd.clone();
+        let model = self
+            .models
+            .current
+            .as_ref()
+            .map(|m| format!("{}/{}", m.provider, m.id));
+        let asked = gentle_core::session_title::prompt(text);
+        self._title_task = cx.spawn(async move |this, cx| {
+            let reply = cx
+                .background_executor()
+                .spawn(async move { title_reply(&cwd, model.as_deref(), &asked) })
+                .await;
+            let Some(title) = reply.as_deref().and_then(gentle_core::session_title::parse) else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.conversation == conversation && this.session_name.is_none() {
+                    this.rename(title, cx);
+                }
+            });
         });
     }
 
@@ -1219,6 +1287,7 @@ impl SessionView {
         // skill invocation: with another prompt pending, its position is not
         // known.
         if !steer {
+            self.ask_title(&text, cx);
             let shown = images.iter().map(|a| a.image.clone()).collect();
             let idle = !self.busy();
             self.live
@@ -1359,6 +1428,27 @@ fn export_file_stem(title: &str) -> String {
     } else {
         stem.to_string()
     }
+}
+
+/// How long a title may take before the tab keeps its first-prompt title.
+const TITLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Run the user's Gentle Shell once, in print mode without a session, tools
+/// or thinking, on `asked`, with the tab's `model` when known; its stdout.
+/// Blocking; call off the UI thread.
+fn title_reply(cwd: &std::path::Path, model: Option<&str>, asked: &str) -> Option<String> {
+    let spec = crate::features::backend::shell_spec(cwd).ok()?;
+    let mut args = vec!["--print", "--no-session", "--no-tools", "--thinking", "off"];
+    if let Some(model) = model {
+        args.extend(["--model", model]);
+    }
+    let mut command = spec.print_command(args);
+    command
+        .arg(asked)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let (ok, out) = pi_rpc::output_within(&mut command, TITLE_TIMEOUT)?;
+    ok.then_some(out)
 }
 
 #[cfg(test)]

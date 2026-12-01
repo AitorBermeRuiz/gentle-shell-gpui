@@ -13,18 +13,21 @@ fn sample() -> SavedState {
         cwd: PathBuf::from("/tmp/project"),
         path: None,
         session: Some(PathBuf::from("/tmp/sessions/a.jsonl")),
+        title: None,
     };
     let terminal = SavedPane {
         kind: PaneKind::Terminal,
         cwd: PathBuf::from("/tmp/project"),
         path: None,
         session: None,
+        title: None,
     };
     let file = SavedPane {
         kind: PaneKind::File,
         cwd: PathBuf::from("/tmp/project"),
         path: Some(PathBuf::from("/tmp/project/README.md")),
         session: None,
+        title: None,
     };
     SavedState {
         version: VERSION,
@@ -77,7 +80,29 @@ fn sample() -> SavedState {
         files_sidebar_width: 350.,
         sidebar_compact: true,
         tabs_sidebar_hidden: true,
+        recent_folders: vec![PathBuf::from("/tmp/deleted"), PathBuf::from("/tmp/project")],
     }
+}
+
+/// Recent folders round-trip in order; a file from before them loads with
+/// none, and an empty list stays out of the file.
+#[test]
+fn recent_folders_are_optional() {
+    let state = sample();
+    let json = serde_json::to_value(&state).unwrap();
+    assert_eq!(
+        json["recent_folders"],
+        serde_json::json!(["/tmp/deleted", "/tmp/project"])
+    );
+    let back: SavedState = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(back.recent_folders, state.recent_folders);
+    let mut legacy = json;
+    legacy.as_object_mut().unwrap().remove("recent_folders");
+    let old: SavedState = serde_json::from_value(legacy).unwrap();
+    assert!(old.recent_folders.is_empty());
+    assert_eq!(old.workspaces, state.workspaces);
+    let empty = serde_json::to_value(SavedState::default()).unwrap();
+    assert!(empty.get("recent_folders").is_none());
 }
 
 /// An icon or color saved by a newer build reads as unset, keeping the rest

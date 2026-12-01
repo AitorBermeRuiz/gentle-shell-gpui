@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use super::attachments::{AttachedFile, Attachment, Loaded};
 use super::{AgentsTab, SessionView};
+use crate::features::agents_dock::AgentsDock;
 use crate::features::files::FileDrag;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
@@ -156,6 +157,28 @@ fn open<'a>(
     cx: &'a mut TestAppContext,
 ) -> (Entity<SessionView>, &'a mut VisualTestContext) {
     let (view, cx) = agents_host(cx);
+    seed(&view, methods, cx);
+    (view, cx)
+}
+
+/// Probe the tab's channel with `methods` and list one running job
+/// (`job-1`) and one helper (`agent-1`).
+fn seed(view: &Entity<SessionView>, methods: &[&str], cx: &mut VisualTestContext) {
+    seed_jobs(
+        view,
+        methods,
+        json!([{"id": "job-1", "label": "npm test", "status": "running", "startedAt": 1}]),
+        cx,
+    );
+}
+
+/// [`seed`] with `jobs` as the job list.
+fn seed_jobs(
+    view: &Entity<SessionView>,
+    methods: &[&str],
+    jobs: Value,
+    cx: &mut VisualTestContext,
+) {
     let mut all = vec![
         "capabilities",
         "get_snapshot",
@@ -189,15 +212,84 @@ fn open<'a>(
                 "usage": {"total": 100, "cost": 0.01},
             }]}),
         ));
-        let jobs = desktop.supervision_seed().sends.remove(0);
+        let list = desktop.supervision_seed().sends.remove(0);
         desktop.supervision_apply(&response(
-            jobs.request.request_id(),
-            json!({"jobs": [{"id": "job-1", "label": "npm test", "status": "running", "startedAt": 1}]}),
+            list.request.request_id(),
+            json!({ "jobs": jobs }),
         ));
         assert!(desktop.jobs_ready() && desktop.subagents_ready());
     });
-    (view, cx)
 }
+
+/// A tab beside the docked Agents panel, as the workspace's right sidebar
+/// shows it, with the Agents window's modal layer over both.
+struct DockHost {
+    session: Entity<SessionView>,
+    dock: Entity<AgentsDock>,
+}
+
+impl Render for DockHost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let overlay = SessionView::agents_overlay(&self.session, cx);
+        div()
+            .relative()
+            .size_full()
+            .child(
+                h_flex()
+                    .size_full()
+                    .child(div().w(px(480.)).h_full().child(self.session.clone()))
+                    .child(div().w(px(300.)).h_full().child(self.dock.clone())),
+            )
+            .children(overlay)
+    }
+}
+
+/// [`open`]'s tab beside a docked Agents panel that shows nothing yet.
+fn docked<'a>(
+    methods: &[&str],
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<SessionView>,
+    Entity<AgentsDock>,
+    &'a mut VisualTestContext,
+) {
+    let (session, dock, cx) = dock_host(cx);
+    seed(&session, methods, cx);
+    (session, dock, cx)
+}
+
+/// A tab with no helpers beside a docked Agents panel that shows nothing.
+fn dock_host(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<SessionView>,
+    Entity<AgentsDock>,
+    &mut VisualTestContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let cwd = std::env::temp_dir();
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let session = cx.new(|cx| {
+            let mut view = SessionView::new(cwd, None, window, cx, false);
+            view.backend.started = true;
+            view.usage.context_test_ready = true;
+            view.usage.context_stats_received = true;
+            view
+        });
+        DockHost {
+            session,
+            dock: cx.new(|_| AgentsDock::default()),
+        }
+    });
+    let (session, dock) = host.read_with(cx, |host, _| (host.session.clone(), host.dock.clone()));
+    (session, dock, cx)
+}
+
+const THREAD: &str = r#"{"id": "agent-1", "version": 3, "dropped": 0, "truncated": false,
+    "items": [{"kind": "text", "text": "Mapping the repository layout."}]}"#;
 
 fn drawn(cx: &mut VisualTestContext, selector: &'static str) -> bool {
     cx.run_until_parked();
@@ -316,6 +408,130 @@ fn the_activity_tab_reads_a_thread_the_widget_did_not_publish(cx: &mut TestAppCo
     });
 }
 
+/// A helper's answer reads like the transcript's: Markdown, its code in the
+/// transcript's card (S14).
+#[gpui::test]
+fn the_activity_tab_draws_a_helpers_answer_as_markdown(cx: &mut TestAppContext) {
+    let (view, cx) = open(&["get_subagent_thread"], cx);
+    view.update(cx, |view, cx| {
+        view.open_agents_panel(AgentsTab::Activity, cx)
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, _| view.desktop.output_mut().refresh_thread());
+    answer(
+        &view,
+        cx,
+        json!({
+            "id": "agent-1", "version": 3, "dropped": 0, "truncated": false,
+            "items": [{"kind": "text", "text": "Found the entry point:\n\n```rust\nfn main() {}\n```"}],
+        }),
+    );
+    assert!(drawn(cx, "agent-thread"));
+    assert!(drawn(cx, "code-language"));
+}
+
+/// The state an answer's Markdown lives in (its selection, its layout)
+/// stays while the polled thread updates, and goes when the tab closes.
+#[gpui::test]
+fn a_helpers_answer_keeps_its_markdown_while_the_thread_updates(cx: &mut TestAppContext) {
+    let (view, cx) = open(&["get_subagent_thread"], cx);
+    view.update(cx, |view, cx| {
+        view.open_agents_panel(AgentsTab::Activity, cx)
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, _| view.desktop.output_mut().refresh_thread());
+    let first = "Mapping the **repository**";
+    answer(
+        &view,
+        cx,
+        json!({
+            "id": "agent-1", "version": 3, "dropped": 0, "truncated": false,
+            "items": [{"kind": "text", "text": first}],
+        }),
+    );
+    assert!(drawn(cx, "agent-thread"));
+    let state = view.read_with(cx, |view, _| {
+        let cache = view.agents_panel.thread_markdown.borrow();
+        assert_eq!(cache.id, "agent-1");
+        assert_eq!(cache.blocks.len(), 1);
+        let (state, pushed, _) = &cache.blocks[&(0, 0)];
+        assert_eq!(*pushed, first.len());
+        state.clone()
+    });
+
+    // The next poll (`sinceVersion` 3) brings the text grown and a new item.
+    view.update(cx, |view, _| view.desktop.output_mut().refresh_thread());
+    let grown = "Mapping the **repository** layout.";
+    answer(
+        &view,
+        cx,
+        json!({
+            "id": "agent-1", "version": 4, "dropped": 0, "truncated": false,
+            "items": [
+                {"kind": "text", "text": grown},
+                {"kind": "note", "text": "Reading Cargo.toml"},
+            ],
+        }),
+    );
+    assert!(drawn(cx, "agent-thread"));
+    view.read_with(cx, |view, _| {
+        let cache = view.agents_panel.thread_markdown.borrow();
+        assert_eq!(cache.blocks.len(), 1);
+        let (kept, pushed, _) = &cache.blocks[&(0, 0)];
+        assert_eq!(kept.entity_id(), state.entity_id(), "the same state");
+        assert_eq!(*pushed, grown.len());
+    });
+
+    let weak = state.downgrade();
+    drop(state);
+    view.update(cx, |view, cx| view.close_agents(cx));
+    assert!(!drawn(cx, "agent-thread"));
+    view.read_with(cx, |view, _| {
+        let cache = view.agents_panel.thread_markdown.borrow();
+        assert!(cache.blocks.is_empty() && cache.id.is_empty());
+    });
+    assert!(weak.upgrade().is_none(), "released when the tab closes");
+}
+
+/// Showing another helper's thread lets the last one's Markdown go.
+#[gpui::test]
+fn another_helpers_thread_releases_the_last_ones_markdown(cx: &mut TestAppContext) {
+    let (view, cx) = agents_host(cx);
+    view.update(cx, |view, cx| {
+        let activity = json!({
+            "schema": gentle_core::activity::SCHEMA,
+            "tasks": [
+                {"summary": {"id": "t1", "agent": "scout", "status": "done"},
+                 "thread": {"items": [{"kind": "text", "text": "First **answer**"}]}},
+                {"summary": {"id": "t2", "agent": "worker", "status": "done"},
+                 "thread": {"items": [
+                     {"kind": "text", "text": "Second"},
+                     {"kind": "text", "text": "answer"},
+                 ]}},
+            ],
+        });
+        view.activity.agents = gentle_core::activity::parse(&[activity.to_string()]);
+        view.open_agents_panel(AgentsTab::Activity, cx);
+    });
+    assert!(drawn(cx, "agent-thread"));
+    let first = view.read_with(cx, |view, _| {
+        let cache = view.agents_panel.thread_markdown.borrow();
+        assert_eq!(cache.id, "t1");
+        cache.blocks[&(0, 0)].0.downgrade()
+    });
+
+    view.update(cx, |view, cx| view.open_agents(Some("t2".into()), cx));
+    assert!(drawn(cx, "agent-thread"));
+    view.read_with(cx, |view, _| {
+        let cache = view.agents_panel.thread_markdown.borrow();
+        assert_eq!(cache.id, "t2");
+        let mut keys: Vec<_> = cache.blocks.keys().copied().collect();
+        keys.sort();
+        assert_eq!(keys, [(0, 0), (1, 0)]);
+    });
+    assert!(first.upgrade().is_none(), "t1's state is released");
+}
+
 #[gpui::test]
 fn without_get_subagent_thread_the_activity_tab_keeps_its_empty_state(cx: &mut TestAppContext) {
     let (view, cx) = open(&[], cx);
@@ -328,6 +544,318 @@ fn without_get_subagent_thread_the_activity_tab_keeps_its_empty_state(cx: &mut T
     });
     assert!(drawn(cx, "agents-overlay"));
     assert!(!drawn(cx, "agent-thread"));
+}
+
+/// The docked panel lists the helpers of the agent it shows, live; a click
+/// shows that helper's activity in the panel (reading its thread only
+/// then), and Back returns to the list.
+#[gpui::test]
+fn the_dock_lists_helpers_and_a_click_shows_one_helpers_activity(cx: &mut TestAppContext) {
+    let (view, dock, cx) = docked(&["get_subagent_thread"], cx);
+    assert!(drawn(cx, "agents-dock"));
+    assert!(!drawn(cx, "agents-dock-row-agent-1"));
+    view.read_with(cx, |view, _| assert!(!view.agents_dock.open));
+
+    dock.update(cx, |dock, cx| dock.follow(Some(view.clone()), cx));
+    assert!(drawn(cx, "agents-dock-row-agent-1"));
+    view.read_with(cx, |view, _| {
+        assert!(view.agents_dock.open);
+        assert_eq!(view.agents_tally().summary(), "1 active · 0 done · $0.0100");
+        assert!(
+            view.desktop.output().thread().is_none(),
+            "a list reads no thread"
+        );
+        assert!(!view.agents_panel.open);
+    });
+
+    click(cx, "agents-dock-row-agent-1");
+    assert!(drawn(cx, "agents-dock-activity"));
+    assert!(!drawn(cx, "agents-dock-list"));
+    view.update(cx, |view, _| {
+        assert_eq!(view.agents_dock.activity.as_deref(), Some("agent-1"));
+        assert_eq!(view.desktop.output().thread().expect("read").id, "agent-1");
+        assert!(!view.agents_panel.open, "the Agents window stays closed");
+        // No backend here: the dropped first read is asked again.
+        view.desktop.output_mut().refresh_thread();
+    });
+    answer(&view, cx, serde_json::from_str(THREAD).unwrap());
+    assert!(drawn(cx, "agent-thread"));
+
+    click(cx, "agents-dock-back");
+    assert!(drawn(cx, "agents-dock-list"));
+    assert!(!drawn(cx, "agent-thread"));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.agents_dock.activity, None);
+        assert!(view.desktop.output().thread().is_none());
+    });
+
+    // Hiding the panel stops the thread it showed.
+    click(cx, "agents-dock-row-agent-1");
+    view.read_with(cx, |view, _| {
+        assert!(view.desktop.output().thread().is_some())
+    });
+    dock.update(cx, |dock, cx| dock.follow(None, cx));
+    assert!(!drawn(cx, "agents-dock-activity"));
+    view.read_with(cx, |view, _| {
+        assert!(!view.agents_dock.open);
+        assert!(view.desktop.output().thread().is_none());
+    });
+}
+
+/// A helper's activity opens in the docked panel when it shows the agent,
+/// else in the Agents window on its Activity tab with that helper selected.
+#[gpui::test]
+fn a_helpers_activity_opens_in_the_dock_when_shown_else_in_the_agents_window(
+    cx: &mut TestAppContext,
+) {
+    let (view, dock, cx) = docked(&["get_subagent_thread"], cx);
+    view.update(cx, |view, cx| {
+        view.show_agent_activity("agent-1".into(), cx)
+    });
+    assert!(drawn(cx, "agents-overlay"));
+    view.read_with(cx, |view, _| {
+        assert!(view.agents_panel.open);
+        assert!(view.agents_panel.tab == AgentsTab::Activity);
+        assert_eq!(view.agents_panel.selected.as_deref(), Some("agent-1"));
+        assert_eq!(view.agents_dock.activity, None);
+        assert_eq!(view.desktop.output().thread().unwrap().id, "agent-1");
+    });
+    view.update(cx, |view, cx| view.close_agents_panel(cx));
+
+    dock.update(cx, |dock, cx| dock.follow(Some(view.clone()), cx));
+    view.update(cx, |view, cx| {
+        view.show_agent_activity("agent-1".into(), cx)
+    });
+    assert!(drawn(cx, "agents-dock-activity"));
+    assert!(!drawn(cx, "agents-overlay"));
+    view.read_with(cx, |view, _| {
+        assert!(!view.agents_panel.open);
+        assert_eq!(view.agents_dock.activity.as_deref(), Some("agent-1"));
+        assert_eq!(view.desktop.output().thread().unwrap().id, "agent-1");
+    });
+
+    // Closing the Agents window over it leaves the panel's thread read.
+    view.update(cx, |view, cx| view.open_agents_panel(AgentsTab::Agents, cx));
+    view.update(cx, |view, cx| view.close_agents_panel(cx));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.desktop.output().thread().unwrap().id, "agent-1");
+    });
+}
+
+/// The Agents window on its Activity tab owns the one thread on screen: the
+/// docked panel, on another helper or the same one, says where it is instead
+/// of drawing a second thread over the same Markdown states, and draws its
+/// own again once the window closes.
+#[gpui::test]
+fn the_dock_and_the_agents_window_never_draw_two_threads_at_once(cx: &mut TestAppContext) {
+    let (view, dock, cx) = dock_host(cx);
+    view.update(cx, |view, _| {
+        let activity = json!({
+            "schema": gentle_core::activity::SCHEMA,
+            "tasks": [
+                {"summary": {"id": "t1", "agent": "scout", "status": "done"},
+                 "thread": {"items": [{"kind": "text", "text": "First **answer**"}]}},
+                {"summary": {"id": "t2", "agent": "worker", "status": "done"},
+                 "thread": {"items": [
+                     {"kind": "text", "text": "Second"},
+                     {"kind": "text", "text": "answer"},
+                 ]}},
+            ],
+        });
+        view.activity.agents = gentle_core::activity::parse(&[activity.to_string()]);
+    });
+    dock.update(cx, |dock, cx| dock.follow(Some(view.clone()), cx));
+    view.update(cx, |view, cx| {
+        view.show_dock_activity(Some("t2".into()), cx)
+    });
+    assert!(drawn(cx, "agent-thread"));
+    let blocks = |view: &Entity<SessionView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| {
+            let cache = view.agents_panel.thread_markdown.borrow();
+            let mut keys: Vec<_> = cache.blocks.keys().copied().collect();
+            keys.sort();
+            (cache.id.clone(), keys)
+        })
+    };
+    assert_eq!(blocks(&view, cx), ("t2".into(), vec![(0, 0), (1, 0)]));
+
+    // The window on another helper's activity: the panel says so.
+    view.update(cx, |view, cx| {
+        view.agents_panel.tab = AgentsTab::Activity;
+        view.open_agents(Some("t1".into()), cx);
+    });
+    assert!(drawn(cx, "agents-dock-elsewhere"));
+    assert!(drawn(cx, "agent-thread"), "the window's");
+    // Only the window's thread holds Markdown states, drawn after drawn.
+    assert_eq!(blocks(&view, cx), ("t1".into(), vec![(0, 0)]));
+    let state = view.read_with(cx, |view, _| {
+        view.agents_panel.thread_markdown.borrow().blocks[&(0, 0)]
+            .0
+            .entity_id()
+    });
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        let cache = view.agents_panel.thread_markdown.borrow();
+        assert_eq!(cache.id, "t1");
+        assert_eq!(
+            cache.blocks[&(0, 0)].0.entity_id(),
+            state,
+            "kept across draws"
+        );
+    });
+
+    // The window closes: the panel draws its helper's thread again.
+    view.update(cx, |view, cx| view.close_agents_panel(cx));
+    assert!(!drawn(cx, "agents-dock-elsewhere"));
+    assert!(drawn(cx, "agent-thread"));
+    assert_eq!(blocks(&view, cx), ("t2".into(), vec![(0, 0), (1, 0)]));
+}
+
+/// A row of the composer's Helpers card asks the window for that helper's
+/// activity, and the card closes.
+#[gpui::test]
+fn a_helpers_card_row_asks_for_that_helpers_activity(cx: &mut TestAppContext) {
+    let (view, cx) = open(&[], cx);
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = asked.clone();
+    let _subscription = cx.cx.update(|cx| {
+        cx.subscribe(&view, move |_, event: &super::SessionEvent, _| {
+            if let super::SessionEvent::OpenAgentActivity(id) = event {
+                seen.borrow_mut().push(id.clone());
+            }
+        })
+    });
+    // The seeded list reaches the composer on its next draw.
+    view.update(cx, |_, cx| cx.notify());
+    click(cx, "helpers-chip");
+    assert!(drawn(cx, "helper-row-agent-1"));
+    click(cx, "helper-row-agent-1");
+    assert_eq!(*asked.borrow(), ["agent-1"]);
+    assert!(!drawn(cx, "helper-row-agent-1"), "the card closed");
+    view.read_with(cx, |view, _| assert!(!view.agents_panel.open));
+}
+
+/// A tab whose channel lists three jobs, started in this order: `job-old`
+/// (done), `job-mid` (failed, exit 2) and `job-new` (running).
+fn three_jobs(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
+    let (view, cx) = agents_host(cx);
+    seed_jobs(
+        &view,
+        &["get_job_output"],
+        json!([
+            {"id": "job-old", "label": "cargo build", "status": "exited", "startedAt": 1_000,
+             "endedAt": 5_000, "exitCode": 0},
+            {"id": "job-new", "label": "npm run dev", "status": "running", "startedAt": 30_000},
+            {"id": "job-mid", "label": "cargo test", "status": "exited", "startedAt": 10_000,
+             "endedAt": 20_000, "exitCode": 2},
+        ]),
+        cx,
+    );
+    // The seeded list reaches the composer on its next draw.
+    view.update(cx, |_, cx| cx.notify());
+    (view, cx)
+}
+
+/// The composer's Jobs chip sits right after Helpers while the session has
+/// jobs, its label the running count (S27).
+#[gpui::test]
+fn the_jobs_chip_shows_the_running_count_after_helpers(cx: &mut TestAppContext) {
+    let (view, cx) = three_jobs(cx);
+    assert!(drawn(cx, "jobs-chip"));
+    let tally = view.read_with(cx, |view, _| view.job_tally());
+    assert_eq!(
+        tally,
+        gentle_core::gentle_state::JobTally {
+            running: 1,
+            total: 3
+        }
+    );
+    assert_eq!(tally.label(), "1");
+    let helpers = cx.debug_bounds("helpers-chip").expect("helpers drawn");
+    let jobs = cx.debug_bounds("jobs-chip").expect("jobs drawn");
+    assert!(jobs.left() > helpers.left(), "jobs follows helpers");
+}
+
+#[gpui::test]
+fn the_jobs_chip_hides_while_the_session_has_no_jobs(cx: &mut TestAppContext) {
+    let (view, cx) = agents_host(cx);
+    seed_jobs(&view, &[], json!([]), cx);
+    view.update(cx, |_, cx| cx.notify());
+    assert!(drawn(cx, "helpers-chip"), "the row is drawn");
+    assert!(!drawn(cx, "jobs-chip"));
+}
+
+/// The card lists jobs newest first, each with its status and the exit code
+/// of a failure.
+#[gpui::test]
+fn the_jobs_card_lists_jobs_newest_first_with_their_status(cx: &mut TestAppContext) {
+    let (view, cx) = three_jobs(cx);
+    let rows: Vec<(String, String)> = view.read_with(cx, |view, _| {
+        view.job_rows()
+            .iter()
+            .map(|row| (row.id().to_string(), row.status()))
+            .collect()
+    });
+    assert_eq!(
+        rows,
+        [
+            ("job-new".to_string(), "running".to_string()),
+            ("job-mid".to_string(), "failed · exit 2".to_string()),
+            ("job-old".to_string(), "done".to_string()),
+        ]
+    );
+    click(cx, "jobs-chip");
+    let top = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("nothing drawn as {selector}"))
+            .top()
+    };
+    let (new, mid, old) = (
+        top(cx, "jobs-card-row-job-new"),
+        top(cx, "jobs-card-row-job-mid"),
+        top(cx, "jobs-card-row-job-old"),
+    );
+    assert!(new < mid && mid < old, "newest first");
+}
+
+/// A row of the Jobs card opens the Agents window on its Jobs tab with that
+/// job's output open, and the card closes.
+#[gpui::test]
+fn a_jobs_card_row_opens_that_jobs_output_in_the_jobs_tab(cx: &mut TestAppContext) {
+    let (view, cx) = three_jobs(cx);
+    click(cx, "jobs-chip");
+    click(cx, "jobs-card-row-job-mid");
+    assert!(!drawn(cx, "jobs-card-row-job-mid"), "the card closed");
+    view.read_with(cx, |view, _| {
+        assert!(view.agents_panel.open);
+        assert!(view.agents_panel.tab == AgentsTab::Jobs);
+        assert_eq!(
+            view.desktop.output().job().map(|job| job.id.as_str()),
+            Some("job-mid")
+        );
+    });
+    assert!(drawn(cx, "job-row-job-mid"));
+    assert!(drawn(cx, "job-output"));
+}
+
+/// ↑/↓ move through the Jobs card and Enter opens the highlighted job.
+#[gpui::test]
+fn the_jobs_card_takes_arrows_and_enter(cx: &mut TestAppContext) {
+    let (view, cx) = three_jobs(cx);
+    click(cx, "jobs-chip");
+    cx.simulate_keystrokes("down down");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!drawn(cx, "jobs-card-row-job-old"), "the card closed");
+    view.read_with(cx, |view, _| {
+        assert!(view.agents_panel.open);
+        assert!(view.agents_panel.tab == AgentsTab::Jobs);
+        assert_eq!(
+            view.desktop.output().job().map(|job| job.id.as_str()),
+            Some("job-old")
+        );
+    });
 }
 
 /// The session feed's sections drive the todo island and the command menu;
@@ -362,6 +890,11 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
                 "commands": {"items": [
                     {"name": "compact", "description": "Pi compact", "args": null, "terminal": true, "source": "builtin"},
                     {"name": "model", "description": "Select model", "args": null, "terminal": true, "source": "builtin"},
+                    {"name": "tree", "description": "Navigate session tree", "args": null, "terminal": true, "source": "builtin"},
+                    {"name": "gentle:future-terminal", "description": "TUI only", "args": null, "terminal": true, "rpc": false, "source": "extension"},
+                    {"name": "custom:command", "description": "Third-party command", "args": null, "terminal": true, "rpc": false, "source": "extension"},
+                    {"name": "future:rpc", "description": "RPC supported", "args": null, "terminal": true, "rpc": true, "source": "extension"},
+                    {"name": "gentle:doctor", "description": "Doctor", "args": null, "terminal": true, "rpc": false, "source": "extension"},
                 ], "truncated": false},
             }}}),
         ));
@@ -377,17 +910,86 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
         let compact = commands.iter().find(|c| c.name == "compact").unwrap();
         assert!(!compact.terminal, "the app's own /compact wins");
         let model = commands.iter().find(|c| c.name == "model").unwrap();
-        assert!(model.terminal);
+        assert!(
+            !model.terminal,
+            "the native model picker wins over the feed"
+        );
+        assert_eq!(commands.iter().filter(|c| c.name == "model").count(), 1);
+        assert!(
+            commands
+                .iter()
+                .find(|c| c.name == "tree")
+                .unwrap()
+                .is_soon()
+        );
+        assert!(
+            commands
+                .iter()
+                .find(|c| c.name == "gentle:future-terminal")
+                .unwrap()
+                .is_soon()
+        );
+        assert!(
+            !commands
+                .iter()
+                .find(|c| c.name == "future:rpc")
+                .unwrap()
+                .is_soon()
+        );
+        assert!(
+            !commands
+                .iter()
+                .find(|c| c.name == "gentle:doctor")
+                .unwrap()
+                .is_soon()
+        );
+        assert!(view.command_pending("gentle:future-terminal"));
+        assert!(!view.command_pending("custom:command"));
+        assert!(
+            !commands
+                .iter()
+                .find(|c| c.name == "custom:command")
+                .unwrap()
+                .is_soon()
+        );
 
         let before = view.transcript.items.len();
         view.run_prompt("/model".into(), cx);
+        assert_eq!(view.transcript.items.len(), before);
+        view.run_prompt("/tree".into(), cx);
         assert_eq!(view.transcript.items.len(), before + 1);
         assert!(matches!(
             view.transcript.items.last(),
             Some(gentle_core::transcript::Item::Notice { text, .. })
-                if text == "/model only works in Gentle Shell's terminal."
+                if text == "/tree is coming soon to Gentle Desktop."
+        ));
+        view.run_prompt("/gentle:future-terminal args".into(), cx);
+        assert_eq!(view.transcript.items.len(), before + 2);
+        assert!(matches!(
+            view.transcript.items.last(),
+            Some(gentle_core::transcript::Item::Notice { text, .. })
+                if text == "/gentle:future-terminal is coming soon to Gentle Desktop."
         ));
     });
+    type_in_composer(&view, cx, "/gentle:future-terminal");
+    assert!(drawn(cx, "slash-command-0"));
+    cx.simulate_keystrokes("tab");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "/gentle:future-terminal");
+    click(cx, "slash-command-0");
+    assert_eq!(composer_text(&view, cx), "/gentle:future-terminal");
+    type_in_composer(&view, cx, "/gentle:future-terminal args");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(sent_prompts(&view, cx), 0);
+
+    // An undeclared third-party extension can still be picked from the feed.
+    type_in_composer(&view, cx, "/custom:com");
+    assert!(drawn(cx, "slash-command-0"));
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "/custom:command ");
 }
 
 /// A tab under the window's text-selection layer, as the app's Root draws it.
@@ -1636,6 +2238,31 @@ fn post_compaction_estimate_preserves_normal_stats(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn session_info_opens_existing_context_popover(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    view.update_in(cx, |view, window, cx| {
+        view.apply_stats(
+            Ok(json!({"tokens": {"total": 1234}, "contextUsage": {"percent": 25.0}})),
+            cx,
+        );
+        view.open_session_info(window, cx);
+    });
+    assert!(drawn(cx, "context-compact-control"));
+    assert!(drawn(cx, "context-session-details"));
+    view.update(cx, |view, cx| {
+        assert_eq!(
+            view.usage.session_stats.as_deref(),
+            Some(&[("Total tokens", "1234".to_owned())][..])
+        );
+        view.reset_conversation();
+        assert!(view.usage.session_stats.is_none());
+        assert!(!view.usage.session_details_expanded);
+        cx.notify();
+    });
+    assert!(!drawn(cx, "context-session-details"));
+}
+
+#[gpui::test]
 fn context_ring_failed_stats_then_refresh(cx: &mut TestAppContext) {
     let (view, cx) = tab(cx);
     view.update(cx, |view, cx| {
@@ -2504,10 +3131,10 @@ fn user_bubble_backslash_hard_break_copy(cx: &mut TestAppContext) {
     assert_user_bubble_copy(cx, "one\\\ntwo", "one\ntwo", Some(1.), 1.);
 }
 
-/// S7: a message sent before images left the composer still carries
-/// `[Image #N]`; its bubble shows the chip, as it did then.
+/// S7: a sent message carries its images' `[Image #N]` tokens (and so do
+/// old sessions'); its bubble shows them as chips.
 #[gpui::test]
-fn user_bubble_shows_old_image_tokens_as_chips(cx: &mut TestAppContext) {
+fn user_bubble_shows_image_tokens_as_chips(cx: &mut TestAppContext) {
     assert_user_bubble_copy(cx, "see [Image #1]", "see 🖼 #1", None, 1.);
 }
 
@@ -2727,12 +3354,63 @@ fn a_composer_file_tile_keeps_its_remove_button(cx: &mut TestAppContext) {
     );
 }
 
-/// Attaching an image types nothing into the composer, so the strip above it
-/// is the only list of what will be sent; removing one from the strip leaves
-/// the rest, in the strip's own order.
+/// The waiting images' keys, in strip order: the order `images` is sent in.
+fn image_keys(view: &Entity<SessionView>, cx: &mut VisualTestContext) -> Vec<u64> {
+    view.read_with(cx, |view, _| {
+        view.attachments.iter().map(|a| a.key).collect()
+    })
+}
+
+/// An image token's chip in the composer, as [`composer_tokens`] lists it.
+fn image_chip(n: usize, at: usize) -> (String, String, std::ops::Range<usize>) {
+    let text = format!("[Image #{n}]");
+    let end = at + text.len();
+    ("image".to_string(), text, at..end)
+}
+
+/// S4: pasting an image types its `[Image #N]` token at the cursor, spaced
+/// from the word before it, as a chip; N is its place in the strip.
 #[gpui::test]
-fn images_attach_without_text_and_the_strip_is_what_is_sent(cx: &mut TestAppContext) {
+fn pasting_an_image_types_its_token_at_the_cursor(cx: &mut TestAppContext) {
     let (view, cx) = tab(cx);
+    type_in_composer(&view, cx, "look");
+    let paste = |bytes: &[u8], format| gpui_kit::ClipboardItem {
+        entries: vec![gpui_kit::ClipboardEntry::Image(
+            gpui_kit::Image::from_bytes(format, bytes.to_vec()),
+        )],
+    };
+    for item in [
+        paste(PNG, gpui_kit::ImageFormat::Png),
+        paste(JPEG, gpui_kit::ImageFormat::Jpeg),
+    ] {
+        let handled = view.update_in(cx, |view, window, cx| {
+            view.paste_clipboard(&item, window, cx)
+        });
+        assert!(handled, "an image paste is an attachment");
+        cx.run_until_parked();
+    }
+
+    assert_eq!(composer_text(&view, cx), "look [Image #1] [Image #2] ");
+    assert_eq!(
+        composer_tokens(&view, cx),
+        vec![image_chip(1, 5), image_chip(2, 16)]
+    );
+    let png = Attachment::from_bytes("a", PNG.to_vec()).unwrap().key;
+    let jpeg = Attachment::from_bytes("b", JPEG.to_vec()).unwrap().key;
+    assert_eq!(image_keys(&view, cx), vec![png, jpeg]);
+}
+
+/// S4: the × on an image's tile takes its token out of the text too, and
+/// the later images' tokens move down so `#N` stays the N-th tile. Images
+/// are numbered apart from pastes: a paste's token and card stay as they were.
+#[gpui::test]
+fn removing_an_image_tile_removes_its_token_and_renumbers(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let item = gpui_kit::ClipboardItem::new_string("fn main() {}\n".repeat(8));
+    view.update_in(cx, |view, window, cx| {
+        view.paste_clipboard(&item, window, cx)
+    });
+    cx.run_until_parked();
     let first = Attachment::from_bytes("a.png", PNG.to_vec()).unwrap();
     let second = Attachment::from_bytes("b.jpeg", JPEG.to_vec()).unwrap();
     let second_key = second.key;
@@ -2743,18 +3421,134 @@ fn images_attach_without_text_and_the_strip_is_what_is_sent(cx: &mut TestAppCont
             cx,
         );
     });
-    let text = |cx: &mut VisualTestContext| {
-        view.read_with(cx, |view, cx| view.composer.read(cx).value().to_string())
-    };
-    assert_eq!(text(cx), "", "attaching an image types nothing");
-    assert_eq!(view.read_with(cx, |view, _| view.attachments.len()), 2);
+    cx.run_until_parked();
+    assert_eq!(
+        composer_text(&view, cx),
+        "[Pasted text #1] [Image #1] [Image #2] "
+    );
+    assert_eq!(image_keys(&view, cx).len(), 2);
 
-    view.update_in(cx, |view, _, cx| view.remove_attachment(0, cx));
-    assert_eq!(text(cx), "", "removing one types nothing either");
-    let sent: Vec<u64> = view.read_with(cx, |view, _| {
-        view.attachments.iter().map(|a| a.key).collect()
+    click(cx, "attachment-remove-0");
+    assert_eq!(composer_text(&view, cx), "[Pasted text #1] [Image #1] ");
+    assert_eq!(
+        composer_tokens(&view, cx),
+        vec![
+            (
+                "pasted-text".to_string(),
+                "[Pasted text #1]".to_string(),
+                0.."[Pasted text #1]".len(),
+            ),
+            image_chip(1, "[Pasted text #1] ".len()),
+        ]
+    );
+    assert_eq!(image_keys(&view, cx), vec![second_key], "the other image");
+    assert_eq!(view.read_with(cx, |view, _| view.pasted.len()), 1);
+}
+
+/// S4: deleting an image's token from the text drops that image from the
+/// strip, as its × would, and the later images' tokens move down. A running
+/// backend enables the composer, so the key edits it.
+#[cfg(unix)]
+#[gpui::test]
+fn deleting_an_image_token_drops_its_image(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let backend = Backend::start(&view, cx);
+    let first = Attachment::from_bytes("a.png", PNG.to_vec()).unwrap();
+    let second = Attachment::from_bytes("b.jpeg", JPEG.to_vec()).unwrap();
+    let second_key = second.key;
+    view.update_in(cx, |view, window, cx| {
+        view.attach(
+            vec![Ok(Loaded::Image(first)), Ok(Loaded::Image(second))],
+            window,
+            cx,
+        );
     });
-    assert_eq!(sent, vec![second_key], "the strip's images, in its order");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "[Image #1] [Image #2] ");
+
+    // The caret right after the first token, then Backspace.
+    cx.update(|window, cx| {
+        let composer = view.read(cx).composer.clone();
+        composer.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.set_cursor_position(Position::new(0, "[Image #1]".len() as u32), window, cx);
+        });
+    });
+    cx.simulate_keystrokes("backspace");
+    cx.run_until_parked();
+
+    assert_eq!(composer_text(&view, cx), " [Image #1] ");
+    assert_eq!(composer_tokens(&view, cx), vec![image_chip(1, 1)]);
+    assert_eq!(image_keys(&view, cx), vec![second_key]);
+    backend.stop(&view, cx);
+}
+
+/// S4: an extension that replaces the composer's text takes the images'
+/// tokens with it, so their images go too, as long pastes' do.
+#[gpui::test]
+fn replacing_the_text_drops_the_images(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let image = Attachment::from_bytes("a.png", PNG.to_vec()).unwrap();
+    view.update_in(cx, |view, window, cx| {
+        view.attach(vec![Ok(Loaded::Image(image))], window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "[Image #1] ");
+
+    view.update_in(cx, |view, window, cx| {
+        view.handle_batch(
+            vec![pi_rpc::Incoming::Ui(UiRequest {
+                id: "ui-1".into(),
+                timeout: None,
+                method: UiMethod::SetEditorText {
+                    text: "hello".into(),
+                },
+            })],
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "hello");
+    assert!(composer_tokens(&view, cx).is_empty());
+    assert!(image_keys(&view, cx).is_empty());
+}
+
+/// S4: what is sent keeps the numbers: the message names the images by the
+/// tokens left in the text and `images` holds them in that order.
+#[cfg(unix)]
+#[gpui::test]
+fn the_sent_images_match_their_tokens(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let backend = Backend::start(&view, cx);
+    type_in_composer(&view, cx, "compare");
+    let first = Attachment::from_bytes("a.png", PNG.to_vec()).unwrap();
+    let second = Attachment::from_bytes("b.jpeg", JPEG.to_vec()).unwrap();
+    let expected = second.payload();
+    view.update_in(cx, |view, window, cx| {
+        view.attach(
+            vec![Ok(Loaded::Image(first)), Ok(Loaded::Image(second))],
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    click(cx, "attachment-remove-0");
+    assert_eq!(composer_text(&view, cx), "compare [Image #1] ");
+
+    press_enter(&view, cx);
+    backend.settle(&view, cx, |read| read.iter().any(|c| c == "prompt"));
+    let prompt = std::fs::read_to_string(&backend.log)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|command| command["type"] == "prompt")
+        .expect("a prompt was sent");
+    assert_eq!(prompt["message"], "compare [Image #1]");
+    assert_eq!(prompt["images"], json!([expected]));
+    assert_eq!(composer_text(&view, cx), "");
+    assert!(image_keys(&view, cx).is_empty(), "the strip went with it");
+    backend.stop(&view, cx);
 }
 
 /// S1: a copied file that is not an image pastes as a file attachment, like
@@ -2854,6 +3648,8 @@ fn attaching_the_same_file_twice_keeps_one_card(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |view, _| view.files.len()), 1);
     assert_eq!(view.read_with(cx, |view, _| view.attachments.len()), 1);
+    // S4: the image is typed once, as the one tile it is.
+    assert_eq!(composer_text(&view, cx), "[Image #1] ");
 
     view.update_in(cx, |view, window, cx| {
         view.remove_file(0, cx);
@@ -3018,10 +3814,10 @@ fn a_composer_changed_while_the_files_are_checked_sends_nothing(cx: &mut TestApp
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// ↑ recalls a sent prompt while an image waits: only the text changes, so
-/// the strip still sends the image it shows.
+/// S4: ↑ leaves a composer holding an image alone, as it does one holding a
+/// long paste: a recalled prompt would drop the image's token.
 #[gpui::test]
-fn history_recall_leaves_a_waiting_image_in_the_strip(cx: &mut TestAppContext) {
+fn history_recall_waits_while_an_image_waits(cx: &mut TestAppContext) {
     let (view, cx) = tab(cx);
     let image = Attachment::from_bytes("a.png", PNG.to_vec()).unwrap();
     let key = image.key;
@@ -3029,23 +3825,12 @@ fn history_recall_leaves_a_waiting_image_in_the_strip(cx: &mut TestAppContext) {
     view.update_in(cx, |view, window, cx| {
         view.attach(vec![Ok(Loaded::Image(image))], window, cx);
     });
-    cx.update(|window, cx| {
-        let composer = view.read(cx).composer.clone();
-        composer.update(cx, |state, cx| {
-            state.focus(window, cx);
-            state.set_value("draft", window, cx);
-        });
-    });
+    cx.run_until_parked();
     cx.simulate_keystrokes("up");
     cx.run_until_parked();
-    assert_eq!(
-        view.read_with(cx, |view, cx| view.composer.read(cx).value().to_string()),
-        "first"
-    );
-    let sent: Vec<u64> = view.read_with(cx, |view, _| {
-        view.attachments.iter().map(|a| a.key).collect()
-    });
-    assert_eq!(sent, vec![key]);
+    assert_eq!(composer_text(&view, cx), "[Image #1] ");
+    assert_eq!(composer_tokens(&view, cx), vec![image_chip(1, 0)]);
+    assert_eq!(image_keys(&view, cx), vec![key]);
 }
 
 /// S9: the ↑ history of a resumed conversation holds what was typed, never
@@ -3413,34 +4198,132 @@ fn arrows_recall_sent_prompts_and_return_to_the_draft(cx: &mut TestAppContext) {
     assert_eq!(composer(cx), "draft");
 }
 
-/// Esc closes what is open first; with nothing open it stops the running
-/// turn, unless it comes right after an Esc that closed something.
-#[gpui::test]
-fn escape_closes_first_then_stops_the_turn(cx: &mut TestAppContext) {
+/// The tab with the app's Esc binding (`session::Abort`), the composer
+/// focused, and a turn running: what Esc stops.
+fn running_tab_with_escape(
+    cx: &mut TestAppContext,
+) -> (Entity<SessionView>, &mut VisualTestContext) {
     let (view, cx) = tab(cx);
-    let escape = |cx: &mut VisualTestContext| {
-        cx.update(|window, cx| {
-            view.update(cx, |view, cx| view.abort(&super::Abort, window, cx));
-        });
-    };
-    let stopping = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.live.stopping);
+    cx.update(|_, cx| {
+        cx.bind_keys([gpui_kit::KeyBinding::new(
+            "escape",
+            super::Abort,
+            Some(super::CONTEXT),
+        )])
+    });
+    type_in_composer(&view, cx, "draft");
     view.update(cx, |view, cx| {
         view.transcript.running = true;
         view.sync_view(cx);
-        view.agents_panel.open = true;
     });
     assert!(view.read_with(cx, |view, _| view.turn_since().is_some()));
+    (view, cx)
+}
 
-    escape(cx);
+/// Lets go of Esc: the next press is a new one, not a key repeat.
+fn release_escape(cx: &mut VisualTestContext) {
+    cx.simulate_event(gpui_kit::KeyUpEvent {
+        keystroke: gpui_kit::Keystroke::parse("escape").unwrap(),
+    });
+}
+
+/// One Esc, pressed and let go.
+fn press_escape(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("escape");
+    release_escape(cx);
+}
+
+/// Esc closes what is open first, and never arms the stop doing so; with
+/// nothing open it takes two to stop the running turn, and not right after
+/// an Esc that closed something.
+#[gpui::test]
+fn escape_closes_first_then_stops_the_turn(cx: &mut TestAppContext) {
+    let (view, cx) = running_tab_with_escape(cx);
+    let stopping = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.live.stopping);
+    view.update(cx, |view, _| view.agents_panel.open = true);
+
+    press_escape(cx);
     assert!(view.read_with(cx, |view, _| !view.agents_panel.open));
     assert_eq!(stopping(cx), None, "the first Esc only closed the panel");
-    escape(cx);
-    assert_eq!(stopping(cx), None, "a quick second Esc doesn't stop");
+    assert!(
+        !drawn(cx, "escape-stop-hint"),
+        "closing never arms the stop"
+    );
+    press_escape(cx);
+    press_escape(cx);
+    assert_eq!(stopping(cx), None, "quick Esc presses after it don't stop");
 
     view.update(cx, |view, _| view.live.escape_closed = None);
-    escape(cx);
+    press_escape(cx);
+    assert_eq!(stopping(cx), None, "with nothing open, one Esc only arms");
+    press_escape(cx);
     let turn = view.read_with(cx, |view, _| view.turn_since());
-    assert_eq!(stopping(cx), turn, "with nothing open, Esc stops the turn");
+    assert_eq!(stopping(cx), turn, "and a second stops the turn");
+}
+
+/// With a turn running and nothing to close, the first Esc only arms the
+/// stop and shows "Press Esc again to stop"; a second within the window
+/// stops. Another key, a held key or the window passing disarm it, and ⌘.
+/// still stops at once. The draft stays.
+#[gpui::test]
+fn double_escape_stops_the_running_turn(cx: &mut TestAppContext) {
+    let (view, cx) = running_tab_with_escape(cx);
+    let turn = view.read_with(cx, |view, _| view.turn_since());
+    let stopping = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.live.stopping);
+    let hint = |cx: &mut VisualTestContext| drawn(cx, "escape-stop-hint");
+    let start_over = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, _| view.live.stopping = None);
+        cx.simulate_keystrokes("left");
+    };
+
+    press_escape(cx);
+    assert_eq!(stopping(cx), None, "the first Esc only arms the stop");
+    assert!(hint(cx), "and says to press it again");
+    press_escape(cx);
+    assert_eq!(stopping(cx), turn, "the second stops the turn");
+    assert!(!hint(cx), "the hint goes with it");
+    assert_eq!(composer_text(&view, cx), "draft");
+
+    start_over(cx);
+    press_escape(cx);
+    cx.simulate_keystrokes("left");
+    assert!(!hint(cx), "another key disarms");
+    press_escape(cx);
+    assert_eq!(stopping(cx), None, "so the next Esc only arms again");
+    assert!(hint(cx));
+
+    start_over(cx);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(stopping(cx), None, "a held Esc never stops");
+    assert!(!hint(cx), "and drops the first press");
+    release_escape(cx);
+
+    start_over(cx);
+    press_escape(cx);
+    assert!(hint(cx));
+    cx.executor().advance_clock(
+        gentle_core::double_interrupt::WINDOW + std::time::Duration::from_millis(10),
+    );
+    assert!(!hint(cx), "the window passing disarms");
+    press_escape(cx);
+    assert_eq!(stopping(cx), None, "so the next Esc only arms again");
+
+    start_over(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.on_stop(&super::Stop, window, cx));
+    });
+    assert_eq!(stopping(cx), turn, "⌘. stops at once");
+
+    view.update(cx, |view, cx| {
+        view.live.stopping = None;
+        view.transcript.running = false;
+        view.sync_view(cx);
+    });
+    cx.simulate_keystrokes("left");
+    press_escape(cx);
+    assert!(!hint(cx), "with nothing running Esc arms nothing");
+    assert_eq!(stopping(cx), None);
 }
 
 /// Counts the tab's requests to close its pane; they count while the
@@ -3945,6 +4828,315 @@ fn enter_opens_a_highlighted_native_screen_once(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(tab.opened(), vec![Screen::Profiles], "and only once");
+}
+
+/// Native Pi screens remain available in the composer even without a backend feed.
+#[gpui::test]
+fn native_pi_screens_are_visible_and_open_from_the_slash_menu(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    for (query, name, screen) in [
+        ("/mod", "model", Screen::Model),
+        ("/think", "thinking", Screen::Thinking),
+        ("/sett", "settings", Screen::Settings),
+        ("/resu", "resume", Screen::Resume),
+        ("/login", "login", Screen::Login),
+        ("/logout", "logout", Screen::Logout),
+        ("/session", "session", Screen::SessionInfo),
+        ("/fork", "fork", Screen::Fork),
+        ("/hotkeys", "hotkeys", Screen::Hotkeys),
+        ("/changelog", "changelog", Screen::Changelog),
+        ("/bug", "bug", Screen::Bug),
+        ("/gentle:music", "gentle:music", Screen::Music),
+        ("/gentle:customize", "gentle:customize", Screen::Settings),
+        ("/history", "history", Screen::PromptHistory),
+        ("/gentle:persona", "gentle:persona", Screen::Persona),
+        ("/gentle:status", "gentle:status", Screen::Status),
+        ("/gentle:mode", "gentle:mode", Screen::Permission),
+        ("/gentle:yolo", "gentle:yolo", Screen::Permission),
+        (
+            "/gentle:review-mode",
+            "gentle:review-mode",
+            Screen::ReviewMode,
+        ),
+    ] {
+        tab.view.read_with(cx, |view, _| {
+            let commands = view.commands();
+            let mut matches = commands.iter().filter(|c| c.name == name);
+            assert!(!matches.next().unwrap().terminal);
+            assert!(matches.next().is_none());
+        });
+        type_in_composer(&tab.view, cx, query);
+        assert!(tab.view.read_with(cx, |view, cx| view.slash_menu_open(cx)));
+        assert!(drawn(cx, "slash-command-0"));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(tab.opened().last(), Some(&screen));
+        assert_eq!(composer_text(&tab.view, cx), "");
+        assert_eq!(sent_prompts(&tab.view, cx), 0);
+    }
+    assert_eq!(
+        tab.opened(),
+        vec![
+            Screen::Model,
+            Screen::Thinking,
+            Screen::Settings,
+            Screen::Resume,
+            Screen::Login,
+            Screen::Logout,
+            Screen::SessionInfo,
+            Screen::Fork,
+            Screen::Hotkeys,
+            Screen::Changelog,
+            Screen::Bug,
+            Screen::Music,
+            Screen::Settings,
+            Screen::PromptHistory,
+            Screen::Persona,
+            Screen::Status,
+            Screen::Permission,
+            Screen::Permission,
+            Screen::ReviewMode,
+        ]
+    );
+}
+
+/// Searching and selecting history restores a prompt without sending it.
+#[gpui::test]
+fn history_picker_searches_this_tab_and_recalls_without_sending(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    tab.view.update_in(cx, |view, window, cx| {
+        view.prompt_history.record("Fix old tests");
+        view.prompt_history.record("Unrelated prompt");
+        view.prompt_history.record("Fix new tests");
+        view.open_history_picker(window, cx);
+        view.history_search.update(cx, |state, cx| {
+            state.set_value("fix", window, cx);
+            state.focus(window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(drawn(cx, "prompt-history-picker"));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&tab.view, cx), "Fix new tests");
+    assert!(!drawn(cx, "prompt-history-picker"));
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
+}
+
+/// Clicking outside dismisses history without changing the composer's draft.
+#[gpui::test]
+fn history_picker_dismisses_on_outside_click(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    type_in_composer(&tab.view, cx, "unsent draft");
+    tab.view.update_in(cx, |view, window, cx| {
+        view.prompt_history.record("previous prompt");
+        view.open_history_picker(window, cx);
+    });
+
+    let panel = bounds(cx, "prompt-history-picker");
+    cx.simulate_click(
+        point(panel.left() + px(12.), panel.top() + px(12.)),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(drawn(cx, "prompt-history-picker"));
+
+    cx.simulate_click(
+        point(panel.center().x, panel.bottom() + px(8.)),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(!drawn(cx, "prompt-history-picker"));
+    assert_eq!(composer_text(&tab.view, cx), "unsent draft");
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
+}
+
+/// A scrollable history must not compress its rows when it has many prompts.
+#[gpui::test]
+fn history_picker_keeps_rows_readable_with_many_prompts(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    tab.view.update_in(cx, |view, window, cx| {
+        for i in 0..30 {
+            view.prompt_history
+                .record(&format!("Prompt {i}\nSecond line"));
+        }
+        view.open_history_picker(window, cx);
+    });
+    cx.run_until_parked();
+    let row = bounds(cx, "prompt-history-row-0");
+    assert!(row.size.height >= px(24.), "history rows must not shrink");
+
+    // The preview is only one line, but recalling it keeps the full prompt.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&tab.view, cx), "Prompt 29\nSecond line");
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
+}
+
+/// /history leaves a composer holding a long paste or an image alone, as ↑
+/// does: a picked prompt would replace the text and drop their tokens.
+#[gpui::test]
+fn history_picker_waits_while_a_paste_or_an_image_waits(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    view.update(cx, |view, _| view.prompt_history.record("first"));
+    let paste = gpui_kit::ClipboardItem::new_string("fn main() {}\n".repeat(8));
+    view.update_in(cx, |view, window, cx| {
+        view.paste_clipboard(&paste, window, cx)
+    });
+    let image = Attachment::from_bytes("a.png", PNG.to_vec()).unwrap();
+    let key = image.key;
+    view.update_in(cx, |view, window, cx| {
+        view.attach(vec![Ok(Loaded::Image(image))], window, cx);
+    });
+    cx.run_until_parked();
+    let text = "[Pasted text #1] [Image #1] ";
+    assert_eq!(composer_text(&view, cx), text);
+    let history = view.read_with(cx, |view, _| view.prompt_history.clone());
+
+    view.update_in(cx, |view, window, cx| view.open_history_picker(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(!drawn(cx, "prompt-history-picker"));
+    view.read_with(cx, |view, _| {
+        assert!(matches!(
+            view.transcript.items.last(),
+            Some(gentle_core::transcript::Item::Notice { text, .. })
+                if text == "Send or remove the pasted text and images before recalling a prompt."
+        ));
+    });
+    assert_eq!(composer_text(&view, cx), text);
+    assert_eq!(image_keys(&view, cx), vec![key]);
+    assert_eq!(view.read_with(cx, |view, _| view.pasted.len()), 1);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.prompt_history.clone()),
+        history
+    );
+}
+
+/// A native command typed next to an attached image is not opened natively:
+/// clearing the composer would drop the `[Image #N]` token while its chip
+/// stays, so both are left for the ordinary send path, as a long paste is.
+#[gpui::test]
+fn native_commands_leave_a_composer_with_an_image_in_sync(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    type_in_composer(&view, cx, "/bug crash ");
+    let image = Attachment::from_bytes("a.png", PNG.to_vec()).unwrap();
+    let key = image.key;
+    view.update_in(cx, |view, window, cx| {
+        view.attach(vec![Ok(Loaded::Image(image))], window, cx);
+    });
+    cx.run_until_parked();
+    let text = "/bug crash [Image #1] ";
+    assert_eq!(composer_text(&view, cx), text);
+
+    view.update_in(cx, |view, window, cx| view.submit(window, cx));
+    cx.run_until_parked();
+
+    assert_eq!(composer_text(&view, cx), text);
+    assert_eq!(image_keys(&view, cx), vec![key]);
+}
+
+/// Invalid native commands keep the draft and never enter prompt history.
+#[gpui::test]
+fn native_commands_with_invalid_arguments_preserve_the_composer(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    tab.view
+        .update(cx, |view, _| view.prompt_history.record("previous prompt"));
+
+    for name in ["history", "gentle:customize"] {
+        let draft = format!("/{name} test");
+        type_in_composer(&tab.view, cx, &draft);
+        let history = tab
+            .view
+            .read_with(cx, |view, _| view.prompt_history.clone());
+        let expected = format!("Use /{name} without arguments to open its native interface.");
+
+        // The headless tab has no backend; drive the shared submit handler,
+        // as the music argument tests do, rather than an input key binding.
+        press_enter(&tab.view, cx);
+        cx.run_until_parked();
+
+        assert_eq!(composer_text(&tab.view, cx), draft);
+        assert_eq!(
+            tab.view
+                .read_with(cx, |view, _| view.prompt_history.clone()),
+            history
+        );
+        assert_eq!(sent_prompts(&tab.view, cx), 0);
+        assert!(tab.opened().is_empty());
+        tab.view.read_with(cx, |view, _| {
+            assert!(matches!(
+                view.transcript.items.last(),
+                Some(gentle_core::transcript::Item::Notice { text, .. })
+                    if text == &expected
+            ));
+        });
+
+        // The programmatic command path must refuse it too.
+        tab.view.update(cx, |view, cx| {
+            let before = view.transcript.items.len();
+            view.run_prompt(draft.clone(), cx);
+            assert_eq!(view.transcript.items.len(), before + 1);
+            assert!(matches!(
+                view.transcript.items.last(),
+                Some(gentle_core::transcript::Item::Notice { text, .. })
+                    if text == &expected
+            ));
+        });
+        cx.run_until_parked();
+        assert_eq!(composer_text(&tab.view, cx), draft);
+        assert_eq!(
+            tab.view
+                .read_with(cx, |view, _| view.prompt_history.clone()),
+            history
+        );
+        assert_eq!(sent_prompts(&tab.view, cx), 0);
+        assert!(tab.opened().is_empty());
+    }
+}
+
+/// Music arguments reach the window's existing player instead of Pi.
+#[gpui::test]
+fn music_controls_and_mood_are_dispatched_locally(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    let commands: Rc<RefCell<Vec<String>>> = Rc::default();
+    let received = commands.clone();
+    let _subscription = cx.cx.update(|cx| {
+        cx.subscribe(&tab.view, move |_, event: &super::SessionEvent, _| {
+            if let super::SessionEvent::MusicCommand(args) = event {
+                received.borrow_mut().push(args.clone());
+            }
+        })
+    });
+    for args in ["play", "pause", "next", "stop", "status", "rainy jazz"] {
+        type_in_composer(&tab.view, cx, &format!("/gentle:music {args}"));
+        press_enter(&tab.view, cx);
+        cx.run_until_parked();
+        assert_eq!(composer_text(&tab.view, cx), "");
+        assert_eq!(commands.borrow().last().map(String::as_str), Some(args));
+    }
+    assert_eq!(commands.borrow().len(), 6);
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
+}
+
+#[gpui::test]
+fn soon_commands_are_visible_but_not_sent(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    type_in_composer(&tab.view, cx, "/tree");
+    assert!(drawn(cx, "slash-command-0"));
+    cx.simulate_keystrokes("tab");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&tab.view, cx), "/tree");
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
+    assert!(tab.opened().is_empty());
+    click(cx, "slash-command-0");
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
+    tab.view
+        .update(cx, |view, cx| view.run_prompt("/tree".into(), cx));
+    assert_eq!(sent_prompts(&tab.view, cx), 0);
 }
 
 /// S2: Tab completes a command with a native screen without opening it, and
@@ -4608,7 +5800,7 @@ fn a_late_session_file_read_never_replaces_the_backends_conversation(cx: &mut Te
     backend.stop(&view, cx);
 }
 
-/// The conversation a notice is tied to: ⌘N and opening another session
+/// The conversation a notice is tied to: a new session and opening another one
 /// replace it as soon as they are asked (the new session's startup notices
 /// arrive before the answer); resuming the one shown (a restart) keeps it.
 #[cfg(unix)]
@@ -4879,4 +6071,43 @@ fn a_tab_whose_folder_is_gone_offers_its_ways_out(cx: &mut TestAppContext) {
     assert_eq!(*moves.borrow(), 1);
     // The tab itself moves nothing: the window does.
     view.read_with(cx, |view, _| assert_eq!(view.cwd(), &gone));
+}
+
+#[gpui::test]
+fn the_task_panel_opens_a_helpers_activity_and_a_jobs_output(cx: &mut TestAppContext) {
+    let (view, cx) = open(&[], cx);
+    cx.update(|_, cx| {
+        super::todo_style::set_test_style(gentle_core::todo_view::TodoStyle::Panel, cx)
+    });
+    view.update(cx, |view, cx| {
+        view.pane_width.set(1400.);
+        cx.notify();
+    });
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = asked.clone();
+    let _subscription = cx.cx.update(|cx| {
+        cx.subscribe(&view, move |_, event: &super::SessionEvent, _| {
+            if let super::SessionEvent::OpenAgentActivity(id) = event {
+                seen.borrow_mut().push(id.clone());
+            }
+        })
+    });
+    assert!(
+        drawn(cx, "todo-panel"),
+        "the panel lists the helper and the job"
+    );
+    // A helper opens its activity the way the Helpers card's rows do.
+    click(cx, "todo-panel-agent");
+    assert_eq!(*asked.borrow(), ["agent-1"]);
+    view.update(cx, |view, cx| {
+        // The test window's root leaves the conversation narrow: keep the
+        // pane wide enough for the column.
+        view.pane_width.set(1400.);
+        cx.notify();
+    });
+    click(cx, "todo-panel-job");
+    view.read_with(cx, |view, _| {
+        assert!(view.agents_panel.open);
+        assert!(view.agents_panel.tab == AgentsTab::Jobs);
+    });
 }

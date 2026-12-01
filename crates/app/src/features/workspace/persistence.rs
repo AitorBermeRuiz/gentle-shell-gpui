@@ -7,7 +7,7 @@ impl Workspace {
         self.focused_pane()
             .and_then(|id| self.panes.get(&id))
             .map(|pane| self.pane_cwd(pane, cx))
-            .unwrap_or_else(|| self.space().root.clone())
+            .unwrap_or_else(|| self.root())
     }
 
     /// The agent the screens act on: the focused pane's, else the first agent
@@ -20,7 +20,7 @@ impl Workspace {
             .or_else(|| tab.leaves().iter().find_map(session))
             .or_else(|| {
                 // Unbuilt tabs have no panes, so they are skipped.
-                self.space()
+                self.space()?
                     .tabs
                     .iter()
                     .flat_map(|t| t.leaves())
@@ -34,13 +34,15 @@ impl Workspace {
         if self.active_session().is_some() {
             return;
         }
-        let unbuilt = self.space().tabs.iter().position(|tab| {
-            tab.state.unbuilt().is_some_and(|saved| {
-                saved
-                    .layout
-                    .leaves()
-                    .iter()
-                    .any(|pane| pane.kind == PaneKind::Agent)
+        let unbuilt = self.space().and_then(|space| {
+            space.tabs.iter().position(|tab| {
+                tab.state.unbuilt().is_some_and(|saved| {
+                    saved
+                        .layout
+                        .leaves()
+                        .iter()
+                        .any(|pane| pane.kind == PaneKind::Agent)
+                })
             })
         });
         if let Some(index) = unbuilt {
@@ -79,6 +81,10 @@ impl Workspace {
                 None if pane.item.kind == PaneKind::Canvas => pane.session_file.clone(),
                 None => None,
             },
+            title: pane
+                .session
+                .as_ref()
+                .and_then(|session| session.read(cx).named_title()),
         })
     }
 
@@ -114,14 +120,21 @@ impl Workspace {
             sidebar_compact: self.sidebar_compact,
             tabs_sidebar_hidden: self.tabs_sidebar_hidden,
             presentation: Some(self.presentation_snapshot(cx)),
+            recent_folders: self.recent_folders.clone(),
         }
     }
 
-    /// Re-renders when a pane's title or busy state changed.
+    /// Re-renders when a pane's title or busy state changed, and saves a
+    /// new title, so a tab restored later shows it.
     pub(super) fn refresh_titles(&mut self, cx: &mut Context<Self>) {
-        let mut changed = false;
+        let (mut changed, mut renamed) = (false, false);
         for pane in self.panes.values_mut() {
+            let before = pane.title.clone();
             changed |= pane.sync_chrome(cx);
+            renamed |= pane.title != before;
+        }
+        if renamed {
+            self.schedule_save(cx);
         }
         if changed {
             cx.notify();
@@ -189,6 +202,7 @@ mod tests {
             cwd: PathBuf::from(folder),
             path: None,
             session: None,
+            title: None,
         }
     }
 

@@ -1,14 +1,24 @@
 //! Narrow workspace rail. It uses the same session and workspace model as
 //! the expanded navigator, without changing the right-hand Files panel.
+//!
+//! One tile per workspace, on one axis. A click on a tile expands or
+//! collapses that workspace, and any number of them can be expanded at
+//! once: expanded shows its sessions under the tile, each with its own
+//! working or attention state; collapsed carries their state on the tile,
+//! counts them in a corner badge and names them on hover. The choice is the
+//! navigator's own folding, saved with the workspace and open by default.
+//! A session's row opens it; only the current workspace has the button to
+//! add one.
 
 use super::super::menu::WorkspaceMenuSource;
 use super::*;
 
-// The right rail defines the width. The left surface has a 1 px border
-// on each side, so reserve those as well as the inner padding and indent.
+// Tiles are smaller than the rail and centered in it, so the column keeps
+// a margin on each side and a badge on a tile's corner stays inside it.
 const RAIL_INSET: f32 = 2.;
-const SESSION_INDENT: f32 = 6.;
-const TILE_WIDTH: f32 = COMPACT_SIDEBAR_WIDTH - 2. - 2. * RAIL_INSET - SESSION_INDENT;
+const TILE_WIDTH: f32 = 28.;
+const TILE_HEIGHT: f32 = 28.;
+const SESSION_HEIGHT: f32 = 24.;
 const GROUP_GAP: f32 = 6.;
 
 /// Compact tiles use the perimeter for both working and attention states.
@@ -42,20 +52,33 @@ impl Workspace {
             .min_h_0()
             .overflow_y_scroll()
             .w_full()
-            .items_start()
+            .items_center()
             .px(rems(RAIL_INSET / 16.))
             .gap_1();
 
         for space in self.sidebar_spaces() {
             let index = space.index;
-            let tip = space.tooltip();
             let color = space.mark.hue();
+            let tabs = self.sidebar_tabs(index);
+            let open = self.sidebar_space_open(index);
+            // A collapsed workspace names its tabs on hover and carries
+            // their state on its tile.
+            let tip: SharedString = if open {
+                space.tooltip()
+            } else {
+                std::iter::once(space.tooltip().to_string())
+                    .chain(tabs.iter().map(|tab| format!("· {}", tab.tooltip())))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    .into()
+            };
+            let folded = (!open).then_some(&space.activity);
             let row = h_flex()
                 .id(("compact-workspace", index))
                 .relative()
                 .when(index != 0, |d| d.mt(rems(GROUP_GAP / 16.)))
                 .w(rems(TILE_WIDTH / 16.))
-                .h(rems(34. / 16.))
+                .h(rems(TILE_HEIGHT / 16.))
                 .flex_none()
                 .justify_center()
                 .rounded_md()
@@ -71,10 +94,8 @@ impl Workspace {
                 .when(!self.popups_open(), |d| {
                     d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if this.current != index {
-                        this.switch_workspace(index, window, cx);
-                    }
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_sidebar_space(index, cx);
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -89,23 +110,49 @@ impl Workspace {
                         );
                     }),
                 )
-                .child(space.mark.glyph(13., 2, color))
-                .when_some(space.dot(), |d, (color, _)| {
+                .child(space.mark.glyph(11., 2, color))
+                .children(folded.and_then(|activity| {
+                    compact_agent_status(
+                        activity.working > 0,
+                        activity.needs_you > 0,
+                        cx.reduce_motion(),
+                    )
+                }))
+                .when_some(folded.filter(|_| space.tabs > 0), |d, activity| {
+                    let tone = if activity.needs_you > 0 {
+                        ui::warning()
+                    } else if activity.working > 0 {
+                        ui::accent()
+                    } else {
+                        ui::muted()
+                    };
                     d.child(
                         div()
                             .absolute()
-                            .top(px(2.))
-                            .right(px(2.))
-                            .size(px(6.))
+                            .bottom(px(-4.))
+                            .right(px(-4.))
+                            .min_w(rems(12. / 16.))
+                            .h(rems(12. / 16.))
+                            .px(px(2.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .rounded_full()
-                            .bg(color),
+                            .bg(ui::popover_bg())
+                            .border_1()
+                            .border_color(tone.opacity(0.6))
+                            .text_size(rems(8. / 16.))
+                            .font_family(ui::mono())
+                            .text_color(tone)
+                            .child(space.tabs.to_string()),
                     )
                 });
             list = list.child(row);
-            // The compact rail deliberately ignores the expanded sidebar's
-            // folding state. Every workspace exposes every session.
+            if !open {
+                continue;
+            }
             let mut number = 0;
-            for tab in self.sidebar_tabs(index) {
+            for tab in tabs {
                 if tab.panes > 1 {
                     let model = &self.spaces[index].tabs[tab.index];
                     let entries: Vec<_> = match &model.state {
@@ -151,9 +198,9 @@ impl Workspace {
                             h_flex()
                                 .id(SharedString::from(format!("compact-pane-{tab_id}-{leaf}")))
                                 .relative()
-                                .ml(rems(SESSION_INDENT / 16.))
+                                .mt_px()
                                 .w(rems(TILE_WIDTH / 16.))
-                                .h(rems(34. / 16.))
+                                .h(rems(SESSION_HEIGHT / 16.))
                                 .flex_none()
                                 .gap_px()
                                 .justify_center()
@@ -207,9 +254,9 @@ impl Workspace {
                 let row = h_flex()
                     .id(("compact-tab", tab.id))
                     .relative()
-                    .ml(rems(SESSION_INDENT / 16.))
+                    .mt_px()
                     .w(rems(TILE_WIDTH / 16.))
-                    .h(rems(34. / 16.))
+                    .h(rems(SESSION_HEIGHT / 16.))
                     .flex_none()
                     .gap_px()
                     .justify_center()
@@ -231,15 +278,34 @@ impl Workspace {
                         tab.running,
                         tab.needs_you,
                         cx.reduce_motion(),
-                    ));
+                    ))
+                    .when_some(
+                        tab.todo
+                            .as_ref()
+                            .filter(|_| crate::features::session::todo_style::tab_progress(cx)),
+                        |d, brief| {
+                            d.child(div().absolute().top(px(-2.)).right(px(-2.)).child(
+                                crate::features::workspace::view::tab_todo_ring(
+                                    ("compact-tab-todo", tab.id),
+                                    brief,
+                                    11.,
+                                ),
+                            ))
+                        },
+                    );
                 list = list.child(self.tab_row_behavior(row, &tab, cx));
+            }
+            // An empty workspace keeps its button, or expanding it would
+            // show nothing to open.
+            if !space.current && space.tabs > 0 {
+                continue;
             }
             list = list.child(
                 h_flex()
                     .id(("compact-add-session", index))
-                    .ml(rems(SESSION_INDENT / 16.))
+                    .mt_px()
                     .w(rems(TILE_WIDTH / 16.))
-                    .h(rems(30. / 16.))
+                    .h(rems(SESSION_HEIGHT / 16.))
                     .flex_none()
                     .justify_center()
                     .rounded_md()
@@ -270,16 +336,11 @@ impl Workspace {
                 d.child(self.sidebar_compact_button(true, cx))
             })
             .child(list)
-            .child(
-                Button::new("compact-new-workspace")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::FolderPlus))
-                    .tooltip("New workspace")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.pick_workspace_folder(None, window, cx);
-                    })),
-            )
+            .child(Self::new_workspace_button(
+                "compact-new-workspace",
+                IconName::FolderPlus,
+                cx,
+            ))
             .into_any_element()
     }
 }

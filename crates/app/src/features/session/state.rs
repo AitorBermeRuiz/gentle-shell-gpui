@@ -178,6 +178,13 @@ pub(super) struct Usage {
     #[cfg(test)]
     pub(super) context_test_ready: bool,
     pub(super) context_details_open: bool,
+    pub(super) session_details_expanded: bool,
+    /// Full-session totals from the existing get_session_stats read.
+    pub(super) session_stats: Option<Vec<(&'static str, String)>>,
+    pub(super) session_stats_failed: bool,
+    pub(super) session_stats_revision: Option<u64>,
+    /// Invalidates reads when another conversation replaces this one.
+    pub(super) session_stats_generation: u64,
     pub(super) context_ring_hovered: bool,
     pub(super) cost: f64,
     /// A compaction (manual or automatic) is running.
@@ -197,9 +204,18 @@ impl Usage {
         self.context_percent = None;
         self.context_tokens = None;
         self.context_window = None;
-        self.context_details_open = false;
+        self.reset_session_stats();
         self.context_ring_hovered = false;
         self.context_latch.rearm();
+    }
+
+    pub(super) fn reset_session_stats(&mut self) {
+        self.context_details_open = false;
+        self.session_details_expanded = false;
+        self.session_stats = None;
+        self.session_stats_failed = false;
+        self.session_stats_revision = None;
+        self.session_stats_generation = self.session_stats_generation.wrapping_add(1);
     }
 
     pub(super) fn context_visible(&self, ready: bool) -> bool {
@@ -254,15 +270,32 @@ pub(super) struct TurnActivity {
     pub(super) agents: Option<gentle_core::activity::Activity>,
 }
 
-/// The task list and its island's fold (see [`view`] for the morph).
+/// The task list, and how its view folds and moves (see [`view`] for the
+/// morph and `todo_style` for where it shows).
 pub(super) struct TodoIsland {
     pub(super) tasks: Vec<TodoTask>,
-    /// The island is unfolded.
+    /// The list is unfolded (island, line, corner, drawer, card).
     pub(super) open: bool,
     /// Morph progress at `motion_at`, and where it heads (0 folded, 1 open).
     pub(super) motion_from: f32,
     pub(super) motion_to: f32,
     pub(super) motion_at: Instant,
+    /// Tasks that just became done, and when: their check and strike draw in.
+    pub(super) fresh: Vec<(String, Instant)>,
+    /// The conversation's bounds, for dropping the corner widget.
+    pub(super) area: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+    /// The panel column was drawn last frame (its width counts as the pane's).
+    pub(super) panel_shown: std::cell::Cell<bool>,
+    /// ...over the conversation's right side, where a wide pane leaves room
+    /// beside the centered column (else it takes its own width).
+    pub(super) panel_floats: std::cell::Cell<bool>,
+    /// When a click outside folded the list: the same click must not open
+    /// it again when it lands on the control that toggles it.
+    pub(super) folded_outside_at: Option<Instant>,
+    /// The panel lists every helper and job, not just the first few.
+    pub(super) panel_all: bool,
+    /// The panel's Tasks card lists a long list whole.
+    pub(super) panel_all_tasks: bool,
 }
 
 impl Default for TodoIsland {
@@ -273,19 +306,63 @@ impl Default for TodoIsland {
             motion_from: 0.0,
             motion_to: 0.0,
             motion_at: Instant::now(),
+            fresh: Vec::new(),
+            area: Default::default(),
+            panel_shown: Default::default(),
+            panel_floats: Default::default(),
+            folded_outside_at: None,
+            panel_all: false,
+            panel_all_tasks: false,
         }
     }
 }
 
+/// How long a just-finished task's check and strike take to draw in.
+pub(super) const TODO_FRESH: Duration = Duration::from_millis(520);
+
 impl TodoIsland {
-    /// Replace the task list. An emptied list folds the island away.
-    pub(super) fn apply(&mut self, tasks: Vec<TodoTask>) {
+    /// Replace the task list, and say what finished or blocked since the
+    /// last one. An emptied list folds the view away.
+    pub(super) fn apply(&mut self, tasks: Vec<TodoTask>) -> Vec<gentle_core::todo_view::Change> {
         if tasks.is_empty() {
             self.open = false;
             self.motion_from = 0.0;
             self.motion_to = 0.0;
         }
+        let changes = gentle_core::todo_view::changes(&self.tasks, &tasks);
+        let now = Instant::now();
+        self.fresh
+            .retain(|(_, at)| now.duration_since(*at) < TODO_FRESH);
+        for change in &changes {
+            if let gentle_core::todo_view::Change::Done(title) = change {
+                self.fresh.push((title.clone(), now));
+            }
+        }
         self.tasks = tasks;
+        changes
+    }
+
+    /// Show a list read back from the conversation's history: nothing in
+    /// it is news, so nothing draws in or is announced.
+    pub(super) fn load(&mut self, tasks: Vec<TodoTask>) {
+        self.apply(tasks);
+        self.fresh.clear();
+    }
+
+    /// How far into its draw-in a just-finished task is (1 once drawn, or
+    /// for any other task).
+    pub(super) fn fresh_progress(&self, title: &str) -> f32 {
+        self.fresh
+            .iter()
+            .find(|(t, _)| t == title)
+            .map_or(1., |(_, at)| {
+                (at.elapsed().as_secs_f32() / TODO_FRESH.as_secs_f32()).clamp(0., 1.)
+            })
+    }
+
+    /// A just-finished task is still drawing in.
+    pub(super) fn drawing(&self) -> bool {
+        self.fresh.iter().any(|(_, at)| at.elapsed() < TODO_FRESH)
     }
 }
 
