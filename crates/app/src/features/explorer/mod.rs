@@ -2,7 +2,9 @@
 //! from the keyboard, to pick where Gentle Shell opens. ↵ enters a folder,
 //! `-` (or ←, or ⌫ with nothing typed) goes to the parent, `~` goes home and
 //! typing filters; an absolute path typed or pasted instead goes there on ↵.
-//! With agents running in a WSL distro, a header button browses its home.
+//! With agents running in a WSL distro it browses the distro's tree, read as
+//! Linux paths (`/home/me`), the way an editor attached to WSL does; a header
+//! button crosses to Windows folders and back.
 //! ⌘↵ / Ctrl+↵ opens an agent tab in the selected folder (or the one shown),
 //! ⌥↵ / Alt+↵ a terminal; both show the workspace rooted there, creating it,
 //! like `gsd <folder>`. The folders last opened or closed as workspaces top
@@ -19,7 +21,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use gentle_core::backend::Backend;
-use gentle_core::explorer::{Entry, typed_path, visible};
+use gentle_core::explorer::{Entry, distro_crumbs, typed_path, visible};
 
 use crate::shared::ui;
 
@@ -49,8 +51,8 @@ pub struct ExplorerView {
     /// `start` with nothing typed, else none. Selection indices count them
     /// first.
     recent_shown: usize,
-    /// Where agents run: a WSL distro gets its button, and a Linux path
-    /// typed on Windows is in it.
+    /// Where agents run: in a WSL distro the explorer starts in its tree,
+    /// and a Linux path typed on Windows is in it.
     backend: Backend,
     /// The folder the filter names as an absolute path, which ↵ goes to.
     typed: Option<PathBuf>,
@@ -92,8 +94,18 @@ impl ExplorerView {
                 this.refilter(None, cx);
             }
         });
+        // Agents in a WSL distro: browse its tree, unless the folder it opens
+        // on is already there. The distro's home is found off the UI thread,
+        // and the folder first shown becomes the start.
+        let to_distro = cfg!(windows)
+            && matches!(backend, Backend::Wsl { .. })
+            && backend.distro_path(&dir.to_string_lossy()).is_none();
         let mut this = Self {
-            start: dir.clone(),
+            start: if to_distro {
+                PathBuf::new()
+            } else {
+                dir.clone()
+            },
             recent,
             recent_shown: 0,
             backend,
@@ -109,7 +121,11 @@ impl ExplorerView {
             listing: Task::ready(()),
             _subscription: subscription,
         };
-        this.load(dir, None, window, cx);
+        if to_distro {
+            this.go_distro(window, cx);
+        } else {
+            this.load(dir, None, window, cx);
+        }
         this
     }
 
@@ -189,6 +205,9 @@ impl ExplorerView {
             Ok((entries, repos)) => (entries, repos, None),
             Err(error) => (Vec::new(), HashSet::new(), Some(error.to_string())),
         };
+        if self.start.as_os_str().is_empty() {
+            self.start = dir.clone();
+        }
         self.dir = dir;
         self.entries = entries;
         self.repos = repos;
@@ -302,10 +321,34 @@ impl ExplorerView {
         self.load(parent, from, window, cx);
     }
 
+    /// `~`: the home of the tree shown, the distro's or this computer's.
     fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_distro() {
+            self.go_distro(window, cx);
+        } else {
+            self.go_local_home(window, cx);
+        }
+    }
+
+    fn go_local_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(home) = dirs::home_dir() {
             self.load(home, None, window, cx);
         }
+    }
+
+    /// Whether the folder shown is in the WSL distro agents run in.
+    fn in_distro(&self) -> bool {
+        self.backend
+            .distro_path(&self.dir.to_string_lossy())
+            .is_some()
+    }
+
+    /// How `path` reads: its Linux path when it is in the WSL distro agents
+    /// run in, else as it is.
+    fn display_path(&self, path: &Path) -> PathBuf {
+        self.backend
+            .distro_path(&path.to_string_lossy())
+            .map_or_else(|| path.to_path_buf(), PathBuf::from)
     }
 
     fn open_agent(&mut self, cx: &mut Context<Self>) {
@@ -366,15 +409,27 @@ impl ExplorerView {
     /// current folder always shows whole (truncated only when it alone is
     /// wider than the row); the earlier segments give way from the first.
     fn render_crumbs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut crumbs = Vec::new();
-        let mut path = PathBuf::new();
-        for component in self.dir.components() {
-            path.push(component);
-            let label = component.as_os_str().to_string_lossy().into_owned();
-            crumbs.push((label, path.clone()));
-        }
+        // In the distro: its name, then the Linux path's folders.
+        let mut crumbs: Vec<(String, PathBuf)> =
+            match distro_crumbs(&self.dir.to_string_lossy(), &self.backend) {
+                Some(crumbs) => crumbs
+                    .into_iter()
+                    .map(|crumb| (crumb.label, PathBuf::from(crumb.path)))
+                    .collect(),
+                None => {
+                    let mut path = PathBuf::new();
+                    self.dir
+                        .components()
+                        .map(|component| {
+                            path.push(component);
+                            let label = component.as_os_str().to_string_lossy().into_owned();
+                            (label, path.clone())
+                        })
+                        .collect()
+                }
+            };
+        let full = SharedString::from(self.display_path(&self.dir).display().to_string());
         let current = crumbs.pop().map(|(label, path)| {
-            let full = SharedString::from(path.display().to_string());
             self.render_crumb(crumbs.len(), label, path, Some(full), cx)
                 // Never yields to the earlier segments, only to the row.
                 .flex_shrink_0()
@@ -423,7 +478,7 @@ impl ExplorerView {
         full: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let current = path == self.dir;
+        let current = full.is_some();
         h_flex()
             .min_w_0()
             .gap_0p5()
@@ -461,7 +516,10 @@ impl ExplorerView {
         let (id, label) = if recent {
             ("explorer-recent-header", "Recent".to_string())
         } else {
-            ("explorer-entries-header", ui::split_path(&self.dir).1)
+            (
+                "explorer-entries-header",
+                ui::split_path(&self.display_path(&self.dir)).1,
+            )
         };
         h_flex()
             .id(id)
@@ -480,7 +538,7 @@ impl ExplorerView {
 
     /// Recent folder `i` (also its selectable row): its name, and where it is.
     fn render_recent(&self, i: usize, folder: &Path, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (parent, name) = ui::split_path(folder);
+        let (parent, name) = ui::split_path(&self.display_path(folder));
         self.row_frame(
             ("explorer-recent", i),
             format!("explorer-recent-{i}"),
@@ -582,6 +640,47 @@ impl ExplorerView {
                 d.child(div().text_xs().text_color(ui::muted()).child("repo"))
             })
     }
+
+    /// With agents in a WSL distro, the button that crosses trees: to this
+    /// computer's folders from the distro's, to the distro's from anywhere
+    /// else.
+    fn render_switch(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let Backend::Wsl { distro } = &self.backend else {
+            return None;
+        };
+        let (id, icon, label, tooltip) = if self.in_distro() {
+            (
+                "explorer-windows",
+                IconName::Monitor,
+                "Windows".to_string(),
+                "Browse this computer's folders".to_string(),
+            )
+        } else {
+            (
+                "explorer-distro",
+                IconName::Server,
+                distro.clone(),
+                format!("Browse {distro} (WSL), where agents run"),
+            )
+        };
+        Some(
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .flex_none()
+                .debug_selector(move || id.into())
+                .icon(Icon::new(icon))
+                .label(label)
+                .tooltip(tooltip)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.in_distro() {
+                        this.go_local_home(window, cx);
+                    } else {
+                        this.go_distro(window, cx);
+                    }
+                })),
+        )
+    }
 }
 
 /// `dir`'s entries (at most [`MAX_ENTRIES`]) and which folders are git repos.
@@ -604,7 +703,7 @@ impl Render for ExplorerView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list = if self.rows() == 0 {
             let text = match (&self.typed, &self.error) {
-                (Some(path), _) => format!("↵ goes to {}", path.display()),
+                (Some(path), _) => format!("↵ goes to {}", self.display_path(path).display()),
                 (None, Some(error)) => format!("Can't read this folder: {error}"),
                 (None, None) if self.entries.is_empty() => "Empty folder".into(),
                 (None, None) => "No matches".into(),
@@ -699,27 +798,7 @@ impl Render for ExplorerView {
                             .on_click(cx.listener(|this, _, window, cx| this.go_up(window, cx))),
                     )
                     .child(self.render_crumbs(cx))
-                    .when_some(
-                        match &self.backend {
-                            Backend::Wsl { distro } => Some(distro.clone()),
-                            _ => None,
-                        },
-                        |d, distro| {
-                            d.child(
-                                Button::new("explorer-distro")
-                                    .ghost()
-                                    .xsmall()
-                                    .flex_none()
-                                    .debug_selector(|| "explorer-distro".into())
-                                    .icon(Icon::new(IconName::Server))
-                                    .label(distro.clone())
-                                    .tooltip(format!("Browse {distro} (WSL), where agents run"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.go_distro(window, cx)
-                                    })),
-                            )
-                        },
-                    )
+                    .children(self.render_switch(cx))
                     .child(
                         Button::new("explorer-open-agent")
                             .primary()

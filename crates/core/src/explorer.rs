@@ -1,6 +1,6 @@
 //! Pure rules for the folder explorer (oil.nvim style): which entries of a
-//! directory show, in what order, for a filter, and which folder a typed or
-//! pasted absolute path names.
+//! directory show, in what order, for a filter, which folder a typed or
+//! pasted absolute path names, and how a folder in a WSL distro reads.
 
 use crate::backend::Backend;
 
@@ -67,9 +67,42 @@ pub fn typed_path(typed: &str, backend: &Backend, windows: bool) -> Option<Strin
     Some(if path.len() == 2 { path + r"\" } else { path })
 }
 
+/// One segment of the path the explorer shows: its label, and the folder
+/// (as this computer reads it) a click on it goes to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Crumb {
+    pub label: String,
+    pub path: String,
+}
+
+/// `dir`'s segments as `backend`'s WSL distro reads them, when `dir` is in
+/// its share: the distro's name for its root (`/`), then each folder of the
+/// Linux path, the way an editor attached to WSL shows it. `None` for any
+/// other folder, whose own components show.
+pub fn distro_crumbs(dir: &str, backend: &Backend) -> Option<Vec<Crumb>> {
+    let Backend::Wsl { distro } = backend else {
+        return None;
+    };
+    let linux = backend.distro_path(dir)?;
+    let mut crumbs = vec![Crumb {
+        label: distro.clone(),
+        path: backend.host_path("/"),
+    }];
+    let mut at = String::new();
+    for part in linux.split('/').filter(|part| !part.is_empty()) {
+        at.push('/');
+        at.push_str(part);
+        crumbs.push(Crumb {
+            label: part.to_string(),
+            path: backend.host_path(&at),
+        });
+    }
+    Some(crumbs)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Entry, typed_path, visible};
+    use super::{Crumb, Entry, distro_crumbs, typed_path, visible};
     use crate::backend::Backend;
 
     fn entry(name: &str, is_dir: bool) -> Entry {
@@ -181,5 +214,41 @@ mod tests {
         for typed in ["src", "~/code", ".config"] {
             assert_eq!(typed_path(typed, &Backend::Local, false), None, "{typed}");
         }
+    }
+
+    #[test]
+    fn a_folder_in_the_distro_reads_as_its_linux_path() {
+        let crumb = |label: &str, path: &str| Crumb {
+            label: label.into(),
+            path: path.into(),
+        };
+        let root = crumb("Ubuntu-24.04", r"\\wsl.localhost\Ubuntu-24.04\");
+        for dir in [
+            r"\\wsl.localhost\Ubuntu-24.04\home\me\",
+            r"\\wsl$\ubuntu-24.04\home\me",
+            r"\\?\UNC\wsl.localhost\Ubuntu-24.04\home\me",
+        ] {
+            assert_eq!(
+                distro_crumbs(dir, &wsl()),
+                Some(vec![
+                    root.clone(),
+                    crumb("home", r"\\wsl.localhost\Ubuntu-24.04\home"),
+                    crumb("me", r"\\wsl.localhost\Ubuntu-24.04\home\me"),
+                ]),
+                "{dir}"
+            );
+        }
+        assert_eq!(
+            distro_crumbs(r"\\wsl.localhost\Ubuntu-24.04", &wsl()),
+            Some(vec![root])
+        );
+        // Windows folders, another distro and other backends keep their own.
+        for dir in [r"C:\Users\me", r"\\wsl.localhost\Debian\home", "/home/me"] {
+            assert_eq!(distro_crumbs(dir, &wsl()), None, "{dir}");
+        }
+        assert_eq!(
+            distro_crumbs(r"\\wsl.localhost\Ubuntu-24.04\home", &Backend::Local),
+            None
+        );
     }
 }
