@@ -599,6 +599,38 @@ pub fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
         .child(text.into())
 }
 
+/// The scroll thumb's width: the conversation's rail and [`scrollbar`].
+pub const SCROLL_THUMB_WIDTH: f32 = 10.;
+
+/// The scroll thumb's `fg` opacity at rest, under the mouse and held.
+pub const SCROLL_THUMB_REST: f32 = 0.08;
+pub const SCROLL_THUMB_HOVER: f32 = 0.16;
+pub const SCROLL_THUMB_HELD: f32 = 0.2;
+
+/// A vertical scrollbar in the look of the conversation's thumb, shown
+/// while the mouse is over the area it scrolls. Lay it over that area
+/// (`absolute().inset_0()` in a `relative()` parent).
+pub fn scrollbar(handle: &gpui_kit::ScrollHandle) -> gpui_kit::component::scroll::Scrollbar {
+    use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode, ScrollbarThumbStyle};
+    let thumb = |opacity: f32| {
+        move |style: ScrollbarThumbStyle| {
+            style
+                .bg(fg().opacity(opacity))
+                .width(px(SCROLL_THUMB_WIDTH))
+                .inset(px(2.))
+                .radius(px(SCROLL_THUMB_WIDTH / 2.))
+        }
+    };
+    Scrollbar::vertical(handle)
+        .mode(ScrollbarMode::Hover)
+        .styles(|styles| {
+            styles
+                .thumb(thumb(SCROLL_THUMB_REST))
+                .thumb_hover(thumb(SCROLL_THUMB_HOVER))
+                .thumb_active(thumb(SCROLL_THUMB_HELD))
+        })
+}
+
 /// "Press ⌃C again to close" (`Ctrl+C` off macOS) for a double Ctrl+C's
 /// window: [`press_again_hint`].
 pub fn close_hint(id: u64, font: SharedString) -> impl IntoElement {

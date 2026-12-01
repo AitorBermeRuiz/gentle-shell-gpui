@@ -498,13 +498,25 @@ impl SessionView {
         }
     }
 
+    /// How many helpers there are, past the rows [`Self::helper_rows`] lists.
+    fn helper_total(&self) -> usize {
+        if self.desktop.subagents_ready() {
+            self.desktop.subagents().len()
+        } else {
+            self.activity
+                .agents
+                .as_ref()
+                .map_or(0, |activity| activity.tasks.len())
+        }
+    }
+
     /// Helpers (subagents): "1/3" active of total; the card lists each with
     /// its status, task (or, from the structured list, its model) and last
     /// step, and opens the full Agents window. A row opens that helper's
     /// activity ([`super::super::SessionEvent::OpenAgentActivity`]).
     fn render_helpers_chip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (active, rows) = self.helper_rows();
-        let total = rows.len();
+        let total = self.helper_total();
         let color = if active > 0 {
             ui::warning()
         } else {
@@ -521,7 +533,15 @@ impl SessionView {
                 format!("{active}/{total}"),
             )
             .title("Helpers")
-            .count(format!("{active} active"))
+            .pill(
+                format!("{active} active"),
+                if active > 0 {
+                    ui::warning()
+                } else {
+                    ui::muted()
+                },
+            )
+            .pill(format!("{total} total"), ui::muted())
             .row_click(std::rc::Rc::new(move |ix, _, cx| {
                 if let Some(id) = ids.get(ix).cloned() {
                     let _ = weak.update(cx, |_, cx| {
@@ -531,7 +551,6 @@ impl SessionView {
             }))
             .footer_action(Box::new(move |_window, cx| {
                 h_flex()
-                    .pt_1()
                     .child(
                         Button::new("helpers-open-agents")
                             .ghost()
@@ -771,6 +790,7 @@ pub(super) struct ChipPopoverOptions {
     label: SharedString,
     title: SharedString,
     count: SharedString,
+    pills: Vec<(SharedString, Hsla)>,
     action: Option<ChipHeaderAction>,
     footer_action: Option<ChipFooterAction>,
     row_click: Option<ChipRowClick>,
@@ -799,6 +819,7 @@ impl ChipPopoverOptions {
             label: label.into(),
             title: "".into(),
             count: "".into(),
+            pills: Vec::new(),
             action: None,
             footer_action: None,
             row_click: None,
@@ -816,6 +837,13 @@ impl ChipPopoverOptions {
     /// A right-side count in `ui::mono()` ("2/3", "3.4k of 200k").
     pub(super) fn count(mut self, count: impl Into<SharedString>) -> Self {
         self.count = count.into();
+        self
+    }
+
+    /// A right-side count pill (`ui::chip`); several sit side by side, as
+    /// Helpers' active and total.
+    pub(super) fn pill(mut self, text: impl Into<SharedString>, color: Hsla) -> Self {
+        self.pills.push((text.into(), color));
         self
     }
 
@@ -845,7 +873,8 @@ impl ChipPopoverOptions {
         self
     }
 
-    /// A bottom control inside the card body (see [`ChipFooterAction`]).
+    /// A bottom control under the card's list, kept in view while it scrolls
+    /// (see [`ChipFooterAction`]).
     pub(super) fn footer_action(mut self, action: ChipFooterAction) -> Self {
         self.footer_action = Some(action);
         self
@@ -878,6 +907,7 @@ pub(super) fn chip_popover(
         label,
         title,
         count,
+        pills,
         action,
         footer_action,
         row_click,
@@ -958,6 +988,9 @@ pub(super) fn chip_popover(
             })
         })
         .content(move |_, window, cx| {
+            // The card never outgrows the window: the list yields first,
+            // the header and footer stay.
+            let card_max = window.viewport_size().height * 0.6;
             let rows = body();
             // Rows that act on click take the keyboard too: ↑/↓ move a
             // highlight, Enter does what a click on it does.
@@ -967,11 +1000,24 @@ pub(super) fn chip_popover(
                 (keys, click.clone())
             });
             let cursor = keys.as_ref().map(|(keys, _)| keys.cursor(cx));
+            let scroll = match &keys {
+                Some((keys, _)) => keys.scroll(cx),
+                None => window
+                    .use_keyed_state(
+                        SharedString::from(format!("{id}-popover-scroll")),
+                        cx,
+                        |_, _| ScrollHandle::new(),
+                    )
+                    .read(cx)
+                    .clone(),
+            };
             let len = rows.len();
             let list = v_flex()
                 .id(SharedString::from(format!("{id}-popover-list")))
-                .max_h(rems(380. / 16.))
+                .min_h_0()
+                .flex_shrink(1.)
                 .overflow_y_scroll()
+                .track_scroll(&scroll)
                 .gap_1p5()
                 .children(rows.into_iter().enumerate().map(|(ix, row)| {
                     let Some(click) = row_click.clone() else {
@@ -991,19 +1037,12 @@ pub(super) fn chip_popover(
                         }))
                         .child(row)
                         .into_any_element()
-                }))
-                .when_some(footer_action.as_ref(), |d, build| {
-                    d.child(build(window, cx))
-                });
+                }));
             let list = match keys {
-                Some((keys, click)) => keys.list(
-                    list.track_scroll(&keys.scroll(cx)),
-                    len,
-                    move |ix, state, window, cx| {
-                        state.dismiss(window, cx);
-                        click(ix, window, cx);
-                    },
-                ),
+                Some((keys, click)) => keys.list(list, len, move |ix, state, window, cx| {
+                    state.dismiss(window, cx);
+                    click(ix, window, cx);
+                }),
                 None => list,
             };
             ui::island(cx)
@@ -1011,10 +1050,12 @@ pub(super) fn chip_popover(
                 .child(ui::popover_in(
                     ElementId::Name(format!("{id}-content-in").into()),
                     v_flex()
+                        .max_h(card_max)
                         .p_3()
                         .gap_2()
                         .child(
                             h_flex()
+                                .flex_none()
                                 .gap_2()
                                 .child(Icon::new(icon).small().text_color(
                                     if id == "context-ring" {
@@ -1044,9 +1085,29 @@ pub(super) fn chip_popover(
                                             .child(count.clone()),
                                     )
                                 })
+                                .when(!pills.is_empty(), |d| {
+                                    d.child(h_flex().flex_none().gap_1().children(
+                                        pills.iter().map(|(text, color)| {
+                                            let selector = format!("{id}-pill-{text}");
+                                            ui::chip(text.clone(), *color)
+                                                .debug_selector(move || selector.clone())
+                                        }),
+                                    ))
+                                })
                                 .when_some(action.as_ref(), |d, build| d.child(build(window, cx))),
                         )
-                        .child(list),
+                        .child(
+                            v_flex()
+                                .relative()
+                                .min_h_0()
+                                .flex_shrink(1.)
+                                .max_h(rems(380. / 16.))
+                                .child(list)
+                                .child(div().absolute().inset_0().child(ui::scrollbar(&scroll))),
+                        )
+                        .when_some(footer_action.as_ref(), |d, build| {
+                            d.child(div().flex_none().child(build(window, cx)))
+                        }),
                 ))
                 .into_any_element()
         })
