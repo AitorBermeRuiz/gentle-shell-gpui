@@ -1122,7 +1122,7 @@ pub(super) fn tab_todo_ring(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::HashMap;
 
     use gpui_kit::component::input::InputState;
@@ -1130,7 +1130,7 @@ mod tests {
 
     use super::super::{DevicePanel, Music, Notices, PaneFactories, Space, TabLayout, Workspace};
 
-    fn workspace_window(
+    pub(in crate::features::workspace) fn workspace_window(
         cx: &mut TestAppContext,
     ) -> (gpui_kit::Entity<Workspace>, gpui_kit::VisualTestContext) {
         cx.update(gpui_kit::init);
@@ -1204,6 +1204,7 @@ mod tests {
                         pane_mode: false,
                         pane_mode_focus: cx.focus_handle(),
                         leader: None,
+                        tab_list: crate::features::workspace::sidebars::TabList::new(cx),
                         closed: Vec::new(),
                         recent_folders: Vec::new(),
                         music: cx.new(|cx| Music::new(window, cx)),

@@ -82,6 +82,8 @@ pub enum PaletteAction {
     ToggleSidebar,
     /// Compact the vertical tab sidebar to its icon rail, or expand it.
     ToggleCompactSidebar,
+    /// Move through the tab sidebar from the keyboard.
+    BrowseTabs,
     OpenFiles,
     OpenGit,
     SetLayoutPreset(LayoutPreset),

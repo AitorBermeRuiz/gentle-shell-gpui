@@ -283,6 +283,11 @@ impl Render for Workspace {
         {
             self.cancel_leader(window, cx);
         }
+        let tabs_listed = self.tab_layout == TabLayout::Vertical
+            && !geometry.compact
+            && tabs_width > 0.
+            && !covered;
+        self.sync_tab_list(tabs_listed, window, cx);
         self.set_stages_covered(covered, active_overlay, cx);
         self.sync_web_views(covered || active_overlay.is_some(), cx);
         let (devices_docked, devices_floating, devices_overlay) = {
@@ -403,6 +408,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_focus_prev_pane))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_compact_sidebar))
+            .on_action(cx.listener(Self::on_browse_tabs))
             .on_action(cx.listener(Self::on_open_providers))
             .on_action(cx.listener(Self::on_open_sessions))
             .on_action(cx.listener(Self::on_open_palette))
