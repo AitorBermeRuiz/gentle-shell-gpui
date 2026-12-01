@@ -1174,7 +1174,7 @@ impl Workspace {
                 names(&busy),
                 if busy.len() == 1 { "is" } else { "are" },
                 if busy.len() == 1 { "it" } else { "them" },
-                closed::REOPEN_KEY,
+                closed::reopen_keys(cx),
             ));
         }
         let description = lines.join(" ");

@@ -107,9 +107,9 @@ impl Workspace {
         };
         let weak = cx.entity().downgrade();
         let note = Notification::info(format!(
-            "Closed \u{201c}{}\u{201d}. Click to reopen ({}).",
+            "Closed \u{201c}{}\u{201d}. {}.",
             closed.title.trim_end_matches(" •"),
-            REOPEN_KEY
+            ui::with_action_keys("Click to reopen", &ReopenClosed, None, cx)
         ))
         .id::<Closed>()
         .on_click(move |_, window, cx| {
@@ -233,8 +233,12 @@ impl Workspace {
     }
 }
 
-/// The shortcut that reopens, as the notice and the palette show it.
-pub(super) const REOPEN_KEY: &str = ui::platform_shortcut("⌥⌘T", "Ctrl+Alt+Shift+T");
+/// What reopens, as the close question names it: the keys bound to Reopen
+/// closed pane right now, else its palette command.
+pub(super) fn reopen_keys(cx: &App) -> SharedString {
+    ui::action_keys(&ReopenClosed, None, cx)
+        .unwrap_or_else(|| "the palette's Reopen closed pane".into())
+}
 
 #[cfg(test)]
 mod tests {

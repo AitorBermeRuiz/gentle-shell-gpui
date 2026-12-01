@@ -537,7 +537,12 @@ impl SessionView {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Users))
-                            .label(format!("Open Agents ({})", ui::shortcut_shift("A")))
+                            .label(ui::with_action_keys(
+                                "Open Agents",
+                                &crate::features::session::ToggleAgents,
+                                Some(crate::features::session::CONTEXT),
+                                cx,
+                            ))
                             .on_click(cx.listener({
                                 let open_agents = open_agents.clone();
                                 move |state: &mut PopoverState, _, window, cx| {

@@ -21,9 +21,9 @@ use super::activity::{ChipPopoverOptions, chip_popover};
 use super::dialogs::checkbox_box;
 use super::session_details::{context_metrics, render_session_details};
 use super::{FileStrip, NARROW, TINY, file_tile, image_tile, number_badge};
-use crate::features::session::SessionView;
 use crate::features::session::attachments::{self, PastedText};
 use crate::features::session::submit::{IMAGE_TOKEN_ID, SKILL_TOKEN_ID};
+use crate::features::session::{CONTEXT, SessionView, Stop};
 use crate::shared::kisses::{HEART, LIPS, noise, paint_sprite};
 use crate::shared::ui;
 use gentle_core::input_style::InputStyle;
@@ -580,7 +580,7 @@ impl SessionView {
                 .danger()
                 .rounded(px(999.))
                 .child(div().size(rems(9. / 16.)).rounded_sm().bg(ui::well()))
-                .tooltip(format!("Stop ({})", ui::shortcut(".")))
+                .tooltip(stop_tip(cx))
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
                 .into_any_element(),
             _ => Button::new("send")
@@ -956,8 +956,9 @@ impl SessionView {
                 .cursor_pointer()
                 .hover(|s| s.bg(ui::surface_hover()))
                 .tooltip(move |window, cx| {
-                    Tooltip::new(format!("Stop (esc esc · {})", ui::shortcut(".")))
-                        .build(window, cx)
+                    let keys = ui::action_keys(&Stop, Some(CONTEXT), cx);
+                    let keys = keys.map_or("esc esc".into(), |keys| format!("esc esc · {keys}"));
+                    Tooltip::new(format!("Stop ({keys})")).build(window, cx)
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
                 .child(div().size(rems(8. / 16.)).rounded_sm().bg(ui::fg()))
@@ -1061,9 +1062,7 @@ impl SessionView {
             return button
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.85))
-                .tooltip(move |window, cx| {
-                    Tooltip::new(format!("Stop ({})", ui::shortcut("."))).build(window, cx)
-                })
+                .tooltip(move |window, cx| Tooltip::new(stop_tip(cx)).build(window, cx))
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
                 .child(div().size(rems(9. / 16.)).rounded_sm().bg(ui::screen_bg()))
                 .into_any_element();
@@ -1190,4 +1189,9 @@ fn pasted_card(n: usize, paste: &PastedText) -> Div {
                         .child(lines),
                 ),
         )
+}
+
+/// The Stop button's tooltip, with the keys bound to Stop right now.
+fn stop_tip(cx: &App) -> SharedString {
+    ui::with_action_keys("Stop", &Stop, Some(CONTEXT), cx)
 }

@@ -77,6 +77,7 @@ impl Workspace {
         } else {
             ("Switch workspace", None)
         };
+        let tip = ui::with_action_keys(tip, &OpenWorkspaces, None, cx);
         Some(
             h_flex()
                 .id("workspace-chip")
@@ -97,7 +98,7 @@ impl Workspace {
                 .cursor_pointer()
                 .hover(|s| s.bg(ui::popover_bg().opacity(0.8)))
                 .when(!self.popups_open(), |chip| {
-                    chip.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                    chip.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 })
                 // Keep clicks on the chip from turning into window drags: `occlude`
                 // hides the title bar's drag area from Windows' hit test, and
@@ -382,8 +383,9 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .child(
                         title_button("new-tab", IconName::Plus)
-                            .dropdown_menu(move |menu, window, _| {
-                                new_tab_menu(menu, weak.clone(), window)
+                            .tooltip(ui::with_action_keys("New tab", &NewTab, None, cx))
+                            .dropdown_menu(move |menu, window, cx| {
+                                new_tab_menu(menu, weak.clone(), window, cx)
                             })
                             .on_open_change(|open, window, cx| {
                                 crate::features::browser::popover_open("new-tab", *open, window, cx)
@@ -433,22 +435,25 @@ impl Workspace {
             .child(
                 title_button("title-layout", IconName::LayoutDashboard)
                     .tooltip("Panes: tile, split, unsplit or close the focused one")
-                    .dropdown_menu(move |menu, window, _| {
+                    .dropdown_menu(move |menu, window, cx| {
                         type Act = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
                         let entry = |icon: IconName,
                                      label: &'static str,
                                      detail: &'static str,
-                                     keys: &'static str,
+                                     keys: Option<SharedString>,
                                      act: Act| {
                             let weak = weak.clone();
-                            PopupMenuItem::element(move |_, _| menu_row(icon, label, detail, keys))
-                                .on_click(move |_, window, cx| {
-                                    let _ = weak.update(cx, |this, cx| act(this, window, cx));
-                                })
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(icon, label, detail, keys.clone())
+                            })
+                            .on_click(move |_, window, cx| {
+                                let _ = weak.update(cx, |this, cx| act(this, window, cx));
+                            })
                         };
                         let close = {
                             let weak = weak.clone();
                             let target = target.clone();
+                            let keys = ui::action_keys(&ClosePane, None, cx);
                             PopupMenuItem::element(move |_, _| {
                                 h_flex()
                                     .gap_2p5()
@@ -463,7 +468,7 @@ impl Workspace {
                                             .text_sm()
                                             .child(format!("Close \u{201c}{target}\u{201d}")),
                                     )
-                                    .child(ui::kbd(ui::platform_shortcut("⌘W", "Ctrl+W")))
+                                    .when_some(keys.clone(), |d, keys| d.child(ui::kbd(keys)))
                             })
                             .on_click(move |_, window, cx| {
                                 let _ = weak.update(cx, |this, cx| {
@@ -477,14 +482,14 @@ impl Workspace {
                                 IconName::LayoutDashboard,
                                 "New pane, tiled",
                                 "Same kind, beside the focused one",
-                                ui::platform_shortcut("⌘D", "Ctrl+Shift+D"),
+                                ui::action_keys(&TilePane, None, cx),
                                 |this, window, cx| this.on_tile_pane(&TilePane, window, cx),
                             ))
                             .item(entry(
                                 IconName::Columns2,
                                 "Split right",
                                 "Same kind, to the right",
-                                "",
+                                ui::action_keys(&SplitRight, None, cx),
                                 |this, window, cx| {
                                     this.split(SplitAxis::Horizontal, None, false, window, cx)
                                 },
@@ -493,7 +498,7 @@ impl Workspace {
                                 IconName::Rows2,
                                 "Split down",
                                 "Same kind, below",
-                                ui::platform_shortcut("⌘⇧D", "Ctrl+Shift+E"),
+                                ui::action_keys(&SplitDown, None, cx),
                                 |this, window, cx| this.on_split_down(&SplitDown, window, cx),
                             ));
                         // Back out of a split: only a tab with several panes has one.
@@ -503,7 +508,7 @@ impl Workspace {
                                     IconName::ExternalLink,
                                     "Move to new tab",
                                     "The focused pane, in a tab of its own",
-                                    "",
+                                    None,
                                     |this, window, cx| {
                                         if let Some(pane) = this.focused_pane() {
                                             this.move_pane_to_new_tab(pane, window, cx)
@@ -514,7 +519,7 @@ impl Workspace {
                                     IconName::Ungroup,
                                     "Unsplit tab",
                                     "Every pane in a tab of its own",
-                                    "",
+                                    None,
                                     |this, window, cx| this.unsplit_tab(window, cx),
                                 ))
                         } else {
@@ -546,43 +551,47 @@ impl Workspace {
             .child(
                 title_button("title-screens", IconName::Settings)
                     .selected(open_screen)
-                    .tooltip(format!(
-                        "Configuration, profiles, memory, sessions, providers ({})",
-                        ui::platform_shortcut("⌘,", "Ctrl+,")
+                    .tooltip(ui::with_action_keys(
+                        "Configuration, profiles, memory, sessions, providers",
+                        &OpenSettings,
+                        None,
+                        cx,
                     ))
-                    .dropdown_menu(move |menu, window, _| {
+                    .dropdown_menu(move |menu, window, cx| {
                         type Open = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
                         let entry = |icon: IconName,
                                      label: &'static str,
                                      detail: &'static str,
-                                     keys: &'static str,
+                                     keys: Option<SharedString>,
                                      open: Open| {
                             let weak = weak.clone();
-                            PopupMenuItem::element(move |_, _| menu_row(icon, label, detail, keys))
-                                .on_click(move |_, window, cx| {
-                                    let _ = weak.update(cx, |this, cx| open(this, window, cx));
-                                })
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(icon, label, detail, keys.clone())
+                            })
+                            .on_click(move |_, window, cx| {
+                                let _ = weak.update(cx, |this, cx| open(this, window, cx));
+                            })
                         };
                         menu.min_w(rems(280. / 16.).to_pixels(window.rem_size()))
                             .item(entry(
                                 IconName::Settings,
                                 "Configuration",
                                 "Theme, models, integrations, updates",
-                                ui::platform_shortcut("⌘,", "Ctrl+,"),
+                                ui::action_keys(&OpenSettings, None, cx),
                                 |this, window, cx| this.open_settings(window, cx),
                             ))
                             .item(entry(
                                 IconName::Route,
                                 "Profiles",
                                 "Model and effort per agent",
-                                "",
+                                None,
                                 |this, window, cx| this.open_profiles(window, cx),
                             ))
                             .item(entry(
                                 IconName::Brain,
                                 "Memory",
                                 "Engram observations",
-                                "",
+                                None,
                                 |this, window, cx| {
                                     let cwd = this.active_cwd(cx);
                                     this.open_memory(cwd, Default::default(), window, cx)
@@ -592,14 +601,14 @@ impl Workspace {
                                 IconName::RotateCcwClock,
                                 "Sessions",
                                 "Resume a past session",
-                                ui::platform_shortcut("⌘⇧O", "Ctrl+Shift+O"),
+                                ui::action_keys(&OpenSessions, None, cx),
                                 |this, window, cx| this.open_sessions(window, cx),
                             ))
                             .item(entry(
                                 IconName::KeyRound,
                                 "Providers",
                                 "Sign-in and API keys",
-                                "",
+                                ui::action_keys(&OpenProviders, None, cx),
                                 |this, window, cx| this.open_providers(window, cx),
                             ))
                     })
@@ -961,10 +970,12 @@ pub(super) fn new_tab_menu(
     menu: PopupMenu,
     weak: WeakEntity<Workspace>,
     window: &Window,
+    cx: &App,
 ) -> PopupMenu {
-    let item = |icon: IconName, label: &'static str, detail: &'static str, keys: &'static str| {
-        PopupMenuItem::element(move |_, _| menu_row(icon, label, detail, keys))
-    };
+    let item =
+        |icon: IconName, label: &'static str, detail: &'static str, keys: Option<SharedString>| {
+            PopupMenuItem::element(move |_, _| menu_row(icon, label, detail, keys.clone()))
+        };
     let (agent, terminal, canvas, tower) = (weak.clone(), weak.clone(), weak.clone(), weak);
     menu.min_w(rems(260. / 16.).to_pixels(window.rem_size()))
         .item(
@@ -972,7 +983,7 @@ pub(super) fn new_tab_menu(
                 IconName::Bot,
                 "Agent tab",
                 "Gentle Shell in this folder",
-                ui::platform_shortcut("⌘T", "Ctrl+T"),
+                ui::action_keys(&NewTab, None, cx),
             )
             .on_click(move |_, window, cx| {
                 let _ = agent.update(cx, |this, cx| this.on_new_tab(&NewTab, window, cx));
@@ -983,7 +994,7 @@ pub(super) fn new_tab_menu(
                 IconName::SquareTerminal,
                 "Terminal tab",
                 "A shell in this folder",
-                ui::platform_shortcut("⌘⇧T", "Ctrl+Shift+T"),
+                ui::action_keys(&NewTerminalTab, None, cx),
             )
             .on_click(move |_, window, cx| {
                 let _ = terminal.update(cx, |this, cx| {
@@ -996,7 +1007,7 @@ pub(super) fn new_tab_menu(
                 IconName::PenTool,
                 "Canvas tab",
                 "A whiteboard: ink, shapes, notes",
-                ui::platform_shortcut("⌘⇧E", "Ctrl+Alt+Shift+E"),
+                ui::action_keys(&NewCanvasTab, None, cx),
             )
             .on_click(move |_, window, cx| {
                 let _ = canvas.update(cx, |this, cx| {
@@ -1009,7 +1020,7 @@ pub(super) fn new_tab_menu(
                 IconName::Building2,
                 "Tower tab",
                 "Gentle Tower: every session as a floor",
-                "",
+                None,
             )
             .on_click(move |_, window, cx| {
                 let _ = tower.update(cx, |this, cx| this.open_tower(window, cx));
@@ -1017,13 +1028,13 @@ pub(super) fn new_tab_menu(
         )
 }
 
-/// A two-line menu entry: icon, label, muted description, shortcut (none
-/// when `keys` is empty).
+/// A two-line menu entry: icon, label, muted description, the keys bound to
+/// it (none when `keys` is `None`; see `ui::action_keys`).
 pub(super) fn menu_row(
     icon: IconName,
     label: &'static str,
     detail: &'static str,
-    keys: &'static str,
+    keys: Option<SharedString>,
 ) -> impl IntoElement {
     h_flex()
         .gap_2p5()
@@ -1050,7 +1061,7 @@ pub(super) fn menu_row(
                 .child(div().text_sm().text_color(ui::fg()).child(label))
                 .child(div().text_xs().text_color(ui::muted()).child(detail)),
         )
-        .when(!keys.is_empty(), |d| d.child(ui::kbd(keys)))
+        .when_some(keys, |d, keys| d.child(ui::kbd(keys)))
 }
 
 /// Where a dragged pane would land on the pane under the pointer: that half

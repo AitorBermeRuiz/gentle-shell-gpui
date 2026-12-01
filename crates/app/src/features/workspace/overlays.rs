@@ -7,26 +7,6 @@ use super::*;
 /// The keymap pop-up: a new one replaces the previous one.
 struct KeymapToast;
 
-/// The keys a palette row shows for its action, from the action's bindings
-/// in the live keymap (in the order they were bound, so a `keymap.json` entry
-/// comes after the default): the last direct chord, else the last leader
-/// sequence; `None` when nothing is bound.
-fn shortcut_label(bindings: &[KeyBinding]) -> Option<String> {
-    let binding = bindings
-        .iter()
-        .rev()
-        .find(|b| b.keystrokes().len() == 1)
-        .or(bindings.last())?;
-    Some(
-        binding
-            .keystrokes()
-            .iter()
-            .map(|k| gpui_kit::component::kbd::Kbd::format(k.inner()))
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
-}
-
 impl Workspace {
     // ── Screens ─────────────────────────────────────────────────────────────
 
@@ -77,18 +57,6 @@ impl Workspace {
             .map(|t| t.read(cx).commands())
             .unwrap_or_default();
         let workspaces = self.workspace_rows();
-        let actions: [(PaletteAction, &dyn Action); 4] = [
-            (PaletteAction::NextWorkspace, &NextWorkspace),
-            (PaletteAction::PrevWorkspace, &PrevWorkspace),
-            (PaletteAction::NextAgent, &NextAgent),
-            (PaletteAction::PrevAgent, &PrevAgent),
-        ];
-        let shortcuts = actions
-            .into_iter()
-            .filter_map(|(row, action)| {
-                shortcut_label(&window.bindings_for_action(action)).map(|keys| (row, keys))
-            })
-            .collect();
         let input = PaletteInput {
             commands,
             workspaces,
@@ -97,7 +65,6 @@ impl Workspace {
             category,
             tab_layout: self.tab_layout,
             browser_card,
-            shortcuts,
         };
         let view = cx.new(|cx| PaletteView::new(input, window, cx));
         let subscription = cx.subscribe_in(
@@ -278,6 +245,7 @@ impl Workspace {
             PaletteAction::ClosePane => self.on_close_pane(&ClosePane, window, cx),
             PaletteAction::ReopenClosed => self.reopen_closed(window, cx),
             PaletteAction::ToggleSidebar => self.request_sidebar(cx),
+            PaletteAction::ToggleCompactSidebar => self.toggle_sidebar_compact(cx),
             PaletteAction::OpenFiles => self.select_right_tool(LayoutTool::Files, window, cx),
             PaletteAction::OpenGit => self.select_right_tool(LayoutTool::Git, window, cx),
             PaletteAction::SetLayoutPreset(preset) => {
@@ -1160,35 +1128,6 @@ mod tests {
             assert!(matches!(ws.overlay, Some((Overlay::Sessions(_), _))));
         });
         std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    /// A palette row shows the last direct chord bound to its action (a
-    /// user's keymap.json entry comes after the default), even when a leader
-    /// sequence was bound later; an action with only leader keys shows the
-    /// sequence; an unbound one shows nothing.
-    #[test]
-    fn a_command_shows_its_direct_chord_before_its_leader_keys() {
-        use super::{NextAgent, shortcut_label};
-        use gpui_kit::KeyBinding;
-
-        let default = KeyBinding::new("ctrl-alt-pagedown", NextAgent, None);
-        let user = KeyBinding::new("ctrl-alt-n", NextAgent, None);
-        let leader = KeyBinding::new("ctrl-space ]", NextAgent, None);
-        let (chord, user_chord, sequence) = if cfg!(target_os = "macos") {
-            ("⌃⌥Page Down", "⌃⌥N", "⌃Space ]")
-        } else {
-            ("Ctrl+Alt+Page Down", "Ctrl+Alt+N", "Ctrl+Space ]")
-        };
-        assert_eq!(
-            shortcut_label(&[default.clone(), leader.clone()]).as_deref(),
-            Some(chord)
-        );
-        assert_eq!(
-            shortcut_label(&[default, user, leader.clone()]).as_deref(),
-            Some(user_chord)
-        );
-        assert_eq!(shortcut_label(&[leader]).as_deref(), Some(sequence));
-        assert_eq!(shortcut_label(&[]), None);
     }
 
     /// A screen over the workspace takes the keyboard from the pane beneath
