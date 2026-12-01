@@ -38,8 +38,6 @@ actions!(file_view, [Save]);
 
 /// Key context of a file pane, where ⌘S saves.
 const CONTEXT: &str = "GentleFileView";
-/// The save shortcut as the header shows it.
-const SAVE_HINT: &str = ui::platform_shortcut("⌘S", "Ctrl+S");
 /// How often an open file is checked for outside writes while it has focus.
 const POLL: Duration = Duration::from_millis(800);
 /// The same for an unfocused pane, which may be in a hidden tab or
@@ -355,14 +353,10 @@ impl FileView {
         self.draw_diagrams(drawing, cx);
     }
 
-    /// Bind ⌘S (Ctrl+S elsewhere) to saving the focused file pane.
-    pub fn bind_keys(cx: &mut App) {
-        let key = if cfg!(target_os = "macos") {
-            "cmd-s"
-        } else {
-            "ctrl-s"
-        };
-        cx.bind_keys([KeyBinding::new(key, Save, Some(CONTEXT))]);
+    // Bind ⌘S (Ctrl+S elsewhere) to saving the focused file pane.
+    crate::app::shortcuts::define_shortcuts! {
+        bind_keys, shortcut_catalog;
+        ("File editor", "Save file", if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, Save, Some(CONTEXT)),
     }
 
     /// Show `git diff HEAD -- path` for a file in the repository at `root`
@@ -989,7 +983,13 @@ impl FileView {
         let show_language = !stacked && budget.take(chars(chip_label) * 6. + 24.);
         let show_facts = !stacked && !facts.is_empty() && budget.take(chars(&facts) * 6.6 + 8.);
         let show_prefix = !stacked && budget.take((chars(&self.crumbs.0) * 6.8).min(90.) + 8.);
-        let show_hint = !stacked && dirty && budget.take(chars(SAVE_HINT) * 7. + 8.);
+        // The keys bound to Save right now, as the hint and tooltip name them.
+        let save_keys = ui::action_keys(&Save, Some(CONTEXT), cx);
+        let show_hint = !stacked
+            && dirty
+            && save_keys
+                .as_ref()
+                .is_some_and(|keys| budget.take(chars(keys) * 7. + 8.));
 
         let path = self.path.clone();
         let width = self.header_width.clone();
@@ -1099,14 +1099,14 @@ impl FileView {
                         .child("Saved"),
                 ))
             })
-            .when(show_hint, |d| {
+            .when_some(save_keys.filter(|_| show_hint), |d, keys| {
                 d.child(
                     div()
                         .flex_none()
                         .font_family(ui::mono())
                         .text_size(ui::code_rems(11.5))
                         .text_color(ui::faint())
-                        .child(SAVE_HINT),
+                        .child(keys),
                 )
             });
 
@@ -1164,7 +1164,7 @@ impl FileView {
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::Save))
-                        .tooltip(format!("Save ({SAVE_HINT})"))
+                        .tooltip(ui::with_action_keys("Save", &Save, Some(CONTEXT), cx))
                         .loading(saving)
                         .disabled(!dirty || saving)
                         .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
@@ -1269,7 +1269,11 @@ impl FileView {
                     ui::warning(),
                     IconName::TriangleAlert,
                     "Deleted on disk",
-                    format!("Save ({SAVE_HINT}) to write it back.").into(),
+                    match ui::action_keys(&Save, Some(CONTEXT), cx) {
+                        Some(keys) => format!("Save ({keys}) to write it back."),
+                        None => "Save to write it back.".into(),
+                    }
+                    .into(),
                     vec![
                         action("file-view-dismiss", "Dismiss", "Hide this notice")
                             .on_click(cx.listener(|this, _, _, cx| this.dismiss_banner(cx))),

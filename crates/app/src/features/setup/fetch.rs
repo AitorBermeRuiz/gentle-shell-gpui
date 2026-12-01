@@ -26,6 +26,14 @@ const JAVA_FEATURE: u32 = 21;
 const MERMAN_VERSION: &str = "0.10.0";
 const MERMAN_RELEASES: &str = "https://github.com/Latias94/merman/releases/download";
 
+/// Where the diagram renderer comes from, as the Docs screen names it.
+pub fn diagram_renderer_source() -> String {
+    let repo = MERMAN_RELEASES
+        .trim_start_matches("https://")
+        .trim_end_matches("/releases/download");
+    format!("merman {MERMAN_VERSION} from {repo}")
+}
+
 // ── Pure helpers ───────────────────────────────────────────────────────────
 
 /// The newest Node 22 LTS in nodejs.org's `index.json` that meets the minimum.
@@ -735,6 +743,15 @@ pub fn download_uv(target: &Path, os: &str, arch: &str, log: &Log) -> Result<(),
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The Docs screen names the renderer's version and repository.
+    #[test]
+    fn the_renderer_source_names_its_version_and_repository() {
+        assert_eq!(
+            diagram_renderer_source(),
+            "merman 0.10.0 from github.com/Latias94/merman"
+        );
+    }
 
     /// A connection that drops halfway resumes with a Range request, and the
     /// digest covers the whole file exactly once.

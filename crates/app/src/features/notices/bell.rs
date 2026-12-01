@@ -35,10 +35,10 @@ pub fn bell(
         .on_open_change(|open, window, cx| {
             crate::features::browser::popover_open("notices", *open, window, cx)
         })
-        .content(move |_, _, cx| {
+        .content(move |_, window, cx| {
             ui::popover_in(
                 ElementId::Name("notices-in".into()),
-                panel(&store, on_select.clone(), reach.clone(), cx),
+                panel(&store, on_select.clone(), reach.clone(), window, cx),
             )
             .into_any_element()
         })

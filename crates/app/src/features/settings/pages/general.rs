@@ -23,13 +23,14 @@ pub(super) fn render(
 ) -> Div {
     v_flex()
         .gap_3()
+        .child(view.bug_report_section(cx))
+        .child(view.diagnostics_section(cx))
         .child(gentle_shell_section(
             snapshot,
             view.shell_status.status.as_ref(),
         ))
         .child(view.runs_on_section(cx))
         .child(view.workspaces_section(cx))
-        .child(view.diagnostics_section(cx))
         .child(section(IconName::CircleCheck, "Setup & requirements").child(view.setup.clone()))
 }
 

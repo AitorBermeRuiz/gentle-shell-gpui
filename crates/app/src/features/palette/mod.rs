@@ -18,6 +18,8 @@ mod commands;
 mod keyboard;
 mod rows;
 mod sources;
+#[cfg(test)]
+mod tests;
 mod view;
 
 use commands::{card_rows, command_row, screen_rows};
@@ -36,6 +38,10 @@ pub enum PaletteAction {
     History,
     Devices,
     Settings,
+    /// Create (if missing) and open the user's `keymap.json`.
+    OpenKeymap,
+    /// Re-read `keymap.json` and rebind every shortcut.
+    ReloadKeymap,
     /// The onboarding screen: dependency checks and installs.
     Setup,
     /// The first-run welcome screen, from its intro.
@@ -45,7 +51,6 @@ pub enum PaletteAction {
     /// The folder explorer: pick a folder and open Gentle Shell there.
     OpenExplorer,
     Agents,
-    NewSession,
     /// A new tab with an agent pane.
     NewTab,
     NewTerminalTab,
@@ -68,12 +73,38 @@ pub enum PaletteAction {
     /// Split the focused pane with an agent / terminal beside it.
     NewAgentPane,
     NewTerminalPane,
+    /// The focused pane leaves its tab for a new one right after it.
+    MoveToNewTab,
+    /// Every pane of the shown tab in a tab of its own.
+    UnsplitTab,
     ClosePane,
     ReopenClosed,
     ToggleSidebar,
+    /// Compact the vertical tab sidebar to its icon rail, or expand it.
+    ToggleCompactSidebar,
     OpenFiles,
     OpenGit,
     SetLayoutPreset(LayoutPreset),
+    /// Focus the active pane's composer (⌘L / Ctrl+Shift+L).
+    FocusComposer,
+    /// Show the Files sidebar and focus the file tree (⌘⇧B / Ctrl+Shift+B).
+    FocusFiles,
+    /// Show the Files sidebar and focus the changes list (⌘⇧G / Ctrl+Shift+G).
+    FocusChanges,
+    /// Switch to the next / previous tab in this workspace.
+    NextTab,
+    PrevTab,
+    /// Switch to the next / previous workspace in sidebar order.
+    NextWorkspace,
+    PrevWorkspace,
+    /// Switch to the next / previous agent tab in this workspace.
+    NextAgent,
+    PrevAgent,
+    /// Move focus to the next / previous pane in this tab.
+    FocusNextPane,
+    FocusPrevPane,
+    /// Switch to tab N (9 = the last tab).
+    ActivateTab(usize),
     SetTabLayout(TabLayout),
     /// Send `/name` as a prompt in the active agent pane.
     Command(String),
@@ -85,12 +116,13 @@ pub enum PaletteAction {
         name: String,
     },
     DeleteWorkspace(usize),
-    /// A new workspace named `name`, rooted at the current folder or, with
-    /// `pick_folder`, at one the user chooses (named after it when `name` is empty).
+    /// A new workspace named `name`, rooted at the current folder. One in
+    /// another folder comes from the explorer ([`Self::OpenExplorer`]).
     CreateWorkspace {
         name: String,
-        pick_folder: bool,
     },
+    /// Show the workspace at a recent folder, creating it when there is none.
+    OpenFolder(PathBuf),
     OpenFile(PathBuf),
     /// Asks for confirmation before running `git switch`.
     SwitchBranch(String),
@@ -180,6 +212,9 @@ pub struct PaletteInput {
     /// Slash commands of the active agent pane.
     pub commands: Vec<gentle_core::commands::SlashCommand>,
     pub workspaces: Vec<WorkspaceRow>,
+    /// Folders recently opened or closed as workspaces, most recent first,
+    /// without those open now.
+    pub recent: Vec<PathBuf>,
     /// The current workspace's root, for files and branches.
     pub root: PathBuf,
     pub category: Category,
@@ -215,6 +250,7 @@ pub struct PaletteView {
     selected: usize,
     commands: Vec<Row>,
     workspaces: Vec<WorkspaceRow>,
+    recent: Vec<PathBuf>,
     root: PathBuf,
     files: Option<Vec<FileEntry>>,
     branches: Option<Vec<Branch>>,
@@ -246,7 +282,7 @@ impl PaletteView {
             }
         });
         let mut commands = input.browser_card.map(card_rows).unwrap_or_default();
-        commands.extend(screen_rows(input.tab_layout));
+        commands.extend(screen_rows(input.tab_layout, cx));
         commands.extend(input.commands.into_iter().filter_map(command_row));
 
         let root = input.root.clone();
@@ -285,6 +321,7 @@ impl PaletteView {
             selected: 0,
             commands,
             workspaces: input.workspaces,
+            recent: input.recent,
             root: input.root,
             files: None,
             branches: None,
@@ -302,7 +339,10 @@ impl PaletteView {
 
     /// Run a row's action. A branch's worktree whose folder is gone (its
     /// row says so) opens no agent tab.
-    fn run(action: &PaletteAction, cx: &mut Context<Self>) {
+    fn run(action: &PaletteAction, pending: bool, cx: &mut Context<Self>) {
+        if pending {
+            return;
+        }
         if let PaletteAction::OpenWorktree(folder) = action
             && !folder.exists()
         {

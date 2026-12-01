@@ -13,6 +13,8 @@ impl Workspace {
             LayoutTool::History
         } else if self.sidebar_memory_active {
             LayoutTool::Engram
+        } else if self.sidebar_agents_active {
+            LayoutTool::Agents
         } else if self
             .sidebar
             .as_ref()
@@ -35,6 +37,10 @@ impl Workspace {
             self.sidebar_memory
                 .as_ref()
                 .map(|(view, _)| view.clone().into())
+        } else if self.sidebar_agents_active {
+            self.sidebar_agents
+                .as_ref()
+                .map(|(view, _)| view.clone().into())
         } else {
             self.sidebar.clone().map(Into::into)
         }
@@ -44,7 +50,7 @@ impl Workspace {
         if self.sidebar_memory.is_some() {
             return;
         }
-        let root = self.root().to_path_buf();
+        let root = self.root();
         let view = cx.new(|cx| MemoryView::new_docked(root, window, cx));
         let subscription =
             cx.subscribe_in(&view, window, |this, _, _: &MemoryEvent, window, cx| {
@@ -53,6 +59,59 @@ impl Workspace {
                 }
             });
         self.sidebar_memory = Some((view, subscription));
+    }
+
+    pub(super) fn ensure_sidebar_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_agents.is_some() {
+            return;
+        }
+        let view = cx.new(|_| crate::features::agents_dock::AgentsDock::default());
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, _: &crate::features::agents_dock::Close, window, cx| {
+                if this.sidebar_agents_active && this.sidebar_visible {
+                    this.toggle_sidebar(window, cx);
+                }
+            },
+        );
+        self.sidebar_agents = Some((view, subscription));
+    }
+
+    /// Point the docked Agents panel at the shown tab's agent while it is on
+    /// screen, and at none otherwise (its session then stops ticking and
+    /// reading a helper's thread).
+    pub(super) fn sync_agents_dock(&mut self, shown: bool, cx: &mut Context<Self>) {
+        let Some((dock, _)) = self.sidebar_agents.as_ref() else {
+            return;
+        };
+        let dock = dock.clone();
+        let session = shown.then(|| self.tab_session(cx, |_| true)).flatten();
+        dock.update(cx, |dock, cx| dock.follow(session, cx));
+    }
+
+    /// A helper picked in an agent's Helpers card (`pane` is that agent's
+    /// pane): its activity shows in the docked Agents panel when that is on
+    /// screen, which then follows that agent, else in the Agents window.
+    pub(super) fn open_agent_activity(
+        &mut self,
+        pane: PaneId,
+        session: &Entity<SessionView>,
+        helper: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar_visible
+            && self.sidebar_agents_active
+            && !self.files_sidebar_motion.suspended
+            && let Some((dock, _)) = self.sidebar_agents.as_ref()
+        {
+            let dock = dock.clone();
+            self.focus_pane(pane, window, cx);
+            dock.update(cx, |dock, cx| dock.follow(Some(session.clone()), cx));
+        }
+        session.update(cx, |session, cx| session.show_agent_activity(helper, cx));
+        cx.notify();
     }
 
     pub(super) fn ensure_sidebar_history(
@@ -109,6 +168,14 @@ impl Workspace {
             },
         )
         .detach();
+        cx.subscribe_in(
+            &view,
+            window,
+            |this, _, _: &crate::features::history::ChooseGitFolder, window, cx| {
+                this.choose_root(window, cx);
+            },
+        )
+        .detach();
         self.sidebar_history = Some((cwd, view));
     }
 
@@ -122,6 +189,7 @@ impl Workspace {
         self.files_sidebar_motion.requested_at = Some(std::time::Instant::now());
         self.sidebar_history_active = true;
         self.sidebar_memory_active = false;
+        self.sidebar_agents_active = false;
         self.layout_profiles.current_mut().dock = LayoutTool::History;
         self.schedule_save(cx);
         if self.sidebar_visible {
@@ -140,6 +208,7 @@ impl Workspace {
     ) {
         self.sidebar_history_active = false;
         self.sidebar_memory_active = false;
+        self.sidebar_agents_active = false;
         self.layout_profiles.current_mut().dock = LayoutTool::Git;
         self.files_sidebar_motion.requested_at = Some(std::time::Instant::now());
         if let Some(tree) = self.sidebar.clone() {
@@ -152,6 +221,27 @@ impl Workspace {
         }
         self.schedule_save(cx);
         cx.notify();
+    }
+
+    /// Show `tool` in the right dock without ever hiding it: unlike
+    /// `select_right_tool`, a tool already shown stays shown. In Expanded,
+    /// History is a section of Git, so Git counts as shown there.
+    pub(super) fn reveal_right_tool(
+        &mut self,
+        tool: LayoutTool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.sidebar_visible
+            && match self.active_right_tool(cx) {
+                LayoutTool::History => {
+                    tool == LayoutTool::Git && self.layout_profiles.active == LayoutPreset::Expanded
+                }
+                active => active == tool,
+            };
+        if !shown {
+            self.select_right_tool(tool, window, cx);
+        }
     }
 
     pub(super) fn select_right_tool(
@@ -175,16 +265,19 @@ impl Workspace {
         }
         self.files_sidebar_motion.requested_at = Some(std::time::Instant::now());
         if tool == LayoutTool::History {
-            let cwd = self.root().to_path_buf();
+            let cwd = self.root();
             self.show_sidebar_history(cwd, window, cx);
             return;
         }
         self.sidebar_history_active = false;
         self.sidebar_memory_active = tool == LayoutTool::Engram;
+        self.sidebar_agents_active = tool == LayoutTool::Agents;
         self.layout_profiles.current_mut().dock = tool;
         self.schedule_save(cx);
         if self.sidebar_memory_active {
             self.ensure_sidebar_memory(window, cx);
+        } else if self.sidebar_agents_active {
+            self.ensure_sidebar_agents(window, cx);
         } else if let Some(tree) = self.sidebar.clone() {
             tree.update(cx, |tree, cx| {
                 tree.select_sidebar_tool(tool == LayoutTool::Git, window, cx);
@@ -211,17 +304,27 @@ impl Workspace {
 
     /// Keep the owning session, but only display panels from the visible tab.
     pub(super) fn agents_overlay_session(&self, cx: &App) -> Option<Entity<SessionView>> {
+        self.tab_session(cx, |session| session.read(cx).agents_panel_open())
+    }
+
+    /// The shown tab's agent that `keep` accepts: the focused pane's, else
+    /// the first pane's (a canvas pane's is the agent floating over it).
+    fn tab_session(
+        &self,
+        cx: &App,
+        keep: impl Fn(&Entity<SessionView>) -> bool,
+    ) -> Option<Entity<SessionView>> {
         let tab = self.tab()?;
-        let open_session = |id: PaneId| {
+        let session = |id: PaneId| {
             self.panes
                 .get(&id)
                 .and_then(|pane| pane.session.clone())
                 .or_else(|| self.canvas_view(id)?.read(cx).visible_agent_session())
-                .filter(|session| session.read(cx).agents_panel_open())
+                .filter(&keep)
         };
         tab.focused()
-            .and_then(&open_session)
-            .or_else(|| tab.leaves().into_iter().find_map(open_session))
+            .and_then(&session)
+            .or_else(|| tab.leaves().into_iter().find_map(session))
     }
 
     fn agents_window_open(&self, cx: &App) -> bool {
@@ -240,11 +343,6 @@ impl Workspace {
         }
         match action {
             PaletteAction::Devices => self.devices.update(cx, |panel, cx| panel.toggle(cx)),
-            PaletteAction::Agents if self.agents_window_open(cx) => {
-                if let Some(session) = self.agents_overlay_session(cx) {
-                    session.update(cx, |session, cx| session.close_agents_panel(cx));
-                }
-            }
             PaletteAction::Screen(Screen::Tower) if self.shown_tower().is_some() => {
                 if let Some(id) = self.shown_tower() {
                     self.close_pane(id, window, cx);
@@ -336,10 +434,13 @@ impl Workspace {
         if old_dock != p.dock {
             self.sidebar_memory_active = p.dock == LayoutTool::Engram;
             self.sidebar_history_active = p.dock == LayoutTool::History;
+            self.sidebar_agents_active = p.dock == LayoutTool::Agents;
             if self.sidebar_memory_active {
                 self.ensure_sidebar_memory(window, cx);
+            } else if self.sidebar_agents_active {
+                self.ensure_sidebar_agents(window, cx);
             } else if self.sidebar_history_active {
-                self.ensure_sidebar_history(self.root().to_path_buf(), window, cx);
+                self.ensure_sidebar_history(self.root(), window, cx);
             } else if let Some(tree) = self.sidebar.clone() {
                 tree.update(cx, |tree, cx| {
                     tree.select_sidebar_tool(p.dock == LayoutTool::Git, window, cx);
@@ -378,7 +479,6 @@ impl Workspace {
                 && (active == tool || integrated_history);
         }
         match tool {
-            LayoutTool::Agents => self.agents_window_open(cx),
             LayoutTool::Devices => {
                 let devices = self.devices.read(cx);
                 devices.visible() && !devices.responsive_suspended()
@@ -395,9 +495,7 @@ impl Workspace {
     }
 
     fn activate_shortcut(&mut self, tool: LayoutTool, window: &mut Window, cx: &mut Context<Self>) {
-        if tool != LayoutTool::Agents
-            && let Some(session) = self.agents_overlay_session(cx)
-        {
+        if let Some(session) = self.agents_overlay_session(cx) {
             session.update(cx, |session, cx| session.close_agents_panel(cx));
         }
         if tool.docked() {
@@ -409,7 +507,6 @@ impl Workspace {
         }
         let selected = self.shortcut_selected(tool, cx);
         let action = match tool {
-            LayoutTool::Agents => PaletteAction::Agents,
             LayoutTool::Docs => PaletteAction::Docs,
             LayoutTool::Devices => PaletteAction::Devices,
             LayoutTool::Usage => PaletteAction::Usage,
@@ -575,6 +672,8 @@ impl Workspace {
             .py_2()
             .rounded_xl()
             .bg(ui::panel())
+            .border_1()
+            .border_color(crate::shared::panel_borders::edge(cx))
             .drag_over::<ShortcutDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
             .on_drop(cx.listener(move |this, drag: &ShortcutDrag, _, cx| {
                 this.move_shortcut(drag.0, placement, None, cx);

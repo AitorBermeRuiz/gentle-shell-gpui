@@ -53,7 +53,7 @@ gpui_kit::assets::icon_assets!(
         Paperclip,
         // Configuration → Water reminder.
         Droplets,
-        // Configuration → Appearance → Keyboard.
+        // Configuration → Keyboard.
         Keyboard,
         // Architecture docs and the diagram renderer.
         BookOpen,
@@ -89,11 +89,11 @@ gpui_kit::assets::icon_assets!(
         Cherry,
         // Profiles: routing models to agents.
         Route,
-        // Effort levels (off, minimal, low, high; Brain, Zap and Flame above).
+        // Effort levels (off, minimal, low; Lightbulb, Atom, Zap and Flame
+        // are registered elsewhere).
         Moon,
         Feather,
         Leaf,
-        BrainCircuit,
         // In-app browser panel.
         Maximize2,
         Minimize2,

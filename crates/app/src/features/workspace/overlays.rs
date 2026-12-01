@@ -4,8 +4,34 @@
 
 use super::*;
 
+/// The keymap pop-up: a new one replaces the previous one.
+struct KeymapToast;
+
 impl Workspace {
     // ── Screens ─────────────────────────────────────────────────────────────
+
+    /// Show `overlay` and take the keyboard from the pane beneath it, so Esc
+    /// (and typing) reach the screen and the workspace's CloseOverlay, never
+    /// an agent's Abort or a terminal. `close_overlay` gives it back.
+    fn show_overlay(
+        &mut self,
+        overlay: Overlay,
+        subscription: Subscription,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &overlay {
+            // Their query took the keyboard as they were built.
+            Overlay::Palette(_) | Overlay::Explorer(_) => {}
+            Overlay::Review(view) => view.focus_handle(cx).focus(window, cx),
+            Overlay::Welcome(view) => view.read(cx).focus_handle().clone().focus(window, cx),
+            // No focusable root of their own: the workspace's, which the
+            // root tracks while an overlay is shown.
+            _ => self.focus.focus(window, cx),
+        }
+        self.overlay = Some((overlay, subscription));
+        cx.notify();
+    }
 
     /// Open the switcher on `category`; the same shortcut again closes it, the
     /// other one changes category.
@@ -34,7 +60,8 @@ impl Workspace {
         let input = PaletteInput {
             commands,
             workspaces,
-            root: self.space().root.clone(),
+            recent: self.recent_folders_without_workspace(),
+            root: self.root(),
             category,
             tab_layout: self.tab_layout,
             browser_card,
@@ -55,8 +82,7 @@ impl Workspace {
                 }
             },
         );
-        self.overlay = Some((Overlay::Palette(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Palette(view), subscription, window, cx);
     }
 
     /// Every workspace as the switcher lists it, with what its agents do.
@@ -74,6 +100,85 @@ impl Workspace {
             .collect()
     }
 
+    /// Lists keymap file problems (one line each) among the notifications and
+    /// shows them in a pop-up.
+    pub fn report_keymap(
+        &mut self,
+        messages: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.keymap_notice(
+            gentle_core::transcript::NoticeLevel::Warning,
+            messages,
+            window,
+            cx,
+        );
+    }
+
+    /// Keymap messages go to the notification center and, all together, to
+    /// one pop-up that replaces the previous one. Problems stay until closed
+    /// so they aren't missed; a plain "reloaded" hides by itself.
+    fn keymap_notice(
+        &mut self,
+        level: gentle_core::transcript::NoticeLevel,
+        messages: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gentle_core::transcript::NoticeLevel;
+        if messages.is_empty() {
+            return;
+        }
+        self.notices.update(cx, |store, cx| {
+            for message in messages {
+                store.push(
+                    level,
+                    message.clone(),
+                    "Keymap".into(),
+                    None,
+                    std::time::Instant::now(),
+                );
+            }
+            cx.notify();
+        });
+        let text = messages.join("\n");
+        let note = match level {
+            NoticeLevel::Info => Notification::success(text),
+            NoticeLevel::Warning => Notification::warning(text).autohide(false),
+            NoticeLevel::Error => Notification::error(text).autohide(false),
+        };
+        window.push_notification(note.title("Keymap").id::<KeymapToast>(), cx);
+        cx.notify();
+    }
+
+    /// "Open keymap file": creates it from the template when missing (never
+    /// overwrites), then opens it in the file viewer.
+    fn open_keymap_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gentle_core::transcript::NoticeLevel;
+        let leader = crate::shared::keymap::load().leader;
+        match crate::shared::keymap::ensure(|| crate::app::keymap_template(&leader, cx)) {
+            Ok(path) => {
+                if matches!(&self.overlay, Some((Overlay::Settings(_), _))) {
+                    self.close_overlay(window, cx);
+                }
+                self.open_file(path, window, cx);
+            }
+            Err(e) => self.keymap_notice(NoticeLevel::Error, &[e], window, cx),
+        }
+    }
+
+    /// "Reload keymap": rebinds every shortcut from the file without a restart.
+    fn reload_keymap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gentle_core::transcript::NoticeLevel;
+        let messages = crate::app::bind_keys(cx);
+        if messages.is_empty() {
+            self.keymap_notice(NoticeLevel::Info, &["Keymap reloaded".into()], window, cx);
+        } else {
+            self.keymap_notice(NoticeLevel::Warning, &messages, window, cx);
+        }
+    }
+
     pub(super) fn run_palette_action(
         &mut self,
         action: PaletteAction,
@@ -82,10 +187,7 @@ impl Workspace {
     ) {
         let needs_agent = matches!(
             action,
-            PaletteAction::Agents
-                | PaletteAction::NewSession
-                | PaletteAction::Command(_)
-                | PaletteAction::Screen(_)
+            PaletteAction::Agents | PaletteAction::Command(_) | PaletteAction::Screen(_)
         );
         if needs_agent {
             self.ensure_agent_built(window, cx);
@@ -107,6 +209,8 @@ impl Workspace {
             }
             PaletteAction::Devices => self.devices.update(cx, |panel, cx| panel.show(cx)),
             PaletteAction::Settings => self.open_settings(window, cx),
+            PaletteAction::OpenKeymap => self.open_keymap_file(window, cx),
+            PaletteAction::ReloadKeymap => self.reload_keymap(window, cx),
             PaletteAction::Setup => self.open_onboarding(None, window, cx),
             PaletteAction::Welcome => self.open_welcome(None, window, cx),
             PaletteAction::InstallGsd => self.install_gsd(window, cx),
@@ -132,15 +236,41 @@ impl Workspace {
             PaletteAction::TogglePaneMode => self.on_toggle_pane_mode(&TogglePaneMode, window, cx),
             PaletteAction::NewAgentPane => self.split_with_kind(PaneKind::Agent, window, cx),
             PaletteAction::NewTerminalPane => self.split_with_kind(PaneKind::Terminal, window, cx),
+            PaletteAction::MoveToNewTab => {
+                if let Some(pane) = self.focused_pane() {
+                    self.move_pane_to_new_tab(pane, window, cx)
+                }
+            }
+            PaletteAction::UnsplitTab => self.unsplit_tab(window, cx),
             PaletteAction::ClosePane => self.on_close_pane(&ClosePane, window, cx),
             PaletteAction::ReopenClosed => self.reopen_closed(window, cx),
             PaletteAction::ToggleSidebar => self.request_sidebar(window, cx),
+            PaletteAction::ToggleCompactSidebar => self.toggle_sidebar_compact(cx),
             PaletteAction::OpenFiles => self.select_right_tool(LayoutTool::Files, window, cx),
             PaletteAction::OpenGit => self.select_right_tool(LayoutTool::Git, window, cx),
             PaletteAction::SetLayoutPreset(preset) => {
                 let mut profiles = self.presentation_snapshot(cx);
                 profiles.active = preset;
                 self.apply_presentation(profiles, window, cx);
+            }
+            PaletteAction::FocusComposer => self.on_focus_composer(&FocusComposer, window, cx),
+            PaletteAction::FocusFiles => self.on_focus_files(&FocusFiles, window, cx),
+            PaletteAction::FocusChanges => self.on_focus_changes(&FocusChanges, window, cx),
+            PaletteAction::NextTab => self.on_next_tab(&NextTab, window, cx),
+            PaletteAction::PrevTab => self.on_prev_tab(&PrevTab, window, cx),
+            PaletteAction::NextWorkspace => self.step_workspace(true, window, cx),
+            PaletteAction::PrevWorkspace => self.step_workspace(false, window, cx),
+            PaletteAction::NextAgent => self.step_agent(true, window, cx),
+            PaletteAction::PrevAgent => self.step_agent(false, window, cx),
+            PaletteAction::FocusNextPane => self.on_focus_next_pane(&FocusNextPane, window, cx),
+            PaletteAction::FocusPrevPane => self.on_focus_prev_pane(&FocusPrevPane, window, cx),
+            PaletteAction::ActivateTab(n) => {
+                let index = if n == 9 {
+                    self.space().map_or(0, |s| s.tabs.len()).saturating_sub(1)
+                } else {
+                    n.saturating_sub(1)
+                };
+                self.activate(index, window, cx);
             }
             PaletteAction::SetTabLayout(layout) => self.set_tab_layout(layout, cx),
             PaletteAction::Agents => {
@@ -168,11 +298,6 @@ impl Workspace {
                     );
                 }
             }
-            PaletteAction::NewSession => {
-                if let Some(tab) = tab {
-                    tab.update(cx, |s, cx| s.new_session(window, cx));
-                }
-            }
             PaletteAction::Command(name) => {
                 if let Some(tab) = tab {
                     tab.update(cx, |s, cx| s.run_prompt(format!("/{name}"), cx));
@@ -186,17 +311,11 @@ impl Workspace {
             PaletteAction::DeleteWorkspace(index) => {
                 self.confirm_delete_workspace(index, window, cx)
             }
-            PaletteAction::CreateWorkspace {
-                name,
-                pick_folder: false,
-            } => {
+            PaletteAction::CreateWorkspace { name } => {
                 let root = self.active_cwd(cx);
                 self.create_workspace(Some(name), root, window, cx);
             }
-            PaletteAction::CreateWorkspace {
-                name,
-                pick_folder: true,
-            } => self.pick_workspace_folder(Some(name), window, cx),
+            PaletteAction::OpenFolder(folder) => self.show_folder(folder, window, cx),
             PaletteAction::OpenFile(path) => self.open_file(path, window, cx),
             PaletteAction::SwitchBranch(branch) => self.confirm_switch_branch(branch, window, cx),
             PaletteAction::OpenWorktree(folder) => self.open_agent_tab(folder, window, cx),
@@ -213,7 +332,9 @@ impl Workspace {
             return;
         }
         let dir = self.active_cwd(cx);
-        let view = cx.new(|cx| ExplorerView::new(dir, window, cx));
+        let recent = self.recent_folders();
+        let backend = crate::features::backend::saved();
+        let view = cx.new(|cx| ExplorerView::new(dir, recent, backend, window, cx));
         let subscription = cx.subscribe_in(
             &view,
             window,
@@ -232,8 +353,7 @@ impl Workspace {
                 }
             },
         );
-        self.overlay = Some((Overlay::Explorer(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Explorer(view), subscription, window, cx);
     }
 
     /// Show the workspace rooted at `folder`, creating it (a new workspace
@@ -245,11 +365,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let folder = workspaces::root_key(folder);
-        let index = match workspaces::find_root(self.spaces.iter().map(|s| &s.root), &folder) {
-            Some(index) => index,
-            None => self.push_space(None, folder),
-        };
-        self.switch_workspace(index, window, cx);
+        match workspaces::find_root(self.spaces.iter().map(|s| &s.root), &folder) {
+            Some(index) => self.switch_workspace(index, window, cx),
+            None => self.create_workspace(None, folder, window, cx),
+        }
     }
 
     /// Palette → Install `gsd` command; the result arrives as a notification.
@@ -314,6 +433,131 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match screen {
+            Screen::Model
+            | Screen::Thinking
+            | Screen::SessionInfo
+            | Screen::PromptHistory
+            | Screen::Permission
+            | Screen::ReviewMode => {
+                if let Some(session) = session.or_else(|| self.active_session()) {
+                    let pane = self
+                        .panes
+                        .iter()
+                        .find(|(_, pane)| pane.session.as_ref() == Some(&session))
+                        .map(|(id, _)| *id);
+                    if let Some(pane) = pane {
+                        self.reveal_pane(pane, window, cx);
+                    }
+                    session.update(cx, |s, cx| match screen {
+                        Screen::Model => s.set_model_picker(true, window, cx),
+                        Screen::Thinking => s.open_effort_picker(window, cx),
+                        Screen::PromptHistory => s.open_history_picker(window, cx),
+                        Screen::Permission => s.open_permission_picker(window, cx),
+                        Screen::ReviewMode => s.open_review_picker(window, cx),
+                        _ => s.open_session_info(window, cx),
+                    });
+                }
+            }
+            Screen::Settings
+            | Screen::Resume
+            | Screen::Login
+            | Screen::Logout
+            | Screen::Persona
+            | Screen::Status => {
+                if let Some(session) = session {
+                    // These screens concern the active agent. Reveal the
+                    // originating pane before opening one.
+                    let pane = self
+                        .panes
+                        .iter()
+                        .find(|(_, pane)| pane.session.as_ref() == Some(&session))
+                        .map(|(id, _)| *id);
+                    if let Some(pane) = pane {
+                        self.reveal_pane(pane, window, cx);
+                    }
+                    if self.active_session().as_ref() != Some(&session) {
+                        session.update(cx, |s, cx| {
+                            s.note("Open this agent in a workspace pane first.".into(), cx);
+                        });
+                        return;
+                    }
+                }
+                match screen {
+                    Screen::Settings => self.open_settings(window, cx),
+                    Screen::Status => {
+                        if let Some(session) = self.active_session()
+                            && session
+                                .read(cx)
+                                .read_support(pi_rpc::desktop_rpc::DesktopMethod::GetStatus)
+                                == crate::features::session::ReadSupport::Legacy
+                        {
+                            self.close_overlay(window, cx);
+                            session.update(cx, |session, cx| {
+                                session.run_registered_extension("gentle:status", cx)
+                            });
+                        } else {
+                            self.open_settings(window, cx);
+                        }
+                    }
+                    Screen::Persona => {
+                        self.open_settings(window, cx);
+                        if let Some((Overlay::Settings(view), _)) = &self.overlay {
+                            view.update(cx, |view, cx| view.show_persona(cx));
+                        }
+                    }
+                    Screen::Resume => self.open_sessions(window, cx),
+                    Screen::Login | Screen::Logout => {
+                        if let Some(session) = self.active_session() {
+                            let agent = session.read(cx);
+                            let cwd = agent.cwd().clone();
+                            let backend = agent.credential_backend();
+                            let view = cx.new(|cx| {
+                                ProvidersView::for_command(
+                                    cwd,
+                                    backend,
+                                    screen == Screen::Logout,
+                                    window,
+                                    cx,
+                                )
+                            });
+                            self.attach_providers(view, window, cx);
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            Screen::Fork => {
+                if let Some(session) = session.or_else(|| self.active_session()) {
+                    let pane = self
+                        .panes
+                        .iter()
+                        .find(|(_, pane)| pane.session.as_ref() == Some(&session))
+                        .map(|(id, _)| *id);
+                    if let Some(pane) = pane {
+                        self.reveal_pane(pane, window, cx);
+                        self.open_fork(session, window, cx);
+                    } else {
+                        // Fork completion needs a workspace pane to restore the original session.
+                        session.update(cx, |s, cx| {
+                            s.note("Open this agent in a workspace pane first.".into(), cx);
+                        });
+                    }
+                }
+            }
+            Screen::Hotkeys => {
+                self.open_settings(window, cx);
+                if let Some((Overlay::Settings(view), _)) = &self.overlay {
+                    view.update(cx, |view, cx| view.show_hotkeys(cx));
+                }
+            }
+            Screen::Changelog => {
+                self.open_settings(window, cx);
+                if let Some((Overlay::Settings(view), _)) = &self.overlay {
+                    view.update(cx, |view, cx| view.show_changelog(cx));
+                }
+            }
+            Screen::Bug => self.open_bug_report("", window, cx),
+            Screen::Music => self.open_music("", window, cx),
             Screen::Usage => self.open_usage(window, cx),
             Screen::Stats => {
                 self.open_usage(window, cx);
@@ -342,6 +586,23 @@ impl Workspace {
                 self.open_tower(window, cx);
             }
         }
+    }
+
+    /// Reuse the title-bar player, or its existing installation settings.
+    pub(super) fn open_music(&mut self, args: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.music.read(cx).available() {
+            self.open_settings(window, cx);
+            if let Some((Overlay::Settings(view), _)) = &self.overlay {
+                view.update(cx, |view, cx| view.show_music(cx));
+            }
+            return;
+        }
+        self.close_overlay(window, cx);
+        self.music.update(cx, |music, cx| {
+            music.set_open(true, window, cx);
+            music.run_command(args, cx);
+        });
+        cx.notify();
     }
 
     /// Gentle Tower in a tab of its own, so it spans the whole window: the
@@ -383,10 +644,7 @@ impl Workspace {
                 }
             },
         );
-        // Focused, so Esc reaches the workspace's CloseOverlay through it.
-        view.focus_handle(cx).focus(window, cx);
-        self.overlay = Some((Overlay::Review(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Review(view), subscription, window, cx);
     }
 
     /// The window's active agent tab (`active_session`) is the one the
@@ -422,7 +680,21 @@ impl Workspace {
                 }
             },
         );
-        self.overlay = Some((Overlay::Sessions(view), subscription));
+        self.show_overlay(Overlay::Sessions(view), subscription, window, cx);
+    }
+
+    fn open_fork(
+        &mut self,
+        session: Entity<SessionView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| ForkView::new(session, window, cx));
+        let subscription = cx.subscribe_in(&view, window, |this, _, _: &ForkEvent, window, cx| {
+            this.close_overlay(window, cx)
+        });
+        self.overlay = Some((Overlay::Fork(view.clone()), subscription));
+        view.update(cx, |view, cx| view.load(cx));
         cx.notify();
     }
 
@@ -483,8 +755,7 @@ impl Workspace {
                 }
             }
         });
-        self.overlay = Some((Overlay::Profiles(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Profiles(view), subscription, window, cx);
     }
 
     /// Configuration on its Updates page, for the title-bar update pill.
@@ -497,6 +768,18 @@ impl Workspace {
 
     /// Configuration's update status is asked of the window's active agent
     /// tab when its Gentle Shell reports it.
+    pub(super) fn open_bug_report(
+        &mut self,
+        hint: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings(window, cx);
+        if let Some((Overlay::Settings(view), _)) = &self.overlay {
+            view.update(cx, |view, cx| view.show_bug_report(hint, window, cx));
+        }
+    }
+
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.start_active_session(window, cx);
         let cwd = self.active_cwd(cx);
@@ -512,6 +795,16 @@ impl Workspace {
                     this.apply_presentation(profiles.clone(), window, cx)
                 }
                 SettingsEvent::OpenProfiles => this.open_profiles(window, cx),
+                SettingsEvent::OpenPersonaPicker => {
+                    this.close_overlay(window, cx);
+                    if let Some(session) = this.active_session() {
+                        session.update(cx, |session, cx| {
+                            session.run_registered_extension("gentle:persona", cx)
+                        });
+                    }
+                }
+                SettingsEvent::OpenKeymap => this.open_keymap_file(window, cx),
+                SettingsEvent::ReloadKeymap => this.reload_keymap(window, cx),
                 SettingsEvent::Changed => {
                     for tab in this.sessions() {
                         tab.update(cx, |session, cx| session.reload_models(window, cx));
@@ -559,8 +852,7 @@ impl Workspace {
                 }
             },
         );
-        self.overlay = Some((Overlay::Settings(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Settings(view), subscription, window, cx);
     }
 
     /// Where an open agent tab found the docs skill, if any did.
@@ -572,7 +864,7 @@ impl Workspace {
     }
 
     pub(super) fn open_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let root = self.space().root.clone();
+        let root = self.root();
         let skill = self.docs_skill_dir(cx);
         let view = cx.new(|cx| DocsView::new(root.clone(), skill, window, cx));
         let subscription = cx.subscribe_in(
@@ -597,8 +889,7 @@ impl Workspace {
                 }
             },
         );
-        self.overlay = Some((Overlay::Docs(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Docs(view), subscription, window, cx);
     }
 
     /// The Memory screen for `cwd`'s project, or on `target`'s project and
@@ -618,8 +909,7 @@ impl Workspace {
                 MemoryEvent::Close => this.close_overlay(window, cx),
             },
         );
-        self.overlay = Some((Overlay::Memory(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Memory(view), subscription, window, cx);
     }
 
     pub(super) fn open_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -635,13 +925,21 @@ impl Workspace {
                 UsageEvent::Close => this.close_overlay(window, cx),
             },
         );
-        self.overlay = Some((Overlay::Usage(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Usage(view), subscription, window, cx);
     }
 
     pub(super) fn open_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cwd = self.active_cwd(cx);
         let view = cx.new(|cx| ProvidersView::new(cwd, window, cx));
+        self.attach_providers(view, window, cx);
+    }
+
+    fn attach_providers(
+        &mut self,
+        view: Entity<ProvidersView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let subscription = cx.subscribe_in(
             &view,
             window,
@@ -664,8 +962,7 @@ impl Workspace {
                 }
             },
         );
-        self.overlay = Some((Overlay::Providers(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Providers(view), subscription, window, cx);
     }
 
     /// The onboarding screen; `probe` is a look at the machine already taken.
@@ -684,8 +981,7 @@ impl Workspace {
                 this.on_setup_event(event, usable, window, cx);
             },
         );
-        self.overlay = Some((Overlay::Onboarding(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Onboarding(view), subscription, window, cx);
     }
 
     /// The first-run welcome screen; `probe` is a look at the machine already
@@ -712,7 +1008,11 @@ impl Workspace {
             &view,
             window,
             |this, view, event: &WelcomeEvent, window, cx| match event {
-                WelcomeEvent::Close => this.close_overlay(window, cx),
+                // First run has no workspace yet: the explorer follows.
+                WelcomeEvent::Close => {
+                    this.close_overlay(window, cx);
+                    this.ask_for_workspace(window, cx);
+                }
                 // Providers takes the window; closing it returns to the welcome.
                 WelcomeEvent::Setup(OnboardingEvent::SignIn) => {
                     this.resume_welcome = Some(view.clone());
@@ -725,9 +1025,7 @@ impl Workspace {
                 }
             },
         );
-        view.read(cx).focus_handle().clone().focus(window, cx);
-        self.overlay = Some((Overlay::Welcome(view), subscription));
-        cx.notify();
+        self.show_overlay(Overlay::Welcome(view), subscription, window, cx);
     }
 
     /// An action from the setup checklist, on the onboarding screen or in
@@ -804,5 +1102,102 @@ impl Workspace {
         for tab in self.sessions() {
             tab.update(cx, |session, cx| session.retry_start(window, cx));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use gentle_core::commands::Screen;
+
+    use super::super::tab_panel::tests::with_workspace;
+    use super::{Overlay, PaletteAction, PaneKind, SavedPane, Space};
+
+    /// S24: `/resume` picked in the palette (or routed from an agent's
+    /// composer, which emits the same screen) opens the Sessions screen over
+    /// the workspace instead of reaching Pi. No agent tab, so no backend
+    /// starts: the composer's side is `native_pi_screens_are_visible_and_open_from_the_slash_menu`.
+    #[gpui::test]
+    fn resume_opens_the_sessions_screen(cx: &mut TestAppContext) {
+        let root = std::env::temp_dir().join(format!("gs-resume-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let space = Space::new("A".into(), root.clone());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            assert!(ws.overlay.is_none());
+            ws.run_palette_action(PaletteAction::Screen(Screen::Resume), window, cx);
+            assert!(matches!(ws.overlay, Some((Overlay::Sessions(_), _))));
+        });
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A screen over the workspace takes the keyboard from the pane beneath
+    /// it, so Esc reaches the workspace's CloseOverlay and never an agent's
+    /// Abort (or a terminal); closing it gives the keyboard back to the pane.
+    /// The explorer keeps its filter, which took the keyboard as it was built.
+    #[gpui::test]
+    fn an_overlay_takes_the_keyboard_from_the_pane(cx: &mut TestAppContext) {
+        let root = std::env::temp_dir().join(format!("gs-overlay-focus-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let space = Space::new("A".into(), root.clone());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            ws.open_workspace_tab(0, PaneKind::Terminal, window, cx);
+            let pane = ws.panes[&ws.focused_pane().unwrap()].item.focus.clone();
+            assert!(pane.is_focused(window));
+
+            ws.open_docs(window, cx);
+            assert!(ws.focus.is_focused(window), "the overlay took the keyboard");
+
+            ws.close_overlay(window, cx);
+            assert!(pane.is_focused(window), "closing gave it back to the pane");
+
+            ws.open_explorer(window, cx);
+            assert!(!ws.focus.is_focused(window) && !pane.is_focused(window));
+        });
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A new session (⌘N, the palette's "New session") opens a new agent tab
+    /// in the same workspace and folder, shown and focused; the tab that was
+    /// shown keeps its agent on the same conversation.
+    #[gpui::test]
+    fn a_new_session_opens_in_a_new_agent_tab(cx: &mut TestAppContext) {
+        let root = std::env::temp_dir().join(format!("gs-new-session-tab-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // A folder that's gone, so neither agent starts a backend.
+        let saved = SavedPane {
+            kind: PaneKind::Agent,
+            cwd: root.join("gone"),
+            path: None,
+            session: None,
+            title: None,
+        };
+        let space = Space::new("A".into(), root.clone());
+        with_workspace(cx, vec![space], 0, move |ws, window, cx| {
+            let first = ws.restore_pane_in_space(0, &saved, window, cx).unwrap();
+            ws.push_pane_tab(first, window, cx);
+            let shown = ws.active_session().unwrap();
+            let conversation = shown.read(cx).conversation();
+
+            ws.run_palette_action(PaletteAction::NewTab, window, cx);
+
+            assert_eq!(ws.current, 0, "same workspace");
+            assert_eq!(ws.space().unwrap().tabs.len(), 2);
+            assert_eq!(ws.space().unwrap().active, 1, "the new tab is shown");
+            let new = ws.focused_pane().unwrap();
+            assert_ne!(new, first);
+            assert!(ws.panes[&new].item.focus.is_focused(window));
+            assert_eq!(ws.panes[&new].item.kind, PaneKind::Agent);
+            let opened = ws.panes[&new].session.clone().unwrap();
+            assert_ne!(opened.entity_id(), shown.entity_id());
+            assert_eq!(opened.read(cx).cwd(), &saved.cwd, "same folder");
+
+            assert_eq!(ws.space().unwrap().tabs[0].leaves(), [first]);
+            let kept = ws.panes[&first].session.clone().unwrap();
+            assert_eq!(kept.entity_id(), shown.entity_id());
+            assert_eq!(shown.read(cx).conversation(), conversation);
+            assert_eq!(shown.read(cx).session_file(), None);
+        });
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

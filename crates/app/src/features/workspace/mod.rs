@@ -31,7 +31,7 @@ use crate::features::palette::{
 use crate::features::profiles::{ModelChoice, ProfilesEvent, ProfilesView};
 use crate::features::providers::{ProvidersEvent, ProvidersView};
 use crate::features::review::{ReviewEvent, ReviewView};
-use crate::features::session::{AgentsTab, SessionEvent, SessionView};
+use crate::features::session::{AgentsTab, ForkEvent, ForkView, SessionEvent, SessionView};
 use crate::features::sessions::{SessionsEvent, SessionsView};
 use crate::features::settings::{SettingsEvent, SettingsView};
 use crate::features::tower::TowerView;
@@ -54,6 +54,7 @@ mod closed;
 mod commands;
 pub(crate) mod last_tab;
 mod layout;
+mod leader;
 mod menu;
 mod overlays;
 mod panes;
@@ -72,6 +73,8 @@ mod tabs;
 mod view;
 
 use menu::{OpenMenu, WorkspaceRename};
+
+use leader::LeaderSelection;
 
 use crate::features::devices::{DevicePanel, DevicePanelEvent};
 use crate::features::music::{Music, MusicChanged};
@@ -97,6 +100,7 @@ actions!(
         FocusNextPane,
         FocusPrevPane,
         ToggleSidebar,
+        ToggleCompactSidebar,
         OpenProviders,
         OpenSessions,
         OpenPalette,
@@ -105,6 +109,31 @@ actions!(
         OpenExplorer,
         CloseOverlay,
         Quit,
+        ActivateTab1,
+        ActivateTab2,
+        ActivateTab3,
+        ActivateTab4,
+        ActivateTab5,
+        ActivateTab6,
+        ActivateTab7,
+        ActivateTab8,
+        ActivateTab9,
+        NextWorkspace,
+        PrevWorkspace,
+        GoToWorkspace1,
+        GoToWorkspace2,
+        GoToWorkspace3,
+        GoToWorkspace4,
+        GoToWorkspace5,
+        GoToWorkspace6,
+        GoToWorkspace7,
+        GoToWorkspace8,
+        GoToWorkspace9,
+        NextAgent,
+        PrevAgent,
+        FocusComposer,
+        FocusFiles,
+        FocusChanges,
         FocusPaneLeft,
         FocusPaneRight,
         FocusPaneUp,
@@ -129,12 +158,22 @@ pub enum WorkspaceEvent {
     RootChanged(PathBuf),
     /// Whether the right-side Files panel is shown.
     FilesVisibilityChanged(bool),
+    /// Ask the sidebar owner to show the panel and focus one of its tabs.
+    FocusSidebar(SidebarFocus),
+}
+
+/// Which tab of the right Files sidebar should receive focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidebarFocus {
+    Files,
+    Changes,
 }
 
 /// A window-level screen drawn over the active tab.
 enum Overlay {
     Providers(Entity<ProvidersView>),
     Sessions(Entity<SessionsView>),
+    Fork(Entity<ForkView>),
     Palette(Entity<PaletteView>),
     Explorer(Entity<ExplorerView>),
     Usage(Entity<UsageView>),
@@ -168,6 +207,8 @@ struct Pane {
     running: bool,
     /// An agent waits on a dialog only you can answer.
     needs_you: bool,
+    /// Its agent's task list, for the ring on its tab.
+    todo: Option<crate::features::session::TodoBrief>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -175,14 +216,18 @@ impl Pane {
     /// Re-read the title and activity; whether any changed.
     fn sync_chrome(&mut self, cx: &App) -> bool {
         let title = (self.item.title)(cx);
-        let (running, needs_you) = self.session.as_ref().map_or((false, false), |s| {
+        let (running, needs_you, todo) = self.session.as_ref().map_or((false, false, None), |s| {
             let s = s.read(cx);
-            (s.is_running(), s.needs_you())
+            (s.is_running(), s.needs_you(), s.todo_brief())
         });
-        let changed = title != self.title || running != self.running || needs_you != self.needs_you;
+        let changed = title != self.title
+            || running != self.running
+            || needs_you != self.needs_you
+            || todo != self.todo;
         self.title = title;
         self.running = running;
         self.needs_you = needs_you;
+        self.todo = todo;
         changed
     }
 }
@@ -264,6 +309,26 @@ impl TabState {
         if let TabState::Built { focused, .. } = self {
             *focused = pane;
         }
+    }
+
+    /// Take `pane` out of the layout (its sibling takes the room); focus
+    /// goes to the pane before it when it had focus. `false` when it isn't
+    /// here or is the only pane.
+    pub(super) fn remove_pane(&mut self, pane: &PaneId) -> bool {
+        let TabState::Built { tree, focused } = self else {
+            return false;
+        };
+        let next = tree.focus_after_close(pane);
+        let Some(rest) = tree.clone().without(pane).filter(|_| tree.contains(pane)) else {
+            return false;
+        };
+        *tree = rest;
+        if *focused == *pane
+            && let Some(next) = next
+        {
+            *focused = next;
+        }
+        true
     }
 }
 
@@ -442,8 +507,17 @@ pub struct Workspace {
     /// `sync_web_views`).
     web_shown: std::collections::HashSet<PaneId>,
     sidebar: Option<Entity<FileTreeView>>,
+    /// The focused tab's folder [`Self::sidebar`]'s Changes and Branches
+    /// last followed (see `sync_sidebar_cwd`).
+    sidebar_cwd: Option<PathBuf>,
     sidebar_memory_active: bool,
     sidebar_memory: Option<(Entity<MemoryView>, Subscription)>,
+    /// The right sidebar shows the docked Agents panel.
+    sidebar_agents_active: bool,
+    sidebar_agents: Option<(
+        Entity<crate::features::agents_dock::AgentsDock>,
+        Subscription,
+    )>,
     sidebar_history_active: bool,
     sidebar_history: Option<(PathBuf, Entity<crate::features::history::HistoryView>)>,
     sidebar_visible: bool,
@@ -511,8 +585,13 @@ pub struct Workspace {
     /// and no deeper key contexts, so the pane-mode keys and the swallow of
     /// everything else apply wherever focus was before.
     pane_mode_focus: FocusHandle,
+    /// The leader guide, pending until a choice, from whatever focus opened it.
+    leader: Option<(Option<FocusHandle>, LeaderSelection)>,
     /// Panes and tabs closed, most recent last, to reopen.
     closed: Vec<closed::Closed>,
+    /// Folders last opened or closed as workspaces (canonical), most recent
+    /// first; saved with the workspaces.
+    recent_folders: Vec<PathBuf>,
     /// gentle-stream, behind the title bar's ♪ button.
     music: Entity<Music>,
     /// Simulators and emulators, docked at the right or floating.
@@ -521,7 +600,9 @@ pub struct Workspace {
     /// shows only chrome (a button and a message), so nothing registers a
     /// focusable element and ⌘T / ⌘⇧T / ⌘O fall back to the root node, which
     /// has no actions. Focusing this handle on the root puts the window-level
-    /// key bindings back in reach until a pane or an overlay takes over.
+    /// key bindings back in reach until a pane or an overlay takes over. An
+    /// overlay without a focusable root of its own takes this one
+    /// (`show_overlay`), so Esc closes it instead of reaching the pane.
     focus: gpui_kit::FocusHandle,
     /// Gentle Shell updated outside the app ([`shell_watch`]).
     shell_check: shell_watch::ShellCheck,
@@ -621,6 +702,7 @@ impl Workspace {
                 cx.notify()
             }),
         );
+        lifecycle.push(leader::watch_leader_keys(cx.weak_entity(), cx));
         let mut this = Self {
             current: saved.current.min(spaces.len().saturating_sub(1)),
             spaces,
@@ -629,8 +711,11 @@ impl Workspace {
             overlay: None,
             web_shown: Default::default(),
             sidebar: None,
+            sidebar_cwd: None,
             sidebar_memory_active: presentation.dock == LayoutTool::Engram,
             sidebar_memory: None,
+            sidebar_agents_active: presentation.dock == LayoutTool::Agents,
+            sidebar_agents: None,
             sidebar_history_active: presentation.dock == LayoutTool::History,
             sidebar_history: None,
             sidebar_visible: presentation.sidebar_visible,
@@ -666,7 +751,9 @@ impl Workspace {
             drop_hint: None,
             pane_mode: false,
             pane_mode_focus: cx.focus_handle(),
+            leader: None,
             closed: Vec::new(),
+            recent_folders: saved.recent_folders,
             music,
             devices,
             focus: cx.focus_handle(),
@@ -700,26 +787,10 @@ impl Workspace {
             space.active = active.min(tabs.len().saturating_sub(1));
             space.tabs = tabs;
         }
-        let target = match folder {
-            Some(folder) => match this.spaces.iter().position(|s| s.root == folder) {
-                Some(index) => index,
-                None => this.push_space(None, folder),
-            },
-            None if this.spaces.is_empty() => this.push_space(None, crate::cli::default_cwd()),
-            None => this.current,
-        };
-        this.current = target;
-        if let Some(prompt) = prompt {
-            let root = this.space().root.clone();
-            this.open_tab(PaneKind::Agent, root, Some(prompt), None, window, cx);
-        } else {
-            let active = this.space().active;
-            this.activate(active, window, cx);
-        }
+        this.show_launch(folder, prompt, window, cx);
         if let Some(url) = url {
             this.open_agent_page(url, None, false, window, cx);
         }
-        this.space_mut().last_active = workspaces::now();
         this.schedule_save(cx);
         // First run: the welcome screen, from the very first frame (it looks
         // at the machine itself while its banner writes in), so the chat
@@ -762,7 +833,11 @@ impl Workspace {
                     return;
                 }
                 let _ = this.update_in(cx, |this, window, cx| {
-                    if this.overlay.is_none() {
+                    // The explorer a launch without workspaces opened gives
+                    // way: its empty state reopens it.
+                    let asking = this.spaces.is_empty()
+                        && matches!(this.overlay, Some((Overlay::Explorer(_), _)));
+                    if this.overlay.is_none() || asking {
                         this.open_onboarding(Some(probe), window, cx);
                     }
                 });
@@ -793,7 +868,7 @@ impl Workspace {
             self.show_folder(folder, window, cx);
         }
         if let Some(prompt) = prompt {
-            let root = self.space().root.clone();
+            let root = self.root();
             self.open_tab(PaneKind::Agent, root, Some(prompt), None, window, cx);
         }
         if let Some(url) = url {
@@ -839,19 +914,41 @@ impl Workspace {
             tree.set_visible(visible, cx);
         });
         self.sidebar = Some(view);
+        self.sidebar_cwd = None;
         self.sidebar_memory = None;
         self.sidebar_history = None;
         if self.sidebar_memory_active {
             self.ensure_sidebar_memory(window, cx);
         } else if self.sidebar_history_active {
-            self.ensure_sidebar_history(self.root().to_path_buf(), window, cx);
+            self.ensure_sidebar_history(self.root(), window, cx);
+        } else if self.sidebar_agents_active {
+            self.ensure_sidebar_agents(window, cx);
         }
         cx.notify();
     }
 
-    /// The shown workspace's root folder.
-    pub fn root(&self) -> &Path {
-        &self.space().root
+    /// Point the sidebar's Changes and Branches at the focused tab's folder
+    /// when it moved (another tab, pane or workspace, or a tab's folder
+    /// changed): a tab working in another worktree of the root's repository
+    /// shows that worktree. Runs on render, which every focus change brings;
+    /// git only runs once the folder differs.
+    pub(super) fn sync_sidebar_cwd(&mut self, cx: &mut App) {
+        let Some(sidebar) = self.sidebar.clone() else {
+            return;
+        };
+        let cwd = self.active_cwd(cx);
+        if self.sidebar_cwd.as_ref() == Some(&cwd) {
+            return;
+        }
+        self.sidebar_cwd = Some(cwd.clone());
+        sidebar.update(cx, |tree, cx| tree.follow_cwd(cwd, cx));
+    }
+
+    /// The shown workspace's root folder; the launch folder (where the
+    /// explorer starts) while no workspace is open.
+    pub fn root(&self) -> PathBuf {
+        self.space()
+            .map_or_else(crate::cli::default_cwd, |space| space.root.clone())
     }
 
     /// Show `path` in the tab's preview pane, or a new split beside the largest pane.

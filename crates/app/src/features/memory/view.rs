@@ -4,6 +4,7 @@ use gentle_core::engram::{SectionKind, parse_sections};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
@@ -162,7 +163,7 @@ impl Render for MemoryView {
                 .items_start()
                 .child(
                     div()
-                        .id("memory-list")
+                        .relative()
                         .when(self.docked, |d| d.w_full().h(relative(0.4)).min_h_0())
                         .when(!self.docked, |d| {
                             d.w(relative(0.4))
@@ -171,74 +172,93 @@ impl Render for MemoryView {
                                 .h_full()
                         })
                         .flex_shrink_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.list_scroll)
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .p_2()
-                        .children(rows)
-                        .when(self.more, |d| {
-                            d.child(
-                                h_flex().pt_1().child(
-                                    Button::new("memory-more")
-                                        .small()
-                                        .ghost()
-                                        .icon(Icon::new(IconName::ChevronDown))
-                                        .label("Load older memories")
-                                        .loading(self.loading)
-                                        .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
-                                ),
-                            )
-                        }),
+                        .child(
+                            div()
+                                .id("memory-list")
+                                .debug_selector(|| "memory-list".into())
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.list_scroll)
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .p_2()
+                                .children(rows)
+                                .when(self.more, |d| {
+                                    d.child(
+                                        h_flex().pt_1().child(
+                                            Button::new("memory-more")
+                                                .small()
+                                                .ghost()
+                                                .icon(Icon::new(IconName::ChevronDown))
+                                                .label("Load older memories")
+                                                .loading(self.loading)
+                                                .on_click(
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.load_more(cx)
+                                                    }),
+                                                ),
+                                        ),
+                                    )
+                                }),
+                        )
+                        .vertical_scrollbar(&self.list_scroll),
                 )
                 .child(
-                    v_flex()
-                        .id("memory-detail")
+                    div()
+                        .relative()
                         .flex_1()
                         .min_w_0()
                         .min_h_0()
-                        .when(self.docked, |d| d.w_full().p_3().border_t_1())
-                        .when(!self.docked, |d| d.h_full().p_5().border_l_1())
-                        .overflow_y_scroll()
-                        .gap_3()
+                        .when(self.docked, |d| d.w_full().border_t_1())
+                        .when(!self.docked, |d| d.h_full().border_l_1())
                         .border_color(ui::border())
-                        .when_some(selected, |d, o| {
-                            d.child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(ui::fg())
-                                    .child(o.title.clone()),
-                            )
-                            .child(
-                                h_flex()
-                                    .flex_wrap()
-                                    .gap_1()
-                                    .child(ui::chip(format!("#{}", o.id), ui::faint()))
-                                    .child(ui::chip(o.kind.clone(), kind_color(&o.kind)))
-                                    .when(!o.scope.is_empty(), |d| {
-                                        d.child(ui::chip(o.scope.clone(), ui::petal()))
-                                    })
-                                    .when_some(o.topic_key.clone(), |d, k| {
-                                        d.child(ui::chip(k, ui::champagne()))
-                                    })
-                                    .when(o.revision_count > 0, |d| {
-                                        d.child(ui::chip(
-                                            format!("{} revisions", o.revision_count),
-                                            ui::muted(),
-                                        ))
-                                    }),
-                            )
-                            .child(
-                                if let Some(sections) = parse_sections(&o.content) {
-                                    ui::card()
-                                        .p_4()
-                                        .gap_4()
-                                        .children(sections.into_iter().enumerate().map(
-                                            |(idx, section)| {
-                                                let color = section_color(section.kind);
-                                                v_flex()
+                        .child(
+                            v_flex()
+                                .id("memory-detail")
+                                .debug_selector(|| "memory-detail".into())
+                                .size_full()
+                                .when(self.docked, |d| d.p_3())
+                                .when(!self.docked, |d| d.p_5())
+                                .overflow_y_scroll()
+                                .track_scroll(&self.detail_scroll)
+                                .gap_3()
+                                .when_some(selected, |d, o| {
+                                    d.child(
+                                        div()
+                                            .text_lg()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(ui::fg())
+                                            .child(o.title.clone()),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .flex_wrap()
+                                            .gap_1()
+                                            .child(ui::chip(format!("#{}", o.id), ui::faint()))
+                                            .child(ui::chip(o.kind.clone(), kind_color(&o.kind)))
+                                            .when(!o.scope.is_empty(), |d| {
+                                                d.child(ui::chip(o.scope.clone(), ui::petal()))
+                                            })
+                                            .when_some(o.topic_key.clone(), |d, k| {
+                                                d.child(ui::chip(k, ui::champagne()))
+                                            })
+                                            .when(o.revision_count > 0, |d| {
+                                                d.child(ui::chip(
+                                                    format!("{} revisions", o.revision_count),
+                                                    ui::muted(),
+                                                ))
+                                            }),
+                                    )
+                                    .child(
+                                        if let Some(sections) = parse_sections(&o.content) {
+                                            ui::card()
+                                                .p_4()
+                                                .gap_4()
+                                                .children(sections.into_iter().enumerate().map(
+                                                    |(idx, section)| {
+                                                        let color = section_color(section.kind);
+                                                        v_flex()
                                                     .gap_1p5()
                                                     .child(h_flex().child(ui::chip(
                                                         section.kind.label(),
@@ -258,30 +278,32 @@ impl Render for MemoryView {
                                                             .list_style(ui::prose_list_style()),
                                                         ),
                                                     )
-                                            },
-                                        ))
-                                        .into_any_element()
-                                } else {
-                                    ui::card()
-                                        .p_4()
-                                        .child(
-                                            div().text_sm().text_color(ui::fg()).child(
-                                                TextView::markdown(
-                                                    SharedString::from(format!(
-                                                        "memory-body-{}",
-                                                        o.id
-                                                    )),
-                                                    o.content.clone(),
+                                                    },
+                                                ))
+                                                .into_any_element()
+                                        } else {
+                                            ui::card()
+                                                .p_4()
+                                                .child(
+                                                    div().text_sm().text_color(ui::fg()).child(
+                                                        TextView::markdown(
+                                                            SharedString::from(format!(
+                                                                "memory-body-{}",
+                                                                o.id
+                                                            )),
+                                                            o.content.clone(),
+                                                        )
+                                                        .selectable(true)
+                                                        .style(ui::prose_style())
+                                                        .list_style(ui::prose_list_style()),
+                                                    ),
                                                 )
-                                                .selectable(true)
-                                                .style(ui::prose_style())
-                                                .list_style(ui::prose_list_style()),
-                                            ),
-                                        )
-                                        .into_any_element()
-                                },
-                            )
-                        }),
+                                                .into_any_element()
+                                        },
+                                    )
+                                }),
+                        )
+                        .vertical_scrollbar(&self.detail_scroll),
                 )
                 .into_any_element()
         };
@@ -344,25 +366,38 @@ impl Render for MemoryView {
                             .child(Icon::new(IconName::Search).small().text_color(ui::faint()))
                             .child(Input::new(&self.query).appearance(false).small()),
                     )
-                    .child(ui::segmented(
-                        "memory-scope",
-                        &["This project", "All projects"],
-                        Some(usize::from(all)),
-                        cx.listener(|this, index: &usize, _, cx| {
-                            let all = *index == 1;
-                            if this.all_projects != all {
-                                this.all_projects = all;
-                                this.reload(cx);
-                            }
-                        }),
-                    ))
+                    // Scope and reload share a row: docked, under the search,
+                    // the reload takes the row's free end instead of a row
+                    // of its own.
                     .child(
-                        Button::new("memory-refresh")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::RefreshCw))
-                            .tooltip("Reload")
-                            .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                        h_flex()
+                            .flex_none()
+                            .gap_2()
+                            .justify_between()
+                            .child(
+                                ui::segmented(
+                                    "memory-scope",
+                                    &["This project", "All projects"],
+                                    Some(usize::from(all)),
+                                    cx.listener(|this, index: &usize, _, cx| {
+                                        let all = *index == 1;
+                                        if this.all_projects != all {
+                                            this.all_projects = all;
+                                            this.reload(cx);
+                                        }
+                                    }),
+                                )
+                                .debug_selector(|| "memory-scope".into()),
+                            )
+                            .child(
+                                Button::new("memory-refresh")
+                                    .debug_selector(|| "memory-refresh".into())
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::RefreshCw))
+                                    .tooltip("Reload")
+                                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                            ),
                     ),
             )
             .child(div().flex_1().min_h_0().child(body));
@@ -373,6 +408,152 @@ impl Render for MemoryView {
                 .occlude()
                 .child(ui::pop_in("memory-screen", panel))
                 .into_any_element()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gentle_core::engram::{MemoryTarget, Observation};
+    use gpui_kit::component::Theme;
+    use gpui_kit::component::scroll::ScrollbarMode;
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, Entity, IntoElement, Modifiers, MouseButton,
+        ParentElement as _, Pixels, Point, Render, Styled as _, Task, TestAppContext,
+        VisualTestContext, Window, div, point, px,
+    };
+
+    use super::MemoryView;
+
+    /// The memory screen at a fixed size, so its layout doesn't depend on
+    /// the test display.
+    struct Host(Entity<MemoryView>, Pixels);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(self.1).h(px(700.)).child(self.0.clone())
+        }
+    }
+
+    fn observation(id: i64) -> Observation {
+        Observation {
+            id,
+            kind: "decision".into(),
+            title: format!("Memory {id}"),
+            content: (0..120).map(|line| format!("Line {line}\n\n")).collect(),
+            project: Some("shop".into()),
+            scope: "project".into(),
+            topic_key: None,
+            revision_count: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    /// The screen showing 40 long memories, without asking Engram: the load
+    /// `new` starts is dropped before it runs.
+    fn open(
+        cx: &mut TestAppContext,
+        docked: bool,
+        width: f32,
+    ) -> (Entity<MemoryView>, &mut VisualTestContext) {
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let memory = cx.new(|cx| {
+                let cwd = std::env::temp_dir();
+                let mut view = if docked {
+                    MemoryView::new_docked(cwd, window, cx)
+                } else {
+                    MemoryView::new(cwd, MemoryTarget::default(), window, cx)
+                };
+                view._load = Task::ready(());
+                view.loading = false;
+                view.items = (1..=40).map(observation).collect();
+                view.selected = Some(1);
+                view
+            });
+            Host(memory, px(width))
+        });
+        let memory = host.read_with(cx, |host, _| host.0.clone());
+        draw(cx);
+        (memory, cx)
+    }
+
+    fn init(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
+        cx.debug_bounds(selector).expect(selector)
+    }
+
+    /// A press near the bottom of the pane's right edge, where its
+    /// scrollbar's track runs.
+    fn press_track(cx: &mut VisualTestContext, pane: Bounds<Pixels>) {
+        let at: Point<Pixels> = point(pane.right() - px(6.), pane.bottom() - px(8.));
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        draw(cx);
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        draw(cx);
+    }
+
+    /// S10: the list and the detail each show a scrollbar, so a press on
+    /// its track scrolls that pane, and only that one.
+    #[gpui_kit::test]
+    fn list_and_detail_scroll_from_their_own_scrollbar(cx: &mut TestAppContext) {
+        init(cx);
+        for (docked, width) in [(true, 320.), (false, 1000.)] {
+            let (memory, cx) = open(cx, docked, width);
+            let offsets = |cx: &mut VisualTestContext| {
+                memory.read_with(cx, |view, _| {
+                    (view.list_scroll.offset().y, view.detail_scroll.offset().y)
+                })
+            };
+            assert_eq!(offsets(cx), (px(0.), px(0.)), "docked: {docked}");
+
+            let list = bounds(cx, "memory-list");
+            press_track(cx, list);
+            let (list_offset, detail_offset) = offsets(cx);
+            assert!(list_offset < px(0.), "docked: {docked}: {list_offset:?}");
+            assert_eq!(detail_offset, px(0.), "docked: {docked}");
+
+            let detail = bounds(cx, "memory-detail");
+            press_track(cx, detail);
+            let (list_after, detail_offset) = offsets(cx);
+            assert_eq!(list_after, list_offset, "docked: {docked}");
+            assert!(
+                detail_offset < px(0.),
+                "docked: {docked}: {detail_offset:?}"
+            );
+        }
+    }
+
+    /// S11: Reload sits on the scope's row, after it, both docked (under
+    /// the search) and in the screen (beside the search).
+    #[gpui_kit::test]
+    fn reload_sits_on_the_scope_row(cx: &mut TestAppContext) {
+        init(cx);
+        for (docked, width) in [(true, 320.), (false, 1000.)] {
+            let (_, cx) = open(cx, docked, width);
+            let scope = bounds(cx, "memory-scope");
+            let refresh = bounds(cx, "memory-refresh");
+            let middle = refresh.center().y;
+            assert!(
+                scope.top() <= middle && middle <= scope.bottom(),
+                "docked: {docked}: scope {scope:?}, refresh {refresh:?}"
+            );
+            assert!(
+                refresh.left() >= scope.right(),
+                "docked: {docked}: scope {scope:?}, refresh {refresh:?}"
+            );
+            assert!(refresh.right() <= px(width), "docked: {docked}");
         }
     }
 }

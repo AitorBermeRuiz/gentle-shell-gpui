@@ -126,10 +126,13 @@ fn avatar(name: &str, picture: Option<Arc<Path>>, coauthored: bool, size: f32) -
 }
 
 /// A ref beside a commit's subject: `chip`'s look with optional icons
-/// (✓ for HEAD's branch, a globe when the remote has it there too).
+/// (✓ for HEAD's branch, a globe when the remote has it there too). Its name
+/// gives way with `…` when the row has no room for every ref, so a chip
+/// never runs under the author column.
 fn ref_chip(text: String, color: Hsla, lead: Option<IconName>, trail: Option<IconName>) -> Div {
     h_flex()
-        .flex_none()
+        .flex_shrink(1.)
+        .min_w(rems(2.5))
         .gap_1()
         .px_1p5()
         .py(px(1.))
@@ -140,10 +143,17 @@ fn ref_chip(text: String, color: Hsla, lead: Option<IconName>, trail: Option<Ico
         .bg(color.opacity(0.12))
         .border_1()
         .border_color(color.opacity(0.22))
-        .when_some(lead, |d, icon| d.child(Icon::new(icon).xsmall()))
-        .child(text)
+        .when_some(lead, |d, icon| {
+            d.child(Icon::new(icon).xsmall().flex_none())
+        })
+        .child(div().min_w_0().truncate().child(text))
         .when_some(trail, |d, icon| {
-            d.child(Icon::new(icon).xsmall().text_color(color.opacity(0.75)))
+            d.child(
+                Icon::new(icon)
+                    .xsmall()
+                    .flex_none()
+                    .text_color(color.opacity(0.75)),
+            )
         })
 }
 
@@ -176,6 +186,9 @@ impl HistoryView {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        if self.integrated_git {
+            return self.render_integrated_header(folder, cx);
+        }
         // The pane header, as the file viewer's: no line under it.
         h_flex()
             .flex_none()
@@ -212,15 +225,73 @@ impl HistoryView {
             .when(self.loading && history.is_some(), |d| {
                 d.child(Spinner::new().xsmall().color(ui::muted()))
             })
+            .child(self.refresh_button(cx))
+            // A Git tab has no other way to close by mouse: no header, and
+            // the compact navigator shows no close button.
+            .when(!self.docked, |d| {
+                let view = cx.entity_id();
+                d.child(
+                    Button::new("git-close")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::X))
+                        .tooltip("Close pane")
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(
+                                Box::new(crate::shared::pane::CloseViewer { pane: view }),
+                                cx,
+                            )
+                        }),
+                )
+            })
+    }
+
+    /// Inside the Git dock the header is the one Changes and Branches show
+    /// (the folder, which picks another when clicked), so switching sections
+    /// keeps it in place; History adds its refresh.
+    fn render_integrated_header(&self, folder: String, cx: &mut Context<Self>) -> Div {
+        h_flex()
+            .h(rems(40. / 16.))
+            .pl_3()
+            .pr_1p5()
+            .gap_0p5()
+            .flex_none()
             .child(
-                Button::new("git-refresh")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::RefreshCw))
-                    .loading(self.loading)
-                    .tooltip("Refresh")
-                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                h_flex()
+                    .id("git-history-change-folder")
+                    .flex_1()
+                    .min_w_0()
+                    .h(rems(26. / 16.))
+                    .ml_neg_1()
+                    .px_1()
+                    .gap_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ui::surface_hover().opacity(0.6)))
+                    .child(Icon::new(IconName::Folder).small().text_color(ui::muted()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(rems(13.5 / 16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ui::fg())
+                            .child(folder),
+                    )
+                    .tooltip(|window, cx| ui::tooltip("Change folder").build(window, cx))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(super::ChooseGitFolder))),
             )
+            .child(self.refresh_button(cx))
+    }
+
+    fn refresh_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("git-refresh")
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::RefreshCw))
+            .loading(self.loading)
+            .tooltip("Refresh")
+            .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
     }
 
     fn render_git_sections(&self, cx: &mut Context<Self>) -> Div {
@@ -982,7 +1053,8 @@ impl HistoryView {
                     clip(name, max),
                     color,
                     is_head.then_some(IconName::Check),
-                    mirrored.then_some(IconName::Globe),
+                    // The dock's one chip keeps its room for the name.
+                    (mirrored && !self.docked).then_some(IconName::Globe),
                 )
                 .into_any_element(),
             );
@@ -1042,7 +1114,14 @@ impl HistoryView {
             .lane_tip
             .then_some(graph_row.branch.as_deref())
             .flatten();
-        let chips = self.ref_chips(commit, lane, lane_color, usize::MAX);
+        let mut chips = self.ref_chips(commit, lane, lane_color, usize::MAX);
+        // The dock has room for one ref: the rest are counted, so two short
+        // names never squeeze each other down to `…`.
+        let hidden = if self.docked && chips.len() > 1 {
+            chips.split_off(1).len()
+        } else {
+            0
+        };
         let folded_count = self.folded_counts.get(&commit.hash).copied();
         let expanded = self.expanded_merges.contains(&commit.hash);
         let merge_hash = commit.hash.clone();
@@ -1082,12 +1161,21 @@ impl HistoryView {
         let refs = h_flex()
             .id(("history-refs", i))
             .min_w_0()
-            .overflow_x_scroll()
+            .overflow_hidden()
             .gap_1()
-            .children(chips);
+            .children(chips)
+            .when(hidden > 0, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(rems(ui::SIDEBAR_METADATA_SIZE / 16.))
+                        .text_color(ui::faint())
+                        .child(format!("+{hidden}")),
+                )
+            });
         let content = if self.docked {
-            // Keep the subject and refs in one line. The ref strip scrolls
-            // independently, so even a long branch/tag has no ellipsis.
+            // Keep the subject and refs in one line; refs that don't fit
+            // shorten with `…` (the commit card names the branch in full).
             h_flex()
                 .flex_1()
                 .min_w_0()

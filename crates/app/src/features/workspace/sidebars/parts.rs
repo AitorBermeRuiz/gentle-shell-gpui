@@ -30,11 +30,16 @@ impl Workspace {
             .text_color(ui::muted())
             .hover(|d| d.bg(ui::surface_hover()))
             .tooltip(move |window, cx| {
-                Tooltip::new(if compact {
-                    "Expand workspace sidebar"
-                } else {
-                    "Compact workspace sidebar"
-                })
+                Tooltip::new(ui::with_action_keys(
+                    if compact {
+                        "Expand workspace sidebar"
+                    } else {
+                        "Compact workspace sidebar"
+                    },
+                    &ToggleCompactSidebar,
+                    None,
+                    cx,
+                ))
                 .build(window, cx)
             })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar_compact(cx)))
@@ -105,16 +110,11 @@ impl Workspace {
             .pb_1()
             .justify_between()
             .child(ui::section_label("Workspaces"))
-            .child(
-                Button::new("sidebar-new-workspace")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::FolderPlus))
-                    .tooltip("New workspace")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.pick_workspace_folder(None, window, cx);
-                    })),
-            )
+            .child(Self::new_workspace_button(
+                "sidebar-new-workspace",
+                IconName::FolderPlus,
+                cx,
+            ))
     }
 
     pub(super) fn global_activity_row(&self) -> Div {
@@ -216,6 +216,18 @@ impl Workspace {
                 d.child(Icon::new(IconName::Pin).xsmall().text_color(ui::faint()))
             })
             .children(tab.status_dot(cx.reduce_motion()))
+            .when_some(
+                tab.todo
+                    .as_ref()
+                    .filter(|_| crate::features::session::todo_style::tab_progress(cx)),
+                |d, brief| {
+                    d.child(crate::features::workspace::view::tab_todo_ring(
+                        ("sidebar-tab-todo", tab.id),
+                        brief,
+                        13.,
+                    ))
+                },
+            )
             .when(tab.panes > 1, |d| {
                 d.child(
                     div()

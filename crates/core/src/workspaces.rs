@@ -1,8 +1,11 @@
 //! Pure rules for named workspaces: picking a name nobody else uses,
-//! multi-selecting tabs, reordering workspaces, and what closing a
-//! workspace's last tab does.
+//! multi-selecting tabs, reordering workspaces, stepping to the next or
+//! previous workspace or agent tab, what closing a workspace's last tab
+//! does, the folders remembered as recent and which workspaces the title
+//! bar's chip lists.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use serde_json::Value;
 
@@ -187,6 +190,27 @@ pub fn reorder_workspaces(count: usize, from: usize, to: usize) -> Vec<usize> {
     order
 }
 
+/// One step from `current` (forward or back, wrapping around) to the nearest
+/// other item `marked` holds as `true`: every workspace in sidebar order, or
+/// a workspace's agent tabs. `None` when no other item is marked (zero or one
+/// workspace, no agent tab besides the shown one).
+pub fn step(marked: &[bool], current: usize, forward: bool) -> Option<usize> {
+    let len = marked.len();
+    if len == 0 {
+        return None;
+    }
+    let current = current.min(len - 1);
+    (1..len)
+        .map(|k| {
+            if forward {
+                (current + k) % len
+            } else {
+                (current + len - k) % len
+            }
+        })
+        .find(|&index| marked[index])
+}
+
 /// Map old workspace indices to their new indices from a reordering.
 ///
 /// `order[new_index] == old_index`. The returned vector satisfies
@@ -247,6 +271,33 @@ impl LastTabClose {
     pub fn to_json(self) -> Value {
         Value::from(self.id())
     }
+}
+
+/// How many folders opened or closed as workspaces are remembered.
+pub const RECENT_FOLDERS: usize = 10;
+
+/// `recent` (most recent first) once `folder` was opened or closed as a
+/// workspace: it goes first, once, and the oldest beyond
+/// [`RECENT_FOLDERS`] go. Folders compare as given (the app passes
+/// canonical roots).
+pub fn remember_folder(recent: &mut Vec<PathBuf>, folder: PathBuf) {
+    recent.retain(|known| *known != folder);
+    recent.insert(0, folder);
+    recent.truncate(RECENT_FOLDERS);
+}
+
+/// How many workspaces the title bar's workspace chip lists.
+pub const CHIP_WORKSPACES: usize = 8;
+
+/// The workspaces the chip lists, as indices in the window's order: the
+/// `cap` used most recently (`last_active`, one per workspace), `current`
+/// always among them. Ties go to the earlier workspace.
+pub fn chip_workspaces(last_active: &[u64], current: usize, cap: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..last_active.len()).collect();
+    order.sort_by_key(|&i| (i != current, std::cmp::Reverse(last_active[i]), i));
+    order.truncate(cap);
+    order.sort_unstable();
+    order
 }
 
 /// A sidebar's width (px at 100 % interface size) before anyone drags it.
@@ -564,6 +615,49 @@ mod tests {
     }
 
     #[test]
+    fn a_remembered_folder_goes_first_once_and_the_oldest_beyond_ten_go() {
+        use std::path::PathBuf;
+        let folder = |n: usize| PathBuf::from(format!("/f{n}"));
+        let mut recent = Vec::new();
+        remember_folder(&mut recent, folder(1));
+        remember_folder(&mut recent, folder(2));
+        assert_eq!(recent, [folder(2), folder(1)]);
+        // Again: it moves to the front, never twice in the list.
+        remember_folder(&mut recent, folder(1));
+        assert_eq!(recent, [folder(1), folder(2)]);
+        for n in 3..=12 {
+            remember_folder(&mut recent, folder(n));
+        }
+        assert_eq!(RECENT_FOLDERS, 10);
+        assert_eq!(recent, (3..=12).rev().map(folder).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_chip_lists_every_workspace_while_they_fit() {
+        assert_eq!(chip_workspaces(&[5, 1, 9], 1, 8), [0, 1, 2]);
+        assert_eq!(chip_workspaces(&[], 0, 8), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn the_chip_lists_the_most_recently_used_in_the_windows_order() {
+        // Ten workspaces: 0 and 1 the least recently used.
+        let last_active = [1, 2, 30, 40, 50, 60, 70, 80, 90, 100];
+        assert_eq!(CHIP_WORKSPACES, 8);
+        assert_eq!(
+            chip_workspaces(&last_active, 9, CHIP_WORKSPACES),
+            [2, 3, 4, 5, 6, 7, 8, 9]
+        );
+        // The current one is always there, in its place, even when stale;
+        // the least recent of the others gives way.
+        assert_eq!(
+            chip_workspaces(&last_active, 0, CHIP_WORKSPACES),
+            [0, 3, 4, 5, 6, 7, 8, 9]
+        );
+        // Ties keep the window's order.
+        assert_eq!(chip_workspaces(&[7, 7, 7], 2, 2), [0, 2]);
+    }
+
+    #[test]
     fn workspace_index_remap_inverts_order() {
         let order = vec![1, 2, 3, 0, 4];
         let remap = workspace_index_remap(&order);
@@ -572,5 +666,44 @@ mod tests {
         for (new, old) in order.iter().enumerate() {
             assert_eq!(remap[*old], new);
         }
+    }
+
+    /// Next / previous workspace: every one counts, in sidebar order, and the
+    /// ends wrap around; with zero or one there is nowhere to go.
+    #[test]
+    fn stepping_through_workspaces_wraps_and_needs_two() {
+        let three = [true; 3];
+        assert_eq!(step(&three, 0, true), Some(1));
+        assert_eq!(step(&three, 2, true), Some(0));
+        assert_eq!(step(&three, 0, false), Some(2));
+        assert_eq!(step(&three, 1, false), Some(0));
+        assert_eq!(step(&[true], 0, true), None);
+        assert_eq!(step(&[true], 0, false), None);
+        assert_eq!(step(&[], 0, true), None);
+        assert_eq!(step(&[], 0, false), None);
+    }
+
+    /// Next / previous agent: only the marked tabs count, the others are
+    /// skipped, the ends wrap, and from an unmarked tab (a terminal) the
+    /// nearest agent that way is next.
+    #[test]
+    fn stepping_through_agent_tabs_skips_the_others() {
+        // agent, terminal, agent, canvas
+        let agents = [true, false, true, false];
+        assert_eq!(step(&agents, 0, true), Some(2));
+        assert_eq!(step(&agents, 2, true), Some(0));
+        assert_eq!(step(&agents, 0, false), Some(2));
+        assert_eq!(step(&agents, 1, true), Some(2));
+        assert_eq!(step(&agents, 1, false), Some(0));
+        assert_eq!(step(&agents, 3, true), Some(0));
+        assert_eq!(step(&agents, 3, false), Some(2));
+        // The only agent is the shown tab: nothing to move to.
+        assert_eq!(step(&[false, true, false], 1, true), None);
+        assert_eq!(step(&[false, true, false], 1, false), None);
+        // The only agent is another tab: both ways reach it.
+        assert_eq!(step(&[false, true], 0, true), Some(1));
+        assert_eq!(step(&[false, true], 0, false), Some(1));
+        // No agent at all.
+        assert_eq!(step(&[false, false], 0, true), None);
     }
 }

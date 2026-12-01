@@ -157,9 +157,9 @@ impl Workspace {
         };
         let weak = cx.entity().downgrade();
         let note = Notification::info(format!(
-            "Closed \u{201c}{}\u{201d}. Click to reopen ({}).",
+            "Closed \u{201c}{}\u{201d}. {}.",
             closed.title.trim_end_matches(" •"),
-            REOPEN_KEY
+            ui::with_action_keys("Click to reopen", &ReopenClosed, None, cx)
         ))
         .id::<Closed>()
         .on_click(move |_, window, cx| {
@@ -194,8 +194,12 @@ impl Workspace {
         // Every successful restore is kept in the layout or attached beside
         // the surviving tab's focus. If none succeeds, there is nothing to show.
         let mut reopened = Vec::new();
+        // A pane left open counts only while it is still in that tab: it
+        // may have moved to another one since (dragged, unsplit).
         let tree = closed.layout.filter_map(&mut |slot| match slot {
-            Slot::Open(id) => self.panes.contains_key(id).then_some(*id),
+            Slot::Open(id) => existing
+                .is_some_and(|index| self.spaces[space].tabs[index].state.contains(id))
+                .then_some(*id),
             Slot::Closed(saved) => {
                 let id = self.restore_pane_in_space(space, saved, window, cx)?;
                 reopened.push(id);
@@ -335,8 +339,12 @@ impl Workspace {
     }
 }
 
-/// The shortcut that reopens, as the notice and the palette show it.
-pub(super) const REOPEN_KEY: &str = ui::platform_shortcut("⌥⌘T", "Ctrl+Alt+Shift+T");
+/// What reopens, as the close question names it: the keys bound to Reopen
+/// closed pane right now, else its palette command.
+pub(super) fn reopen_keys(cx: &App) -> SharedString {
+    ui::action_keys(&ReopenClosed, None, cx)
+        .unwrap_or_else(|| "the palette's Reopen closed pane".into())
+}
 
 #[cfg(test)]
 mod tests {
@@ -387,6 +395,7 @@ mod tests {
                 cwd,
                 path,
                 session: None,
+                title: None,
             }),
             pinned: false,
             focused: 0,
@@ -448,8 +457,11 @@ mod tests {
                     overlay: None,
                     web_shown: Default::default(),
                     sidebar: None,
+                    sidebar_cwd: None,
                     sidebar_memory_active: false,
                     sidebar_memory: None,
+                    sidebar_agents_active: false,
+                    sidebar_agents: None,
                     sidebar_history_active: false,
                     sidebar_history: None,
                     sidebar_visible: false,
@@ -490,7 +502,9 @@ mod tests {
                     drop_hint: None,
                     pane_mode: false,
                     pane_mode_focus: cx.focus_handle(),
+                    leader: None,
                     closed: vec![closed],
+                    recent_folders: Vec::new(),
                     music: cx.new(|cx| Music::new(window, cx)),
                     devices: cx.new(DevicePanel::new),
                     focus: cx.focus_handle(),
@@ -508,8 +522,8 @@ mod tests {
                     assert!(builds.borrow().is_empty());
                 } else {
                     assert_eq!(workspace.current, 1);
-                    assert_eq!(workspace.space().active, 1);
-                    assert!(!workspace.space().tabs[0].is_built());
+                    assert_eq!(workspace.space().unwrap().active, 1);
+                    assert!(!workspace.space().unwrap().tabs[0].is_built());
                     assert_eq!(workspace.panes.len(), 1);
                     // Its folder is gone: the terminal opens in the
                     // workspace's, says so, and is still saved with its own.
@@ -550,6 +564,7 @@ mod tests {
             title: "Pane".into(),
             running: false,
             needs_you: false,
+            todo: None,
             _subscriptions: Vec::new(),
         }
     }
@@ -603,6 +618,7 @@ mod tests {
                 cwd: root.clone(),
                 path: None,
                 session: None,
+                title: None,
             };
             ws.closed.push(Closed {
                 space: 0,
@@ -663,6 +679,7 @@ mod tests {
             cwd: cwd.to_path_buf(),
             path: None,
             session: None,
+            title: None,
         }
     }
 

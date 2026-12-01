@@ -173,6 +173,7 @@ impl SessionView {
         self.cwd = cwd;
         // A conversation still waiting to be resumed belongs to the old folder.
         self.backend.pending_session = None;
+        self.restored_title = None;
         if self.backend.started {
             self.start(window, cx);
         } else {
@@ -375,6 +376,11 @@ impl SessionView {
         self.shutdown_backend();
         self.backend.started = true;
         self.backend.status = BackendStatus::Starting;
+        #[cfg(test)]
+        if let Some(inert) = cx.try_global::<super::InertTestBackend>() {
+            inert.0.set(inert.0.get() + 1);
+            return;
+        }
         // Asked again of the new backend: until it answers, the tab runs no
         // known version.
         self.backend.version = None;
@@ -401,6 +407,7 @@ impl SessionView {
         self.capture = None;
         self.usage.compacting = false;
         self.usage.reset_context();
+        self.fork_pending = false;
         self.set_model_default(None, cx);
         // A folder that's gone starts nothing: spawning there would blame
         // the launcher. The tab says so and keeps the conversation it would
@@ -530,13 +537,20 @@ impl SessionView {
             };
             let events = async {
                 while let Ok(first) = rx.recv().await {
-                    // One update (and one frame) for everything already queued.
-                    let batch = drain_queued(first, &rx);
+                    // One update (and one frame) for what is already queued,
+                    // up to `UPDATE_EVENTS`.
+                    let batch = drain_queued(first, &rx, UPDATE_EVENTS);
+                    let full = batch.len() == UPDATE_EVENTS;
                     if this
                         .update_in(cx, |this, window, cx| this.handle_batch(batch, window, cx))
                         .is_err()
                     {
                         break;
+                    }
+                    if full {
+                        // A burst: let the loop handle input and draw before
+                        // the rest (`recv` would return at once without it).
+                        smol::future::yield_now().await;
                     }
                 }
             };
@@ -644,18 +658,28 @@ impl SessionView {
         self.activity.jobs.clear();
         self.activity.phase = None;
         self.session_name = None;
+        self.restored_title = None;
         self.activity.agents = None;
         self.live = view::Live::default();
         self.capture = None;
+        self.usage.reset_session_stats();
         self.usage.context_latch.rearm();
     }
 }
 
-/// `first` plus every message already queued behind it, in arrival order.
-fn drain_queued<T>(first: T, rx: &async_channel::Receiver<T>) -> Vec<T> {
-    let mut batch = Vec::with_capacity(rx.len() + 1);
+/// The most `Incoming` items one update applies. A burst beyond it goes on in
+/// later updates, in order, after the event loop has drawn; the backend's
+/// channel itself stays unbounded.
+const UPDATE_EVENTS: usize = 128;
+
+/// `first` plus what is already queued behind it, in arrival order, up to
+/// `cap` items in all; the rest stays queued.
+fn drain_queued<T>(first: T, rx: &async_channel::Receiver<T>, cap: usize) -> Vec<T> {
+    let mut batch = Vec::with_capacity(rx.len().saturating_add(1).min(cap));
     batch.push(first);
-    while let Ok(next) = rx.try_recv() {
+    while batch.len() < cap
+        && let Ok(next) = rx.try_recv()
+    {
         batch.push(next);
     }
     batch
@@ -725,24 +749,36 @@ mod tests {
     }
 
     #[test]
-    fn batches_drain_everything_queued_in_order() {
+    fn batches_drain_what_is_queued_in_order_up_to_the_cap() {
         let (tx, rx) = async_channel::unbounded();
         for n in 1..=4 {
             tx.try_send(n).unwrap();
         }
         let first = rx.try_recv().unwrap();
-        assert_eq!(drain_queued(first, &rx), vec![1, 2, 3, 4]);
+        assert_eq!(drain_queued(first, &rx, 8), vec![1, 2, 3, 4]);
         assert!(rx.is_empty());
 
         // Later messages start the next batch.
         tx.try_send(5).unwrap();
-        assert_eq!(drain_queued(rx.try_recv().unwrap(), &rx), vec![5]);
+        assert_eq!(drain_queued(rx.try_recv().unwrap(), &rx, 8), vec![5]);
+
+        // A burst past the cap leaves the rest queued, in order, for the
+        // next update: nothing is dropped or reordered.
+        for n in 6..=12 {
+            tx.try_send(n).unwrap();
+        }
+        assert_eq!(drain_queued(rx.try_recv().unwrap(), &rx, 3), vec![6, 7, 8]);
+        assert_eq!(
+            drain_queued(rx.try_recv().unwrap(), &rx, 3),
+            vec![9, 10, 11]
+        );
+        assert_eq!(drain_queued(rx.try_recv().unwrap(), &rx, 3), vec![12]);
 
         // A closed channel still yields what was queued before closing.
-        tx.try_send(6).unwrap();
-        tx.try_send(7).unwrap();
+        tx.try_send(13).unwrap();
+        tx.try_send(14).unwrap();
         drop(tx);
-        assert_eq!(drain_queued(rx.try_recv().unwrap(), &rx), vec![6, 7]);
+        assert_eq!(drain_queued(rx.try_recv().unwrap(), &rx, 8), vec![13, 14]);
     }
 
     #[test]

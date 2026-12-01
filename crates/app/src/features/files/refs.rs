@@ -91,6 +91,10 @@ pub struct RefsView {
     root: PathBuf,
     /// `None` until the first read, `Some(None)` outside a git work tree.
     repo: Option<Option<Repo>>,
+    /// The work tree shown once the sidebar picked it from the focused tab
+    /// ([`Self::show_worktree`]); until then the root's, found by the first
+    /// read.
+    worktree: Option<PathBuf>,
     filter: Entity<InputState>,
     collapsed: HashSet<Section>,
     /// The list's rows, rebuilt when the refs, filter or collapsed sections change.
@@ -122,6 +126,7 @@ impl RefsView {
         let mut this = Self {
             root,
             repo: None,
+            worktree: None,
             filter,
             collapsed: HashSet::new(),
             lines: Rc::new(Vec::new()),
@@ -167,6 +172,19 @@ impl RefsView {
         self.repo.as_ref()?.as_ref()
     }
 
+    /// Show the work tree at `toplevel`: the root's, or another worktree of
+    /// its repository the focused tab works in.
+    pub fn show_worktree(&mut self, toplevel: PathBuf, cx: &mut Context<Self>) {
+        if self.worktree.as_ref() == Some(&toplevel) {
+            return;
+        }
+        let moved = self.snapshot().is_none_or(|repo| repo.toplevel != toplevel);
+        self.worktree = Some(toplevel);
+        if moved && self.visible {
+            self.refresh(cx);
+        }
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let job = self.refs_job();
         cx.spawn(async move |this, cx| {
@@ -178,7 +196,10 @@ impl RefsView {
 
     fn refs_job(&self) -> impl Future<Output = Option<Repo>> + Send + 'static + use<> {
         let root = self.root.clone();
-        let known = self.snapshot().map(|repo| repo.toplevel.clone());
+        let known = self
+            .worktree
+            .clone()
+            .or_else(|| self.snapshot().map(|repo| repo.toplevel.clone()));
         async move {
             let toplevel = known.or_else(|| git::toplevel(&root))?;
             let refs = git::refs_snapshot(&toplevel)?;
@@ -195,9 +216,16 @@ impl RefsView {
         }
     }
 
-    /// Adopt a snapshot; whether it differed from the one shown.
+    /// Adopt a snapshot; whether it differed from the one shown. A read of
+    /// a work tree no longer shown ([`Self::show_worktree`]) is dropped.
     fn apply(&mut self, repo: Option<Repo>, cx: &mut Context<Self>) -> bool {
-        if self.repo.as_ref() == Some(&repo) {
+        if self.repo.as_ref() == Some(&repo)
+            || repo.as_ref().is_some_and(|repo| {
+                self.worktree
+                    .as_ref()
+                    .is_some_and(|shown| *shown != repo.toplevel)
+            })
+        {
             return false;
         }
         let first = self.repo.is_none();

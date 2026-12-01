@@ -23,7 +23,7 @@ use super::listing::{Entry, list_dir};
 use super::ops::{self, ClipMode};
 use super::refs::{RefsEvent, RefsView};
 use super::{FileDrag, file_icon, status_color};
-use crate::features::git::GitSnapshot;
+use crate::features::git::{self, GitSnapshot};
 use crate::platform::ides;
 use crate::shared::{themes, ui};
 
@@ -82,52 +82,38 @@ pub fn init(cx: &mut App) {
     cx.set_global(ShowIgnored { value, path });
 }
 
-/// The tree's shortcuts, live while it has focus (the context menu shows them).
+/// The tree's shortcuts, live while it has focus.
 pub fn bind_keys(cx: &mut App) {
-    // Cmd on macOS, Ctrl elsewhere, as main.rs binds the app shortcuts
-    // (this gpui has no `secondary-` modifier: it panics at startup).
-    macro_rules! key {
-        ($prefix:literal, $rest:literal) => {
-            if cfg!(target_os = "macos") {
-                concat!($prefix, "cmd-", $rest)
-            } else {
-                concat!($prefix, "ctrl-", $rest)
-            }
-        };
-    }
-    let trash = if cfg!(target_os = "macos") {
-        "cmd-backspace"
-    } else {
-        "delete"
-    };
-    let ctx = Some("FileTree && !Input");
-    let vim_ctx = Some("FileTree && vim && !Input");
-    cx.bind_keys([
-        KeyBinding::new("enter", Open, ctx),
-        KeyBinding::new(key!("", "enter"), OpenToSide, ctx),
-        KeyBinding::new(key!("alt-", "enter"), OpenInNewTab, ctx),
-        KeyBinding::new("alt-enter", InsertPath, ctx),
-        KeyBinding::new(key!("alt-", "c"), CopyPath, ctx),
-        KeyBinding::new(key!("alt-shift-", "c"), CopyRelativePath, ctx),
-        KeyBinding::new(key!("alt-", "r"), RevealInFinder, ctx),
-        KeyBinding::new("f2", Rename, ctx),
-        KeyBinding::new(key!("", "x"), CutEntry, ctx),
-        KeyBinding::new(key!("", "c"), CopyEntry, ctx),
-        KeyBinding::new(key!("", "v"), PasteEntry, ctx),
-        KeyBinding::new(trash, MoveToTrash, ctx),
-        KeyBinding::new("up", SelectPrev, ctx),
-        KeyBinding::new("down", SelectNext, ctx),
-        KeyBinding::new("left", CollapseSelected, ctx),
-        KeyBinding::new("right", ExpandSelected, ctx),
-        // Vim-style navigation, gated by the opt-in setting.
-        KeyBinding::new("j", SelectNext, vim_ctx),
-        KeyBinding::new("k", SelectPrev, vim_ctx),
-        KeyBinding::new("h", CollapseSelected, vim_ctx),
-        KeyBinding::new("l", ExpandSelected, vim_ctx),
-        KeyBinding::new("o", Open, vim_ctx),
-        KeyBinding::new("g g", SelectFirst, vim_ctx),
-        KeyBinding::new("shift-g", SelectLast, vim_ctx),
-    ]);
+    bind_tree_shortcuts(cx);
+}
+
+crate::app::shortcuts::define_shortcuts! {
+    bind_tree_shortcuts, shortcut_catalog;
+    ("File explorer", "Open", "enter", Open, Some("FileTree && !Input")),
+    ("File explorer", "Open to side", if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" }, OpenToSide, Some("FileTree && !Input")),
+    ("File explorer", "Open in new tab", if cfg!(target_os = "macos") { "alt-cmd-enter" } else { "alt-ctrl-enter" }, OpenInNewTab, Some("FileTree && !Input")),
+    ("File explorer", "Insert path in prompt", "alt-enter", InsertPath, Some("FileTree && !Input")),
+    ("File explorer", "Copy path", if cfg!(target_os = "macos") { "alt-cmd-c" } else { "alt-ctrl-c" }, CopyPath, Some("FileTree && !Input")),
+    ("File explorer", "Copy relative path", if cfg!(target_os = "macos") { "alt-shift-cmd-c" } else { "alt-shift-ctrl-c" }, CopyRelativePath, Some("FileTree && !Input")),
+    ("File explorer", "Reveal in file manager", if cfg!(target_os = "macos") { "alt-cmd-r" } else { "alt-ctrl-r" }, RevealInFinder, Some("FileTree && !Input")),
+    ("File explorer", "Rename", "f2", Rename, Some("FileTree && !Input")),
+    ("File explorer", "Cut entry", if cfg!(target_os = "macos") { "cmd-x" } else { "ctrl-x" }, CutEntry, Some("FileTree && !Input")),
+    ("File explorer", "Copy entry", if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" }, CopyEntry, Some("FileTree && !Input")),
+    ("File explorer", "Paste entry", if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }, PasteEntry, Some("FileTree && !Input")),
+    ("File explorer", "Move to trash", if cfg!(target_os = "macos") { "cmd-backspace" } else { "delete" }, MoveToTrash, Some("FileTree && !Input")),
+    ("File explorer", "Previous entry", "up", SelectPrev, Some("FileTree && !Input")),
+    ("File explorer", "Next entry", "down", SelectNext, Some("FileTree && !Input")),
+    ("File explorer", "Collapse folder", "left", CollapseSelected, Some("FileTree && !Input")),
+    ("File explorer", "Expand folder", "right", ExpandSelected, Some("FileTree && !Input")),
+
+    // Vim-style navigation, gated by the opt-in setting.
+    ("File explorer (Vim)", "Next entry", "j", SelectNext, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "Previous entry", "k", SelectPrev, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "Collapse folder", "h", CollapseSelected, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "Expand folder", "l", ExpandSelected, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "Open", "o", Open, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "First entry", "g g", SelectFirst, Some("FileTree && vim && !Input")),
+    ("File explorer (Vim)", "Last entry", "shift-g", SelectLast, Some("FileTree && vim && !Input")),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,6 +180,18 @@ struct GitState {
     /// `git status` paths are relative to this, not to the tree root.
     toplevel: PathBuf,
     snapshot: GitSnapshot,
+    /// The state of the other worktree a focused tab works in
+    /// ([`FileTreeView::followed`]): the branch and count the footer shows.
+    /// The tree's own marks stay the root's.
+    followed: Option<GitSnapshot>,
+}
+
+impl GitState {
+    /// What the footer and the Changes badge describe: the worktree the
+    /// focused tab works in.
+    fn shown(&self) -> &GitSnapshot {
+        self.followed.as_ref().unwrap_or(&self.snapshot)
+    }
 }
 
 pub struct FileTreeView {
@@ -225,6 +223,11 @@ pub struct FileTreeView {
     refs: Entity<RefsView>,
     /// Code editors installed here, for the ⋯ menu's "Open in …".
     ides: Rc<Vec<ides::Installed>>,
+    /// Resolving the work tree a focused tab's folder is in ([`Self::follow_cwd`]).
+    _follow: Task<()>,
+    /// The other worktree of the root's repository the focused tab works
+    /// in; `None` while it works in the root's.
+    followed: Option<PathBuf>,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -299,6 +302,8 @@ impl FileTreeView {
             changes,
             refs,
             ides: Rc::default(),
+            _follow: Task::ready(()),
+            followed: None,
             _poll: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -353,6 +358,49 @@ impl FileTreeView {
     ) {
         self.refs
             .update(cx, |refs, _| refs.set_workspace(workspace));
+    }
+
+    /// Point Changes and Branches at the work tree of `cwd`, the focused
+    /// tab's folder: another worktree of the root's repository when the tab
+    /// works in one, else the root's. A newer folder replaces one still
+    /// resolving.
+    pub fn follow_cwd(&mut self, cwd: PathBuf, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        let known = self
+            .git
+            .as_ref()
+            .and_then(|g| g.as_ref())
+            .map(|g| g.toplevel.clone());
+        self._follow = cx.spawn(async move |this, cx| {
+            let shown = cx
+                .background_executor()
+                .spawn(async move {
+                    let toplevel = known.or_else(|| git::toplevel(&root))?;
+                    let other = (cwd != root)
+                        .then(|| git::other_worktree_at(&toplevel, &cwd))
+                        .flatten();
+                    Some(match other {
+                        Some(tree) => (tree, true),
+                        None => (toplevel, false),
+                    })
+                })
+                .await;
+            let Some((toplevel, other)) = shown else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let followed = other.then(|| toplevel.clone());
+                if this.followed != followed {
+                    this.followed = followed;
+                    this.refresh_git(cx);
+                }
+                this.changes.update(cx, |changes, cx| {
+                    changes.show_worktree(toplevel.clone(), other, cx)
+                });
+                this.refs
+                    .update(cx, |refs, cx| refs.show_worktree(toplevel, cx));
+            });
+        });
     }
 
     /// Pause polling while the sidebar is hidden; showing it refreshes.
@@ -425,6 +473,20 @@ impl FileTreeView {
         }
         self.sync_panels(cx);
         cx.notify();
+    }
+
+    /// Show the Files tab and focus it.
+    pub fn focus_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_tab(Tab::Files, window, cx);
+        self.focus.focus(window, cx);
+    }
+
+    /// Show the Changes tab and focus its list.
+    pub fn focus_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_tab(Tab::Changes, window, cx);
+        self.changes.update(cx, |changes, cx| {
+            changes.focus_handle(cx).focus(window, cx);
+        });
     }
 
     fn refresh_git(&mut self, cx: &mut Context<Self>) {
@@ -518,10 +580,16 @@ impl FileTreeView {
             .as_ref()
             .and_then(|g| g.as_ref())
             .map(|g| g.toplevel.clone());
+        let followed = self.followed.clone();
         async move {
             let toplevel = toplevel.or_else(|| show_toplevel(&root))?;
             let snapshot = crate::features::git::snapshot(&root)?;
-            Some(GitState { toplevel, snapshot })
+            let followed = followed.and_then(|tree| crate::features::git::snapshot(&tree));
+            Some(GitState {
+                toplevel,
+                snapshot,
+                followed,
+            })
         }
     }
 
@@ -1622,7 +1690,7 @@ impl Render for FileTreeView {
         // live: the Changes view on its tab, the tree's own snapshot elsewhere.
         let change_count = match (&self.tab, &self.git) {
             (Tab::Changes, _) | (_, None) => self.changes.read(cx).change_count(),
-            (_, Some(state)) => state.as_ref().map_or(0, |s| s.snapshot.files.len()),
+            (_, Some(state)) => state.as_ref().map_or(0, |s| s.shown().files.len()),
         };
         let tabs = h_flex()
             .flex_none()
@@ -1670,15 +1738,16 @@ impl Render for FileTreeView {
         });
         // The repository at a glance, where the eye ends: the branch (a
         // click shows the branches) and what's changed (a click, the
-        // changes).
+        // changes), of the worktree the focused tab works in; the count is
+        // the badge's, so the two never disagree.
         let footer =
             self.git.as_ref().and_then(|git| git.as_ref()).map(|state| {
                 let branch = state
-                    .snapshot
+                    .shown()
                     .branch
                     .clone()
                     .unwrap_or_else(|| "detached".into());
-                let changed = state.snapshot.files.len();
+                let changed = change_count;
                 h_flex()
                     .flex_none()
                     .h(rems(34. / 16.))
