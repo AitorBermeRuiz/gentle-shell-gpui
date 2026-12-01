@@ -44,11 +44,12 @@ pub(in crate::features::session) struct PathLookup {
 }
 
 /// A span that names something on disk.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Found {
     pub path: PathBuf,
     pub line: Option<u32>,
     pub dir: bool,
+    pub executable: bool,
 }
 
 impl PathLookup {
@@ -62,34 +63,34 @@ impl PathLookup {
 
     pub(super) fn find(&self, text: &str) -> Option<Found> {
         let span = paths::resolve(text, &self.cwd, self.home.as_deref())?;
-        let now = Instant::now();
-        let mut seen = self.seen.lock().ok()?;
-        if let Some((at, found)) = seen.get(text)
-            && now.duration_since(*at) < RECHECK
         {
-            return found.clone();
+            let seen = self.seen.lock().ok()?;
+            let now = Instant::now();
+            if let Some((at, found)) = seen.get(text)
+                && now.saturating_duration_since(*at) < RECHECK
+            {
+                return found.clone();
+            }
         }
-        let found = std::fs::metadata(&span.path).ok().map(|meta| Found {
-            path: span.path,
-            line: span.line,
-            dir: meta.is_dir(),
-        });
-        Self::cache_insert(&mut seen, text.to_string(), now, found.clone());
+        let found = probe_path(span);
+        if let Ok(mut seen) = self.seen.lock() {
+            Self::cache_insert(&mut seen, text.to_string(), Instant::now(), found.clone());
+        }
         found
     }
 
     /// Non-blocking lookup for UI rendering: returns cached results and
     /// schedules `std::fs::metadata` on the background executor when missing or stale.
-    pub(super) fn lookup_cached_or_spawn(
+    pub(super) fn lookup_tool_cached_or_spawn(
         self: &Arc<Self>,
         text: &str,
         cx: &mut Context<SessionView>,
     ) -> Option<Found> {
-        let span = paths::resolve(text, &self.cwd, self.home.as_deref())?;
-        let now = Instant::now();
+        let span = paths::resolve_tool_path(text, &self.cwd, self.home.as_deref())?;
         let mut seen = self.seen.lock().ok()?;
+        let now = Instant::now();
         if let Some((at, found)) = seen.get(text)
-            && now.duration_since(*at) < RECHECK
+            && now.saturating_duration_since(*at) < RECHECK
         {
             return found.clone();
         }
@@ -100,21 +101,18 @@ impl PathLookup {
 
         let lookup = Arc::clone(self);
         let key = text.to_string();
+        let prev = stale.clone();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
-                .spawn(async move {
-                    std::fs::metadata(&span.path).ok().map(|meta| Found {
-                        path: span.path,
-                        line: span.line,
-                        dir: meta.is_dir(),
-                    })
-                })
+                .spawn(async move { probe_path(span) })
                 .await;
             if let Ok(mut seen) = lookup.seen.lock() {
-                Self::cache_insert(&mut seen, key, Instant::now(), found);
+                Self::cache_insert(&mut seen, key, Instant::now(), found.clone());
             }
-            let _ = this.update(cx, |_, cx| cx.notify());
+            if found != prev {
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }
         })
         .detach();
 
@@ -128,13 +126,29 @@ impl PathLookup {
         found: Option<Found>,
     ) {
         if seen.len() >= MAX_SEEN && !seen.contains_key(&key) {
-            seen.retain(|_, (ts, _)| at.duration_since(*ts) < RECHECK);
+            seen.retain(|_, (ts, _)| at.saturating_duration_since(*ts) < RECHECK);
             if seen.len() >= MAX_SEEN {
-                seen.clear();
+                let mut entries: Vec<(String, Instant)> =
+                    seen.iter().map(|(k, (ts, _))| (k.clone(), *ts)).collect();
+                entries.sort_by_key(|(_, ts)| *ts);
+                for (old_key, _) in entries.into_iter().take(MAX_SEEN / 2) {
+                    seen.remove(&old_key);
+                }
             }
         }
         seen.insert(key, (at, found));
     }
+}
+
+fn probe_path(span: paths::SpanPath) -> Option<Found> {
+    let meta = std::fs::metadata(&span.path).ok()?;
+    let executable = is_executable_target(&span.path, Some(&meta));
+    Some(Found {
+        path: span.path,
+        line: span.line,
+        dir: meta.is_dir(),
+        executable,
+    })
 }
 
 /// The plugin a tab's Markdown views take (see `SessionView::markdown_view`).
@@ -242,9 +256,8 @@ pub(super) fn system_open_modifier(modifiers: Modifiers) -> bool {
     }
 }
 
-fn is_executable_target(path: &Path) -> bool {
-    let ext_exec = path
-        .extension()
+fn is_executable_ext(path: &Path) -> bool {
+    path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| {
             matches!(
@@ -258,36 +271,73 @@ fn is_executable_target(path: &Path) -> bool {
                     | "cmd"
                     | "ps1"
                     | "vbs"
+                    | "vbe"
+                    | "jse"
+                    | "wsf"
+                    | "wsh"
+                    | "hta"
+                    | "com"
+                    | "scr"
+                    | "pif"
+                    | "lnk"
                     | "exe"
                     | "msi"
+                    | "msc"
+                    | "cpl"
+                    | "jar"
+                    | "pkg"
+                    | "mpkg"
+                    | "dmg"
+                    | "workflow"
+                    | "scpt"
+                    | "applescript"
+                    | "terminal"
+                    | "desktop"
                     | "appimage"
                     | "run"
             )
-        });
-    if ext_exec {
+        })
+}
+
+fn is_executable_target(path: &Path, meta: Option<&std::fs::Metadata>) -> bool {
+    if is_executable_ext(path) {
         return true;
     }
     #[cfg(unix)]
-    if let Ok(meta) = std::fs::metadata(path)
+    if let Some(meta) = meta
         && meta.is_file()
     {
         use std::os::unix::fs::PermissionsExt as _;
         return meta.permissions().mode() & 0o111 != 0;
     }
+    #[cfg(not(unix))]
+    let _ = meta;
     false
 }
 
 /// A click on a path: `Ctrl+click` (or `⌘+click` on macOS) opens non-executable
-/// files with the system's default application; a plain click (or modifier-click on
-/// an executable file) opens a file in the file viewer (at its line) and a folder
-/// in the file manager.
+/// files with the system's default application; executable files and `.app` bundles
+/// are never launched directly (files open in the viewer, bundles reveal in Finder).
 pub(super) fn open_path(
     found: &Found,
     with_system: bool,
     view: &WeakEntity<SessionView>,
     cx: &mut App,
 ) {
-    if found.dir || (with_system && !is_executable_target(&found.path)) {
+    let executable = found.executable || is_executable_ext(&found.path);
+    if executable {
+        if found.dir {
+            cx.reveal_path(&found.path);
+            return;
+        }
+        let open = SessionEvent::OpenFile {
+            path: found.path.clone(),
+            line: found.line,
+        };
+        let _ = view.update(cx, |_, cx| cx.emit(open));
+        return;
+    }
+    if found.dir || with_system {
         cx.open_with_system(&found.path);
         return;
     }
@@ -305,11 +355,14 @@ pub(super) fn menu_for(
     found: &Found,
     view: &WeakEntity<SessionView>,
 ) -> gpui_kit::component::menu::PopupMenu {
+    let executable = found.executable || is_executable_ext(&found.path);
     let open = {
         let (found, view) = (found.clone(), view.clone());
         move |_: &ClickEvent, _: &mut Window, cx: &mut App| open_path(&found, false, &view, cx)
     };
-    let (label, icon) = if found.dir {
+    let (label, icon) = if found.dir && executable {
+        ("Reveal bundle", IconName::FolderOpen)
+    } else if found.dir {
         ("Open folder", IconName::FolderOpen)
     } else {
         ("Open file", IconName::File)
@@ -319,7 +372,7 @@ pub(super) fn menu_for(
             .icon(Icon::new(icon))
             .on_click(open),
     );
-    let menu = if found.dir {
+    let menu = if found.dir || executable {
         menu
     } else {
         let path = found.path.clone();
@@ -454,17 +507,25 @@ mod tests {
 
     #[test]
     fn executable_targets_are_detected() {
-        assert!(super::is_executable_target(super::Path::new(
-            "/tmp/deploy.sh"
-        )));
-        assert!(super::is_executable_target(super::Path::new(
-            "/tmp/Tool.APP"
-        )));
-        assert!(super::is_executable_target(super::Path::new(
-            "/tmp/run.command"
-        )));
-        assert!(!super::is_executable_target(super::Path::new(
-            "/tmp/readme.md"
-        )));
+        assert!(super::is_executable_target(
+            super::Path::new("/tmp/deploy.sh"),
+            None
+        ));
+        assert!(super::is_executable_target(
+            super::Path::new("/tmp/Tool.APP"),
+            None
+        ));
+        assert!(super::is_executable_target(
+            super::Path::new("/tmp/run.command"),
+            None
+        ));
+        assert!(super::is_executable_target(
+            super::Path::new("/tmp/archive.dmg"),
+            None
+        ));
+        assert!(!super::is_executable_target(
+            super::Path::new("/tmp/readme.md"),
+            None
+        ));
     }
 }

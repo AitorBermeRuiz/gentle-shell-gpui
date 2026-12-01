@@ -46,17 +46,41 @@ pub fn resolve(text: &str, cwd: &Path, home: Option<&Path>) -> Option<SpanPath> 
     if !pathlike {
         return None;
     }
-    let path = if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
-        home?.join(rest)
+    let path = join_base(path, cwd, home)?;
+    Some(SpanPath { path, line })
+}
+
+/// Resolve a tool-card `path` argument (e.g. `Makefile`, `src`, `docs/My Notes.md`)
+/// without requiring an extension or `./` prefix when spaces are present.
+pub fn resolve_tool_path(text: &str, cwd: &Path, home: Option<&Path>) -> Option<SpanPath> {
+    let trimmed = text.trim();
+    let has_other_ws = trimmed
+        .chars()
+        .any(|c| c.is_control() || (c.is_whitespace() && c != ' '));
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_LEN
+        || has_other_ws
+        || trimmed.contains("://")
+        || trimmed.starts_with("git@")
+    {
+        return None;
+    }
+    let (path, line) = split_line(trimmed);
+    let path = join_base(path, cwd, home)?;
+    Some(SpanPath { path, line })
+}
+
+fn join_base(path: &str, cwd: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        home.map(|h| h.join(rest))
     } else if path.starts_with('~') {
         // `~user/…`: someone else's home.
-        return None;
+        None
     } else if is_absolute(path) {
-        PathBuf::from(path)
+        Some(PathBuf::from(path))
     } else {
-        cwd.join(path)
-    };
-    Some(SpanPath { path, line })
+        Some(cwd.join(path))
+    }
 }
 
 /// `text` as its folder and its name, both as written: `build/ui.js` →
@@ -161,8 +185,15 @@ mod tests {
             at("C:\\Users\\My Name\\doc.pdf"),
             Some(("C:\\Users\\My Name\\doc.pdf".into(), None))
         );
-        // Commands with spaces but no explicit path prefix are still rejected.
         assert_eq!(at("cargo test foo"), None);
+        assert_eq!(
+            super::resolve_tool_path("Makefile", Path::new("/work"), None).map(|s| s.path),
+            Some("/work/Makefile".into())
+        );
+        assert_eq!(
+            super::resolve_tool_path("docs/My Notes.md", Path::new("/work"), None).map(|s| s.path),
+            Some("/work/docs/My Notes.md".into())
+        );
     }
 
     #[test]

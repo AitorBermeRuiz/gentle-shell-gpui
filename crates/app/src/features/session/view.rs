@@ -1888,26 +1888,25 @@ impl SessionView {
             .child({
                 let found = spec
                     .path_subject
-                    .then(|| self.paths.lookup_cached_or_spawn(&spec.subject, cx))
+                    .then(|| self.paths.lookup_tool_cached_or_spawn(&spec.subject, cx))
                     .flatten();
                 let subject = div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
+                    .max_w_full()
+                    .truncate()
                     .font_family(ui::mono())
                     .text_size(ui::code_rems(12.))
                     .text_color(subject_color)
                     .child(spec.subject.clone());
-                if let Some(found) = found {
+                let inner = if let Some(found) = found {
                     let open = found.clone();
                     let view = cx.entity().downgrade();
                     let menu_view = view.clone();
-                    subject
+                    div()
                         .id(path_id)
+                        .max_w_full()
                         .cursor_pointer()
-                        .hover(|s| s.text_decoration_1())
+                        .font_family(cx.theme().font_family.clone())
+                        .child(subject.hover(|s| s.text_decoration_1()))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |event, _, cx| {
                             cx.stop_propagation();
@@ -1922,7 +1921,8 @@ impl SessionView {
                         .into_any_element()
                 } else {
                     subject.into_any_element()
-                }
+                };
+                h_flex().flex_1().min_w_0().child(inner)
             })
             .when_some(spec.added, |this, n| {
                 this.child(
@@ -2783,7 +2783,6 @@ struct CardSpec {
     has_output: bool,
     /// Output is the point of the tool (commands): show it without a click.
     always_output: bool,
-    /// Whether `subject` names a file or folder path (as opposed to a command or pattern).
     path_subject: bool,
     status: ToolStatus,
     /// The code well's and the output's lines as drawn.
