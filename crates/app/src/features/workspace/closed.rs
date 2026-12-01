@@ -223,6 +223,12 @@ impl Workspace {
                     .built_tree()
                     .map(|tree| self.tree_pane_sizes(tree, window))
                     .unwrap_or_default();
+                // The saved layout comes back as is only while every pane in it
+                // keeps the minimum size; the window may have shrunk since.
+                let layout_fits = self
+                    .tree_pane_sizes(&tree, window)
+                    .iter()
+                    .all(|(_, w, h)| *w >= MIN_PANE_WIDTH && *h >= MIN_PANE_HEIGHT);
                 let placement_plan = if reopened.len() == 1 {
                     closed_placement(&closed.layout).and_then(|placement| {
                         let room = sizes
@@ -241,7 +247,7 @@ impl Workspace {
                     focused: _,
                 } = &mut tab.state
                 {
-                    if still_open.as_ref() == Some(live) {
+                    if layout_fits && still_open.as_ref() == Some(live) {
                         // The tab is as the close left it: rebuild its layout exactly.
                         *live = tree;
                     } else if let Some(placement) =
@@ -671,6 +677,68 @@ mod tests {
     #[gpui::test]
     fn reopen_beside_a_pane_with_room_restores_beside(cx: &mut TestAppContext) {
         exercise_reopen_beside(cx, false);
+    }
+
+    /// The tab is as the close left it, but the window shrank since: the
+    /// saved layout no longer fits, so the pane opens as a tab of its own
+    /// instead of squeezing the surviving pane below the minimum size.
+    #[gpui::test]
+    fn reopen_after_the_window_shrank_opens_a_new_tab(cx: &mut TestAppContext) {
+        let root = std::env::temp_dir().join(format!(
+            "gentle-reopen-shrunk-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+
+        // Two panes side by side; 3 closed, leaving 1 alone in the tab.
+        let mut source = Space::new("Source".into(), root.clone());
+        source.tabs.push(Tab {
+            id: 1,
+            pinned: false,
+            state: TabState::Built {
+                tree: PaneTree::Leaf(1),
+                focused: 1,
+            },
+        });
+
+        with_workspace(cx, vec![source], 0, move |ws, window, cx| {
+            ws.panes
+                .insert(1, inert_pane(&root, PaneKind::Terminal, cx));
+            ws.closed.push(Closed {
+                space: 0,
+                tab: 1,
+                index: 0,
+                pinned: false,
+                layout: PaneTree::Split {
+                    axis: SplitAxis::Horizontal,
+                    ratio: 0.5,
+                    first: Box::new(PaneTree::Leaf(open(1))),
+                    second: Box::new(PaneTree::Leaf(closed(PaneKind::Terminal, &root))),
+                },
+                title: "Closed".into(),
+            });
+            // The window shrinks between the close and the reopen.
+            window.resize(size(px(400.), px(600.)));
+            window.bounds_changed(cx);
+
+            ws.reopen_closed(window, cx);
+            let reopened = ws.panes.keys().copied().find(|id| *id != 1).unwrap();
+            assert_eq!(ws.spaces[0].tabs.len(), 2, "opened as its own tab");
+            let original = ws.spaces[0].tabs.iter().find(|t| t.id == 1).unwrap();
+            assert_eq!(original.state.leaves(), vec![1], "surviving tab untouched");
+            let shown = &ws.spaces[0].tabs[ws.spaces[0].active];
+            assert_ne!(shown.id, 1);
+            assert_eq!(shown.state.leaves(), vec![reopened]);
+            assert_eq!(shown.focused(), Some(reopened));
+        });
     }
 
     fn saved(kind: PaneKind, cwd: &std::path::Path) -> SavedPane {
