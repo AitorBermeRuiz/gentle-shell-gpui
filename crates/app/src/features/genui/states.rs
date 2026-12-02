@@ -578,7 +578,7 @@ impl PanelView {
                             div()
                                 .text_size(px(10.5 * scale))
                                 .text_color(ui::accent())
-                                .child("current"),
+                                .child(language::text(cx, "genui.states.current")),
                         )
                     }),
             )
@@ -632,7 +632,7 @@ impl PanelView {
                 rows.push(
                     div()
                         .text_color(ui::accent())
-                        .child("The machine is in this state now")
+                        .child(language::text(cx, "genui.states.current_state"))
                         .into_any_element(),
                 );
             }
@@ -687,7 +687,7 @@ impl PanelView {
                 div()
                     .text_color(ui::muted())
                     .child(if label.is_empty() {
-                        "no event".to_string()
+                        language::text(cx, "genui.states.no_event")
                     } else {
                         label
                     })

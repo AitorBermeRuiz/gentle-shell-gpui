@@ -91,6 +91,7 @@ pub struct Words {
     managed_go: String,
     go_windows_only: String,
     sign_in: String,
+    install_no_second_copy: String,
     // Wording shared by several results.
     not_installed: String,
     installed: String,
@@ -178,6 +179,7 @@ pub struct Words {
     // Gentle Shell and its setup.
     shell_missing: String,
     shell_no_pi: String,
+    shell_no_version: String,
     shell_no_npm: String,
     shell_needs_go_prefix: String,
     shell_needs_go_suffix: String,
@@ -244,6 +246,7 @@ impl Words {
             managed_go: text("setup.managed.go"),
             go_windows_only: text("setup.install.go_windows_only"),
             sign_in: text("setup.install.sign_in"),
+            install_no_second_copy: text("setup.install.no_second_copy"),
             not_installed: text("setup.not_installed"),
             installed: text("setup.installed"),
             installed_in: text("setup.installed_in"),
@@ -323,6 +326,7 @@ impl Words {
             provider_none: text("setup.provider.none"),
             shell_missing: text("setup.shell.missing"),
             shell_no_pi: text("setup.shell.no_pi"),
+            shell_no_version: text("setup.shell.no_version"),
             shell_no_npm: text("setup.shell.no_npm"),
             shell_needs_go_prefix: text("setup.shell.needs_go_prefix"),
             shell_needs_go_suffix: text("setup.shell.needs_go_suffix"),
@@ -365,6 +369,17 @@ impl Words {
             remote_go_not_needed: text("setup.remote.go_not_needed"),
             remote_node_missing: text("setup.remote.node_missing"),
             remote_set_up: text("setup.remote.set_up"),
+        }
+    }
+
+    /// The words for the sentences `gentle_core` builds itself
+    /// (`failed_version`, `install_action`): those name a key instead of a
+    /// field, so the check result and this screen can't word them apart.
+    fn text(&self, key: &'static str) -> String {
+        match key {
+            "setup.shell.no_version" => self.shell_no_version.clone(),
+            "setup.install.no_second_copy" => self.install_no_second_copy.clone(),
+            other => unreachable!("`{other}` is not a word the setup results build"),
         }
     }
 }
