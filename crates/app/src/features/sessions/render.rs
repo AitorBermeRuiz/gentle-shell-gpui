@@ -12,7 +12,7 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 use super::view::Row;
 use super::{Scope, SessionsEvent, SessionsView};
@@ -46,7 +46,7 @@ pub(super) fn first_message_line(first: &str) -> String {
 }
 
 impl SessionsView {
-    fn row_text(&self, row: Row, now: i64) -> RowText {
+    fn row_text(&self, row: Row, now: i64, cx: &App) -> RowText {
         match row {
             Row::File(session) => {
                 let elsewhere = !session.cwd.as_os_str().is_empty() && session.cwd != self.cwd;
@@ -65,10 +65,17 @@ impl SessionsView {
                     meta.push(model.clone());
                 }
                 meta.push(format!(
-                    "{}{} msg{}",
+                    "{}{} {}",
                     session.message_count,
                     if session.truncated { "+" } else { "" },
-                    if session.message_count == 1 { "" } else { "s" }
+                    language::text(
+                        cx,
+                        if session.message_count == 1 {
+                            "sessions.row.messages.one"
+                        } else {
+                            "sessions.row.messages.other"
+                        }
+                    )
                 ));
                 meta.push(relative_time(now, session.modified_ms));
                 RowText {
@@ -90,7 +97,17 @@ impl SessionsView {
                 }
                 let mut meta = Vec::new();
                 if let Some(count) = entry.message_count {
-                    meta.push(format!("{count} msg{}", if count == 1 { "" } else { "s" }));
+                    meta.push(format!(
+                        "{count} {}",
+                        language::text(
+                            cx,
+                            if count == 1 {
+                                "sessions.row.messages.one"
+                            } else {
+                                "sessions.row.messages.other"
+                            }
+                        )
+                    ));
                 }
                 meta.push(relative_time(now, entry.modified as i64));
                 RowText {
@@ -113,7 +130,9 @@ impl SessionsView {
     ) -> impl IntoElement {
         let current = self.is_current(row);
         let opening = matches!(row, Row::Shell(entry) if self.is_opening(entry));
-        let text = self.row_text(row, now);
+        let current_chip = language::text(cx, "sessions.row.current");
+        let new_tab_chip = language::text(cx, "sessions.row.new_tab");
+        let text = self.row_text(row, now, cx);
         let target = row.target();
         let row = h_flex()
             .id(("session-row", ix))
@@ -187,10 +206,10 @@ impl SessionsView {
                                     .child(text.title),
                             )
                             .when(current, |d| {
-                                d.child(ui::chip("current", ui::accent()).flex_shrink_0())
+                                d.child(ui::chip(current_chip, ui::accent()).flex_shrink_0())
                             })
                             .when(text.elsewhere && self.scope == Scope::All, |d| {
-                                d.child(ui::chip("new tab", ui::warning()).flex_shrink_0())
+                                d.child(ui::chip(new_tab_chip, ui::warning()).flex_shrink_0())
                             }),
                     )
                     .when(!text.subtitle.is_empty(), |d| {
@@ -217,7 +236,7 @@ impl SessionsView {
     }
 
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let empty = |text: &'static str| {
+        let empty = |text: String| {
             v_flex()
                 .py_8()
                 .items_center()
@@ -235,12 +254,12 @@ impl SessionsView {
                     .text_sm()
                     .text_color(ui::muted())
                     .child(Spinner::new().small().color(ui::accent()))
-                    .child("Reading sessions…")
+                    .child(language::text(cx, "sessions.loading"))
                     .into_any_element();
             }
             return empty(match self.scope {
-                Scope::Project => "No sessions for this project yet.",
-                Scope::All => "No sessions found.",
+                Scope::Project => language::text(cx, "sessions.empty.project"),
+                Scope::All => language::text(cx, "sessions.empty.all"),
             });
         }
         let visible = self.visible(cx);
@@ -254,7 +273,7 @@ impl SessionsView {
                         .small()
                         .ghost()
                         .icon(Icon::new(IconName::ChevronDown))
-                        .label("Load older sessions")
+                        .label(language::text(cx, "sessions.more.button"))
                         .loading(self.loading)
                         .on_click(cx.listener(|this, _, _, cx| this.list_page(true, cx))),
                 )
@@ -262,9 +281,9 @@ impl SessionsView {
         if visible.is_empty() {
             return v_flex()
                 .child(empty(if more.is_some() {
-                    "No loaded session matches; older ones may."
+                    language::text(cx, "sessions.empty.filtered_more")
                 } else {
-                    "No sessions match."
+                    language::text(cx, "sessions.empty.filtered")
                 }))
                 .children(more)
                 .into_any_element();
@@ -284,8 +303,8 @@ impl SessionsView {
                     .px_3()
                     .pb_1()
                     .child(ui::section_label(match self.scope {
-                        Scope::Project => "This project",
-                        Scope::All => "All projects",
+                        Scope::Project => language::text(cx, "sessions.scope.project"),
+                        Scope::All => language::text(cx, "sessions.section.all"),
                     })),
             )
             .children(rows)
@@ -296,7 +315,10 @@ impl SessionsView {
                         .py_2()
                         .text_xs()
                         .text_color(ui::faint())
-                        .child(format!("{hidden} more — refine the search")),
+                        .child(format!(
+                            "{hidden} {}",
+                            language::text(cx, "sessions.more.hidden")
+                        )),
                 )
             })
             .children(more)
@@ -309,6 +331,24 @@ impl Render for SessionsView {
         let all = self.scope == Scope::All;
         let count = self.count();
         let plus = if self.has_more() { "+" } else { "" };
+        let reload = language::text(cx, "sessions.reload");
+        let title = language::text(cx, "sessions.title");
+        let subtitle_all = language::text(cx, "sessions.subtitle.all");
+        let open_first = language::text(cx, "sessions.hint.open_first");
+        let close_hint = language::text(cx, "sessions.hint.close");
+        let new_session = language::text(cx, "sessions.new");
+        let scope_labels = [
+            (
+                Scope::Project,
+                IconName::Folder,
+                language::text(cx, "sessions.scope.project"),
+            ),
+            (
+                Scope::All,
+                IconName::Globe,
+                language::text(cx, "sessions.scope.all"),
+            ),
+        ];
         let toolbar = h_flex()
             .gap_2()
             .child(
@@ -327,45 +367,37 @@ impl Render for SessionsView {
                     .bg(ui::well())
                     .border_1()
                     .border_color(ui::border())
-                    .children(
-                        [
-                            (Scope::Project, IconName::Folder, "This project"),
-                            (Scope::All, IconName::Globe, "All"),
-                        ]
-                        .map(|(scope, icon, label)| {
-                            let active = self.scope == scope;
-                            h_flex()
-                                .id(SharedString::from(format!("sessions-scope-{label}")))
-                                .gap_1p5()
-                                .px_2p5()
-                                .py_1()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .text_xs()
-                                .whitespace_nowrap()
-                                .when(active, |d| d.bg(ui::raised()).text_color(ui::fg()))
-                                .when(!active, |d| {
-                                    d.text_color(ui::muted()).hover(|d| d.text_color(ui::fg()))
-                                })
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.set_scope(scope, cx)),
-                                )
-                                .child(Icon::new(icon).xsmall())
-                                .child(label)
-                        }),
-                    ),
+                    .children(scope_labels.map(|(scope, icon, label)| {
+                        let active = self.scope == scope;
+                        h_flex()
+                            .id(SharedString::from(format!("sessions-scope-{label}")))
+                            .gap_1p5()
+                            .px_2p5()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_xs()
+                            .whitespace_nowrap()
+                            .when(active, |d| d.bg(ui::raised()).text_color(ui::fg()))
+                            .when(!active, |d| {
+                                d.text_color(ui::muted()).hover(|d| d.text_color(ui::fg()))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_scope(scope, cx)))
+                            .child(Icon::new(icon).xsmall())
+                            .child(label)
+                    })),
             )
             .child(
                 Button::new("sessions-refresh")
                     .small()
                     .ghost()
                     .icon(Icon::new(IconName::RefreshCw))
-                    .tooltip("Reload")
+                    .tooltip(reload)
                     .loading(self.loading && count > 0)
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
             );
         let (prefix, leaf) = ui::split_path(&self.cwd);
-        let hint = |key: Stateful<Div>, label: &'static str| {
+        let hint = |key: Stateful<Div>, label: String| {
             h_flex()
                 .gap_1p5()
                 .text_xs()
@@ -392,7 +424,7 @@ impl Render for SessionsView {
                                 .text_base()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ui::fg())
-                                .child("Sessions"),
+                                .child(title),
                         )
                         .child(
                             div()
@@ -402,7 +434,7 @@ impl Render for SessionsView {
                                 .text_xs()
                                 .text_color(ui::muted())
                                 .child(if all {
-                                    "Every project".to_string()
+                                    subtitle_all
                                 } else {
                                     format!("{prefix}{leaf}")
                                 }),
@@ -459,12 +491,12 @@ impl Render for SessionsView {
                         .child(hint(
                             ui::key_button("sessions-open-first", "↵")
                                 .on_click(cx.listener(|this, _, _, cx| this.open_first(cx))),
-                            "open first match",
+                            open_first,
                         ))
                         .child(hint(
                             ui::key_button("sessions-close-hint", "esc")
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(SessionsEvent::Close))),
-                            "close",
+                            close_hint,
                         ))
                         .child(div().flex_1())
                         .child(
@@ -472,7 +504,7 @@ impl Render for SessionsView {
                                 .small()
                                 .primary()
                                 .icon(Icon::new(IconName::Plus))
-                                .label("New session")
+                                .label(new_session)
                                 .on_click(
                                     cx.listener(|_, _, _, cx| cx.emit(SessionsEvent::NewSession)),
                                 ),

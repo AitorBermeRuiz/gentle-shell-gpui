@@ -14,7 +14,7 @@ use gpui_kit::*;
 
 use crate::features::files::{ChangesEvent, ChangesView, FileView};
 use crate::shared::pane::CloseViewer;
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// What the workspace does for the review.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,9 +130,9 @@ impl ReviewView {
                     .text_size(rems(13. / 16.))
                     .text_color(ui::muted())
                     .child(if clean {
-                        "Working tree clean"
+                        language::text(cx, "review.empty.clean")
                     } else {
-                        "Select a file"
+                        language::text(cx, "review.empty.choose")
                     }),
             )
     }
@@ -153,9 +153,14 @@ impl Render for ReviewView {
             .unwrap_or_else(|| self.root.display().to_string());
         let detail = match files {
             0 => repo,
-            1 => format!("1 changed file · {repo}"),
-            n => format!("{n} changed files · {repo}"),
+            1 => format!("1 {} · {repo}", language::text(cx, "review.changed.one")),
+            n => format!(
+                "{n} {} · {repo}",
+                language::text(cx, "review.changed.other")
+            ),
         };
+        let title = language::text(cx, "review.title");
+        let close_tooltip = language::text(cx, "review.close_tooltip");
         let header = ui::screen_header()
             .child(Icon::new(IconName::Diff).small().text_color(ui::muted()))
             .child(
@@ -164,7 +169,7 @@ impl Render for ReviewView {
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ui::fg())
-                    .child("Review"),
+                    .child(title),
             )
             .child(
                 div()
@@ -180,7 +185,7 @@ impl Render for ReviewView {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::X))
-                    .tooltip("Close (Esc)")
+                    .tooltip(close_tooltip)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ReviewEvent::Close))),
             );
         // No line between the columns: the list sits on its own surface,
