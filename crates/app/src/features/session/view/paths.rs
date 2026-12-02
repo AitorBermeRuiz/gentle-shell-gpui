@@ -29,7 +29,7 @@ use gpui_kit::*;
 
 use super::super::{SessionEvent, SessionView};
 use crate::features::files::REVEAL;
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 const NAME: &str = "answer-path";
 
@@ -325,7 +325,7 @@ impl MarkdownPlugin for AnswerPaths {
             .on_click(move |event, _, cx| {
                 open_path(&open, system_open_modifier(event.modifiers()), &view, cx);
             })
-            .context_menu(move |menu, _, _| menu_for(menu, &found, &menu_view));
+            .context_menu(move |menu, _, cx| menu_for(menu, &found, &menu_view, cx));
         Some(InlineElement::new(span).with_baseline(baseline))
     }
 }
@@ -376,6 +376,7 @@ pub(super) fn menu_for(
     menu: gpui_kit::component::menu::PopupMenu,
     found: &Found,
     view: &WeakEntity<SessionView>,
+    cx: &App,
 ) -> gpui_kit::component::menu::PopupMenu {
     let open = {
         let (found, view) = (found.clone(), view.clone());
@@ -384,12 +385,12 @@ pub(super) fn menu_for(
     let menu = match (found.dir, found.system_open) {
         (true, false) => menu,
         (true, true) => menu.item(
-            PopupMenuItem::new("Open folder")
+            PopupMenuItem::new(language::text(cx, "session.paths.open_folder"))
                 .icon(Icon::new(IconName::FolderOpen))
                 .on_click(open),
         ),
         (false, _) => menu.item(
-            PopupMenuItem::new("Open file")
+            PopupMenuItem::new(language::text(cx, "session.paths.open_file"))
                 .icon(Icon::new(IconName::File))
                 .on_click(open),
         ),
@@ -397,7 +398,7 @@ pub(super) fn menu_for(
     let menu = if !found.dir && found.system_open {
         let path = found.path.clone();
         menu.item(
-            PopupMenuItem::new("Open in default app")
+            PopupMenuItem::new(language::text(cx, "session.paths.open_default"))
                 .icon(Icon::new(IconName::ArrowUpRight))
                 .on_click(move |_, _, cx| cx.open_with_system(&path)),
         )
@@ -416,7 +417,7 @@ pub(super) fn menu_for(
             .on_click(reveal),
     )
     .item(
-        PopupMenuItem::new("Copy path")
+        PopupMenuItem::new(language::text(cx, "session.paths.copy_path"))
             .icon(Icon::new(IconName::Copy))
             .on_click(copy),
     )
