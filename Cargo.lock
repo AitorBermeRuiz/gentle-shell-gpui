@@ -5672,10 +5672,14 @@ version = "0.1.30"
 dependencies = [
  "anyhow",
  "async-channel",
+ "base64 0.22.1",
  "dunce",
  "pollster 1.0.1",
+ "ring",
+ "rustls",
  "serde",
  "serde_json",
+ "subtle",
  "which",
  "windows 0.62.2",
 ]

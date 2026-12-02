@@ -620,6 +620,8 @@ App paths: `dirs::data_dir()/gentle-shell-gpui/` (on macOS, `~/Library/Applicati
 | `<data>/gentle-shell-gpui/app-update.json` | App | R/W | `features/app_update/cache.rs` |
 | `<data>/gentle-shell-gpui/engram-update.json` (`checkedAt`, `latest`, `skipped`) | App | R/W | `features/updates/engram.rs` |
 | `<data>/gentle-shell-gpui/instance.json` (port and token, 0600) | App | R/W | `platform/instance.rs` |
+| `<remote>/identity.key` (this machine's Ed25519 key as a remote host or device, PKCS#8; 0600, its directory created 0700). `<remote>` is the directory the caller passes to `pi_rpc::remote` (under the app's data dir once the app uses it) | App | R/W (created on first use, then only read) | `pi_rpc::remote` (`Identity::load_or_create`) |
+| `<remote>/devices.json` (the devices paired with this host: `name`, `key`, `added` in Unix seconds; 0600, atomic write) | App | R/W (pairing adds, revoking removes) | `pi_rpc::remote` (`Host`) |
 | `<data>/gentle-shell-gpui/toolchain/` | App | W | `features/setup/` |
 | `<data>/gentle-shell-gpui/extensions/gentle-ui.ts` (the generative UI Pi extension, loaded with `--extension`) | App | W | `features/genui/extension.rs` |
 | `<data>/gentle-shell-gpui/genui-templates/*.json` (saved generative UI templates) | App | R/W | `features/genui/store.rs` |

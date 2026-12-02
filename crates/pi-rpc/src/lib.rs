@@ -12,6 +12,7 @@ mod job;
 mod launch;
 mod login;
 mod record;
+pub mod remote;
 
 pub use home::{
     Homes, adopt_standalone_config, backend_homes, gentle_pi_root, launcher_config_path,
