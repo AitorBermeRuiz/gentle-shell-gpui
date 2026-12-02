@@ -6,7 +6,9 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::features::updates::status::{main_update_target, pi_update_available, status_rows};
+use crate::features::updates::status::{
+    Words, main_update_target, pi_update_available, status_rows,
+};
 use crate::shared::language;
 
 use super::super::{
@@ -45,6 +47,7 @@ fn backend_updates_section(
     } else {
         language::text(cx, "settings.updates.check")
     };
+    let words = Words::read(cx);
     section(
         IconName::RefreshCw,
         language::text(cx, "settings.updates.backend.section"),
@@ -56,7 +59,7 @@ fn backend_updates_section(
     .children(
         status
             .into_iter()
-            .flat_map(|status| status_rows(status, snapshot.managed))
+            .flat_map(|status| status_rows(status, snapshot.managed, &words))
             .map(|(label, text)| row(label, text)),
     )
     .when_some(view.shell_reports_updates(), |card, checking| {
