@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use gpui_kit::App;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
@@ -17,6 +18,7 @@ use super::state::desktop::permission::Report;
 use super::state::{BackendStatus, Preload, Preloaded};
 use super::view;
 use super::{ReadFailure, ReadOutcome, ReadRequest, ReadSupport};
+use crate::shared::language;
 use gentle_core::transcript::{NoticeLevel, Transcript};
 
 /// How often a tab waiting for setup looks whether it is done.
@@ -93,11 +95,8 @@ impl SessionView {
         if self.transcript.items.is_empty() {
             self.start(window, cx);
         } else {
-            self.restart_when_idle(
-                "New sign-in saved; this tab reloads its models when the current turn ends.",
-                window,
-                cx,
-            );
+            let waiting = language::text(cx, "session.lifecycle.reload_models");
+            self.restart_when_idle(&waiting, window, cx);
         }
     }
 
@@ -189,11 +188,8 @@ impl SessionView {
         if !self.backend.started {
             return;
         }
-        self.restart_when_idle(
-            "Gentle Shell was updated; this tab switches to it when the current turn ends.",
-            window,
-            cx,
-        );
+        let waiting = language::text(cx, "session.lifecycle.updated");
+        self.restart_when_idle(&waiting, window, cx);
     }
 
     /// The backend this tab runs on, its folder and the Gentle Shell version
@@ -226,10 +222,8 @@ impl SessionView {
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         if self.transcript.running || !self.extension.dialogs.is_empty() {
             self.backend.restart_pending = true;
-            self.note(
-                "Gentle Shell reloads in this tab when the current turn ends.".into(),
-                cx,
-            );
+            let note = language::text(cx, "session.lifecycle.reload");
+            self.note(note, cx);
             return;
         }
         self.in_window(cx, |this, window, cx| this.restart_backend(window, cx));
@@ -269,10 +263,9 @@ impl SessionView {
     ) {
         let config = pi_rpc::resolve_homes().config;
         if let Err(error) = crate::shared::gentle_state::save_default_mode(&config, mode) {
-            self.transcript.notice(
-                NoticeLevel::Error,
-                format!("Could not save the permission mode: {error}"),
-            );
+            let note = language::text(cx, "session.lifecycle.mode_not_saved");
+            self.transcript
+                .notice(NoticeLevel::Error, format!("{note} {error}"));
             cx.notify();
             return;
         }
@@ -286,17 +279,12 @@ impl SessionView {
         } else if self.transcript.items.is_empty() {
             self.start(window, cx);
         } else {
-            self.restart_when_idle(
-                &format!(
-                    "Permissions switch to {} when the current turn ends.",
-                    mode.label()
-                ),
-                window,
-                cx,
-            );
+            let waiting = mode_switch(cx, mode);
+            self.restart_when_idle(&waiting, window, cx);
         }
+        let mode_now = language::text(cx, "session.lifecycle.mode_now");
         window.push_notification(
-            Notification::info(format!("Permissions: {}", mode.label())),
+            Notification::info(format!("{mode_now} {}", mode.label())),
             cx,
         );
         cx.notify();
@@ -313,10 +301,9 @@ impl SessionView {
     ) {
         let config = pi_rpc::resolve_homes().config;
         if let Err(error) = crate::shared::gentle_state::save_default_mode(&config, mode) {
-            self.transcript.notice(
-                NoticeLevel::Error,
-                format!("Could not save the permission mode: {error}"),
-            );
+            let note = language::text(cx, "session.lifecycle.mode_not_saved");
+            self.transcript
+                .notice(NoticeLevel::Error, format!("{note} {error}"));
             cx.notify();
             return;
         }
@@ -326,13 +313,8 @@ impl SessionView {
             return;
         }
         self.backend.restart_pending = true;
-        self.transcript.notice(
-            NoticeLevel::Info,
-            format!(
-                "Permissions switch to {} when the current turn ends.",
-                mode.label()
-            ),
-        );
+        let waiting = mode_switch(cx, mode);
+        self.transcript.notice(NoticeLevel::Info, waiting);
         cx.notify();
     }
 
@@ -704,6 +686,17 @@ fn mode_action(report: Option<&Report>) -> ModeAction {
         Some(Report::Unsupported) | Some(Report::UnsupportedMethod) => ModeAction::Legacy,
         Some(_) => ModeAction::Report,
     }
+}
+
+/// The notice a tab that switches permission mode once the turn ends shows:
+/// "Permissions switch to X when the current turn ends."
+fn mode_switch(cx: &App, mode: gentle_core::gentle_state::PermissionMode) -> String {
+    format!(
+        "{} {} {}",
+        language::text(cx, "session.lifecycle.mode_switch.prefix"),
+        mode.label(),
+        language::text(cx, "session.lifecycle.mode_switch.suffix")
+    )
 }
 
 #[cfg(test)]
