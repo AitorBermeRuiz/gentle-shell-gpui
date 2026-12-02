@@ -2,7 +2,7 @@
 //! state it reads back, and the commands the UI and window run.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -20,7 +20,7 @@ use super::state::desktop::review::Applied as ReviewApplied;
 use super::state::desktop::subscription::Applied as SubscriptionApplied;
 use super::state::desktop::supervision::Applied as SupervisionApplied;
 use super::state::desktop::{self, Applied as DesktopApplied, Send as DesktopSend};
-use super::state::{BackendStatus, ModelInfo, Preload};
+use super::state::{BackendStatus, Link, ModelInfo, Preload};
 use super::{SessionEvent, SessionView, attachments, builtins};
 use crate::features::profiles::{
     ConfigChange, ConfigFailure, ConfigOutcome, ConfigSupport, ConfigTicket, ProfileApply,
@@ -77,9 +77,15 @@ fn parse_commands(data: &Value) -> Vec<(String, String)> {
 }
 
 impl SessionView {
+    /// The backend's process, when the tab's backend is up on this computer.
     pub(crate) fn process(&self) -> Option<Arc<PiProcess>> {
+        self.link()?.process().cloned()
+    }
+
+    /// What the tab talks to, once its backend is up.
+    pub(super) fn link(&self) -> Option<Link> {
         match &self.backend.status {
-            BackendStatus::Ready(process) => Some(process.clone()),
+            BackendStatus::Ready(link) => Some(link.clone()),
             _ => None,
         }
     }
@@ -94,19 +100,19 @@ impl SessionView {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Result<Value>, &mut Context<Self>) + 'static,
     ) {
-        let Some(process) = self.process() else {
+        let Some(link) = self.link() else {
             return;
         };
         // The task holds the response and a weak handle, not the process:
         // closing the tab still stops the backend with a quiet request (`!`
         // command, compaction) in flight.
-        let response = process.request(command);
-        let sent_to = Arc::downgrade(&process);
+        let response = link.request(command);
+        let sent_to = link.downgrade();
         cx.spawn(async move |this, cx| {
             let result = response.await.map(|r| r.data);
             let _ = this.update(cx, |this, cx| {
                 let current = matches!(&this.backend.status,
-                    BackendStatus::Ready(p) if Weak::as_ptr(&sent_to) == Arc::as_ptr(p));
+                    BackendStatus::Ready(link) if sent_to.is(link));
                 if !current {
                     return;
                 }
@@ -560,7 +566,7 @@ impl SessionView {
     fn send_one_desktop(&mut self, send: DesktopSend, cx: &mut Context<Self>) {
         let generation = send.generation;
         let method = send.request.method();
-        if self.process().is_none() {
+        if self.link().is_none() {
             // No backend to answer: drop it like a timeout, silently, in the
             // slice that owns the request.
             self.expire_desktop(generation, method, cx);
@@ -1185,7 +1191,7 @@ impl SessionView {
     /// `/compact [instructions]`: RPC `compact`. Pi reports progress and the
     /// result (or failure) as compaction events, shown in the conversation.
     pub(super) fn compact(&mut self, instructions: Option<String>, cx: &mut Context<Self>) {
-        if self.usage.compacting || self.process().is_none() {
+        if self.usage.compacting || self.link().is_none() {
             return;
         }
         self.usage.compacting = true;
@@ -1364,7 +1370,7 @@ impl SessionView {
         cx: &mut Context<Self>,
         done: impl FnOnce(Result<(), String>, &mut App) + 'static,
     ) {
-        if self.process().is_none() {
+        if self.link().is_none() {
             done(
                 Err("Gentle Shell is still starting in this tab; try again in a moment.".into()),
                 cx,
@@ -1390,7 +1396,7 @@ impl SessionView {
     /// yet starts in it.
     pub(super) fn sync_genui_mode(&mut self, cx: &mut Context<Self>) {
         let mode = crate::features::genui::mode::mode(cx);
-        if mode == self.genui_mode || self.process().is_none() {
+        if mode == self.genui_mode || self.link().is_none() {
             return;
         }
         self.genui_mode = mode;

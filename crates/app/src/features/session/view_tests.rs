@@ -5454,7 +5454,8 @@ impl Backend {
         };
         let (process, incoming) = pi_rpc::PiProcess::spawn(&spec).expect("spawn the fake backend");
         view.update(cx, |view, _| {
-            view.backend.status = super::state::BackendStatus::Ready(process);
+            view.backend.status =
+                super::state::BackendStatus::Ready(super::state::Link::Local(process));
         });
         Self { dir, log, incoming }
     }
@@ -5511,8 +5512,8 @@ impl Backend {
                 super::state::BackendStatus::Exited(None),
             )
         });
-        if let super::state::BackendStatus::Ready(process) = status {
-            process.shutdown(std::time::Duration::ZERO);
+        if let super::state::BackendStatus::Ready(link) = status {
+            link.shutdown(std::time::Duration::ZERO);
         }
         while let Ok(incoming) = self.incoming.recv_blocking() {
             if matches!(incoming, pi_rpc::Incoming::Exited(_)) {

@@ -210,9 +210,9 @@ impl SessionView {
                         this.extension.dialogs.retain(|d| d.id != id);
                         // Unanswered: Pi resolved it, and the devices hear so.
                         if this.extension.dialogs.len() < open
-                            && let Some(process) = this.process()
+                            && let Some(link) = this.link()
                         {
-                            process.expire_ui(&id);
+                            link.expire_ui(&id);
                         }
                         this.sync_chrome(cx);
                         cx.notify();
@@ -658,8 +658,8 @@ impl SessionView {
         let Some(dialog) = self.extension.dialogs.remove(index) else {
             return;
         };
-        if let Some(process) = self.process()
-            && let Err(error) = process.respond_ui(&dialog.id, answer)
+        if let Some(link) = self.link()
+            && let Err(error) = link.respond_ui(&dialog.id, answer)
         {
             self.transcript
                 .notice(NoticeLevel::Error, format!("{error:#}"));

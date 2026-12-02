@@ -14,7 +14,7 @@ use pi_rpc::desktop_rpc::DesktopMethod;
 
 use super::SessionView;
 use super::state::desktop::permission::Report;
-use super::state::{BackendStatus, Preload, Preloaded};
+use super::state::{BackendStatus, Link, Preload, Preloaded};
 use super::view;
 use super::{ReadFailure, ReadOutcome, ReadRequest, ReadSupport};
 use gentle_core::transcript::{NoticeLevel, Transcript};
@@ -359,10 +359,10 @@ impl SessionView {
     /// Ask the backend to stop, without waiting for it; whether one was
     /// running. The app quits with this, before any tab is released.
     pub fn shutdown_backend(&self) -> bool {
-        let BackendStatus::Ready(process) = &self.backend.status else {
+        let BackendStatus::Ready(link) = &self.backend.status else {
             return false;
         };
-        process.shutdown(Duration::from_secs(3));
+        link.shutdown(Duration::from_secs(3));
         true
     }
 
@@ -491,7 +491,7 @@ impl SessionView {
                         })
                     };
                     let ok = this.update(cx, |this, cx| {
-                        this.backend.status = BackendStatus::Ready(process);
+                        this.backend.status = BackendStatus::Ready(Link::Local(process));
                         this.backend.startup.spawned(resolved, spawned_at);
                         this.runs_on = Some(runs_on);
                         this.genui_mode = genui_mode;
@@ -622,7 +622,7 @@ impl SessionView {
 
     /// Switch to `path` as soon as the backend is ready.
     pub fn resume_when_ready(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.process().is_some() {
+        if self.link().is_some() {
             self.open_session(path, cx);
         } else {
             self.backend.pending_session = Some(path);
@@ -661,7 +661,7 @@ impl SessionView {
         let (process, rx) = PiProcess::spawn(spec).expect("the stand-in backend starts");
         // Never the real one when it is first drawn.
         self.backend.started = true;
-        self.backend.status = BackendStatus::Ready(process);
+        self.backend.status = BackendStatus::Ready(Link::Local(process));
         self._io = cx.spawn_in(window, async move |this, cx| {
             apply_incoming(&this, &rx, cx).await;
         });
@@ -1037,7 +1037,7 @@ mod tests {
         assert!(answered, "the first backend's --version never answered");
         let first_pid = view.read_with(cx, |view, _| {
             assert_eq!(view.backend.version, None);
-            let BackendStatus::Ready(process) = &view.backend.status else {
+            let BackendStatus::Ready(super::Link::Local(process)) = &view.backend.status else {
                 panic!("the first backend is not running");
             };
             process.pid()
@@ -1098,7 +1098,7 @@ mod tests {
         let (view, cx) = tab_on(&program, cx);
         view.update_in(cx, |view, window, cx| view.start(window, cx));
         let pid = |view: &super::SessionView| match &view.backend.status {
-            BackendStatus::Ready(process) => Some(process.pid()),
+            BackendStatus::Ready(super::Link::Local(process)) => Some(process.pid()),
             _ => None,
         };
         let known = within(|| {
@@ -1348,6 +1348,86 @@ mod tests {
         });
         assert!(started, "Try again did not start the backend");
         view.read_with(cx, |view, _| assert!(view.backend.is_ready()));
+        stop(&view, cx);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A stand-in backend that answers every command with success.
+    #[cfg(unix)]
+    fn echo_backend(dir: &std::path::Path) -> pi_rpc::LaunchSpec {
+        let script = r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  printf '{"type":"response","id":"%s","command":"x","success":true,"data":{}}\n' "$id"
+done"#;
+        pi_rpc::LaunchSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            cwd: dir.to_path_buf(),
+            env: Vec::new(),
+            launcher: "/bin/sh".into(),
+            bundled: None,
+        }
+    }
+
+    /// A local tab's request is answered through its backend, and an answer
+    /// that comes after another backend replaced that one is dropped: it
+    /// belongs to a conversation the tab no longer shows.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn an_answer_applies_only_while_its_backend_is_the_tabs(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let dir = temp_dir("answers");
+        let spec = echo_backend(&dir);
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = super::SessionView::new(dir.clone(), None, window, cx, false);
+            view.start_stand_in(&spec, window, cx);
+            view
+        });
+        let applied: Rc<RefCell<Vec<&str>>> = Rc::default();
+        let ask = |name: &'static str, view: &mut super::SessionView, cx: &mut gpui::Context<_>| {
+            let applied = applied.clone();
+            view.request(
+                serde_json::json!({"type": "echo"}),
+                cx,
+                move |_, result, _| {
+                    assert!(result.is_ok(), "{result:?}");
+                    applied.borrow_mut().push(name);
+                },
+            );
+        };
+        let settle = |cx: &mut gpui::VisualTestContext, done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "never answered");
+                cx.run_until_parked();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+
+        view.update(cx, |view, cx| ask("first", view, cx));
+        settle(cx, &|| applied.borrow().len() == 1);
+
+        // The first backend stays alive, so its answer does come.
+        let first = view.read_with(cx, |view, _| view.process()).unwrap();
+        view.update_in(cx, |view, window, cx| {
+            ask("replaced", view, cx);
+            view.start_stand_in(&spec, window, cx);
+        });
+        // Its pipe keeps order: once this is answered, so was the request.
+        smol::block_on(first.request(serde_json::json!({"type": "marker"}))).unwrap();
+        cx.run_until_parked();
+        view.update(cx, |view, cx| ask("second", view, cx));
+        settle(cx, &|| applied.borrow().len() == 2);
+        assert_eq!(*applied.borrow(), ["first", "second"]);
+
+        first.shutdown(std::time::Duration::ZERO);
         stop(&view, cx);
         std::fs::remove_dir_all(&dir).unwrap();
     }

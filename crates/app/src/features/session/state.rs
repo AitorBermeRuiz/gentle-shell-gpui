@@ -1,11 +1,13 @@
 //! Groups of [`super::SessionView`] fields that always change together.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use pi_rpc::{PiProcess, UiMethod};
+use pi_rpc::{PiProcess, Response, UiAnswer, UiMethod};
 use serde_json::Value;
 
 use super::view;
@@ -18,13 +20,82 @@ const DEFAULT_THINKING_LEVELS: [&str; 5] = ["off", "minimal", "low", "medium", "
 
 pub(super) enum BackendStatus {
     Starting,
-    Ready(Arc<PiProcess>),
+    Ready(Link),
     Failed(String),
     /// The tab's folder doesn't exist (a removed worktree, an unplugged
     /// drive): nothing was started, and a conversation to resume waits in
     /// `pending_session` for the folder to come back.
     FolderMissing,
     Exited(Option<i32>),
+}
+
+/// What a tab talks to once its backend is up: its own process.
+#[derive(Clone)]
+pub(super) enum Link {
+    Local(Arc<PiProcess>),
+}
+
+/// A [`Link`] that doesn't keep its backend alive: what a request's answer
+/// remembers, so it applies only while the tab still talks to the same one.
+pub(super) enum WeakLink {
+    Local(Weak<PiProcess>),
+}
+
+/// A response on its way, holding only its channel (see `PiProcess::request`).
+pub(super) type Answer = Pin<Box<dyn Future<Output = anyhow::Result<Response>>>>;
+
+impl Link {
+    /// Send `command` now; the future resolves to its response.
+    pub(super) fn request(&self, command: Value) -> Answer {
+        match self {
+            Link::Local(process) => Box::pin(process.request(command)),
+        }
+    }
+
+    /// Answer the dialog `id`.
+    pub(super) fn respond_ui(&self, id: &str, answer: UiAnswer) -> anyhow::Result<()> {
+        match self {
+            Link::Local(process) => process.respond_ui(id, answer),
+        }
+    }
+
+    /// The dialog `id` passed its timeout unanswered.
+    pub(super) fn expire_ui(&self, id: &str) {
+        match self {
+            Link::Local(process) => process.expire_ui(id),
+        }
+    }
+
+    /// Ask the backend to stop, without waiting for it.
+    pub(super) fn shutdown(&self, grace: Duration) {
+        match self {
+            Link::Local(process) => process.shutdown(grace),
+        }
+    }
+
+    /// The backend's process, when it runs on this computer.
+    pub(super) fn process(&self) -> Option<&Arc<PiProcess>> {
+        match self {
+            Link::Local(process) => Some(process),
+        }
+    }
+
+    pub(super) fn downgrade(&self) -> WeakLink {
+        match self {
+            Link::Local(process) => WeakLink::Local(Arc::downgrade(process)),
+        }
+    }
+}
+
+impl WeakLink {
+    /// Whether this is `link`.
+    pub(super) fn is(&self, link: &Link) -> bool {
+        match (self, link) {
+            (WeakLink::Local(weak), Link::Local(process)) => {
+                Weak::as_ptr(weak) == Arc::as_ptr(process)
+            }
+        }
+    }
 }
 
 /// The `gentle-shell --mode rpc` process and what waits on its start.
