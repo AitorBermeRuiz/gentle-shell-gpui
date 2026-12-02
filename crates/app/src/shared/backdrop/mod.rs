@@ -165,20 +165,43 @@ impl Motion {
     const KEY: &str = "backdropMotion";
     pub const ALL: [Motion; 3] = [Motion::Smooth, Motion::Calm, Motion::Still];
 
+    /// What the choice is called, as the catalog key of its label.
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Motion::Smooth => "settings.appearance.theme.motion_smooth",
+            Motion::Calm => "settings.appearance.theme.motion_calm",
+            Motion::Still => "settings.appearance.theme.motion_still",
+        }
+    }
+
+    /// One line for Configuration, next to the choice: what it does, as the
+    /// catalog key of its summary.
+    pub fn summary_key(self) -> &'static str {
+        match self {
+            Motion::Smooth => "settings.appearance.theme.motion_summary_smooth",
+            Motion::Calm => "settings.appearance.theme.motion_summary_calm",
+            Motion::Still => "settings.appearance.theme.motion_summary_still",
+        }
+    }
+
+    /// What the settings file calls it (it was already saved before the
+    /// interface had a language, so the value stays the same).
+    fn id(self) -> &'static str {
+        match self {
+            Motion::Smooth => "smooth",
+            Motion::Calm => "calm",
+            Motion::Still => "still",
+        }
+    }
+
+    /// Its name in a diagnostics recording (`features::diagnostics`), which
+    /// maintainers read: not interface text, so it is not translated. The row
+    /// draws [`Motion::label_key`].
     pub fn label(self) -> &'static str {
         match self {
             Motion::Smooth => "Smooth",
             Motion::Calm => "Calm",
             Motion::Still => "Still",
-        }
-    }
-
-    /// One line for Configuration, next to the choice: what it does.
-    pub fn summary(self) -> &'static str {
-        match self {
-            Motion::Smooth => "Full motion, up to 24 fps.",
-            Motion::Calm => "Half the rate. Easier on battery.",
-            Motion::Still => "No motion. Costs nothing.",
         }
     }
 
@@ -210,7 +233,7 @@ pub fn init(cx: &mut App) {
             let name = value.as_str()?.to_string();
             Motion::ALL
                 .into_iter()
-                .find(|m| m.label().eq_ignore_ascii_case(&name))
+                .find(|m| m.id().eq_ignore_ascii_case(&name))
         })
         .unwrap_or_default();
     cx.set_global(MotionChoice(saved));
@@ -258,14 +281,15 @@ fn eased(motion: Motion, power: Power) -> Motion {
     }
 }
 
-/// Why scenes move less than chosen right now, if they do.
-pub fn power_note(cx: &App) -> Option<&'static str> {
+/// Why scenes move less than chosen right now, if they do, as the catalog key
+/// of the note.
+pub fn power_note_key(cx: &App) -> Option<&'static str> {
     let power = cx
         .try_global::<PowerNow>()
         .map_or_else(Power::default, |p| p.0);
     (motion_now(cx) != motion(cx)).then_some(match power {
-        Power::Saving => "Saving power: scenes hold still.",
-        _ => "On battery: scenes move at Calm.",
+        Power::Saving => "settings.appearance.theme.motion_note_saving",
+        _ => "settings.appearance.theme.motion_note_battery",
     })
 }
 
@@ -276,7 +300,7 @@ pub fn set_motion(motion: Motion, cx: &mut App) {
     if let Some(path) = crate::shared::themes::store_path() {
         cx.background_executor()
             .spawn(async move {
-                let value = serde_json::Value::String(motion.label().to_ascii_lowercase());
+                let value = serde_json::Value::String(motion.id().to_string());
                 let _ = crate::shared::themes::write_key(&path, Motion::KEY, value);
             })
             .detach();

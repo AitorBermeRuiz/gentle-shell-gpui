@@ -9,12 +9,12 @@
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gentle_core::genui::edits::{Editable as _, Edits, plural};
+use gentle_core::genui::edits::{Editable as _, Edits, counted};
 use gentle_core::genui::layout::{Point as P, Rect};
 use gentle_core::genui::style::Tint;
 use gentle_core::genui::timeline::{
-    self, BAR_H, Change, DAY, LABEL_W, ROW, Task, Timeline, TimelineLayout, day_parts, month_label,
-    short_date,
+    self, BAR_H, Change, DAY, DAYS, LABEL_W, ROW, Task, Timeline, TimelineLayout, day_parts,
+    month_label, short_date,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex};
@@ -159,17 +159,17 @@ fn state(this: &mut PanelView) -> Option<&mut TimelineState> {
     }
 }
 
-fn span(t: &Task) -> String {
+fn span(t: &Task, text: &dyn Fn(&'static str) -> String) -> String {
     if t.milestone {
         format!("{} · milestone", short_date(t.start))
     } else if t.start == t.end {
-        format!("{} · 1 day", short_date(t.start))
+        format!("{} · {}", short_date(t.start), counted(1, DAYS, text))
     } else {
         format!(
             "{} – {} · {}",
             short_date(t.start),
             short_date(t.end),
-            plural(t.days() as usize, "day")
+            counted(t.days() as usize, DAYS, text)
         )
     }
 }
@@ -743,7 +743,7 @@ impl PanelView {
             };
             let line =
                 |text: String, tone: Hsla| div().text_color(tone).child(text).into_any_element();
-            let mut rows = vec![line(span(t), ui::muted())];
+            let mut rows = vec![line(span(t, &|key| language::text(cx, key)), ui::muted())];
             if let Some(p) = t.progress {
                 rows.push(line(format!("{p}% done"), ui::muted()));
             }

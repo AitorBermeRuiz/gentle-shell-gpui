@@ -306,12 +306,18 @@ impl SettingsView {
                 .is_some_and(backdrop::Backdrop::moves),
             |d| {
                 let motion = backdrop::motion(cx);
-                let labels = backdrop::Motion::ALL.map(backdrop::Motion::label);
+                let labels: Vec<String> = backdrop::Motion::ALL
+                    .iter()
+                    .map(|m| language::text(cx, m.label_key()))
+                    .collect();
                 let motion_tooltip =
                     language::text(cx, "settings.appearance.theme.scene_motion_tooltip");
                 // One line, like the other rows: what the choice does, or why
                 // the power state overrides it; the rules sit in the tooltip.
-                let note = backdrop::power_note(cx).unwrap_or(motion.summary());
+                let note = language::text(
+                    cx,
+                    backdrop::power_note_key(cx).unwrap_or_else(|| motion.summary_key()),
+                );
                 d.child(
                     h_flex()
                         .pb_2()
