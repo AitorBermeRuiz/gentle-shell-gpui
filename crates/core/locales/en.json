@@ -2242,6 +2242,7 @@
   "review.title": "Review",
   "review.empty.clean": "Working tree clean",
   "review.empty.choose": "Select a file",
+  "review.empty.reading": "Reading git status…",
   "review.close_tooltip": "Close (Esc)",
   "review.changed.one": "changed file",
   "review.changed.other": "changed files",

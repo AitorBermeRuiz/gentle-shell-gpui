@@ -2242,6 +2242,7 @@
   "review.title": "Revisión",
   "review.empty.clean": "Árbol de trabajo limpio",
   "review.empty.choose": "Elegí un archivo",
+  "review.empty.reading": "Leyendo el estado de git…",
   "review.close_tooltip": "Cerrar (Esc)",
   "review.changed.one": "archivo modificado",
   "review.changed.other": "archivos modificados",
