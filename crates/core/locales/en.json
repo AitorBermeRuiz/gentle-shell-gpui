@@ -1145,6 +1145,7 @@
   "genui.timeline.today": "Today",
   "genui.timeline.milestone": "milestone",
   "genui.timeline.after_prefix": "After",
+  "genui.timeline.depends_mid": " waits for ",
   "genui.timeline.starts_before_prefix": "Starts before",
   "genui.timeline.starts_before_suffix": "ends",
   "genui.timeline.progress_suffix": "% done",

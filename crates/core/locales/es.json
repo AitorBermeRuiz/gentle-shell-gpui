@@ -1145,6 +1145,7 @@
   "genui.timeline.today": "Hoy",
   "genui.timeline.milestone": "hito",
   "genui.timeline.after_prefix": "Después de",
+  "genui.timeline.depends_mid": " espera a ",
   "genui.timeline.starts_before_prefix": "Empieza antes de que",
   "genui.timeline.starts_before_suffix": "termine",
   "genui.timeline.progress_suffix": "% completado",
