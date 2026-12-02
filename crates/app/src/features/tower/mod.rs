@@ -24,6 +24,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::browser::WebSurface;
+use crate::features::setup::Words;
 use crate::shared::language;
 use crate::shared::ui;
 
@@ -234,12 +235,16 @@ impl TowerView {
     /// Builds the missing web app (`setup::tower`), then starts again.
     fn build(&mut self, cx: &mut Context<Self>) {
         self.state = State::Building(language::text(cx, "tower.build.status"));
+        let words = Words::read(cx);
         let (tx, rx) = async_channel::unbounded::<String>();
         self._start = cx.spawn(async move |this, cx| {
             let done = cx.background_executor().spawn(async move {
-                crate::features::setup::tower::install(&move |line: String| {
-                    let _ = tx.send_blocking(line);
-                })
+                crate::features::setup::tower::install(
+                    &move |line: String| {
+                        let _ = tx.send_blocking(line);
+                    },
+                    &words,
+                )
             });
             while let Ok(line) = rx.recv().await {
                 let alive = this.update(cx, |this, cx| {

@@ -11,6 +11,7 @@ use gpui_kit::*;
 
 use super::layout::{row, section};
 use super::{SettingsEvent, SettingsView};
+use crate::features::setup::Words;
 use crate::features::setup::music::{self, MusicStatus};
 use crate::shared::{language, ui};
 
@@ -26,7 +27,7 @@ pub(super) struct Music {
     task: Option<Task<()>>,
 }
 
-type Work = fn(&(dyn Fn(String) + Send + Sync)) -> Result<(), String>;
+type Work = fn(&(dyn Fn(String) + Send + Sync), &Words) -> Result<(), String>;
 
 impl SettingsView {
     pub(super) fn refresh_music(&mut self, cx: &mut Context<Self>) {
@@ -50,12 +51,13 @@ impl SettingsView {
         self.music.log.clear();
         self.music.note = None;
         let (tx, rx) = async_channel::unbounded::<String>();
+        let words = Words::read(cx);
         self.music.task = Some(cx.spawn(async move |this, cx| {
             let done = cx.background_executor().spawn(async move {
                 let log = move |line: String| {
                     let _ = tx.send_blocking(line);
                 };
-                work(&log)
+                work(&log, &words)
             });
             while let Ok(line) = rx.recv().await {
                 let alive = this.update(cx, |this, cx| {
