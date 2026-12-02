@@ -183,21 +183,51 @@ pub fn read_snapshot(agent: &Path, config: &Path, cwd: &Path) -> Snapshot {
     }
 }
 
-/// Runs the launcher's own read-only probes: `--version` and the home mode,
-/// and Claude Code's sign-in only for an installed Claude bridge.
-pub(super) fn probe(spec: &pi_rpc::LaunchSpec, snapshot: &mut Snapshot) {
-    snapshot.launcher = Some(spec.launcher.clone());
+/// What the launcher's own read-only probes say, filled into a [`Snapshot`]
+/// after its files are read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Probed {
+    pub home_mode: String,
+    pub launcher: Option<PathBuf>,
+    pub versions: Vec<String>,
+    /// gentle-ai manages this install, and updates it itself.
+    pub managed: bool,
+}
+
+impl Snapshot {
+    pub(super) fn adopt_probe(&mut self, probed: Probed) {
+        self.home_mode = probed.home_mode;
+        self.launcher = probed.launcher;
+        self.versions = probed.versions;
+        self.managed = probed.managed;
+    }
+
+    /// Keep what `previous`'s slower checks found while this read's own run
+    /// (a reload shows the last answers, not loading states, meanwhile).
+    pub(super) fn keep_checks_of(&mut self, previous: &Snapshot, npm_updates: bool) {
+        self.home_mode = previous.home_mode.clone();
+        self.launcher = previous.launcher.clone();
+        self.versions = previous.versions.clone();
+        self.managed = previous.managed;
+        self.claude_code = previous.claude_code.clone();
+        if npm_updates {
+            self.update = previous.update.clone();
+        }
+        self.engram_update = previous.engram_update.clone();
+    }
+}
+
+/// Runs the launcher's own read-only probes: `--version` and the home mode.
+pub(super) fn probe(spec: &pi_rpc::LaunchSpec, probed: &mut Probed) {
+    probed.launcher = Some(spec.launcher.clone());
     if let Some(text) = pi_rpc::version_output(spec) {
         for line in text.lines() {
             if let Some(mode) = line.strip_prefix("home ") {
-                snapshot.home_mode = mode.to_string();
+                probed.home_mode = mode.to_string();
             } else if !line.trim().is_empty() {
-                snapshot.versions.push(line.trim().to_string());
+                probed.versions.push(line.trim().to_string());
             }
         }
-    }
-    if snapshot.has_package("npm:pi-claude-bridge") {
-        snapshot.claude_code = super::claude::claude_auth_status();
     }
 }
 

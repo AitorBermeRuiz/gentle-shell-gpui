@@ -10,7 +10,7 @@ use crate::features::updates::status::{main_update_target, pi_update_available, 
 
 use super::super::{
     SettingsView, app,
-    layout::{row, section},
+    layout::{pending_row, row, section},
     snapshot::Snapshot,
     upgrade,
 };
@@ -32,6 +32,13 @@ fn backend_updates_section(
     snapshot: &Snapshot,
     cx: &mut Context<SettingsView>,
 ) -> Div {
+    // Until the launcher's probe answers, the versions and whether
+    // gentle-ai manages the install (which every row below reads) aren't
+    // known.
+    if !view.load.probed() {
+        return section(IconName::RefreshCw, "Gentle Shell and Engram")
+            .child(pending_row("Versions", "checking…"));
+    }
     let status = view.shell_updates.status.as_ref();
     let main = view.shell_update.main_commit(
         status.and_then(|status| main_update_target(&status.gentle_shell, snapshot.managed)),
@@ -78,5 +85,8 @@ fn backend_updates_section(
                 .map(upgrade::upgrade_result),
         )
         .children(view.render_pi_update(pi, cx))
+        .when(!view.load.updates_checked(), |card| {
+            card.child(pending_row("Updates", "checking for updates…"))
+        })
         .child(view.render_engram_update(snapshot.engram_update.clone(), cx))
 }

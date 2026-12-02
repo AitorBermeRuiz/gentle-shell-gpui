@@ -11,7 +11,7 @@ use gpui_kit::*;
 use pi_rpc::file_cache::Stamp;
 use serde_json::Value;
 
-use super::layout::{or_dash, row, section};
+use super::layout::{or_dash, pending_row, row, section};
 use super::snapshot::{Snapshot, read_json};
 use super::{SettingsEvent, SettingsView};
 use crate::shared::ui;
@@ -141,7 +141,11 @@ impl SettingsView {
         Some(
             section(IconName::Bot, "Claude bridge")
                 .child(row("Package", "pi-claude-bridge installed".to_string()))
-                .child(row("Claude Code", or_dash(&s.claude_code, "checking…")))
+                .child(if self.load.claude_checked() {
+                    row("Claude Code", or_dash(&s.claude_code, "checking…")).into_any_element()
+                } else {
+                    pending_row("Claude Code", "checking…").into_any_element()
+                })
                 .child(row(
                     "Plan",
                     or_dash(&s.bridge_plan, "pro (default; set max for Opus 1M)"),

@@ -28,6 +28,7 @@ mod input_style;
 mod interface;
 mod keyboard;
 mod layout;
+mod loading;
 mod maestro;
 mod models;
 mod music;
@@ -82,10 +83,12 @@ pub struct SettingsView {
     changelog: changelog::Changelog,
     bug_report: bug_report::BugReport,
     compact_categories_open: bool,
+    /// The configuration files' read, filled in as the slower checks answer.
     snapshot: Option<Snapshot>,
+    /// The phases that fill `snapshot` and their tasks.
+    load: loading::SnapshotLoad,
     /// Package input, progress, output and event subscription.
     package: packages::PackageUiState,
-    _load: Task<()>,
     /// Shared task for package, Gentle Shell and Pi commands.
     _job: Task<()>,
     /// The Appearance sliders: transparency, blur, opacity.
@@ -212,7 +215,7 @@ impl SettingsView {
             compact_categories_open: false,
             snapshot: None,
             package,
-            _load: Task::ready(()),
+            load: loading::SnapshotLoad::default(),
             _job: Task::ready(()),
             glass: theme::GlassSliders::new(cx),
             panel_border_color: theme::PanelBorderColor::new(window, cx),
@@ -338,7 +341,15 @@ impl SettingsView {
         if page == SettingsPage::Updates && self.changelog.needs_load() {
             self.load_changelog(cx);
         }
+        self.page_opened(page, cx);
         cx.notify();
+    }
+
+    /// The header's refresh: read everything again, Engram's version and
+    /// the update checks included.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        crate::features::setup::forget_engram_version();
+        self.reload_with(true, cx);
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -398,16 +409,6 @@ impl SettingsView {
         self.ask_shell_config(cx);
         self.ask_sign_ins(cx);
         self.ask_background(cx);
-        let cwd = self.cwd.clone();
-        self._load = cx.spawn(async move |this, cx| {
-            let snapshot = cx
-                .background_executor()
-                .spawn(async move { services::snapshot::load(&cwd, shell_updates) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.snapshot = Some(snapshot);
-                this.adopt_shell(cx);
-            });
-        });
+        self.start_load(!shell_updates, refresh_updates, cx);
     }
 }

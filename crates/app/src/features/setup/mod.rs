@@ -159,6 +159,7 @@ pub fn apply_toolchain_path() {
 /// PATH and `--version` answers dropped.
 fn refresh_paths() {
     pi_rpc::forget_cached();
+    extras::forget_engram_version();
     apply_toolchain_path();
 }
 
@@ -320,8 +321,14 @@ pub fn install_diagram_renderer(log: &(dyn Fn(String) + Send + Sync)) -> Result<
 }
 
 /// The Engram the app runs, as `X.Y.Z`, when it reports one.
+/// Cached per backend; [`forget_engram_version`] asks again.
 pub fn engram_version() -> Option<String> {
     extras::engram_version()
+}
+
+/// Ask Engram's version again next time (Configuration's refresh).
+pub fn forget_engram_version() {
+    extras::forget_engram_version();
 }
 
 /// Blocking: the latest Engram release's version, from GitHub.
@@ -332,7 +339,10 @@ pub fn engram_latest() -> Result<String, String> {
 /// Blocking: update Engram the way it was installed (Homebrew, or the
 /// release binary in the app's toolchain); the version it runs afterwards.
 pub fn upgrade_engram(log: &(dyn Fn(String) + Send + Sync)) -> Result<String, String> {
-    extras::upgrade_engram(log)
+    let result = extras::upgrade_engram(log);
+    // A backend's upgrade doesn't refresh this computer's paths.
+    extras::forget_engram_version();
+    result
 }
 
 /// Blocking: installs `id` unattended, streaming progress lines to `log`.

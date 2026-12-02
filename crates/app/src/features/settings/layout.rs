@@ -1,12 +1,39 @@
 //! The Configuration screen's building blocks: a titled card and its rows.
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::*;
 
 use crate::shared::ui;
 
 pub(super) fn row(label: &'static str, value: impl Into<SharedString>) -> impl IntoElement {
+    labelled(label).child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .text_size(ui::code_rems(12.))
+            .font_family(ui::mono())
+            .text_color(ui::fg())
+            .child(value.into()),
+    )
+}
+
+/// A row whose value is still being checked: a small spinner and `text`.
+pub(super) fn pending_row(label: &'static str, text: &'static str) -> impl IntoElement {
+    labelled(label).child(
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .text_xs()
+            .text_color(ui::muted())
+            .child(Spinner::new().xsmall().color(ui::muted()))
+            .child(text),
+    )
+}
+
+fn labelled(label: &'static str) -> Div {
     h_flex()
         .gap_3()
         .py_1()
@@ -22,15 +49,6 @@ pub(super) fn row(label: &'static str, value: impl Into<SharedString>) -> impl I
                 .text_xs()
                 .text_color(ui::muted())
                 .child(label),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(ui::code_rems(12.))
-                .font_family(ui::mono())
-                .text_color(ui::fg())
-                .child(value.into()),
         )
 }
 

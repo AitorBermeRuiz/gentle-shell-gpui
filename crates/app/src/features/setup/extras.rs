@@ -1,7 +1,11 @@
 //! Node, Go, Git, Engram, the provider and the Claude Code sign-in.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
+
+use gentle_core::backend::Backend;
 
 use serde_json::Value;
 
@@ -381,13 +385,40 @@ pub fn install_engram(log: &Log) -> Result<(), String> {
     }
 }
 
+/// Each backend's `engram version` (`None` for this computer), asked once:
+/// in WSL every ask starts a process there. [`forget_engram_version`] asks
+/// again.
+static ENGRAM_VERSIONS: LazyLock<Mutex<HashMap<Option<Backend>, Option<String>>>> =
+    LazyLock::new(Mutex::default);
+
 /// The version `engram version` reports, as `X.Y.Z` (where agents run).
+/// Cached per backend.
 pub fn engram_version() -> Option<String> {
-    let text = match super::remote::backend() {
-        Some(choice) => super::remote::engram_version_text(&choice)?,
-        None => engram().and_then(|e| output_of(&e, &["version"]))?,
+    let choice = super::remote::backend();
+    if let Some(known) = ENGRAM_VERSIONS
+        .lock()
+        .ok()
+        .and_then(|versions| versions.get(&choice).cloned())
+    {
+        return known;
+    }
+    let text = match &choice {
+        Some(choice) => super::remote::engram_version_text(choice),
+        None => engram().and_then(|e| output_of(&e, &["version"])),
     };
-    engram_version_of(&text)
+    let version = text.as_deref().and_then(engram_version_of);
+    if let Ok(mut versions) = ENGRAM_VERSIONS.lock() {
+        versions.insert(choice, version.clone());
+    }
+    version
+}
+
+/// Ask `engram version` again next time: Engram was installed or updated,
+/// or Configuration was refreshed.
+pub fn forget_engram_version() {
+    if let Ok(mut versions) = ENGRAM_VERSIONS.lock() {
+        versions.clear();
+    }
 }
 
 pub(super) fn engram_version_of(text: &str) -> Option<String> {
