@@ -322,7 +322,7 @@ impl SettingsView {
                                         )
                                         // Three short lines: the tooltip has no width of its own.
                                         .tooltip(move |window, cx| {
-                                            ui::tooltip(motion_tooltip).build(window, cx)
+                                            ui::tooltip(motion_tooltip.clone()).build(window, cx)
                                         }),
                                 ),
                         ),
