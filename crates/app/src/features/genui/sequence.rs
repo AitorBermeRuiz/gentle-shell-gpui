@@ -593,7 +593,7 @@ impl PanelView {
             empty: shown
                 .participants
                 .is_empty()
-                .then_some("Nothing drawn yet. Add a participant with +."),
+                .then_some("genui.sequence.empty"),
         }
     }
 

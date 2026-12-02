@@ -425,10 +425,7 @@ impl PanelView {
             details,
             cursor: matches!(s.drag, Some(StateDrag::Connect { .. }))
                 .then_some(CursorStyle::Crosshair),
-            empty: shown
-                .states
-                .is_empty()
-                .then_some("No states yet. Add one with +."),
+            empty: shown.states.is_empty().then_some("genui.states.empty"),
         }
     }
 
