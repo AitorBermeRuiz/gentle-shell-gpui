@@ -820,8 +820,11 @@ impl PanelView {
         }
         let (task, on) = link_of(rest)?;
         let name = |id: &str| shown.task(id).map_or(id.to_string(), |t| t.label.clone());
-        let title = format!("{} waits for {}", name(&task), name(&on));
-        let subject = format!("the dependency “{title}”");
+        let (first, second) = (name(&task), name(&on));
+        // Two texts from one pair: the line is drawn in the interface
+        // language, the prompt's subject stays English.
+        let title = timeline::dependency_line(&first, &second, &|key| language::text(cx, key));
+        let subject = timeline::dependency_subject(&first, &second);
         Some(canvas::details(
             IconName::Link,
             ui::info(),

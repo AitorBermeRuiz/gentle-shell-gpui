@@ -936,6 +936,19 @@ pub fn counts(timeline: &Timeline, text: &dyn Fn(&'static str) -> String) -> Str
     )
 }
 
+/// A dependency as the timeline draws it: the catalog's word(s) between the
+/// two task names, so English reads "Build waits for Design" and Spanish
+/// "Build espera a Design".
+pub fn dependency_line(task: &str, on: &str, text: &dyn Fn(&'static str) -> String) -> String {
+    format!("{task}{}{on}", text("genui.timeline.depends_mid"))
+}
+
+/// The same dependency as a prompt's subject, always in English: the
+/// interface language never reaches what the agent is asked.
+pub fn dependency_subject(task: &str, on: &str) -> String {
+    format!("the dependency “{task} waits for {on}”")
+}
+
 const TASKS: Words = Words {
     one: "genui.timeline.counts.tasks.one",
     other: "genui.timeline.counts.tasks.other",
@@ -991,6 +1004,25 @@ mod tests {
         let spanish = |key: &'static str| catalog.text("es", key).to_string();
         assert_eq!(counts(&sample(), &english), "4 tasks · Mar 2 – Mar 20");
         assert_eq!(counts(&sample(), &spanish), "4 tareas · 2 mar – 20 mar");
+    }
+
+    #[test]
+    fn a_dependency_is_drawn_in_the_language_and_asked_in_english() {
+        let catalog = crate::locale::Catalog::builtin();
+        let english = |key: &'static str| catalog.text("en", key).to_string();
+        let spanish = |key: &'static str| catalog.text("es", key).to_string();
+        assert_eq!(
+            dependency_line("Build", "Design", &english),
+            "Build waits for Design"
+        );
+        assert_eq!(
+            dependency_line("Build", "Design", &spanish),
+            "Build espera a Design"
+        );
+        assert_eq!(
+            dependency_subject("Build", "Design"),
+            "the dependency “Build waits for Design”"
+        );
     }
 
     #[test]
