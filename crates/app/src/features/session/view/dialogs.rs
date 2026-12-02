@@ -10,6 +10,7 @@ use gpui_kit::*;
 use pi_rpc::{UiAnswer, UiMethod};
 
 use crate::features::session::SessionView;
+use crate::shared::language;
 use crate::shared::ui;
 
 impl SessionView {
@@ -91,15 +92,21 @@ impl SessionView {
     pub(super) fn render_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.extension.dialogs.front()?;
         let cursor = self.dialog_cursor();
+        let request = language::text(cx, "session.dialogs.extension_request");
         let (icon, raw_title) = match &dialog.method {
             UiMethod::Select { title, .. } => (IconName::ListTodo, title.as_str()),
             UiMethod::Confirm { title, .. } => (IconName::ShieldCheck, title.as_str()),
             UiMethod::Input { title, .. } => (IconName::SquareTerminal, title.as_str()),
             UiMethod::Editor { title, .. } => (IconName::FilePen, title.as_str()),
-            _ => (IconName::Info, "Extension request"),
+            _ => (IconName::Info, request.as_str()),
         };
         let (title, current) = split_current(raw_title);
-        let title = if title.is_empty() { "Choose" } else { title };
+        let title = if title.is_empty() {
+            language::text(cx, "session.dialogs.choose")
+        } else {
+            title.to_string()
+        };
+        let current_label = language::text(cx, "session.dialogs.current");
 
         let header = h_flex()
             .gap_2p5()
@@ -121,24 +128,34 @@ impl SessionView {
                     .text_size(rems(14. / 16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ui::fg())
-                    .child(title.to_string()),
+                    .child(title),
             )
             .when_some(current, |this, current| {
-                this.child(ui::chip(format!("current: {current}"), ui::accent()).flex_shrink_0())
+                this.child(
+                    ui::chip(format!("{current_label} {current}"), ui::accent()).flex_shrink_0(),
+                )
             });
 
-        let mut hints: Vec<(&str, &str, Option<KeyAction>)> = Vec::new();
+        let mut hints: Vec<(&str, String, Option<KeyAction>)> = Vec::new();
         let body: AnyElement = match &dialog.method {
             UiMethod::Select { options, .. } => {
                 let choose = options
                     .get(cursor.min(options.len().saturating_sub(1)))
                     .map(|o| KeyAction::Answer(UiAnswer::Value(o.clone())));
                 hints = vec![
-                    ("↑↓", "navigate", None),
-                    ("↵", "choose", choose),
+                    (
+                        "↑↓",
+                        language::text(cx, "session.dialogs.hint_navigate"),
+                        None,
+                    ),
+                    (
+                        "↵",
+                        language::text(cx, "session.dialogs.hint_choose"),
+                        choose,
+                    ),
                     (
                         "esc",
-                        "cancel",
+                        language::text(cx, "session.dialogs.hint_cancel"),
                         Some(KeyAction::Answer(UiAnswer::Cancelled)),
                     ),
                 ];
@@ -211,17 +228,17 @@ impl SessionView {
                 hints = vec![
                     (
                         "↵",
-                        "yes",
+                        language::text(cx, "session.dialogs.hint_yes"),
                         Some(KeyAction::Answer(UiAnswer::Confirmed(true))),
                     ),
                     (
                         "n",
-                        "no",
+                        language::text(cx, "session.dialogs.hint_no"),
                         Some(KeyAction::Answer(UiAnswer::Confirmed(false))),
                     ),
                     (
                         "esc",
-                        "cancel",
+                        language::text(cx, "session.dialogs.hint_cancel"),
                         Some(KeyAction::Answer(UiAnswer::Cancelled)),
                     ),
                 ];
@@ -244,7 +261,7 @@ impl SessionView {
                                     .primary()
                                     .small()
                                     .icon(Icon::new(IconName::Check))
-                                    .label("Yes")
+                                    .label(language::text(cx, "session.dialogs.yes"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.answer_dialog(UiAnswer::Confirmed(true), window, cx)
                                     })),
@@ -253,7 +270,7 @@ impl SessionView {
                                 Button::new("confirm-no")
                                     .ghost()
                                     .small()
-                                    .label("No")
+                                    .label(language::text(cx, "session.dialogs.no"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.answer_dialog(UiAnswer::Confirmed(false), window, cx)
                                     })),
@@ -270,12 +287,12 @@ impl SessionView {
                         } else {
                             "↵"
                         },
-                        "submit",
+                        language::text(cx, "session.dialogs.hint_submit"),
                         Some(KeyAction::SubmitInput),
                     ),
                     (
                         "esc",
-                        "cancel",
+                        language::text(cx, "session.dialogs.hint_cancel"),
                         Some(KeyAction::Answer(UiAnswer::Cancelled)),
                     ),
                 ];
@@ -298,7 +315,7 @@ impl SessionView {
                             Button::new("dialog-submit")
                                 .primary()
                                 .small()
-                                .label("Submit")
+                                .label(language::text(cx, "session.dialogs.submit"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let value = this.dialog_input.read(cx).value().to_string();
                                     this.answer_dialog(UiAnswer::Value(value), window, cx)
@@ -311,6 +328,7 @@ impl SessionView {
         };
 
         let waiting = self.extension.dialogs.len() - 1;
+        let more_waiting = language::text(cx, "session.dialogs.more_waiting");
         let footer = h_flex()
             .gap_3()
             .pt_2()
@@ -336,13 +354,13 @@ impl SessionView {
             )
             .child(div().flex_1())
             .when(waiting > 0, |this| {
-                this.child(ui::chip(format!("{waiting} more waiting"), ui::warning()))
+                this.child(ui::chip(format!("{waiting} {more_waiting}"), ui::warning()))
             })
             .child(
                 Button::new("dialog-cancel")
                     .ghost()
                     .xsmall()
-                    .label("Cancel")
+                    .label(language::text(cx, "session.dialogs.cancel"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.answer_dialog(UiAnswer::Cancelled, window, cx)
                     })),

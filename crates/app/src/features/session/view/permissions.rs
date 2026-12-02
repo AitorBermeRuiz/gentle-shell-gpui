@@ -8,6 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::session::SessionView;
+use crate::shared::language;
 use crate::shared::ui;
 use gentle_core::gentle_state::PermissionMode;
 
@@ -33,19 +34,22 @@ impl SessionView {
         let pending = default.filter(|d| current.is_some_and(|c| c != *d));
         let (icon, color) = mode_style(current);
         let weak = cx.entity().downgrade();
+        let permissions = language::text(cx, "session.permissions.title");
         let label = match (current, pending) {
             (Some(live), Some(next)) => format!("{} → {}", live.label(), next.label()),
             (Some(live), None) => live.label().to_string(),
-            (None, _) => "Permissions".to_string(),
+            (None, _) => permissions.clone(),
         };
         let tooltip = match (current, pending) {
             (Some(_), Some(next)) => {
-                format!(
-                    "{label} · switches to {} when the current turn ends",
-                    next.label()
-                )
+                let switches = language::text(cx, "session.permissions.switch_soon");
+                let when = language::text(cx, "session.permissions.switch_when");
+                format!("{label} · {switches} {} {when}", next.label())
             }
-            _ => format!("Permission mode: {label}"),
+            _ => {
+                let mode = language::text(cx, "session.permissions.tooltip");
+                format!("{mode} {label}")
+            }
         };
         // Every mode is its icon alone, in its color: Normal quiet, the
         // riskier ones in their warning tones; the name is in the tooltip.
@@ -153,7 +157,7 @@ impl SessionView {
                             .px_2()
                             .pt_1p5()
                             .pb_1()
-                            .child(ui::section_label("Permissions")),
+                            .child(ui::section_label(permissions)),
                     )
                     .children(rows)
                     .child(
@@ -164,13 +168,14 @@ impl SessionView {
                             .text_size(rems(11. / 16.))
                             .text_color(ui::faint())
                             .child(match pending {
-                                Some(next) => format!(
-                                    "Switches to {} when the current turn ends.",
-                                    next.label()
-                                ),
-                                None => {
-                                    "Applies now to this conversation and to new ones.".to_string()
+                                Some(next) => {
+                                    let switches =
+                                        language::text(cx, "session.permissions.switch_soon_start");
+                                    let when =
+                                        language::text(cx, "session.permissions.switch_when");
+                                    format!("{switches} {} {when}.", next.label())
                                 }
+                                None => language::text(cx, "session.permissions.applies_now"),
                             }),
                     );
                 let pick = weak.clone();
