@@ -2748,7 +2748,8 @@ impl SessionView {
     fn render_close_hint(&self, cx: &App) -> Option<AnyElement> {
         let font = cx.theme().font_family.clone();
         let hint = if self.live.double_interrupt.armed().is_some() {
-            ui::close_hint(self.live.close_hints, font).into_any_element()
+            ui::close_hint(self.live.close_hints, ui::close_hint_text(cx).into(), font)
+                .into_any_element()
         } else if self.live.escape_stop.armed().is_some() && self.stoppable() {
             div()
                 .debug_selector(|| "escape-stop-hint".into())

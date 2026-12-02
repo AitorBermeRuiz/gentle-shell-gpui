@@ -1205,6 +1205,7 @@ impl Render for TerminalView {
                         .right(rems(PADDING / 16.))
                         .child(ui::close_hint(
                             self.close_hints,
+                            ui::close_hint_text(cx).into(),
                             cx.theme().font_family.clone(),
                         )),
                 )

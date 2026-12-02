@@ -631,19 +631,26 @@ pub fn scrollbar(handle: &gpui_kit::ScrollHandle) -> gpui_kit::component::scroll
         })
 }
 
-/// "Press ⌃C again to close" (`Ctrl+C` off macOS) for a double Ctrl+C's
-/// window: [`press_again_hint`].
+/// A double Ctrl+C's window ("Press ⌃C again to close"): [`press_again_hint`].
 ///
-/// Its sentence is still English: this helper takes no catalog text, so
-/// translating it means its two callers (`session`, `terminal`) pass the text
-/// in, the way they already do for [`press_again_hint`].
-pub fn close_hint(id: u64, font: SharedString) -> impl IntoElement {
-    let chord = if cfg!(target_os = "macos") {
-        "⌃C"
-    } else {
-        "Ctrl+C"
-    };
-    press_again_hint(id, format!("Press {chord} again to close").into(), font)
+/// Its sentence is the interface's, not this helper's: [`close_hint_text`]
+/// spells it for this platform and its two callers (`session`, `terminal`)
+/// pass it in, the way they already do for [`press_again_hint`].
+pub fn close_hint(id: u64, text: SharedString, font: SharedString) -> impl IntoElement {
+    press_again_hint(id, text, font)
+}
+
+/// The close hint's sentence, spelled for this platform: `⌃C` on macOS,
+/// `Ctrl+C` where the keyboard prints Ctrl.
+pub fn close_hint_text(cx: &App) -> String {
+    crate::shared::language::text(
+        cx,
+        if cfg!(target_os = "macos") {
+            "ui.close_hint.mac"
+        } else {
+            "ui.close_hint.other"
+        },
+    )
 }
 
 /// A double press's `text` ("Press ⌃C again to close", "Press Esc again to
