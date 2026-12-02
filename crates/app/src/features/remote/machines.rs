@@ -323,10 +323,25 @@ fn refused_by_host(reason: &str) -> State {
 
 /// Why reaching `target` failed, in plain words. `pairing`: it was being
 /// added, so nothing was saved.
-fn failure(error: &anyhow::Error, target: &Saved, pairing: bool) -> State {
-    // The words are `pi_rpc::remote`'s: the tests reach each case for real.
-    let chain = format!("{error:#}");
-    if chain.contains("does not match the pinned fingerprint") {
+pub(super) fn failure(error: &anyhow::Error, target: &Saved, pairing: bool) -> State {
+    if error.is::<pi_rpc::remote::Unreachable>() {
+        return State::Unreachable(format!(
+            "Couldn't reach {}:{}. Check that the other machine is on, hosting and \
+             reachable from this network. ({error:#})",
+            target.host, target.port
+        ));
+    }
+    if let Some(reason) = error.to_string().strip_prefix("the host refused: ") {
+        return match reason {
+            "the pairing code is wrong, expired or already used" => State::Refused(BAD_CODE.into()),
+            _ => refused_by_host(reason),
+        };
+    }
+    if error
+        .root_cause()
+        .to_string()
+        .ends_with("the host's key does not match the pinned fingerprint")
+    {
         return State::Refused(if pairing {
             "The machine that answered isn't the one that made this link: its key \
              doesn't match. Nothing was saved."
@@ -337,17 +352,10 @@ fn failure(error: &anyhow::Error, target: &Saved, pairing: bool) -> State {
                 .into()
         });
     }
-    match error.to_string().strip_prefix("the host refused: ") {
-        Some("the pairing code is wrong, expired or already used") => {
-            State::Refused(BAD_CODE.into())
-        }
-        Some(reason) => refused_by_host(reason),
-        None => State::Unreachable(format!(
-            "Couldn't reach {}:{}. Check that the other machine is on, hosting and \
-             reachable from this network. ({chain})",
-            target.host, target.port
-        )),
-    }
+    State::Refused(format!(
+        "Couldn't connect to {}:{}: {error:#}.",
+        target.host, target.port
+    ))
 }
 
 /// Pair with the machine whose pairing link is `link`, this computer named

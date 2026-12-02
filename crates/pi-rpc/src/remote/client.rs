@@ -9,6 +9,16 @@ use serde_json::{Value, json};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs as _};
 use std::time::{Duration, Instant};
 
+/// Resolution or TCP connection failed, before the client reached a peer.
+#[derive(Debug)]
+pub struct Unreachable(String);
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Pair `identity` with the host in `link` under the device name `name`,
 /// spending the link's code, and return the authenticated connection.
 pub fn pair(link: &PairingLink, name: &str, identity: &Identity) -> Result<Connection> {
@@ -34,10 +44,10 @@ fn open(host: &str, port: u16, fingerprint: &str, identity: &Identity) -> Result
     let config = super::tls::client_config(identity.certified_key()?, fingerprint)?;
     let addresses: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
-        .with_context(|| format!("could not resolve {host}"))?
+        .with_context(|| Unreachable(format!("could not resolve {host}")))?
         .collect();
     let socket = connect_any(&addresses, deadline)
-        .with_context(|| format!("could not reach {host}:{port}"))?;
+        .with_context(|| Unreachable(format!("could not reach {host}:{port}")))?;
     let name = ServerName::from(socket.peer_addr()?.ip());
     let tls = rustls::ClientConnection::new(config, name)?;
     Handshake::complete(tls.into(), socket, deadline)

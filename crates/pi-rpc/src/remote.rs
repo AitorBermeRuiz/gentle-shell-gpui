@@ -41,7 +41,7 @@ mod session;
 mod tests;
 mod tls;
 
-pub use client::{connect, pair};
+pub use client::{Unreachable, connect, pair};
 pub use connection::Connection;
 pub use devices::Device;
 pub use host::{Host, Listener};

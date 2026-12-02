@@ -221,6 +221,26 @@ fn an_unreachable_machine_is_refused_in_plain_words(cx: &mut TestAppContext) {
     assert!(saved(&scratch).is_empty());
 }
 
+#[test]
+fn a_protocol_error_reports_the_reply_not_an_unreachable_machine() {
+    let target = Saved {
+        name: "Studio".into(),
+        host: "studio.test".into(),
+        port: 4321,
+        fingerprint: String::new(),
+    };
+    for (pairing, reason) in [
+        (false, "the host speaks protocol version 2"),
+        (true, "the host sent an unexpected reply"),
+    ] {
+        let error = anyhow::anyhow!(reason);
+        assert_eq!(
+            super::super::machines::failure(&error, &target, pairing),
+            MachineState::Refused(format!("Couldn't connect to studio.test:4321: {reason}."))
+        );
+    }
+}
+
 #[gpui_kit::test]
 fn another_key_than_the_links_is_refused_in_plain_words(cx: &mut TestAppContext) {
     let scratch = Scratch::new("machines-wrong-key");
