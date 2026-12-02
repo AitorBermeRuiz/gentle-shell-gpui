@@ -31,7 +31,7 @@ mod shell_stats;
 mod stats;
 mod view;
 
-use credentials::{CardState, ProviderCard, discover, read_auth};
+use credentials::{CardFailure, CardState, ProviderCard, Words, discover, read_auth};
 use fetch::run_fetch;
 use stats::{MAX_SESSION_BYTES, StatsData, forget_sessions, load_sessions};
 
@@ -79,13 +79,11 @@ enum UsageEmpty {
 }
 
 impl UsageEmpty {
-    /// The empty-state line, by source path.
-    fn message(&self) -> &'static str {
+    /// The text key of the empty-state line, by source path.
+    fn key(&self) -> &'static str {
         match self {
-            UsageEmpty::SignedIn => {
-                "No subscription provider is signed in. Sign in to ChatGPT (Codex), Claude or NaN from Providers."
-            }
-            UsageEmpty::Reported => "This server has not reported any subscription usage yet.",
+            UsageEmpty::SignedIn => "usage.empty.signed_in",
+            UsageEmpty::Reported => "usage.empty.reported",
         }
     }
 }
@@ -105,7 +103,10 @@ enum StatsSource {
     Files { data: Arc<StatsData>, offset: i64 },
     /// Gentle Shell's own aggregation for the range shown, with what it left
     /// out. `day_cost` when its days carry their cost (5.0.0 on).
-    Shell { notes: Vec<String>, day_cost: bool },
+    Shell {
+        notes: Vec<&'static str>,
+        day_cost: bool,
+    },
 }
 
 /// Where Local stats come from.
@@ -192,14 +193,12 @@ fn rpc_provider_card(provider: &RpcProviderUsage, now: i64) -> ProviderCard {
     let core = rpc_provider_to_core(provider, now);
     let state = match provider.status {
         UsageStatus::Ok if core.limits.is_empty() => {
-            CardState::Note("This provider reported no rate-limit windows for this plan.".into())
+            CardState::Note("usage.card.provider_no_windows")
         }
         UsageStatus::Ok => CardState::Ready(core),
         UsageStatus::Pending => CardState::Pending((!core.limits.is_empty()).then_some(core)),
         UsageStatus::Stale => CardState::Stale((!core.limits.is_empty()).then_some(core)),
-        UsageStatus::Failed => {
-            CardState::Failed("Usage could not be read for this provider.".into())
-        }
+        UsageStatus::Failed => CardState::Failed(CardFailure::Key("usage.card.read_failed")),
         UsageStatus::Unavailable => CardState::Unavailable,
     };
     ProviderCard {
@@ -442,11 +441,16 @@ impl UsageView {
         self.usage = UsageState::Loading;
         cx.notify();
         let auth_path = pi_rpc::resolve_homes().agent.join("auth.json");
+        // Resolved here: the read and the fetches run off this thread.
+        let words = Words::read(cx);
         self._usage_task = cx.spawn(async move |this, cx| {
             let now = now_ms();
+            let auth_words = words.clone();
             let discovery = cx
                 .background_executor()
-                .spawn(async move { read_auth(&auth_path).map(|auth| discover(&auth, now)) })
+                .spawn(async move {
+                    read_auth(&auth_path, &auth_words).map(|auth| discover(&auth, now))
+                })
                 .await;
             let discovery = match discovery {
                 Ok(discovery) => discovery,
@@ -463,10 +467,11 @@ impl UsageView {
             for (card, fetch) in discovery.cards {
                 if let Some(fetch) = fetch {
                     let id = card.id.clone();
+                    let fetch_words = words.clone();
                     pending.push((
                         id,
                         cx.background_executor()
-                            .spawn(async move { run_fetch(fetch, now) }),
+                            .spawn(async move { run_fetch(fetch, now, &fetch_words) }),
                     ));
                 }
                 cards.push(card);
@@ -744,6 +749,14 @@ mod tests {
 
     const NOW: i64 = 1_762_400_000_000;
 
+    /// The English the app draws for `key`: what a user reads before any
+    /// translation, so these tests keep checking the copy itself.
+    fn english(key: &str) -> String {
+        gentle_core::locale::Catalog::builtin()
+            .text("en", key)
+            .to_string()
+    }
+
     /// Decode one provider through the adapter's own parser, so the mapping
     /// tests stay on the real wire shape.
     fn provider(
@@ -906,8 +919,9 @@ mod tests {
             UsageState::Loaded { cards, empty, .. } => {
                 assert!(cards.is_empty());
                 assert_eq!(empty, UsageEmpty::Reported);
-                assert!(empty.message().contains("has not reported"));
-                assert!(!empty.message().contains("signed in"));
+                let reported = empty.key();
+                assert!(!english(reported).contains("signed in"));
+                assert_ne!(reported, UsageEmpty::SignedIn.key());
             }
             other => panic!("expected a loaded empty state, got {other:?}"),
         }
@@ -929,11 +943,11 @@ mod tests {
 
     #[test]
     fn empty_copy_keeps_the_legacy_sign_in_only_on_the_legacy_path() {
-        let sign_in = UsageEmpty::SignedIn.message();
+        let sign_in = english(UsageEmpty::SignedIn.key());
         assert!(sign_in.contains("signed in"));
         assert!(sign_in.contains("Sign in"));
 
-        let reported = UsageEmpty::Reported.message();
+        let reported = english(UsageEmpty::Reported.key());
         assert_ne!(reported, sign_in);
         assert!(!reported.contains("signed in"));
         assert!(!reported.contains("Sign in"));
