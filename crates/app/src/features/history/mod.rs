@@ -201,6 +201,11 @@ impl HistoryView {
             }),
             // A picture arrived: the rows showing its author redraw.
             cx.observe_global::<avatars::Avatars>(|_, cx| cx.notify()),
+            // A language chosen later: the filter keeps the prompt it was made
+            // with until it is given the new one.
+            cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
+                this.refresh_placeholder(window, cx)
+            }),
         ];
         let mut this = Self {
             toplevel: cwd.clone(),
@@ -263,6 +268,16 @@ impl HistoryView {
         })
         .detach();
         this
+    }
+
+    /// A language chosen later: the filter keeps the prompt it was made with
+    /// until it is given the new one.
+    fn refresh_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = language::text(cx, "history.filter.placeholder");
+        self.filter.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx)
+        });
+        cx.notify();
     }
 
     /// The tab and pane label: `Git · <repository>`.

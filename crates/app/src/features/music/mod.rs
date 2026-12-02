@@ -102,7 +102,7 @@ pub struct Music {
     _poll: Task<()>,
     _job: Task<()>,
     _status: Task<()>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<MusicChanged> for Music {}
@@ -139,6 +139,12 @@ impl Music {
                     CONTROL_TIMEOUT,
                     cx,
                 );
+            }),
+            // A language chosen later: the mood field keeps the prompt it was
+            // made with until it is given the new one (this view is made once
+            // with the workspace).
+            cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
+                this.refresh_placeholder(window, cx)
             }),
         ];
         let mut this = Self {
@@ -186,6 +192,16 @@ impl Music {
         });
         this.refresh(cx);
         this
+    }
+
+    /// A language chosen later: the mood field keeps the prompt it was made
+    /// with until it is given the new one.
+    fn refresh_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = language::text(cx, "music.mood.placeholder");
+        self.mood.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx)
+        });
+        cx.notify();
     }
 
     /// Look for the player again (after Configuration installs or removes it).

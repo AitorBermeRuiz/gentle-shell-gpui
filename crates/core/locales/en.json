@@ -1631,6 +1631,7 @@
   "workspace.tabs.unpin": "Unpin tab",
   "workspace.tabs.unpin_count.prefix": "Unpin",
   "workspace.tabs.vertical": "Vertical tabs",
+  "explorer.filter_placeholder": "Filter or paste a path…",
   "palette.activity.needs_you": "needs you",
   "palette.activity.needs_you_other": "need you",
   "palette.activity.working": "working",
