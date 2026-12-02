@@ -18,36 +18,39 @@ impl SettingsView {
     pub(super) fn language_section(&self, cx: &mut Context<Self>) -> Div {
         let current = language::code(cx);
         let labels: Vec<&'static str> = LANGUAGES.iter().map(|each| each.name()).collect();
-        section(IconName::Globe, "Language")
-            .child(
-                h_flex()
-                    .pt_2()
-                    .gap_3()
-                    .items_center()
-                    .child(
-                        div()
-                            .w(rems(120. / 16.))
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(ui::muted())
-                            .child(language::text(cx, "settings.language.title")),
-                    )
-                    .child(ui::segmented(
-                        "interface-language",
-                        &labels,
-                        LANGUAGES.iter().position(|each| each.code() == current),
-                        cx.listener(|_, index: &usize, _, cx| {
-                            language::set_language(LANGUAGES[*index].code(), cx);
-                            cx.notify();
-                        }),
-                    )),
-            )
-            .child(
-                div()
-                    .pt_2()
-                    .text_xs()
-                    .text_color(ui::faint())
-                    .child(language::text(cx, "settings.language.description")),
-            )
+        section(
+            IconName::Globe,
+            language::text(cx, "settings.language.section"),
+        )
+        .child(
+            h_flex()
+                .pt_2()
+                .gap_3()
+                .items_center()
+                .child(
+                    div()
+                        .w(rems(120. / 16.))
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child(language::text(cx, "settings.language.title")),
+                )
+                .child(ui::segmented(
+                    "interface-language",
+                    &labels,
+                    LANGUAGES.iter().position(|each| each.code() == current),
+                    cx.listener(|_, index: &usize, _, cx| {
+                        language::set_language(LANGUAGES[*index].code(), cx);
+                        cx.notify();
+                    }),
+                )),
+        )
+        .child(
+            div()
+                .pt_2()
+                .text_xs()
+                .text_color(ui::faint())
+                .child(language::text(cx, "settings.language.description")),
+        )
     }
 }

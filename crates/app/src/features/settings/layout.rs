@@ -6,7 +6,11 @@ use gpui_kit::*;
 
 use crate::shared::ui;
 
-pub(super) fn row(label: &'static str, value: impl Into<SharedString>) -> impl IntoElement {
+pub(super) fn row(
+    label: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+) -> impl IntoElement {
+    let label = label.into();
     h_flex()
         .gap_3()
         .py_1()
@@ -34,7 +38,7 @@ pub(super) fn row(label: &'static str, value: impl Into<SharedString>) -> impl I
         )
 }
 
-pub(super) fn section(icon: IconName, title: &'static str) -> Div {
+pub(super) fn section(icon: IconName, title: impl Into<SharedString>) -> Div {
     ui::card().gap_0p5().p_4().child(
         h_flex()
             .pb_2()
@@ -49,7 +53,8 @@ pub(super) fn or_dash(value: &Option<String>, fallback: &str) -> String {
 }
 
 /// A labelled control row, like the Notifications switches.
-pub(super) fn control(label: &'static str, dim: bool, control: impl IntoElement) -> Div {
+pub(super) fn control(label: impl Into<SharedString>, dim: bool, control: impl IntoElement) -> Div {
+    let label = label.into();
     h_flex()
         .pt_2()
         .gap_2()
