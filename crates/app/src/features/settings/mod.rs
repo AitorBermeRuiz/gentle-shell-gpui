@@ -245,6 +245,9 @@ impl SettingsView {
             runs_on: runs_on::RunsOn::new(window, cx),
         };
         this.reload(cx);
+        // The page the dialog opens on runs its checks like any page opened
+        // later (Models / Updates would otherwise wait forever).
+        this.page_opened(this.page, cx);
         this.refresh_maestro(cx);
         this.refresh_music(cx);
         this.refresh_tower(cx);

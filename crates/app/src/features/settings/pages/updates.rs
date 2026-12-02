@@ -68,7 +68,7 @@ fn backend_updates_section(
                         })
                         .loading(checking)
                         .disabled(checking)
-                        .on_click(cx.listener(|this, _, _, cx| this.reload_with(true, cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 ),
             )
         })

@@ -234,7 +234,48 @@ pub(super) fn probe(spec: &pi_rpc::LaunchSpec, probed: &mut Probed) {
 #[cfg(test)]
 mod tests {
     use super::super::claude::save_bridge_plan;
-    use super::{npm_name, read_snapshot};
+    use super::{Probed, Snapshot, npm_name, read_snapshot};
+    use crate::features::updates::UpdateOffer;
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_reload_keeps_the_last_checks_until_its_own_arrive() {
+        let offer = UpdateOffer {
+            current: "1.0.0".into(),
+            latest: "1.1.0".into(),
+            notes_url: String::new(),
+        };
+        let previous = Snapshot {
+            home_mode: "isolated".into(),
+            launcher: Some(PathBuf::from("/bin/gentle-shell")),
+            versions: vec!["gentle-shell 1.0.0".into()],
+            managed: true,
+            claude_code: Some("signed in".into()),
+            update: Some(offer.clone()),
+            engram_update: Some(offer.clone()),
+            ..Snapshot::default()
+        };
+
+        let mut reread = Snapshot::default();
+        reread.keep_checks_of(&previous, false);
+        assert_eq!(reread.home_mode, "isolated");
+        assert_eq!(reread.launcher, previous.launcher);
+        assert_eq!(reread.versions, previous.versions);
+        assert!(reread.managed);
+        assert_eq!(reread.claude_code, previous.claude_code);
+        assert_eq!(reread.update, None, "the npm path is not in use");
+        assert_eq!(reread.engram_update, Some(offer.clone()));
+
+        let mut npm = Snapshot::default();
+        npm.keep_checks_of(&previous, true);
+        assert_eq!(npm.update, Some(offer));
+
+        reread.adopt_probe(Probed::default());
+        assert_eq!(reread.launcher, None);
+        assert!(!reread.managed);
+        assert!(reread.versions.is_empty());
+        assert_eq!(reread.claude_code, previous.claude_code);
+    }
 
     #[test]
     fn npm_names_drop_versions() {

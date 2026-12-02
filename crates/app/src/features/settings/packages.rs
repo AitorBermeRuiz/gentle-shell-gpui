@@ -107,11 +107,13 @@ impl SettingsView {
         let updates = self.shell_updates.status.as_ref();
         let updating_shell = self.shell_update.blocks_packages();
         let available = updates.map_or(0, crate::features::updates::status::packages_with_updates);
-        // gentle-ai updates the packages of an install it manages.
-        let managed = s.managed
-            || updates.is_some_and(|status| {
+        let offer_update = offers_package_update(
+            self.load.probed(),
+            s.managed,
+            updates.is_some_and(|status| {
                 status.gentle_shell.channel == pi_rpc::desktop_rpc::ShellChannel::GentleAiManaged
-            });
+            }),
+        );
         section(IconName::Layers, "Packages")
             .when(available > 0, |d| {
                 d.child(
@@ -131,7 +133,7 @@ impl SettingsView {
                                     format!("{available} packages have updates")
                                 }),
                         )
-                        .when(!managed, |d| {
+                        .when(offer_update, |d| {
                             d.child(
                                 Button::new("update-packages")
                                     .xsmall()
@@ -263,5 +265,26 @@ impl SettingsView {
                     ),
                 )
             })
+    }
+}
+
+/// "Update packages" is offered only for an install known not to be managed:
+/// gentle-ai updates the packages of one it manages, and until the launcher's
+/// probe answers (`probed`) whether it does is unknown.
+fn offers_package_update(probed: bool, probe_managed: bool, shell_managed: bool) -> bool {
+    probed && !probe_managed && !shell_managed
+}
+
+#[cfg(test)]
+mod offer_tests {
+    use super::offers_package_update;
+
+    #[test]
+    fn packages_update_is_offered_only_once_the_install_is_known_unmanaged() {
+        assert!(!offers_package_update(false, false, false), "probe pending");
+        assert!(offers_package_update(true, false, false));
+        assert!(!offers_package_update(true, true, false));
+        assert!(!offers_package_update(true, false, true));
+        assert!(!offers_package_update(false, false, true));
     }
 }
