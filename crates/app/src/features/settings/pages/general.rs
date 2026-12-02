@@ -149,7 +149,7 @@ fn status_block(status: &ShellStatus, cx: &App) -> Div {
                 })),
         )
         .children(
-            status_rows(status)
+            status_rows(status, &|key| language::text(cx, key))
                 .into_iter()
                 .map(|(label, value)| row(label, value)),
         )

@@ -18,7 +18,7 @@ mod notifications;
 mod updates;
 
 use super::{SettingsView, navigation::SettingsPage, snapshot::Snapshot};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
@@ -40,7 +40,7 @@ impl SettingsView {
         let sections: Div = match (page, snapshot) {
             (SettingsPage::Devices, _) => devices::render(self, cx),
             (SettingsPage::Notifications, _) => notifications::render(self, cx),
-            (SettingsPage::About, _) => about::render(),
+            (SettingsPage::About, _) => about::render(cx),
             (SettingsPage::Keyboard, _) => keyboard::render(self, cx),
             (SettingsPage::Updates, None) => v_flex().gap_3().child(self.changelog_section(cx)),
             (SettingsPage::General, None) => v_flex()
@@ -51,9 +51,9 @@ impl SettingsView {
                     div()
                         .text_xs()
                         .text_color(ui::muted())
-                        .child("Reading configuration…"),
+                        .child(language::text(cx, "settings.reading_config")),
                 ),
-            (_, None) => return reading_configuration(),
+            (_, None) => return reading_configuration(cx),
             (SettingsPage::General, Some(snapshot)) => general::render(self, snapshot, cx),
             (SettingsPage::Appearance, Some(snapshot)) => appearance::render(self, snapshot, cx),
             (SettingsPage::Agents, Some(snapshot)) => agents::render(self, snapshot, cx),
@@ -69,7 +69,7 @@ impl SettingsView {
 }
 
 /// While the configuration files are read.
-fn reading_configuration() -> AnyElement {
+fn reading_configuration(cx: &App) -> AnyElement {
     h_flex()
         .p_6()
         .gap_2()
@@ -77,6 +77,6 @@ fn reading_configuration() -> AnyElement {
         .text_sm()
         .text_color(ui::muted())
         .child(Spinner::new().small().color(ui::accent()))
-        .child("Reading your Gentle Shell configuration…")
+        .child(language::text(cx, "settings.reading"))
         .into_any_element()
 }
