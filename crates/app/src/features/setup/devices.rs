@@ -161,24 +161,33 @@ pub fn ffmpeg_command() -> &'static str {
     }
 }
 
-fn install_package(package: Package, log: &Log) -> Result<(), String> {
+fn install_package(package: Package, log: &Log, words: &Words) -> Result<(), String> {
     if package.entry().is_some() {
         return Ok(());
     }
-    let (_, version) = node_version().ok_or("Node.js isn't installed (Setup & requirements).")?;
+    let (_, version) = node_version().ok_or_else(|| words.devices_no_node.clone())?;
     if version < MIN_NODE {
         return Err(format!(
-            "{} needs Node.js {}.{} or newer; this one is {}.{}.{}.",
-            package.name, MIN_NODE.0, MIN_NODE.1, version.0, version.1, version.2
+            "{} {} Node.js {}.{} {}; {} {}.{}.{}.",
+            package.name,
+            words.needs,
+            MIN_NODE.0,
+            MIN_NODE.1,
+            words.or_newer,
+            words.devices_this_one_is,
+            version.0,
+            version.1,
+            version.2
         ));
     }
-    let npm = pi_rpc::find_program("npm").ok_or("npm isn't installed (Setup & requirements).")?;
-    let prefix = package
-        .prefix()
-        .ok_or("This system has no app data folder.")?;
+    let npm = pi_rpc::find_program("npm").ok_or_else(|| words.devices_no_npm.clone())?;
+    let prefix = package.prefix().ok_or_else(|| words.no_data_dir.clone())?;
     std::fs::create_dir_all(&prefix)
-        .map_err(|e| format!("Couldn't create {}: {e}", prefix.display()))?;
-    log(format!("Installing {} {}…", package.name, package.version));
+        .map_err(|e| format!("{} {}: {e}", words.error_create, prefix.display()))?;
+    log(format!(
+        "{} {} {}…",
+        words.installing, package.name, package.version
+    ));
     let mut command = pi_rpc::command(&npm);
     command
         .arg("install")
@@ -190,24 +199,24 @@ fn install_package(package: Package, log: &Log) -> Result<(), String> {
         command,
         &format!("npm install {}", package.name),
         log,
-        &Words::english(),
+        words,
     )?;
     package.entry().map(|_| ()).ok_or_else(|| {
         format!(
-            "npm finished, but {} isn't where it should be.",
-            package.name
+            "npm {} {} {}",
+            words.devices_npm_finished, package.name, words.devices_not_in_place
         )
     })
 }
 
 /// The device hub, for "Use devices".
-pub fn install_hub(log: &Log) -> Result<(), String> {
-    install_package(HUB, log)
+pub fn install_hub(log: &Log, words: &Words) -> Result<(), String> {
+    install_package(HUB, log, words)
 }
 
 /// agent-device, for "Agents can use devices"; on the agents' PATH after.
-pub fn install_agent(log: &Log) -> Result<(), String> {
-    install_package(AGENT, log)?;
+pub fn install_agent(log: &Log, words: &Words) -> Result<(), String> {
+    install_package(AGENT, log, words)?;
     refresh_paths();
     Ok(())
 }

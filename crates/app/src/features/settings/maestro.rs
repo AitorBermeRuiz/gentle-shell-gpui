@@ -11,6 +11,7 @@ use gpui_kit::*;
 
 use super::layout::{row, section};
 use super::{SettingsEvent, SettingsView};
+use crate::features::setup::Words;
 use crate::features::setup::maestro::{self, MaestroStatus};
 use crate::shared::{language, ui};
 
@@ -30,7 +31,7 @@ pub(super) struct Maestro {
 }
 
 /// What a job does on the background executor.
-type Work = fn(&(dyn Fn(String) + Send + Sync)) -> Result<(), String>;
+type Work = fn(&(dyn Fn(String) + Send + Sync), &Words) -> Result<(), String>;
 
 impl SettingsView {
     /// Look at the machine again (CLI, Java, the agent's `mcp.json`).
@@ -63,6 +64,7 @@ impl SettingsView {
         self.maestro.log.clear();
         self.maestro.note = None;
         let (tx, rx) = async_channel::unbounded::<String>();
+        let words = Words::read(cx);
         self.maestro.task = Some(cx.spawn(async move |this, cx| {
             let done = cx.background_executor().spawn(async move {
                 let log = move |line: String| {
@@ -70,7 +72,7 @@ impl SettingsView {
                 };
                 // The sender drops with `log` when this returns, ending the
                 // stream below.
-                work(&log)
+                work(&log, &words)
             });
             while let Ok(line) = rx.recv().await {
                 let alive = this.update(cx, |this, cx| {
@@ -122,10 +124,11 @@ impl SettingsView {
         }
         self.maestro.job = Some(language::text(cx, "settings.integrations.maestro.job_test"));
         self.maestro.note = None;
+        let words = Words::read(cx);
         self.maestro.task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async { maestro::test_connection() })
+                .spawn(async move { maestro::test_connection(&words) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.maestro.job = None;

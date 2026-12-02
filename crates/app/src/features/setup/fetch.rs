@@ -542,30 +542,25 @@ pub fn merman_bin() -> Option<PathBuf> {
 
 /// merman's CLI into `<toolchain>/bin`, verified against the checksum its
 /// release publishes next to each archive.
-pub fn install_merman(log: &Log) -> Result<PathBuf, String> {
-    let words = Words::english();
-    let toolchain = toolchain_dir().ok_or("This system has no app data folder.")?;
+pub fn install_merman(log: &Log, words: &Words) -> Result<PathBuf, String> {
+    let toolchain = toolchain_dir().ok_or_else(|| words.no_data_dir.clone())?;
     let name = merman_asset(std::env::consts::OS, std::env::consts::ARCH)
-        .ok_or("The diagram renderer has no build for this system.")?;
+        .ok_or_else(|| words.merman_no_build.clone())?;
     let url = format!("{MERMAN_RELEASES}/v{MERMAN_VERSION}/{name}");
-    let sums = get_text(&format!("{url}.sha256"), false, &words)?;
-    let staging = Staging::new(&toolchain, "merman-download", &words)?;
+    let sums = get_text(&format!("{url}.sha256"), false, words)?;
+    let staging = Staging::new(&toolchain, "merman-download", words)?;
     let archive = staging.0.join(name);
-    log(format!(
-        "Downloading the diagram renderer (merman {MERMAN_VERSION})…"
-    ));
-    let digest = download(&url, &archive, log, &words)?;
-    verify(name, &digest, &sums, &words)?;
-    log("Checksum verified. Unpacking…".into());
+    log(format!("{} {MERMAN_VERSION})…", words.merman_downloading));
+    let digest = download(&url, &archive, log, words)?;
+    verify(name, &digest, &sums, words)?;
+    log(words.download_verified.clone());
     let unpacked = staging.0.join("unpacked");
-    extract(&archive, &unpacked, &words)?;
+    extract(&archive, &unpacked, words)?;
     let exe = merman_exe();
-    let found = find_file(&unpacked, exe).ok_or_else(|| format!("{name} has no {exe}."))?;
-    let bin = place_binary(&toolchain, &found, exe, &words)?;
-    log(format!(
-        "The diagram renderer is installed in {}.",
-        bin.display()
-    ));
+    let found =
+        find_file(&unpacked, exe).ok_or_else(|| format!("{name} {} {exe}.", words.has_no))?;
+    let bin = place_binary(&toolchain, &found, exe, words)?;
+    log(format!("{} {}.", words.merman_installed, bin.display()));
     Ok(bin.join(exe))
 }
 
@@ -585,34 +580,44 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// Move the single folder an archive unpacked to into `target`, replacing
 /// what was there.
-fn install_root(unpacked: &Path, target: &Path, what: &str) -> Result<(), String> {
+fn install_root(unpacked: &Path, target: &Path, what: &str, words: &Words) -> Result<(), String> {
     let root = fs::read_dir(unpacked)
         .ok()
         .and_then(|entries| entries.flatten().map(|e| e.path()).find(|p| p.is_dir()))
-        .ok_or_else(|| format!("The {what} download doesn't have the expected layout."))?;
+        .ok_or_else(|| format!("{what} {}", words.error_layout))?;
     if target.exists() {
         fs::remove_dir_all(target).map_err(|e| {
             format!(
-                "Couldn't replace the previous {what} in {} ({e}). Close anything using it and try again.",
-                target.display()
+                "{} {what} {} {} ({e}). {}",
+                words.install_cant_replace,
+                words.remote_in,
+                target.display(),
+                words.error_close_and_retry
             )
         })?;
     }
-    fs::rename(&root, target)
-        .map_err(|e| format!("Couldn't move {what} into {}: {e}", target.display()))
+    fs::rename(&root, target).map_err(|e| {
+        format!(
+            "{} {what} {} {}: {e}",
+            words.install_cant_move,
+            words.download_into,
+            target.display()
+        )
+    })
 }
 
 // ── Java and Maestro ───────────────────────────────────────────────────────
 
 /// The latest Temurin JRE into `<toolchain>/java`, verified against the
 /// checksum Adoptium publishes. Never touches a system Java.
-pub fn install_java_runtime(log: &Log) -> Result<(), String> {
-    let toolchain = toolchain_dir().ok_or("This system has no app data folder.")?;
+pub fn install_java_runtime(log: &Log, words: &Words) -> Result<(), String> {
+    let toolchain = toolchain_dir().ok_or_else(|| words.no_data_dir.clone())?;
     install_java_runtime_into(
         &toolchain.join("java"),
         std::env::consts::OS,
         std::env::consts::ARCH,
         log,
+        words,
     )
 }
 
@@ -623,51 +628,47 @@ pub fn install_java_runtime_into(
     os: &str,
     arch: &str,
     log: &Log,
+    words: &Words,
 ) -> Result<(), String> {
-    let words = Words::english();
-    let toolchain = toolchain_dir().ok_or("This system has no app data folder.")?;
-    let query = java_runtime_query(os, arch)
-        .ok_or("Adoptium publishes no Java runtime for this system.")?;
+    let toolchain = toolchain_dir().ok_or_else(|| words.no_data_dir.clone())?;
+    let query = java_runtime_query(os, arch).ok_or_else(|| words.java_no_build.clone())?;
     log(format!(
-        "Looking up the latest Java {JAVA_FEATURE} runtime on Adoptium…"
+        "{} {JAVA_FEATURE} {}",
+        words.java_looking_up_prefix, words.java_looking_up_suffix
     ));
-    let package = parse_java_runtime(&get_text(&query, false, &words)?)
-        .ok_or("Adoptium's answer about its Java runtimes is unreadable.")?;
-    let staging = Staging::new(&toolchain, "java-download", &words)?;
+    let package = parse_java_runtime(&get_text(&query, false, words)?)
+        .ok_or_else(|| words.java_unreadable.clone())?;
+    let staging = Staging::new(&toolchain, "java-download", words)?;
     let archive = staging.0.join(&package.name);
-    log(format!("Downloading {}…", package.name));
-    let digest = download(&package.url, &archive, log, &words)?;
+    log(format!("{} {}…", words.download_downloading, package.name));
+    let digest = download(&package.url, &archive, log, words)?;
     if digest != package.sha256 {
-        return Err(format!(
-            "{} doesn't match its published checksum; refusing to install it.",
-            package.name
-        ));
+        return Err(format!("{} {}", package.name, words.error_checksum));
     }
-    log("Checksum verified. Unpacking…".into());
+    log(words.download_verified.clone());
     let unpacked = staging.0.join("unpacked");
-    extract(&archive, &unpacked, &words)?;
+    extract(&archive, &unpacked, words)?;
     let target = target.to_path_buf();
-    install_root(&unpacked, &target, "Java runtime")?;
-    log(format!("Java is installed in {}.", target.display()));
+    install_root(&unpacked, &target, words.java_runtime.as_str(), words)?;
+    log(format!("{} {}.", words.java_installed, target.display()));
     Ok(())
 }
 
 /// The latest Maestro CLI release into `<toolchain>/maestro`, verified
 /// against the release's `checksums_sha256.txt`.
-pub fn install_maestro_release(log: &Log) -> Result<(), String> {
-    let toolchain = toolchain_dir().ok_or("This system has no app data folder.")?;
-    install_maestro_into(&toolchain.join("maestro"), log)
+pub fn install_maestro_release(log: &Log, words: &Words) -> Result<(), String> {
+    let toolchain = toolchain_dir().ok_or_else(|| words.no_data_dir.clone())?;
+    install_maestro_into(&toolchain.join("maestro"), log, words)
 }
 
 /// The latest Maestro CLI release (one for every system) into the folder
 /// `target` here.
-pub fn install_maestro_into(target: &Path, log: &Log) -> Result<(), String> {
+pub fn install_maestro_into(target: &Path, log: &Log, words: &Words) -> Result<(), String> {
     const NAME: &str = "maestro.zip";
-    let words = Words::english();
-    let toolchain = toolchain_dir().ok_or("This system has no app data folder.")?;
-    log("Looking up the latest Maestro release on GitHub…".into());
-    let release = parse_release(&get_text(MAESTRO_LATEST, true, &words)?)
-        .ok_or("GitHub's answer about Maestro's latest release is unreadable.")?;
+    let toolchain = toolchain_dir().ok_or_else(|| words.no_data_dir.clone())?;
+    log(words.maestro_looking_up.clone());
+    let release = parse_release(&get_text(MAESTRO_LATEST, true, words)?)
+        .ok_or_else(|| words.maestro_unreadable.clone())?;
     let asset = |wanted: &str| {
         release
             .assets
@@ -675,29 +676,27 @@ pub fn install_maestro_into(target: &Path, log: &Log) -> Result<(), String> {
             .find(|(name, _)| name == wanted)
             .map(|(_, url)| url.clone())
     };
-    let url = asset(NAME).ok_or_else(|| format!("Maestro {} has no {NAME}.", release.version))?;
-    let sums = asset("checksums_sha256.txt").ok_or_else(|| {
-        format!(
-            "Maestro {} publishes no checksums; refusing to install an unverified download.",
-            release.version
-        )
-    })?;
-    let staging = Staging::new(&toolchain, "maestro-download", &words)?;
+    let url = asset(NAME)
+        .ok_or_else(|| format!("Maestro {} {} {NAME}.", release.version, words.has_no))?;
+    let sums = asset("checksums_sha256.txt")
+        .ok_or_else(|| format!("Maestro {} {}", release.version, words.maestro_no_checksums))?;
+    let staging = Staging::new(&toolchain, "maestro-download", words)?;
     let archive = staging.0.join(NAME);
     log(format!(
-        "Downloading Maestro {} (about 350 MB)…",
-        release.version
+        "{} {} {}",
+        words.maestro_downloading, release.version, words.maestro_size_suffix
     ));
-    let digest = download(&url, &archive, log, &words)?;
-    verify(NAME, &digest, &get_text(&sums, false, &words)?, &words)?;
-    log("Checksum verified. Unpacking…".into());
+    let digest = download(&url, &archive, log, words)?;
+    verify(NAME, &digest, &get_text(&sums, false, words)?, words)?;
+    log(words.download_verified.clone());
     let unpacked = staging.0.join("unpacked");
-    extract(&archive, &unpacked, &words)?;
+    extract(&archive, &unpacked, words)?;
     let target = target.to_path_buf();
-    install_root(&unpacked, &target, "Maestro")?;
+    install_root(&unpacked, &target, "Maestro", words)?;
     log(format!(
-        "Maestro {} is installed in {}.",
+        "Maestro {} {} {}.",
         release.version,
+        words.installed_in,
         target.display()
     ));
     Ok(())
@@ -735,45 +734,55 @@ pub fn uv_asset(os: &str, arch: &str) -> Option<(&'static str, &'static str)> {
 
 /// The pinned uv into `target` (its executable only), verified against the
 /// pinned checksum; nothing happens when that uv is already there.
-pub fn install_uv(target: &Path, log: &Log) -> Result<(), String> {
+pub fn install_uv(target: &Path, log: &Log, words: &Words) -> Result<(), String> {
     if capture(target, &["--version"])
         .is_some_and(|(ok, out)| ok && out.starts_with(&format!("uv {UV_VERSION} ")))
     {
         return Ok(());
     }
-    download_uv(target, std::env::consts::OS, std::env::consts::ARCH, log)
+    download_uv(
+        target,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        log,
+        words,
+    )
 }
 
 /// The pinned uv built for `os` and `arch` into `target` here (a backend's
 /// is copied there from it), verified against the pinned checksum.
-pub fn download_uv(target: &Path, os: &str, arch: &str, log: &Log) -> Result<(), String> {
-    let words = Words::english();
-    let (name, sha256) = uv_asset(os, arch).ok_or("uv has no build for this system.")?;
-    let dir = target.parent().ok_or("uv has nowhere to go.")?;
-    fs::create_dir_all(dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
-    let staging = Staging::new(dir, "uv-download", &words)?;
+pub fn download_uv(
+    target: &Path,
+    os: &str,
+    arch: &str,
+    log: &Log,
+    words: &Words,
+) -> Result<(), String> {
+    let (name, sha256) = uv_asset(os, arch).ok_or_else(|| words.uv_no_build.clone())?;
+    let dir = target.parent().ok_or_else(|| words.uv_no_target.clone())?;
+    fs::create_dir_all(dir)
+        .map_err(|e| format!("{} {}: {e}", words.error_create, dir.display()))?;
+    let staging = Staging::new(dir, "uv-download", words)?;
     let archive = staging.0.join(name);
-    log(format!("Downloading uv {UV_VERSION}…"));
+    log(format!("{} uv {UV_VERSION}…", words.download_downloading));
     let digest = download(
         &format!("https://github.com/astral-sh/uv/releases/download/{UV_VERSION}/{name}"),
         &archive,
         log,
-        &words,
+        words,
     )?;
     if digest != sha256 {
-        return Err(format!(
-            "{name} doesn't match its pinned checksum; refusing to install it."
-        ));
+        return Err(format!("{name} {}", words.uv_pinned_checksum));
     }
     let unpacked = staging.0.join("unpacked");
-    extract(&archive, &unpacked, &words)?;
-    let uv = find_file(&unpacked, "uv").ok_or("The uv download has no uv executable.")?;
-    fs::copy(&uv, target).map_err(|e| format!("Couldn't install uv: {e}"))?;
+    extract(&archive, &unpacked, words)?;
+    let uv = find_file(&unpacked, "uv").ok_or_else(|| words.uv_no_executable.clone())?;
+    fs::copy(&uv, target).map_err(|e| format!("{} uv: {e}", words.error_install))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(target, fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("Couldn't make uv executable: {e}"))?;
+            .map_err(|e| format!("{} {e}", words.uv_cant_chmod))?;
     }
     Ok(())
 }

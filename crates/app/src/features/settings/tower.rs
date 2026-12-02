@@ -10,6 +10,7 @@ use gpui_kit::*;
 
 use super::SettingsView;
 use super::layout::{row, section};
+use crate::features::setup::Words;
 use crate::features::setup::tower::{self, TowerStatus};
 use crate::shared::{language, ui};
 
@@ -47,11 +48,15 @@ impl SettingsView {
         self.tower.log.clear();
         self.tower.note = None;
         let (tx, rx) = async_channel::unbounded::<String>();
+        let words = Words::read(cx);
         self.tower.task = Some(cx.spawn(async move |this, cx| {
             let done = cx.background_executor().spawn(async move {
-                tower::install(&move |line: String| {
-                    let _ = tx.send_blocking(line);
-                })
+                tower::install(
+                    &move |line: String| {
+                        let _ = tx.send_blocking(line);
+                    },
+                    &words,
+                )
             });
             while let Ok(line) = rx.recv().await {
                 let alive = this.update(cx, |this, cx| {
