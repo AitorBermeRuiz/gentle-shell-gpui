@@ -33,9 +33,10 @@
 //! - Orderly close: [`Connection::finish`] queues TLS's `close_notify` behind
 //!   what is queued; the writer shuts the write side once it is out, and the
 //!   reader, discarding what still arrives, closes the rest when the peer
-//!   closes in turn or goes silent. Closing at once instead would discard
-//!   what is queued, or make the kernel reset the connection before the peer
-//!   read it.
+//!   closes in turn, or `silence_limit` after finish at the latest: what
+//!   the peer sends after it, keepalives included, no longer counts as
+//!   heard. Closing at once instead would discard what is queued, or make
+//!   the kernel reset the connection before the peer read it.
 
 use super::Limits;
 use anyhow::{Result, anyhow, bail};
@@ -218,9 +219,10 @@ impl Connection {
     }
 
     /// Close in order: what was sent before goes out, then the connection
-    /// closes once the peer closes too, or after the silence limit. Later
-    /// sends fail, and incoming messages are no longer delivered. Dropping
-    /// the connection afterwards does not cut this short.
+    /// closes once the peer closes too, or within the silence limit of this
+    /// call whatever the peer does; what is still queued then is dropped.
+    /// Later sends fail, and incoming messages are no longer delivered.
+    /// Dropping the connection afterwards does not cut this short.
     pub fn finish(&self) {
         self.wire.finish();
     }
@@ -352,7 +354,10 @@ fn read_lines(
             }
             Err(_) => break,
         };
-        heard = Instant::now();
+        // Once finishing, nothing the peer says keeps the connection open.
+        if !wire.finishing.load(Ordering::SeqCst) {
+            heard = Instant::now();
+        }
         let mut tls = wire.tls.lock().unwrap();
         let mut data = &chunk[..read];
         while open && !data.is_empty() {

@@ -206,7 +206,14 @@ impl SessionView {
                         .timer(Duration::from_millis(timeout))
                         .await;
                     let _ = this.update(cx, |this, cx| {
+                        let open = this.extension.dialogs.len();
                         this.extension.dialogs.retain(|d| d.id != id);
+                        // Unanswered: Pi resolved it, and the devices hear so.
+                        if this.extension.dialogs.len() < open
+                            && let Some(process) = this.process()
+                        {
+                            process.expire_ui(&id);
+                        }
                         this.sync_chrome(cx);
                         cx.notify();
                     });

@@ -14,7 +14,9 @@
 //! A device that does not keep up waits in its backlog, never the tab or
 //! another device; one that falls [`DEVICE_BACKLOG`] records behind is
 //! dropped. Messages are taken from a connection as they arrive and handled
-//! at once on the UI thread.
+//! at once on the UI thread, while the device is still connected: once it
+//! is revoked or the host stops, what it sent and is still waiting is
+//! dropped unread.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -85,6 +87,15 @@ impl Relay {
         self.peers.len()
     }
 
+    /// Messages received from devices and not handled yet.
+    #[cfg(test)]
+    pub(super) fn waiting(&self) -> usize {
+        self.peers
+            .iter()
+            .map(|peer| peer.connection.incoming().len())
+            .sum()
+    }
+
     /// Tell each device what it was attached to, then close each connection
     /// in order, so those messages reach a device that is reading.
     pub(super) fn stop(&mut self) {
@@ -95,6 +106,13 @@ impl Relay {
             }
             peer.connection.finish();
         }
+    }
+
+    /// The device with public key `key` was revoked: its connections are
+    /// no longer served, so nothing it sent and is still waiting is acted
+    /// on, and its attachments stop.
+    pub(super) fn revoke(&mut self, key: &str) {
+        self.peers.retain(|peer| peer.connection.peer_key() != key);
     }
 
     fn peer(&mut self, number: u64) -> Option<&mut Peer> {
@@ -206,7 +224,9 @@ pub(super) fn admit(connection: Connection, cx: &mut App) {
     remote.read_devices();
     cx.spawn(async move |cx| {
         while let Ok(message) = messages.recv().await {
-            cx.update(|cx| handle(number, &message, cx));
+            if !cx.update(|cx| handle(number, &message, cx)) {
+                break;
+            }
         }
         cx.update(|cx| {
             if let Some(relay) = relay_mut(cx) {
@@ -220,23 +240,26 @@ pub(super) fn admit(connection: Connection, cx: &mut App) {
 }
 
 /// Act on one message from device `number` and answer it: an error, and
-/// nothing changed, when it is malformed or can't be done.
-fn handle(number: u64, message: &Value, cx: &mut App) {
-    if !cx.has_global::<Remote>() {
-        return;
+/// nothing changed, when it is malformed or can't be done. `false`, and
+/// nothing done, once the device is no longer connected (revoked, or the
+/// host stopped).
+fn handle(number: u64, message: &Value, cx: &mut App) -> bool {
+    if relay_mut(cx).and_then(|relay| relay.peer(number)).is_none() {
+        return false;
     }
     let reply = match DeviceMessage::parse(message) {
         Ok(parsed) => act(number, parsed, cx),
         Err(reason) => Err(reason),
     };
     let reply = match reply {
-        Ok(None) => return,
+        Ok(None) => return true,
         Ok(Some(reply)) => reply,
         Err(reason) => wire::error(message, &reason),
     };
     if let Some(peer) = cx.global_mut::<Remote>().relay.peer(number) {
         let _ = peer.connection.send(&reply);
     }
+    true
 }
 
 fn act(number: u64, message: DeviceMessage, cx: &mut App) -> Result<Option<Value>, String> {

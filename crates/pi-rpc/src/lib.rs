@@ -95,8 +95,18 @@ impl Taps {
         });
     }
 
+    /// The dialog `id` ended unanswered, and Pi resolved it as it does a
+    /// cancel: forget it, and give the taps the cancel, as `respond_ui`
+    /// would have written it.
+    fn unanswered(&mut self, id: &str) {
+        self.open.retain(|(open, _, _)| open != id);
+        if !self.sinks.is_empty() {
+            self.publish(&json!({"type": "extension_ui_response", "id": id, "cancelled": true}));
+        }
+    }
+
     /// Forget the open dialogs whose timeout has passed: the agent resolved
-    /// them itself.
+    /// them itself. [`PiProcess::expire_ui`] tells the taps.
     fn expire(&mut self) {
         let now = Instant::now();
         self.open
@@ -279,7 +289,10 @@ impl PiProcess {
     /// Copy to `sink`, in the order the backend wrote them, the dialogs
     /// still open and then every record from now on: events, UI requests,
     /// the responses to [`Self::relay`] requests, and each
-    /// `extension_ui_response` [`Self::respond_ui`] writes. Nothing is ever
+    /// `extension_ui_response` [`Self::respond_ui`] writes. A dialog that
+    /// ends unanswered comes as a cancel too, as Pi resolves it: when its
+    /// run is aborted (an `agent_settled` with `aborted`: Pi writes nothing
+    /// for the dialog itself) or [`Self::expire_ui`]. Nothing is ever
     /// waited for: `sink` is closed when it is full, and when the backend's
     /// output ends ([`Self::ended`]). The tab's own stream is not affected.
     pub fn tap(&self, sink: async_channel::Sender<Value>) {
@@ -300,6 +313,13 @@ impl PiProcess {
     /// Whether the backend's output has ended: no record comes any more.
     pub fn ended(&self) -> bool {
         self.taps.lock().unwrap().ended
+    }
+
+    /// The dialog `id`'s `timeout` passed unanswered: Pi resolved it as a
+    /// cancel. Nothing is written; the taps get the cancel (see
+    /// [`Self::tap`]) and later taps no longer get the dialog.
+    pub fn expire_ui(&self, id: &str) {
+        self.taps.lock().unwrap().unanswered(id);
     }
 
     /// Answer an `extension_ui_request` dialog.
@@ -495,6 +515,13 @@ fn read_records(
                 if !taps.sinks.is_empty() {
                     taps.publish(&event);
                 }
+                // The run's abort resolved every dialog waiting on it.
+                if event["type"] == "agent_settled" && event["aborted"] == true {
+                    let open: Vec<String> = taps.open.iter().map(|(id, _, _)| id.clone()).collect();
+                    for id in open {
+                        taps.unanswered(&id);
+                    }
+                }
                 Incoming::Event(event)
             }
             Ok(Record::Empty) => continue,
@@ -576,7 +603,8 @@ mod tests {
     }
 
     /// A stand-in backend: `ask` raises dialog `q1` and an event, `fail`
-    /// also writes a failed response nobody asked for; every command but an
+    /// also writes a failed response nobody asked for, `abort` writes the
+    /// aborted run's `agent_settled`; every command but an
     /// `extension_ui_response` is answered with success.
     #[cfg(unix)]
     fn stand_in() -> (Arc<PiProcess>, async_channel::Receiver<Incoming>) {
@@ -586,6 +614,7 @@ mod tests {
   case "$line" in
     *'"type":"ask"'*) printf '{"type":"extension_ui_request","id":"q1","method":"confirm","title":"Go?"}\n{"type":"tick"}\n' ;;
     *'"type":"fail"'*) printf '{"type":"response","id":"nobody","command":"fail","success":false,"error":"no"}\n' ;;
+    *'"type":"abort"'*) printf '{"type":"agent_settled","aborted":true}\n' ;;
   esac
   printf '{"type":"response","id":"%s","command":"x","success":true,"data":{}}\n' "$id"
 done"#;
@@ -651,6 +680,48 @@ done"#;
         assert!(tapped.is_closed() && !process.ended());
         let tab: Vec<Incoming> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         assert_eq!(tab.len(), 4 + 2 * 8, "the tab missed records");
+        process.shutdown(Duration::ZERO);
+    }
+
+    /// Pi resolves a dialog whose run is aborted without writing anything
+    /// for it; the aborted run's `agent_settled` is what the backend writes.
+    /// The taps get each open dialog as cancelled, and a later tap no longer
+    /// gets it.
+    #[cfg(unix)]
+    #[test]
+    fn an_aborted_run_takes_its_open_dialogs_out_of_the_taps() {
+        // The next record within 10 s, or `Null`.
+        let next = |tapped: &async_channel::Receiver<Value>| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Ok(record) = tapped.try_recv() {
+                    return record;
+                }
+                if Instant::now() > deadline {
+                    return Value::Null;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let (process, _rx) = stand_in();
+        let (sink, tapped) = async_channel::bounded(16);
+        process.tap(sink);
+        pollster::block_on(process.request(json!({"type": "ask"}))).unwrap();
+        assert_eq!(next(&tapped)["id"], "q1");
+        assert_eq!(next(&tapped)["type"], "tick");
+        pollster::block_on(process.request(json!({"type": "abort"}))).unwrap();
+        assert_eq!(
+            next(&tapped),
+            json!({"type": "agent_settled", "aborted": true})
+        );
+        assert_eq!(
+            next(&tapped),
+            json!({"type": "extension_ui_response", "id": "q1", "cancelled": true})
+        );
+        let (later, late) = async_channel::bounded(16);
+        process.tap(later);
+        let id = process.relay(json!({"type": "noop"})).unwrap();
+        assert_eq!(next(&late)["id"], id);
         process.shutdown(Duration::ZERO);
     }
 

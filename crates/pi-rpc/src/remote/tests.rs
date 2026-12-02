@@ -830,6 +830,28 @@ fn a_finished_connection_delivers_what_it_queued_before_it_closes() {
 }
 
 #[test]
+fn a_finished_connection_ends_within_the_silence_limit_even_if_the_peer_pings() {
+    let temp = TempDir::new("finish-stalled");
+    let (_host, _listener, _client, served) = both_with(&temp, short_liveness());
+    let wire = served.wire();
+    // The client takes none of these: its reader stops at
+    // `INCOMING_MESSAGES` while its writer goes on pinging.
+    for n in 0..(INCOMING_MESSAGES + 6) {
+        served.send(&json!({"n": n})).unwrap();
+    }
+    served.finish();
+    drop(served);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while wire.strong_count() > 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the finished connection outlived its silence limit"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn revoking_a_device_closes_its_live_connections_and_only_those() {
     let temp = TempDir::new("revoke-live");
     let (host, listener) = start(&temp.join("host"));

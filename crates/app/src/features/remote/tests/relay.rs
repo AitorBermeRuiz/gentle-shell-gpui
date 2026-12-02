@@ -14,8 +14,8 @@ use crate::features::session::SessionView;
 /// A stand-in for `gentle-shell --mode rpc`: it appends each command to
 /// the file its first argument names and answers it with success and the
 /// command's `tag`. `ticks` also writes five numbered events, `flood` 50
-/// of 64 KiB, `ask` a confirm dialog whose id is the tag, and `name` renames
-/// the session to the tag.
+/// of 64 KiB, `ask` a confirm dialog whose id is the tag, `ask_timed` one
+/// that expires after 200 ms, and `name` renames the session to the tag.
 const STAND_IN: &str = r#"pad=$(head -c 65536 /dev/zero | tr '\0' x)
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$1"
@@ -29,6 +29,7 @@ while IFS= read -r line; do
     *'"type":"ticks"'*) for n in 1 2 3 4 5; do printf '{"type":"tick","n":%s}\n' $n; done ;;
     *'"type":"flood"'*) n=0; while [ $n -lt 50 ]; do printf '{"type":"flood","n":%s,"pad":"%s"}\n' $n "$pad"; n=$((n+1)); done ;;
     *'"type":"ask"'*) printf '{"type":"extension_ui_request","id":"%s","method":"confirm","title":"Go?","message":"Sure?"}\n' "$tag" ;;
+    *'"type":"ask_timed"'*) printf '{"type":"extension_ui_request","id":"%s","method":"confirm","title":"Go?","message":"Sure?","timeout":200}\n' "$tag" ;;
     *'"type":"name"'*) printf '{"type":"session_info_changed","name":"%s"}\n' "$tag" ;;
   esac
   printf '{"type":"response","id":"%s","command":"x","success":true,"data":%s}\n' "$id" "$data"
@@ -343,6 +344,60 @@ fn the_first_answer_to_a_question_wins_and_everyone_sees_it_resolved(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn a_question_that_expires_is_resolved_for_attached_devices(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("relay-expire");
+    let (view, cx) = hosting(&scratch, cx);
+    let phone = device(&scratch, "phone", cx);
+    attach(&phone, &view, cx);
+
+    window_request(&view, json!({"type": "ask_timed", "tag": "q1"}), cx);
+    assert_eq!(expect(&phone, "event", cx)["record"]["id"], "q1");
+    // `next` moves the app's clock on, so the question's timeout passes.
+    let resolved = expect(&phone, "resolved", cx);
+    assert_eq!(
+        (&resolved["session"], &resolved["id"]),
+        (&json!(id(&view)), &json!("q1"))
+    );
+    assert!(!view.read_with(cx, |view, _| view.needs_you()));
+    let tablet = device(&scratch, "tablet", cx);
+    assert_eq!(attach(&tablet, &view, cx)["questions"], json!([]));
+    // Nothing was written for it: Pi resolved it itself.
+    assert!(read(&scratch, "agent", "extension_ui_response").is_empty());
+}
+
+#[gpui_kit::test]
+fn a_revoked_device_s_queued_requests_never_reach_the_backend(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("relay-revoke");
+    let (view, cx) = hosting(&scratch, cx);
+    let phone = device(&scratch, "phone", cx);
+    attach(&phone, &view, cx);
+    for n in 0..5 {
+        phone
+            .send(
+                &json!({"type": "request", "session": id(&view), "id": format!("r{n}"),
+                "command": {"type": "echo", "tag": "late"}}),
+            )
+            .unwrap();
+    }
+    // All five wait for the app, which is not run meanwhile.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while cx.update(|_, cx| get(cx).unwrap().relay.waiting()) < 5 {
+        assert!(Instant::now() < deadline, "the requests never arrived");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let key = Identity::load_or_create(&scratch.0.join("phone"))
+        .unwrap()
+        .public_key();
+    cx.update(|_, cx| super::super::revoke(&key, cx));
+    for _ in 0..50 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(read(&scratch, "agent", "echo").is_empty());
+    assert_eq!(cx.update(|_, cx| get(cx).unwrap().connections()), 0);
+}
+
+#[gpui_kit::test]
 fn a_malformed_or_unknown_message_gets_an_error_and_changes_nothing(cx: &mut TestAppContext) {
     let scratch = Scratch::new("relay-malformed");
     let (view, cx) = hosting(&scratch, cx);
@@ -372,6 +427,8 @@ fn a_malformed_or_unknown_message_gets_an_error_and_changes_nothing(cx: &mut Tes
             "command": {"type": "extension_ui_response", "id": "q", "confirmed": true}}),
         json!({"type": "request", "session": session, "id": "3",
             "command": {"type": "prompt", "message": "/gentle:desktop {}"}}),
+        json!({"type": "request", "session": session, "id": "4",
+            "command": {"type": "prompt", "message": "/gentle-ui:event {}"}}),
         json!({"type": "answer", "session": session, "id": "q", "confirmed": true}),
     ] {
         phone.send(&message).unwrap();

@@ -30,7 +30,10 @@ mod tests;
 /// A loopback port for a test host, free when chosen. It comes from
 /// 20000-29999, which no system hands out for port 0 (the ephemeral ranges
 /// start at 32768 or 49152), so tests that bind port 0 in parallel can't
-/// take it between this choice and the host's listen.
+/// take it between this choice and the host's listen. A port counts as free
+/// when nothing answers on it: probing by binding would leave a listening
+/// socket that a child another test is forking can hold on to until it
+/// execs, and the host's listen would then fail.
 #[cfg(test)]
 pub(crate) fn test_port() -> u16 {
     use std::sync::atomic::{AtomicU16, Ordering};
@@ -38,7 +41,11 @@ pub(crate) fn test_port() -> u16 {
     let start = (std::process::id() % 10_000) as u16;
     (0..10_000)
         .map(|_| 20_000 + (start + NEXT.fetch_add(1, Ordering::SeqCst)) % 10_000)
-        .find(|port| std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, *port)).is_ok())
+        .find(|port| {
+            let address = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, *port));
+            std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_millis(200))
+                .is_err()
+        })
         .expect("a free port in 20000-29999")
 }
 
@@ -319,7 +326,8 @@ pub fn new_pairing(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Remove the device with public key `key`; its live connections close.
+/// Remove the device with public key `key`; its live connections close, and
+/// nothing it sent that is still waiting is acted on.
 pub fn revoke(key: &str, cx: &mut App) {
     if !cx.has_global::<Remote>() {
         return;
@@ -329,7 +337,10 @@ pub fn revoke(key: &str, cx: &mut App) {
         return;
     };
     match host.revoke(key) {
-        Ok(_) => remote.read_devices(),
+        Ok(_) => {
+            remote.relay.revoke(key);
+            remote.read_devices();
+        }
         Err(err) => remote.devices_error = Some(format!("{err:#}")),
     }
     cx.refresh_windows();

@@ -12,8 +12,9 @@
 //! - `{"type":"detach","session":"…"}`: the host answers `detached`.
 //! - `{"type":"request","session":"…","id":"…","command":{…}}`: any RPC
 //!   command of an attached session; the host answers `response` with the
-//!   device's `id`. Answers to questions go in `answer`, and Desktop requests
-//!   (`/gentle:desktop` prompts) are not relayed.
+//!   device's `id`. Answers to questions go in `answer`, and prompts the
+//!   window's own channels correlate (`/gentle:desktop`, `/gentle-ui:event`)
+//!   are not relayed.
 //! - `{"type":"answer","session":"…","id":"…","confirmed":true}` (or
 //!   `"value":"…"`, or `"cancelled":true`): answers the attached session's
 //!   question `id`. The first answer wins, from the window or any device.
@@ -28,7 +29,8 @@
 //! - `{"type":"event","session":"…","record":{…}}`
 //! - `{"type":"response","session":"…","id":"…","record":{…}}`: the
 //!   backend's response record, its `id` the device's.
-//! - `{"type":"resolved","session":"…","id":"…"}`: a question was answered.
+//! - `{"type":"resolved","session":"…","id":"…"}`: a question was answered,
+//!   or ended unanswered (its timeout passed, or its run was aborted).
 //! - `{"type":"detached","session":"…","reason":"…"}`: on `detach`, when the
 //!   session closes or its backend stops, and when the host stops.
 //! - `{"type":"error","message":"…"}`, with the `session` and `id` of the
@@ -40,6 +42,12 @@ use serde_json::{Map, Value, json};
 
 /// The longest session or request id a device may send.
 const ID_LIMIT: usize = 256;
+
+/// Prompts a device may not send, because their answers reach the window by
+/// a channel of its own: the Desktop channel's requests, and the generative
+/// UI's events, whose outcome the window takes by surface id
+/// (`gentle_core::genui::EVENT_COMMAND`).
+const WINDOW_PROMPTS: [&str; 2] = [PROMPT_COMMAND, "/gentle-ui:event"];
 
 /// A message from a device, validated.
 #[derive(Debug, Clone)]
@@ -106,22 +114,35 @@ fn command(command: &Value) -> Result<Value, String> {
     };
     match object.get("type").and_then(Value::as_str) {
         None | Some("") => return Err("a command needs a type".into()),
-        Some("extension_ui_response") => {
+        Some(kind) if starts_with(kind, "extension_ui_response") => {
             return Err("questions are answered with an answer message".into());
         }
         Some(_) => {}
     }
-    if object
-        .get("message")
-        .and_then(Value::as_str)
-        .is_some_and(|text| text.trim_start().starts_with(PROMPT_COMMAND))
-    {
-        return Err("Desktop requests are not relayed".into());
+    match object.get("message") {
+        None => {}
+        Some(Value::String(text)) => {
+            if WINDOW_PROMPTS
+                .iter()
+                .any(|prefix| starts_with(text, prefix))
+            {
+                return Err("prompts for the window's own channels are not relayed".into());
+            }
+        }
+        Some(_) => return Err("a command's message must be text".into()),
     }
     let mut object: Map<String, Value> = object.clone();
     // The host numbers it.
     object.remove("id");
     Ok(Value::Object(object))
+}
+
+/// Whether `text` starts with `prefix`, in any case and after any leading
+/// whitespace or byte order marks.
+fn starts_with(text: &str, prefix: &str) -> bool {
+    let text = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    text.get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
 }
 
 fn answer(message: &Value) -> Result<UiAnswer, String> {
@@ -238,6 +259,88 @@ mod tests {
             assert!(
                 refused.as_ref().is_err_and(|reason| !reason.is_empty()),
                 "{message}"
+            );
+        }
+    }
+
+    fn request(command: Value) -> Value {
+        json!({"type": "request", "session": "7", "id": "1", "command": command})
+    }
+
+    #[test]
+    fn commands_that_bypass_the_tab_are_refused_however_they_are_spelled() {
+        let mut refused = Vec::new();
+        for prefix in ["/gentle:desktop", "/gentle-ui:event"] {
+            let spellings = [
+                prefix.to_string(),
+                prefix.to_uppercase(),
+                prefix.replacen("/gentle", "/Gentle", 1),
+                format!("{prefix}:2"),
+            ];
+            for lead in [
+                "",
+                " ",
+                "   ",
+                "\t",
+                "\n",
+                "\u{a0}",
+                "\u{feff}",
+                " \u{feff}\t",
+            ] {
+                for spelled in &spellings {
+                    for kind in ["prompt", "steer", "follow_up"] {
+                        let message = format!("{lead}{spelled} {{}}");
+                        refused.push(request(json!({"type": kind, "message": message})));
+                    }
+                }
+            }
+        }
+        for kind in [
+            "extension_ui_response",
+            "EXTENSION_UI_RESPONSE",
+            "Extension_Ui_Response",
+            " extension_ui_response",
+            "\textension_ui_response",
+            "\u{a0}extension_ui_response",
+            "\u{feff}extension_ui_response",
+        ] {
+            refused.push(request(json!({"type": kind, "id": "q", "cancelled": true})));
+        }
+        for message in [
+            json!(5),
+            json!(null),
+            json!(true),
+            json!(["/gentle:desktop {}"]),
+        ] {
+            refused.push(request(json!({"type": "prompt", "message": message})));
+        }
+        let long = "x".repeat(ID_LIMIT + 1);
+        let wide = format!("{}é", "x".repeat(ID_LIMIT - 1));
+        for id in [long, wide] {
+            refused.push(json!({"type": "attach", "session": id}));
+            refused.push(json!({"type": "request", "session": "7", "id": id,
+                "command": {"type": "abort"}}));
+        }
+        for message in refused {
+            let parsed = DeviceMessage::parse(&message);
+            assert!(
+                parsed.as_ref().is_err_and(|reason| !reason.is_empty()),
+                "{message} was not refused"
+            );
+        }
+
+        let longest = "x".repeat(ID_LIMIT);
+        for message in [
+            json!({"type": "attach", "session": longest}),
+            json!({"type": "request", "session": longest, "id": longest,
+                "command": {"type": "abort"}}),
+            request(json!({"type": "prompt", "message": "run /gentle:desktop later"})),
+            request(json!({"type": "steer", "message": "/gentle:guide"})),
+            request(json!({"type": "abort"})),
+        ] {
+            assert!(
+                DeviceMessage::parse(&message).is_ok(),
+                "{message} was refused"
             );
         }
     }
