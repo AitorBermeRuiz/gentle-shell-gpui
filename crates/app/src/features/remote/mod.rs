@@ -332,9 +332,9 @@ pub fn new_pairing(cx: &mut App) {
 }
 
 /// Remove the device with public key `key`; its live connections close,
-/// nothing it sent that is still waiting is acted on, and the current run
-/// of each session where it has a request in flight or started the run is
-/// aborted.
+/// and nothing it sent that is still waiting is acted on. What it already
+/// started (a run, a shell command) keeps going until it ends or the window
+/// stops it.
 pub fn revoke(key: &str, cx: &mut App) {
     if !cx.has_global::<Remote>() {
         return;

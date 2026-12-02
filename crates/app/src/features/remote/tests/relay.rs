@@ -17,11 +17,11 @@ use crate::features::session::SessionView;
 /// of 64 KiB, `ask` a confirm dialog whose id is the tag, `ask_timed` one
 /// that expires after 200 ms, `abort_run` the aborted run's
 /// `agent_settled`, and `name` renames the session to the tag. `prompt`
-/// is answered as a run that started, and `bash` never.
+/// is answered as a run that started.
 const STAND_IN: &str = r#"pad=$(head -c 65536 /dev/zero | tr '\0' x)
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$1"
-  case "$line" in *extension_ui_response*|*'"type":"bash"'*) continue ;; esac
+  case "$line" in *extension_ui_response*) continue ;; esac
   id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
   tag=$(printf '%s' "$line" | sed -n 's/.*"tag":"\([^"]*\)".*/\1/p')
   data="{\"tag\":\"$tag\"}"
@@ -838,75 +838,56 @@ fn a_connection_taken_while_the_device_list_cannot_be_read_is_refused_with_a_rea
     drop(phone);
 }
 
-/// Revoking a device aborts what it set going: a request it still waits on
-/// (a `bash` the backend has not answered) and a run its prompt started
-/// that has not settled. A run that settled is not aborted.
+/// Revoking a device sends nothing to the backend on its behalf: a run
+/// its prompt started is not aborted, and what it had queued (a request and
+/// a shell command) is dropped. The window can still stop the run itself.
 #[gpui_kit::test]
-fn revoking_a_device_aborts_its_runs_and_requests_still_in_flight(cx: &mut TestAppContext) {
-    let scratch = Scratch::new("relay-revoke-abort");
+fn revoking_a_device_sends_nothing_for_it_and_leaves_its_run_to_the_window(
+    cx: &mut TestAppContext,
+) {
+    let scratch = Scratch::new("relay-revoke-run");
     let (view, cx) = hosting(&scratch, cx);
-    let second = agent(&scratch, "second", cx);
-    let third = agent(&scratch, "third", cx);
     let phone = device(&scratch, "phone", cx);
-    for session in [&view, &second, &third] {
-        attach(&phone, session, cx);
-    }
-    let request = |session: &Entity<SessionView>, id: &str, command: Value| json!({"type": "request", "session": self::id(session), "id": id, "command": command});
+    attach(&phone, &view, cx);
+    let request = |id: &str, command: Value| json!({"type": "request", "session": self::id(&view), "id": id, "command": command});
+    phone
+        .send(&request("p", json!({"type": "prompt", "message": "go"})))
+        .unwrap();
+    let started = expect(&phone, "response", cx);
+    assert_eq!(started["id"], "p");
+    assert_eq!(started["record"]["data"]["disposition"], "started");
+    // Both wait for the app, which is not run meanwhile.
+    phone
+        .send(&request("e", json!({"type": "echo", "tag": "late"})))
+        .unwrap();
     phone
         .send(&request(
-            &view,
             "b",
             json!({"type": "bash", "command": "sleep 100"}),
         ))
         .unwrap();
-    phone
-        .send(&request(
-            &second,
-            "p",
-            json!({"type": "prompt", "message": "go"}),
-        ))
-        .unwrap();
-    assert_eq!(expect(&phone, "response", cx)["id"], "p");
-    phone
-        .send(&request(
-            &third,
-            "q",
-            json!({"type": "prompt", "message": "go"}),
-        ))
-        .unwrap();
-    assert_eq!(expect(&phone, "response", cx)["id"], "q");
-    window_request(&third, json!({"type": "abort_run"}), cx);
-    assert_eq!(
-        expect(&phone, "event", cx)["record"]["type"],
-        "agent_settled"
-    );
     let deadline = Instant::now() + Duration::from_secs(10);
-    while read(&scratch, "agent", "bash").is_empty() {
-        assert!(
-            Instant::now() < deadline,
-            "the bash never reached the backend"
-        );
+    while cx.update(|_, cx| get(cx).unwrap().relay.waiting()) < 2 {
+        assert!(Instant::now() < deadline, "the requests never arrived");
         std::thread::sleep(Duration::from_millis(5));
     }
-    let aborts_before = read(&scratch, "third", "abort").len();
 
     cx.update(|_, cx| super::super::revoke(&key_of(&scratch, "phone"), cx));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while read(&scratch, "agent", "abort").is_empty()
-        || read(&scratch, "second", "abort").is_empty()
-    {
-        assert!(Instant::now() < deadline, "no abort reached the backends");
+    for _ in 0..50 {
         cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(20));
     }
-    for _ in 0..20 {
-        cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(10));
+    for kind in ["abort", "abort_bash", "echo", "bash"] {
+        let sent = read(&scratch, "agent", kind);
+        assert!(
+            sent.is_empty(),
+            "after revoke: {kind} reached the backend: {sent:?}"
+        );
     }
-    assert_eq!(read(&scratch, "agent", "abort").len(), 1);
-    assert_eq!(read(&scratch, "second", "abort").len(), 1);
-    assert_eq!(read(&scratch, "third", "abort").len(), aborts_before);
     assert_eq!(cx.update(|_, cx| get(cx).unwrap().connections()), 0);
+
+    window_request(&view, json!({"type": "abort"}), cx);
+    assert_eq!(read(&scratch, "agent", "abort").len(), 1);
 }
 
 /// A timed question whose run is aborted is resolved once: its timeout

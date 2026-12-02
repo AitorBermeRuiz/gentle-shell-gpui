@@ -19,9 +19,9 @@
 //! dropped unread. A connection is served only if, when the app takes it,
 //! a fresh read of the device list has its device and it is still open, so
 //! one revoked before then is never served; when that read fails, the
-//! device is told it is refused and why. Revoking a device also aborts the
-//! current run of each session where it has a request in flight or started
-//! the run.
+//! device is told it is refused and why. Revoking sends nothing to a
+//! backend on the device's behalf: work it already started there (a run, a
+//! shell command) keeps going until it ends or the window stops it.
 //!
 //! A forwarder runs on another thread and doesn't stop at once when its
 //! attachment goes, so it sends only through its attachment's [`Gate`],
@@ -29,7 +29,6 @@
 //! `detached` the device gets then.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -87,24 +86,9 @@ struct Attachment {
     number: u64,
     /// The device's id of each request in flight, by the backend's.
     pending: Pending,
-    /// The device started the session's current run (a prompt, steer or
-    /// follow-up it sent was accepted) and no `agent_settled` came since.
-    running: Arc<AtomicBool>,
     gate: Gate,
     process: Weak<PiProcess>,
     _forward: Task<()>,
-}
-
-impl Attachment {
-    /// Abort the session's current run when the device has a request in
-    /// flight there or started that run: what it set going stops. The
-    /// abort stops the whole run, whoever else queued work into it.
-    fn abort_work(&self) {
-        let busy = self.running.load(Ordering::SeqCst) || !self.pending.lock().unwrap().is_empty();
-        if busy && let Some(process) = self.process.upgrade() {
-            let _ = process.relay(json!({"type": "abort"}));
-        }
-    }
 }
 
 impl Drop for Attachment {
@@ -165,18 +149,11 @@ impl Relay {
         }
     }
 
-    /// The device with public key `key` was revoked: the runs and requests
-    /// it set going are aborted ([`Attachment::abort_work`]), and its
-    /// connections are no longer served, so nothing it sent and is still
-    /// waiting is acted on, and its attachments stop.
+    /// The device with public key `key` was revoked: its connections are
+    /// no longer served, so nothing it sent and is still waiting is acted
+    /// on, and its attachments stop. Nothing is sent for it: what it already
+    /// started keeps going until it ends or the window stops it.
     pub(super) fn revoke(&mut self, key: &str) {
-        let revoked = self
-            .peers
-            .iter()
-            .filter(|peer| peer.connection.peer_key() == key);
-        for attachment in revoked.flat_map(|peer| &peer.attached) {
-            attachment.abort_work();
-        }
         self.peers.retain(|peer| peer.connection.peer_key() != key);
     }
 
@@ -436,14 +413,12 @@ fn attach(number: u64, session: String, cx: &mut App) -> Result<(), String> {
     relay.counter += 1;
     let serial = relay.counter;
     let pending = Pending::default();
-    let running = Arc::<AtomicBool>::default();
     let gate = Gate::default();
     let forwarder = Forwarder {
         session: session.clone(),
         connection,
         records,
         pending: pending.clone(),
-        running: running.clone(),
         gate: gate.clone(),
         process: Arc::downgrade(&process),
         executor: cx.background_executor().clone(),
@@ -457,7 +432,6 @@ fn attach(number: u64, session: String, cx: &mut App) -> Result<(), String> {
             session,
             number: serial,
             pending,
-            running,
             gate,
             process: Arc::downgrade(&process),
             _forward: forward,
@@ -507,7 +481,6 @@ struct Forwarder {
     connection: Arc<Connection>,
     records: async_channel::Receiver<Value>,
     pending: Pending,
-    running: Arc<AtomicBool>,
     gate: Gate,
     process: Weak<PiProcess>,
     executor: BackgroundExecutor,
@@ -592,9 +565,7 @@ impl Forwarder {
     /// Send `record` as the relay message it makes: a response to one of
     /// this device's requests with its id back, an answer written as
     /// `resolved`, anything else as an event. Other responses are not this
-    /// device's. A response that started or joined a run (a `disposition`
-    /// other than `handled`) marks the device as running it, until an
-    /// `agent_settled`.
+    /// device's.
     async fn forward(&self, record: Value) -> Result<(), End> {
         let message = match record["type"].as_str() {
             Some("response") => {
@@ -602,20 +573,10 @@ impl Forwarder {
                 let Some(id) = self.pending.lock().unwrap().remove(ours) else {
                     return Ok(());
                 };
-                if record["data"]["disposition"]
-                    .as_str()
-                    .is_some_and(|disposition| disposition != "handled")
-                {
-                    self.running.store(true, Ordering::SeqCst);
-                }
                 wire::response(&self.session, &id, record)
             }
             Some("extension_ui_response") => {
                 wire::resolved(&self.session, record["id"].as_str().unwrap_or_default())
-            }
-            Some("agent_settled") => {
-                self.running.store(false, Ordering::SeqCst);
-                wire::event(&self.session, record)
             }
             _ => wire::event(&self.session, record),
         };
@@ -654,6 +615,7 @@ fn is_question(record: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::SystemTime;
 
     use gpui_kit::{Task, TestAppContext};
@@ -661,8 +623,7 @@ mod tests {
 
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
     use super::{
-        Arc, AtomicBool, Attachment, DEVICE_BACKLOG, Duration, Forwarder, Gate, Ordering, Pending,
-        Weak, json, wire,
+        Arc, Attachment, DEVICE_BACKLOG, Duration, Forwarder, Gate, Pending, Weak, json, wire,
     };
 
     /// On real threads, as in the app: an attachment goes and its device is
@@ -691,7 +652,6 @@ mod tests {
             session: "s".into(),
             number: 1,
             pending: Pending::default(),
-            running: Arc::default(),
             gate: Gate::default(),
             process: Weak::new(),
             _forward: Task::ready(()),
@@ -701,7 +661,6 @@ mod tests {
             connection: connection.clone(),
             records,
             pending: attachment.pending.clone(),
-            running: attachment.running.clone(),
             gate: attachment.gate.clone(),
             process: Weak::new(),
             executor: cx.executor(),
