@@ -13,7 +13,7 @@ use super::edits::{Editable, Words, counted, fresh_id, list_names, plural};
 use super::form::is_date;
 use super::layout::{self, EdgePath, Point, Rect};
 use super::style::Tint;
-use crate::usage::time::{civil_from_days, days_from_civil};
+use crate::usage::time::{civil_from_days, days_from_civil, short_date};
 
 pub const MAX_TASKS: usize = 200;
 /// The longest a task (or the whole timeline) may run, in days.
@@ -33,22 +33,6 @@ pub fn day_of(s: &str) -> Option<i64> {
 pub fn date_of(day: i64) -> String {
     let (y, m, d) = civil_from_days(day);
     format!("{y:04}-{m:02}-{d:02}")
-}
-
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
-/// "Mar 4".
-pub fn short_date(day: i64) -> String {
-    let (_, m, d) = civil_from_days(day);
-    format!("{} {d}", MONTHS[(m - 1) as usize])
-}
-
-/// "Mar 2026".
-pub fn month_label(day: i64) -> String {
-    let (y, m, _) = civil_from_days(day);
-    format!("{} {y}", MONTHS[(m - 1) as usize])
 }
 
 /// The day of the month (1-based) and whether `day` is a Monday.
@@ -664,11 +648,19 @@ impl Editable for Timeline {
     }
 
     fn describe(change: &Change, before: &Self, after: &Self) -> String {
+        // The sentence is the change list's, sent to the agent rather than
+        // drawn, so its dates stay in English.
+        let catalog = crate::locale::Catalog::builtin();
+        let read = |key: &'static str| catalog.text(crate::locale::DEFAULT, key).to_string();
         let span = |t: &Task| {
             if t.start == t.end {
-                short_date(t.start)
+                short_date(t.start, &read)
             } else {
-                format!("{} – {}", short_date(t.start), short_date(t.end))
+                format!(
+                    "{} – {}",
+                    short_date(t.start, &read),
+                    short_date(t.end, &read)
+                )
             }
         };
         match change {
@@ -939,8 +931,8 @@ pub fn counts(timeline: &Timeline, text: &dyn Fn(&'static str) -> String) -> Str
     format!(
         "{} · {} – {}",
         counted(timeline.tasks.len(), TASKS, text),
-        short_date(first),
-        short_date(last)
+        short_date(first, text),
+        short_date(last, text)
     )
 }
 
@@ -989,8 +981,16 @@ mod tests {
         assert_eq!(date_of(day("2024-02-29")), "2024-02-29");
         assert_eq!(day("1970-01-02"), 1);
         assert_eq!(day_of("2026-02-30"), None);
-        assert_eq!(short_date(day("2026-03-04")), "Mar 4");
         assert_eq!(day_parts(day("2026-03-02")), (2, true));
+    }
+
+    #[test]
+    fn the_header_dates_read_as_the_language_writes_them() {
+        let catalog = crate::locale::Catalog::builtin();
+        let english = |key: &'static str| catalog.text("en", key).to_string();
+        let spanish = |key: &'static str| catalog.text("es", key).to_string();
+        assert_eq!(counts(&sample(), &english), "4 tasks · Mar 2 – Mar 20");
+        assert_eq!(counts(&sample(), &spanish), "4 tareas · 2 mar – 20 mar");
     }
 
     #[test]
