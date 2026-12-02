@@ -158,7 +158,11 @@ impl SettingsView {
         let switch = cx.listener(|this, index: &usize, _, cx| {
             if let Some(setting) = remote::get(cx).map(|remote| remote.setting().clone()) {
                 match setting.switched(*index == 1) {
-                    Ok(setting) => remote::set(setting, cx),
+                    Ok(setting) => {
+                        // A refusal from an earlier On no longer applies.
+                        this.remote.refused[Field::Reach.index()] = None;
+                        remote::set(setting, cx)
+                    }
                     Err(reason) => this.remote.refused[Field::Reach.index()] = Some(reason),
                 }
             }

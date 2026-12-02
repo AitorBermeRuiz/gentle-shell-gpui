@@ -345,3 +345,81 @@ fn a_failed_save_is_kept_and_the_choice_still_applies(cx: &mut TestAppContext) {
         assert!(!remote.setting().enabled);
     });
 }
+
+#[gpui_kit::test]
+fn switching_on_again_after_a_failed_listen_retries(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("retry");
+    scratch.start(cx);
+    let port = free_port();
+    let busy = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+    cx.update(|cx| set(on(port), cx));
+    cx.update(|cx| assert_eq!(listening(cx), None));
+
+    // The port is free now: choosing On again listens.
+    drop(busy);
+    cx.update(|cx| set(on(port), cx));
+    cx.update(|cx| assert_eq!(listening(cx), Some(local(port))));
+}
+
+#[gpui_kit::test]
+fn a_code_dies_across_an_app_restart(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let scratch = Scratch::new("restart-code");
+    scratch.start(cx);
+    let port = free_port();
+    cx.update(|cx| set(on(port), cx));
+    cx.update(new_pairing);
+    let link = shown_link(cx);
+    scratch.start(cx);
+    cx.update(|cx| assert_eq!(listening(cx), Some(local(port))));
+    let late = Identity::load_or_create(&scratch.0.join("late")).unwrap();
+    assert_host_refuses_code(&link, &late);
+}
+
+#[gpui_kit::test]
+fn a_code_dies_when_only_the_listen_address_changes(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let scratch = Scratch::new("listen-code");
+    scratch.start(cx);
+    let port = free_port();
+    cx.update(|cx| set(on(port), cx));
+    cx.update(new_pairing);
+    let link = shown_link(cx);
+    cx.update(|cx| {
+        set(
+            RemoteHost {
+                listen: Ipv4Addr::UNSPECIFIED.into(),
+                ..on(port)
+            },
+            cx,
+        )
+    });
+    cx.update(|cx| assert_eq!(listening(cx).map(|a| a.port()), Some(port)));
+    let late = Identity::load_or_create(&scratch.0.join("late")).unwrap();
+    assert_host_refuses_code(&link, &late);
+}
+
+#[gpui_kit::test]
+fn a_save_error_clears_after_a_later_save(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("save-clears");
+    std::fs::create_dir_all(scratch.settings()).unwrap();
+    scratch.start(cx);
+    let port = free_port();
+    cx.update(|cx| set(on(port), cx));
+    cx.update(|cx| assert!(get(cx).unwrap().save_error().is_some()));
+    std::fs::remove_dir(scratch.settings()).unwrap();
+    cx.update(|cx| {
+        set(
+            RemoteHost {
+                enabled: false,
+                ..on(port)
+            },
+            cx,
+        )
+    });
+    cx.update(|cx| assert_eq!(get(cx).unwrap().save_error(), None));
+    assert_eq!(
+        themes::read_key(&scratch.settings(), KEY).unwrap()["enabled"],
+        false
+    );
+}
