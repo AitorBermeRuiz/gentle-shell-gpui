@@ -92,11 +92,22 @@ impl Workspace {
 
     /// Approximate on-screen size of each pane in the current tab.
     pub(super) fn pane_sizes(&self, window: &Window) -> Vec<(PaneId, f32, f32)> {
+        self.tab()
+            .and_then(|t| t.built_tree())
+            .map(|tree| self.tree_pane_sizes(tree, window))
+            .unwrap_or_default()
+    }
+
+    /// Approximate on-screen size each pane of `tree` has, or would have if
+    /// its tab were the one shown.
+    pub(super) fn tree_pane_sizes(
+        &self,
+        tree: &PaneTree<PaneId>,
+        window: &Window,
+    ) -> Vec<(PaneId, f32, f32)> {
         let (w, h) = self.pane_area(window);
         let mut out = Vec::new();
-        if let Some(tree) = self.tab().and_then(|t| t.built_tree()) {
-            leaf_sizes(tree, w, h, &mut out);
-        }
+        leaf_sizes(tree, w, h, &mut out);
         out
     }
 

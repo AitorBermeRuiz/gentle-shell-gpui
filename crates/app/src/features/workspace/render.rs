@@ -642,8 +642,8 @@ impl Render for Workspace {
                                                     None,
                                                     cx,
                                                 ))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.request_sidebar(cx)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.request_sidebar(window, cx)
                                                 })),
                                         )
                                     }),
@@ -724,6 +724,7 @@ impl Render for Workspace {
                             div()
                                 .id("files-sidebar-panel")
                                 .debug_selector(|| "files-sidebar-panel".into())
+                                .track_focus(&self.right_sidebar_focus)
                                 // Include the 6 px divider inside this wrapper;
                                 // the surface and overall row geometry stay put.
                                 .w(rems((files_width + 6.) / 16.))
@@ -785,6 +786,7 @@ impl Render for Workspace {
                 root.child(
                     div()
                         .id("responsive-tool-overlay")
+                        .track_focus(&self.right_sidebar_focus)
                         .absolute()
                         .top(rems((TITLE_BAR_HEIGHT + responsive::ROW_GAP) / 16.))
                         .bottom(rems(responsive::ROW_GAP / 16.))
@@ -807,8 +809,8 @@ impl Render for Workspace {
                                             .xsmall()
                                             .icon(Icon::new(IconName::X))
                                             .tooltip("Hide tool")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.toggle_sidebar(cx);
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_sidebar(window, cx);
                                             })),
                                     ),
                                 )
