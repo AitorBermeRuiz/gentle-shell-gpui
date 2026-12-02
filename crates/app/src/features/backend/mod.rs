@@ -7,8 +7,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
@@ -23,27 +23,22 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 /// The saved choice, read once: `git` asks for it on every refresh.
 static SAVED: RwLock<Option<Backend>> = RwLock::new(None);
 
-/// Read the backend's homes, if agents run in one, in the background, and
-/// what the first tab there needs (its login PATH, its `gentle-shell`), so
-/// that tab doesn't wait on those probes.
+/// Read the backend's homes, if agents run in one, in the background. That
+/// asks its `gentle-shell --version` through [`launch_spec`], which also
+/// keeps what the first tab there needs (its login PATH, its
+/// `gentle-shell`); a tab starting meanwhile waits for those probes in
+/// flight ([`Probed`]) instead of asking again.
+///
+/// Lock order, never the reverse: [`SYNCING`] → [`SHELLS`]' probe →
+/// [`PATHS`]' probe (`own_shell` asks through `run`, which reads
+/// `login_path`). [`SYNCED`], [`HOMES_OF`] and each cache's kept answers
+/// are only held briefly, with nothing taken inside them.
 pub fn init(cx: &mut App) {
     cx.background_executor()
         .spawn(async {
             sync_homes();
-            prewarm(&saved());
         })
         .detach();
-}
-
-/// Ask `choice`'s login PATH and `gentle-shell` once now, as a tab start
-/// would ([`launch_spec`]); both are kept per backend. Nothing to ask on
-/// this computer. Blocking.
-fn prewarm(choice: &Backend) {
-    if *choice == Backend::Local {
-        return;
-    }
-    login_path(choice);
-    own_shell(choice);
 }
 
 /// The backend new agent tabs use; [`Backend::Local`] when none is saved.
@@ -142,17 +137,12 @@ pub fn launch_spec(
 }
 
 /// Where `gentle-shell` is in each backend, for tab starts.
-static SHELLS: LazyLock<Mutex<HashMap<Backend, Option<String>>>> = LazyLock::new(Mutex::default);
+static SHELLS: LazyLock<Probed<Backend, Option<String>>> = LazyLock::new(Probed::new);
 
 /// Where `gentle-shell` is in `choice`, asked once per backend for tab
 /// starts and Settings ([`forget_paths`] asks again).
 pub fn own_shell(choice: &Backend) -> Option<String> {
-    if let Some(known) = SHELLS.lock().ok()?.get(choice) {
-        return known.clone();
-    }
-    let found = gentle_shell_path(choice);
-    SHELLS.lock().ok()?.insert(choice.clone(), found.clone());
-    found
+    SHELLS.get_or_probe(choice, || gentle_shell_path(choice))
 }
 
 /// A file the app gives every agent (its instructions, its extensions),
@@ -470,6 +460,11 @@ pub fn ensure_homes() {
 /// otherwise (a command backend, another backend than the saved one, a
 /// missing file). Blocking: waits for the saved backend's homes.
 pub fn agent_settings(choice: &Backend) -> Option<String> {
+    // Only this computer's home and a WSL distro's ([`use_home`]) are read
+    // here: don't wait for a sync that can't make `choice`'s readable.
+    if !matches!(choice, Backend::Local | Backend::Wsl { .. }) {
+        return None;
+    }
     if *choice == saved() {
         ensure_homes();
     }
@@ -502,17 +497,13 @@ pub fn use_home(choice: &Backend, home: Option<&str>) {
 }
 
 /// Each backend's login PATH, asked once and kept.
-static PATHS: LazyLock<Mutex<HashMap<Backend, Option<String>>>> = LazyLock::new(Mutex::default);
+static PATHS: LazyLock<Probed<Backend, Option<String>>> = LazyLock::new(Probed::new);
 
 /// Ask the login PATHs (and what they find) again: something was
 /// installed there.
 pub fn forget_paths() {
-    if let Ok(mut paths) = PATHS.lock() {
-        paths.clear();
-    }
-    if let Ok(mut shells) = SHELLS.lock() {
-        shells.clear();
-    }
+    PATHS.forget();
+    SHELLS.forget();
     if let Ok(mut versions) = VERSIONS.lock() {
         versions.clear();
     }
@@ -560,7 +551,7 @@ pub fn installed_shell_version(choice: &Backend, cwd: &Path) -> Option<String> {
             versions.remove(choice);
             drop(versions);
             // An update can move the launcher too.
-            SHELLS.lock().ok()?.remove(choice);
+            SHELLS.forget_one(choice);
         }
     }
     let spec = launch_spec(choice, cwd, &[], &[]).ok()?;
@@ -593,15 +584,9 @@ impl Drop for Upgrading {
 
 /// The backend's login PATH, asked once per backend and kept.
 fn login_path(choice: &Backend) -> Option<String> {
-    if let Some(known) = PATHS.lock().ok()?.get(choice) {
-        return known.clone();
-    }
-    let path =
-        run_in(choice, &backend::path_probe()).and_then(|(_, out)| backend::parse_path_probe(&out));
-    if let Ok(mut paths) = PATHS.lock() {
-        paths.insert(choice.clone(), path.clone());
-    }
-    path
+    PATHS.get_or_probe(choice, || {
+        run_in(choice, &backend::path_probe()).and_then(|(_, out)| backend::parse_path_probe(&out))
+    })
 }
 
 /// Run `argv` on `choice` from its root folder, within [`PROBE_TIMEOUT`]:
@@ -650,4 +635,138 @@ pub fn wsl_distros() -> Vec<Distro> {
         .filter(|(ok, _)| *ok)
         .map(|(_, out)| backend::parse_distros(&out))
         .unwrap_or_default()
+}
+
+/// A per-backend cache of a probe asked once ([`login_path`], [`own_shell`]).
+/// Single-flight: a caller that finds a probe in flight waits for it and
+/// reads its answer instead of asking again. `known` is only held briefly,
+/// never across a probe, so [`Probed::forget`] never waits on one; an answer
+/// from a probe started before a forget is returned but not kept.
+struct Probed<K, V> {
+    /// Held across check, probe and insert.
+    probing: Mutex<()>,
+    known: Mutex<HashMap<K, V>>,
+    /// Bumped by [`Probed::forget`], with `known` held.
+    generation: AtomicU64,
+}
+
+impl<K: std::hash::Hash + Eq + Clone, V: Clone> Probed<K, V> {
+    fn new() -> Self {
+        Self {
+            probing: Mutex::new(()),
+            known: Mutex::default(),
+            generation: AtomicU64::new(0),
+        }
+    }
+
+    /// `key`'s kept answer, else `probe`'s (kept). Blocking while another
+    /// caller probes.
+    fn get_or_probe(&self, key: &K, probe: impl FnOnce() -> V) -> V {
+        let _one = self.probing.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = self.known().get(key) {
+            return known.clone();
+        }
+        let generation = self.generation.load(Ordering::SeqCst);
+        let found = probe();
+        let mut known = self.known();
+        if self.generation.load(Ordering::SeqCst) == generation {
+            known.insert(key.clone(), found.clone());
+        }
+        found
+    }
+
+    /// Ask `key` again next time; a probe in flight now (of any key) isn't
+    /// kept, which only costs that key one more probe.
+    fn forget_one(&self, key: &K) {
+        let mut known = self.known();
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        known.remove(key);
+    }
+
+    /// Ask again next time; a probe in flight now isn't kept.
+    fn forget(&self) {
+        let mut known = self.known();
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        known.clear();
+    }
+
+    fn known(&self) -> std::sync::MutexGuard<'_, HashMap<K, V>> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn forgetting_one_backend_keeps_the_others() {
+        let cache = Probed::<String, Option<String>>::new();
+        cache.get_or_probe(&"Ubuntu".to_string(), || Some("/a".to_string()));
+        cache.get_or_probe(&"Debian".to_string(), || Some("/b".to_string()));
+        cache.forget_one(&"Ubuntu".to_string());
+        assert_eq!(
+            cache
+                .get_or_probe(&"Ubuntu".to_string(), || Some("/new".to_string()))
+                .as_deref(),
+            Some("/new"),
+            "the forgotten backend is asked again"
+        );
+        assert_eq!(
+            cache
+                .get_or_probe(&"Debian".to_string(), || None)
+                .as_deref(),
+            Some("/b"),
+            "the others keep their answer"
+        );
+    }
+
+    #[test]
+    fn concurrent_callers_share_one_probe() {
+        let cache = Arc::new(Probed::<String, Option<String>>::new());
+        let probes = Arc::new(AtomicUsize::new(0));
+        let start = Arc::new(Barrier::new(2));
+        let callers: Vec<_> = (0..2)
+            .map(|_| {
+                let (cache, probes, start) = (cache.clone(), probes.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    cache.get_or_probe(&"wsl".to_string(), || {
+                        probes.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(150));
+                        Some("/usr/bin".to_string())
+                    })
+                })
+            })
+            .collect();
+        for caller in callers {
+            assert_eq!(caller.join().unwrap().as_deref(), Some("/usr/bin"));
+        }
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_probe_in_flight_when_forgotten_is_not_kept() {
+        let cache = Arc::new(Probed::<String, Option<String>>::new());
+        let started = Arc::new(Barrier::new(2));
+        let forgotten = Arc::new(Barrier::new(2));
+        let probe = {
+            let (cache, started, forgotten) = (cache.clone(), started.clone(), forgotten.clone());
+            std::thread::spawn(move || {
+                cache.get_or_probe(&"wsl".to_string(), || {
+                    started.wait();
+                    forgotten.wait();
+                    Some("stale".to_string())
+                })
+            })
+        };
+        started.wait();
+        cache.forget();
+        forgotten.wait();
+        assert_eq!(probe.join().unwrap().as_deref(), Some("stale"));
+        let fresh = cache.get_or_probe(&"wsl".to_string(), || Some("fresh".to_string()));
+        assert_eq!(fresh.as_deref(), Some("fresh"));
+    }
 }

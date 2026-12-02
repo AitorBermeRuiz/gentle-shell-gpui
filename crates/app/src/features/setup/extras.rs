@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use gentle_core::backend::Backend;
@@ -385,40 +385,78 @@ pub fn install_engram(log: &Log) -> Result<(), String> {
     }
 }
 
-/// Each backend's `engram version` (`None` for this computer), asked once:
-/// in WSL every ask starts a process there. [`forget_engram_version`] asks
-/// again.
-static ENGRAM_VERSIONS: LazyLock<Mutex<HashMap<Option<Backend>, Option<String>>>> =
+/// Each backend's `engram version` (`None` for this computer), asked until
+/// found, then kept: in WSL every ask starts a process there.
+/// [`forget_engram_version`] asks again.
+static ENGRAM_VERSIONS: LazyLock<Mutex<VersionCache<Option<Backend>>>> =
     LazyLock::new(Mutex::default);
+
+/// Versions found per key. Only a found version is kept (a check that
+/// failed, maybe a WSL hiccup, asks again), and only when no forget came
+/// after its check started.
+#[derive(Default)]
+struct VersionCache<K> {
+    versions: HashMap<K, String>,
+    /// Bumped by every [`VersionCache::forget`].
+    generation: u64,
+}
+
+impl<K: std::hash::Hash + Eq> VersionCache<K> {
+    fn known(&self, key: &K) -> Option<String> {
+        self.versions.get(key).cloned()
+    }
+
+    /// Taken when a check starts, given back to [`VersionCache::found`].
+    fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn found(&mut self, key: K, asked_at: u64, version: Option<String>) {
+        if let Some(version) = version
+            && asked_at == self.generation
+        {
+            self.versions.insert(key, version);
+        }
+    }
+
+    fn forget(&mut self) {
+        self.versions.clear();
+        self.generation += 1;
+    }
+}
 
 /// The version `engram version` reports, as `X.Y.Z` (where agents run).
 /// Cached per backend.
 pub fn engram_version() -> Option<String> {
     let choice = super::remote::backend();
-    if let Some(known) = ENGRAM_VERSIONS
-        .lock()
-        .ok()
-        .and_then(|versions| versions.get(&choice).cloned())
-    {
-        return known;
-    }
+    let asked_at = {
+        let versions = ENGRAM_VERSIONS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = versions.known(&choice) {
+            return Some(known);
+        }
+        versions.generation()
+    };
     let text = match &choice {
         Some(choice) => super::remote::engram_version_text(choice),
         None => engram().and_then(|e| output_of(&e, &["version"])),
     };
     let version = text.as_deref().and_then(engram_version_of);
-    if let Ok(mut versions) = ENGRAM_VERSIONS.lock() {
-        versions.insert(choice, version.clone());
-    }
+    ENGRAM_VERSIONS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .found(choice, asked_at, version.clone());
     version
 }
 
 /// Ask `engram version` again next time: Engram was installed or updated,
-/// or Configuration was refreshed.
+/// or Configuration was refreshed. A check in flight now isn't kept.
 pub fn forget_engram_version() {
-    if let Ok(mut versions) = ENGRAM_VERSIONS.lock() {
-        versions.clear();
-    }
+    ENGRAM_VERSIONS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .forget();
 }
 
 pub(super) fn engram_version_of(text: &str) -> Option<String> {
@@ -508,6 +546,28 @@ pub fn check_provider(agent: &Path, claude_login: Option<bool>) -> (Status, Fix)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engram_version_cache_keeps_only_found_versions() {
+        let mut cache = VersionCache::<&str>::default();
+        let asked_at = cache.generation();
+        cache.found("wsl", asked_at, None);
+        assert_eq!(cache.known(&"wsl"), None, "a failed check asks again");
+        cache.found("wsl", asked_at, Some("1.2.3".into()));
+        assert_eq!(cache.known(&"wsl").as_deref(), Some("1.2.3"));
+    }
+
+    #[test]
+    fn engram_version_check_started_before_forget_is_not_kept() {
+        let mut cache = VersionCache::<&str>::default();
+        let asked_at = cache.generation();
+        cache.forget();
+        cache.found("wsl", asked_at, Some("1.0.0".into()));
+        assert_eq!(cache.known(&"wsl"), None);
+        let asked_at = cache.generation();
+        cache.found("wsl", asked_at, Some("1.1.0".into()));
+        assert_eq!(cache.known(&"wsl").as_deref(), Some("1.1.0"));
+    }
 
     #[test]
     fn linux_git_command_per_distro() {
