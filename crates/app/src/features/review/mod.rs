@@ -28,6 +28,9 @@ pub enum ReviewEvent {
 pub struct ReviewView {
     /// The repository's top level (or the folder, outside one).
     root: PathBuf,
+    /// The folder it was opened for, to tell a repeated open apart without
+    /// asking git again.
+    opened: PathBuf,
     changes: Entity<ChangesView>,
     diff: Option<Entity<FileView>>,
     /// The file `diff` shows; cleared to reload it when the changes move.
@@ -45,9 +48,15 @@ impl Focusable for ReviewView {
 }
 
 impl ReviewView {
+    /// The folder this review was opened for (not its repository root).
+    pub fn opened(&self) -> &PathBuf {
+        &self.opened
+    }
+
     /// The review of the repository `cwd` is in, showing the first changed
     /// file's diff once its status is read.
     pub fn new(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let opened = cwd.clone();
         let root = crate::features::git::toplevel(&cwd).unwrap_or(cwd);
         let changes = cx.new(|cx| ChangesView::new(root.clone(), window, cx));
         let subscription = cx.subscribe_in(
@@ -75,6 +84,7 @@ impl ReviewView {
         changes.update(cx, |changes, cx| changes.open_diff(cx));
         Self {
             root,
+            opened,
             changes,
             diff: None,
             shown: None,
