@@ -319,7 +319,7 @@ impl SessionsView {
                 if opens_elsewhere(&failure, scope) {
                     self.open_from_file(entry, cx);
                 } else {
-                    self.error = Some(failure.message());
+                    self.error = Some(failure.message(&ReadFailure::words(cx)));
                 }
             }
             _ => {}

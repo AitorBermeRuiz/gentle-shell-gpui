@@ -22,7 +22,7 @@ use serde_json::Value;
 use super::layout::{or_dash, row, section};
 use super::snapshot::Snapshot;
 use super::{SettingsEvent, SettingsView};
-use crate::features::session::{ReadOutcome, ReadRequest, ReadSupport, ReadTicket};
+use crate::features::session::{ReadFailure, ReadOutcome, ReadRequest, ReadSupport, ReadTicket};
 use crate::shared::{language, ui};
 
 /// Which source decided the background-subagents policy, in Gentle Shell's
@@ -211,7 +211,7 @@ impl SettingsView {
             Err(failure) => {
                 self.background.pending = false;
                 if matches!(asked, Asked::Set(_)) {
-                    self.background.note = Some((failure.message(), true));
+                    self.background.note = Some((failure.message(&ReadFailure::words(cx)), true));
                 }
             }
         }
@@ -268,7 +268,7 @@ impl SettingsView {
                     format!(
                         "{} {}",
                         language::text(cx, "settings.agents.background.not_changed"),
-                        failure.message()
+                        failure.message(&ReadFailure::words(cx))
                     ),
                     true,
                 ));
