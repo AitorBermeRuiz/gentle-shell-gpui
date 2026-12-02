@@ -10,12 +10,12 @@ use super::probe::{
     Answer, FIRST_RUN, ask, go_version, os_release_value, output_of, parse_version, run_logged,
     show_version,
 };
-use super::{Fix, Log, MIN_ENGRAM, MIN_GO, MIN_NODE, Status, fetch, refresh_paths};
+use super::{Fix, Log, MIN_ENGRAM, MIN_GO, MIN_NODE, Status, Words, fetch, refresh_paths};
 
 // ── Node.js ────────────────────────────────────────────────────────────────
 
 /// Node.js and the npm beside it, each given `deadline` to answer.
-pub fn check_node(deadline: Duration) -> (Status, Fix) {
+pub fn check_node(deadline: Duration, words: &Words) -> (Status, Fix) {
     let fix =
         if fetch::node_asset("v22.0.0", std::env::consts::OS, std::env::consts::ARCH).is_some() {
             Fix::Auto
@@ -23,9 +23,14 @@ pub fn check_node(deadline: Duration) -> (Status, Fix) {
             Fix::None
         };
     let Some(node) = pi_rpc::find_program("node") else {
-        return (Status::Missing("Node.js isn't installed".into()), fix);
+        return (Status::Missing(words.node_missing.clone()), fix);
     };
-    match node_status(&node, pi_rpc::find_program("npm").as_deref(), deadline) {
+    match node_status(
+        &node,
+        pi_rpc::find_program("npm").as_deref(),
+        deadline,
+        words,
+    ) {
         Ok(found) => (Status::Ok(found), Fix::None),
         Err(status) => (status, fix),
     }
@@ -33,44 +38,63 @@ pub fn check_node(deadline: Duration) -> (Status, Fix) {
 
 /// What `node` and `npm` (`None`: not on the PATH) answer: one that is
 /// there but too slow says so, rather than passing for missing.
-fn node_status(node: &Path, npm: Option<&Path>, deadline: Duration) -> Result<String, Status> {
+fn node_status(
+    node: &Path,
+    npm: Option<&Path>,
+    deadline: Duration,
+    words: &Words,
+) -> Result<String, Status> {
     let text = match ask(node, &["--version"], deadline) {
         Answer::Exited(true, text) => text,
         Answer::Late => {
             return Err(Status::Failed(format!(
-                "{} didn't answer within {deadline:?}",
-                node.display()
+                "{} {} {deadline:?}",
+                node.display(),
+                words.didnt_answer
             )));
         }
         Answer::Exited(false, _) | Answer::NotStarted => {
-            return Err(Status::Failed(format!("{} doesn't run", node.display())));
+            return Err(Status::Failed(format!(
+                "{} {}",
+                node.display(),
+                words.no_run
+            )));
         }
     };
     let text = text.trim();
     let Some(version) = parse_version(text) else {
         return Err(Status::Failed(format!(
-            "Unexpected `node --version`: {text}"
+            "{} {text}",
+            words.node_unexpected_version
         )));
     };
     if version < MIN_NODE {
         return Err(Status::Outdated(format!(
-            "Node {} — needs {} or newer",
+            "Node {} — {} {} {}",
             show_version(version),
-            show_version(MIN_NODE)
+            words.needs,
+            show_version(MIN_NODE),
+            words.or_newer
         )));
     }
     let node = format!("Node {}", show_version(version));
     let Some(npm) = npm else {
-        return Err(Status::Missing(format!("{node} found, but not npm")));
+        return Err(Status::Missing(format!(
+            "{node} {}",
+            words.found_but_no_npm
+        )));
     };
     match ask(npm, &["--version"], deadline) {
         Answer::Exited(true, text) => Ok(format!("{node} · npm {}", text.trim())),
         Answer::Late => Err(Status::Failed(format!(
-            "{node} found, but npm didn't answer within {deadline:?}"
+            "{node} {} {deadline:?}",
+            words.node_npm_no_answer
         ))),
         Answer::Exited(false, _) | Answer::NotStarted => Err(Status::Failed(format!(
-            "{node} found, but {} doesn't run",
-            npm.display()
+            "{node} {} {} {}",
+            words.found_but,
+            npm.display(),
+            words.no_run
         ))),
     }
 }
@@ -78,17 +102,17 @@ fn node_status(node: &Path, npm: Option<&Path>, deadline: Duration) -> Result<St
 /// After installing Node.js: node and npm answer. Their first run gets
 /// `FIRST_RUN`, so a slow one doesn't fail the install, and the look that
 /// follows finds them warm.
-pub fn verify_node(log: &Log) -> Result<(), String> {
+pub fn verify_node(log: &Log, words: &Words) -> Result<(), String> {
     refresh_paths();
-    log("Checking that node and npm answer (a first run can take a while)…".into());
-    match check_node(FIRST_RUN) {
+    log(words.node_checking.clone());
+    match check_node(FIRST_RUN, words) {
         (Status::Ok(found), _) => {
             log(format!("{found}."));
             Ok(())
         }
-        (Status::Missing(why) | Status::Outdated(why) | Status::Failed(why), _) => Err(format!(
-            "Node.js was installed, but its check still says: {why}"
-        )),
+        (Status::Missing(why) | Status::Outdated(why) | Status::Failed(why), _) => {
+            Err(format!("{} {why}", words.node_installed_but))
+        }
     }
 }
 
@@ -99,8 +123,8 @@ fn winget() -> Option<PathBuf> {
 }
 
 /// A per-machine package via winget; Windows may show its own UAC prompt.
-fn winget_install(id: &str, what: &str, log: &Log) -> Result<(), String> {
-    let winget = winget().ok_or("winget isn't available on this system.")?;
+fn winget_install(id: &str, what: &str, log: &Log, words: &Words) -> Result<(), String> {
+    let winget = winget().ok_or_else(|| words.winget_missing.clone())?;
     let mut command = pi_rpc::command(winget);
     command.args([
         "install",
@@ -112,9 +136,10 @@ fn winget_install(id: &str, what: &str, log: &Log) -> Result<(), String> {
         "--accept-package-agreements",
     ]);
     log(format!(
-        "Installing {what} with winget (Windows may ask for permission)…"
+        "{} {what} {}",
+        words.winget_installing_prefix, words.winget_installing_suffix
     ));
-    run_logged(command, "winget install", log)
+    run_logged(command, "winget install", log, words)
 }
 
 /// Install folders of tools a winget install puts on the machine PATH, which
@@ -147,36 +172,36 @@ fn go_fix() -> Fix {
     }
 }
 
-pub fn check_go() -> (Status, Fix) {
+pub fn check_go(words: &Words) -> (Status, Fix) {
     let Some(go) = pi_rpc::find_program("go") else {
-        return (Status::Missing("Go isn't installed".into()), go_fix());
+        return (Status::Missing(words.go_missing.clone()), go_fix());
     };
     match output_of(&go, &["version"]).as_deref().and_then(go_version) {
         Some(v) if v >= MIN_GO => (Status::Ok(format!("Go {}", show_version(v))), Fix::None),
         Some(v) => (
             Status::Outdated(format!(
-                "Go {} — needs {} or newer",
+                "Go {} — {} {} {}",
                 show_version(v),
-                show_version(MIN_GO)
+                words.needs,
+                show_version(MIN_GO),
+                words.or_newer
             )),
             go_fix(),
         ),
         None => (
-            Status::Failed(format!("{} doesn't run", go.display())),
+            Status::Failed(format!("{} {}", go.display(), words.no_run)),
             go_fix(),
         ),
     }
 }
 
-pub fn install_go(log: &Log) -> Result<(), String> {
-    let result = winget_install("GoLang.Go", "Go", log);
+pub fn install_go(log: &Log, words: &Words) -> Result<(), String> {
+    let result = winget_install("GoLang.Go", "Go", log, words);
     refresh_paths();
     // winget exits non-zero when it's already installed; the probe decides.
-    match check_go() {
+    match check_go(words) {
         (Status::Ok(_), _) => Ok(()),
-        _ => result.and(Err(
-            "Go was installed, but this app can't find it yet.".into()
-        )),
+        _ => result.and(Err(words.go_installed_but.clone())),
     }
 }
 
@@ -231,7 +256,7 @@ fn git_fix() -> Fix {
     }
 }
 
-pub fn check_git() -> (Status, Fix) {
+pub fn check_git(words: &Words) -> (Status, Fix) {
     let mut git = pi_rpc::find_program("git");
     // macOS's /usr/bin/git is a stub that pops the Command Line Tools
     // installer until they are installed.
@@ -249,26 +274,22 @@ pub fn check_git() -> (Status, Fix) {
             )),
             Fix::None,
         ),
-        None => (Status::Missing("Git isn't installed".into()), git_fix()),
+        None => (Status::Missing(words.git_missing.clone()), git_fix()),
     }
 }
 
-pub fn install_git(log: &Log) -> Result<(), String> {
+pub fn install_git(log: &Log, words: &Words) -> Result<(), String> {
     if !cfg!(windows) {
         return match git_fix() {
-            Fix::Terminal(command) => Err(format!(
-                "Git needs your password to install: run `{command}`."
-            )),
-            _ => Err("Install Git from your system's package manager.".into()),
+            Fix::Terminal(command) => Err(format!("{} `{command}`.", words.git_needs_password)),
+            _ => Err(words.git_package_manager.clone()),
         };
     }
-    let result = winget_install("Git.Git", "Git", log);
+    let result = winget_install("Git.Git", "Git", log, words);
     refresh_paths();
-    match check_git() {
+    match check_git(words) {
         (Status::Ok(_), _) => Ok(()),
-        _ => result.and(Err(
-            "Git was installed, but this app can't find it yet.".into()
-        )),
+        _ => result.and(Err(words.git_installed_but.clone())),
     }
 }
 
@@ -289,13 +310,15 @@ fn engram() -> Option<PathBuf> {
 /// on the PATH and a Windows path without `.exe` still pass. Installing doesn't
 /// help (the override still wins), and Gentle Shell reads it too, so it's
 /// reported rather than skipped.
-fn stale_engram_bin(bin: &Path) -> Option<String> {
+fn stale_engram_bin(bin: &Path, words: &Words) -> Option<String> {
     pi_rpc::find_program(&bin.to_string_lossy())
         .is_none()
         .then(|| {
             format!(
-                "ENGRAM_BIN points to {}, which can't be run. Fix or remove it.",
-                bin.display()
+                "{} {}{}",
+                words.engram_bad_bin_prefix,
+                bin.display(),
+                words.engram_bad_bin_suffix
             )
         })
 }
@@ -303,30 +326,32 @@ fn stale_engram_bin(bin: &Path) -> Option<String> {
 /// `stale_engram_bin` for the current environment. Only for Engram on this
 /// computer: the path is read here, so it is checked here. When agents run
 /// in a backend, `remote` looks for Engram there and never gets this far.
-fn engram_bin_problem() -> Option<String> {
-    engram_bin().and_then(|bin| stale_engram_bin(&bin))
+fn engram_bin_problem(words: &Words) -> Option<String> {
+    engram_bin().and_then(|bin| stale_engram_bin(&bin, words))
 }
 
-pub fn check_engram() -> (Status, Fix) {
-    if let Some(why) = engram_bin_problem() {
+pub fn check_engram(words: &Words) -> (Status, Fix) {
+    if let Some(why) = engram_bin_problem(words) {
         return (Status::Failed(why), Fix::None);
     }
     match engram().and_then(|e| output_of(&e, &["version"])) {
-        Some(text) => engram_status(&text),
-        None => (Status::Missing("Not installed".into()), Fix::Auto),
+        Some(text) => engram_status(&text, words),
+        None => (Status::Missing(words.not_installed.clone()), Fix::Auto),
     }
 }
 
 /// From `engram version` (`engram 1.18.0`, then an update notice). A version
 /// it can't read stays OK, as before.
-pub(super) fn engram_status(text: &str) -> (Status, Fix) {
-    let line = text.lines().next().unwrap_or("installed").trim();
+pub(super) fn engram_status(text: &str, words: &Words) -> (Status, Fix) {
+    let line = text.lines().next().unwrap_or(&words.installed).trim();
     match line.split_whitespace().last().and_then(parse_version) {
         Some(version) if version < MIN_ENGRAM => (
             Status::Outdated(format!(
-                "Engram {} — needs {} or newer",
+                "Engram {} — {} {} {}",
                 show_version(version),
-                show_version(MIN_ENGRAM)
+                words.needs,
+                show_version(MIN_ENGRAM),
+                words.or_newer
             )),
             Fix::Auto,
         ),
@@ -349,11 +374,11 @@ fn brew() -> Option<PathBuf> {
 
 /// Homebrew's tap when Homebrew is there, else the GitHub release binary;
 /// in the backend agents run in, when there is one.
-pub fn install_engram(log: &Log) -> Result<(), String> {
+pub fn install_engram(log: &Log, words: &Words) -> Result<(), String> {
     if let Some(choice) = super::remote::backend() {
-        return super::remote::install_engram(&choice, log).map(drop);
+        return super::remote::install_engram(&choice, log, words).map(drop);
     }
-    if let Some(why) = engram_bin_problem() {
+    if let Some(why) = engram_bin_problem(words) {
         return Err(why);
     }
     if !cfg!(windows)
@@ -363,21 +388,19 @@ pub fn install_engram(log: &Log) -> Result<(), String> {
         let _ = output_of(&brew, &["trust", "gentleman-programming/tap"]);
         let mut command = pi_rpc::command(&brew);
         command.args(["install", "gentleman-programming/tap/engram"]);
-        log("Installing Engram with Homebrew…".into());
-        match run_logged(command, "brew install", log) {
+        log(words.engram_brew_installing.clone());
+        match run_logged(command, "brew install", log, words) {
             Ok(()) => return Ok(()),
-            Err(e) => log(format!("{e} Downloading the release instead.")),
+            Err(e) => log(format!("{e} {}", words.engram_downloading_release)),
         }
     }
-    fetch::install_engram_release(log)?;
+    fetch::install_engram_release(log, words)?;
     refresh_paths();
-    match check_engram() {
+    match check_engram(words) {
         (Status::Ok(_), _) => Ok(()),
         // An `ENGRAM_BIN` or an older install earlier on the PATH still wins.
-        (Status::Outdated(why), _) => {
-            Err(format!("Engram was installed, but another one runs: {why}"))
-        }
-        _ => Err("Engram was installed, but it doesn't run.".into()),
+        (Status::Outdated(why), _) => Err(format!("{} {why}", words.engram_other_runs)),
+        _ => Err(words.engram_installed_but_no_run.clone()),
     }
 }
 
@@ -399,14 +422,14 @@ pub(super) fn engram_version_of(text: &str) -> Option<String> {
 /// Update Engram the way it was installed: `brew upgrade` for Homebrew's,
 /// else the latest release binary into the app's toolchain (which comes
 /// first on the app's PATH). The version it runs afterwards.
-pub fn upgrade_engram(log: &Log) -> Result<String, String> {
+pub fn upgrade_engram(log: &Log, words: &Words) -> Result<String, String> {
     if let Some(choice) = super::remote::backend() {
-        return super::remote::install_engram(&choice, log);
+        return super::remote::install_engram(&choice, log, words);
     }
-    if let Some(why) = engram_bin_problem() {
+    if let Some(why) = engram_bin_problem(words) {
         return Err(why);
     }
-    let installed = engram().ok_or("Engram isn't installed.")?;
+    let installed = engram().ok_or_else(|| words.engram_not_installed.clone())?;
     let real = dunce::canonicalize(&installed).unwrap_or(installed);
     let from_brew = real.components().any(|c| c.as_os_str() == "Cellar");
     match brew().filter(|_| from_brew && !cfg!(windows)) {
@@ -414,13 +437,13 @@ pub fn upgrade_engram(log: &Log) -> Result<String, String> {
             let _ = output_of(&brew, &["trust", "gentleman-programming/tap"]);
             let mut command = pi_rpc::command(&brew);
             command.args(["upgrade", "gentleman-programming/tap/engram"]);
-            log("Updating Engram with Homebrew…".into());
-            run_logged(command, "brew upgrade", log)?;
+            log(words.engram_brew_updating.clone());
+            run_logged(command, "brew upgrade", log, words)?;
         }
-        None => fetch::install_engram_release(log)?,
+        None => fetch::install_engram_release(log, words)?,
     }
     refresh_paths();
-    engram_version().ok_or_else(|| "Engram was updated, but it doesn't run.".into())
+    engram_version().ok_or_else(|| words.engram_updated_but_no_run.clone())
 }
 
 // ── Provider and Claude Code ───────────────────────────────────────────────
@@ -450,12 +473,12 @@ const ENV_KEYS: &[&str] = &[
 ];
 
 /// `claude_login`: Claude Code's sign-in, when the bridge can use it.
-pub fn check_provider(agent: &Path, claude_login: Option<bool>) -> (Status, Fix) {
+pub fn check_provider(agent: &Path, claude_login: Option<bool>, words: &Words) -> (Status, Fix) {
     let mut found = json_keys(&agent.join("auth.json"), None);
     found.extend(json_keys(&agent.join("models.json"), Some("providers")));
     if !found.is_empty() {
         return (
-            Status::Ok(format!("Signed in: {}", found.join(", "))),
+            Status::Ok(format!("{} {}", words.provider_signed_in, found.join(", "))),
             Fix::None,
         );
     }
@@ -463,15 +486,15 @@ pub fn check_provider(agent: &Path, claude_login: Option<bool>) -> (Status, Fix)
         .iter()
         .find(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
     {
-        return (Status::Ok(format!("{key} is set")), Fix::None);
-    }
-    if bridge_version(agent).is_some_and(|v| v.is_some()) && claude_login == Some(true) {
         return (
-            Status::Ok("Claude through your Claude Code sign-in".into()),
+            Status::Ok(format!("{key} {}", words.provider_key_set)),
             Fix::None,
         );
     }
-    (Status::Missing("No provider signed in".into()), Fix::SignIn)
+    if bridge_version(agent).is_some_and(|v| v.is_some()) && claude_login == Some(true) {
+        return (Status::Ok(words.provider_claude_sign_in.clone()), Fix::None);
+    }
+    (Status::Missing(words.provider_none.clone()), Fix::SignIn)
 }
 
 #[cfg(test)]
@@ -517,7 +540,8 @@ mod tests {
 
     #[test]
     fn engram_older_than_three_is_outdated() {
-        let status = |text: &str| engram_status(text).0;
+        let words = Words::english();
+        let status = |text: &str| engram_status(text, &words).0;
         assert_eq!(
             status("engram 1.18.0\nUpdate available: 1.18.0 -> 3.7.0\n"),
             Status::Outdated("Engram 1.18.0 — needs 3.0.0 or newer".into())
@@ -542,23 +566,24 @@ mod tests {
 
     #[test]
     fn engram_bin_is_judged_the_way_it_is_run() {
+        let words = Words::english();
         // An absolute path to a program that runs: this test's own binary.
         let real = std::env::current_exe().expect("the test binary has a path");
-        assert_eq!(stale_engram_bin(&real), None);
+        assert_eq!(stale_engram_bin(&real, &words), None);
 
         // A bare name is resolved on the PATH, the way the override is run.
         let on_path = Path::new(if cfg!(windows) { "cmd" } else { "sh" });
-        assert_eq!(stale_engram_bin(on_path), None);
+        assert_eq!(stale_engram_bin(on_path, &words), None);
 
         // A path that names nothing is reported, with the path in the message.
         let missing = std::env::temp_dir().join(format!("gs-no-engram-{}", std::process::id()));
-        let why = stale_engram_bin(&missing).expect("a missing ENGRAM_BIN is reported");
+        let why = stale_engram_bin(&missing, &words).expect("a missing ENGRAM_BIN is reported");
         assert!(why.contains("ENGRAM_BIN"), "{why}");
         assert!(why.contains(&missing.display().to_string()), "{why}");
 
         // So is a name that is on no PATH, and a folder is not a program.
-        assert!(stale_engram_bin(Path::new("gs-no-such-engram-anywhere")).is_some());
-        assert!(stale_engram_bin(&std::env::temp_dir()).is_some());
+        assert!(stale_engram_bin(Path::new("gs-no-such-engram-anywhere"), &words).is_some());
+        assert!(stale_engram_bin(&std::env::temp_dir(), &words).is_some());
     }
 
     /// A folder with a `node` and an `npm` running the given shell bodies.
@@ -608,15 +633,16 @@ mod tests {
         let cold = "[ -f \"$0.warm\" ] || { sleep 3; : > \"$0.warm\"; }\necho 10.9.9";
         let fake = FakeNode::new("cold-npm", "echo v22.23.5", cold);
         let (node, npm) = (fake.node(), fake.npm());
+        let words = Words::english();
         assert_eq!(
-            node_status(&node, Some(&npm), Duration::from_secs(1)),
+            node_status(&node, Some(&npm), Duration::from_secs(1), &words),
             Err(Status::Failed(
                 "Node 22.23.5 found, but npm didn't answer within 1s".into()
             ))
         );
         let found = Ok("Node 22.23.5 · npm 10.9.9".to_string());
-        assert_eq!(node_status(&node, Some(&npm), FIRST_RUN), found);
-        assert_eq!(node_status(&node, Some(&npm), DEADLINE), found);
+        assert_eq!(node_status(&node, Some(&npm), FIRST_RUN, &words), found);
+        assert_eq!(node_status(&node, Some(&npm), DEADLINE, &words), found);
     }
 
     /// npm not on the PATH, npm failing and node not answering in time each
@@ -627,12 +653,13 @@ mod tests {
         use super::super::probe::DEADLINE;
 
         let broken = FakeNode::new("broken-npm", "echo v22.23.5", "exit 1");
+        let words = Words::english();
         assert_eq!(
-            node_status(&broken.node(), None, DEADLINE),
+            node_status(&broken.node(), None, DEADLINE, &words),
             Err(Status::Missing("Node 22.23.5 found, but not npm".into()))
         );
         assert_eq!(
-            node_status(&broken.node(), Some(&broken.npm()), DEADLINE),
+            node_status(&broken.node(), Some(&broken.npm()), DEADLINE, &words),
             Err(Status::Failed(format!(
                 "Node 22.23.5 found, but {} doesn't run",
                 broken.npm().display()
@@ -640,7 +667,12 @@ mod tests {
         );
         let slow = FakeNode::new("slow-node", "exec sleep 5", "echo 10.9.9");
         assert_eq!(
-            node_status(&slow.node(), Some(&slow.npm()), Duration::from_secs(1)),
+            node_status(
+                &slow.node(),
+                Some(&slow.npm()),
+                Duration::from_secs(1),
+                &words
+            ),
             Err(Status::Failed(format!(
                 "{} didn't answer within 1s",
                 slow.node().display()

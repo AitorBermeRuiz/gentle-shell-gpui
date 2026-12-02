@@ -14,7 +14,7 @@ use std::process::Command;
 
 use super::fetch::{Staging, download};
 use super::probe::run_logged;
-use super::{Log, toolchain_dir};
+use super::{Log, Words, toolchain_dir};
 use crate::features::app_update::extract_tar_gz;
 use crate::features::backend;
 use gentle_core::backend::Backend;
@@ -124,6 +124,7 @@ fn remote_status(choice: &Backend) -> Option<TowerStatus> {
 const REMOTE_BUILD: &str = r#"set -e; d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT; tar -xzf "$1" -C "$d"; rm -f "$1"; cd "$d"/*/web/tower; npx -y pnpm@10 install --frozen-lockfile; npx -y pnpm@10 build; test -f dist/index.html; w="$2/web/tower"; mkdir -p "$w"; rm -rf "$w/.dist-$$"; cp -R dist "$w/.dist-$$"; rm -rf "$w/dist"; mv "$w/.dist-$$" "$w/dist""#;
 
 fn remote_install(choice: &Backend, log: &Log) -> Result<(), String> {
+    let words = Words::english();
     let label = choice.label();
     let found = remote_status(choice)
         .ok_or_else(|| format!("Couldn't find Gentle Shell's package folder in {label}."))?;
@@ -136,12 +137,12 @@ fn remote_install(choice: &Backend, log: &Log) -> Result<(), String> {
     };
     let toolchain = toolchain_dir().ok_or("This system has no app data folder.")?;
     fs::create_dir_all(&toolchain).map_err(|e| e.to_string())?;
-    let staging = Staging::new(&toolchain, "tower")?;
+    let staging = Staging::new(&toolchain, "tower", &words)?;
     log(format!(
         "Downloading Gentle Shell {version}'s source from GitHub…"
     ));
     let archive = staging.0.join("source.tar.gz");
-    download(&format!("{REPO_TARBALL}/v{version}"), &archive, log)?;
+    download(&format!("{REPO_TARBALL}/v{version}"), &archive, log, &words)?;
     let there = format!(
         "{}/tower-source-{version}.tar.gz",
         backend::toolchain(choice).ok_or_else(|| format!("Couldn't reach {label}."))?
@@ -151,7 +152,7 @@ fn remote_install(choice: &Backend, log: &Log) -> Result<(), String> {
     let package = package.to_string_lossy();
     let command = backend::in_root(choice, &["sh", "-c", REMOTE_BUILD, "sh", &there, &package])
         .ok_or_else(|| format!("Couldn't reach {label}."))?;
-    run_logged(command, "Gentle Tower's build", log)?;
+    run_logged(command, "Gentle Tower's build", log, &words)?;
     log(format!("Gentle Tower is ready in {package}/web/tower."));
     Ok(())
 }
@@ -222,6 +223,7 @@ pub fn install(log: &Log) -> Result<(), String> {
     if let Some(choice) = super::remote::backend() {
         return remote_install(&choice, log);
     }
+    let words = Words::english();
     let home = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
     let spec = pi_rpc::resolve_backend(&home).map_err(|e| format!("{e:#}"))?;
     let package = package_root(&spec).ok_or("Couldn't find Gentle Shell's package folder.")?;
@@ -236,13 +238,13 @@ pub fn install(log: &Log) -> Result<(), String> {
     };
     let toolchain = toolchain_dir().ok_or("This system has no app data folder.")?;
     fs::create_dir_all(&toolchain).map_err(|e| e.to_string())?;
-    let staging = Staging::new(&toolchain, "tower")?;
+    let staging = Staging::new(&toolchain, "tower", &words)?;
 
     log(format!(
         "Downloading Gentle Shell {version}'s source from GitHub…"
     ));
     let archive = staging.0.join("source.tar.gz");
-    download(&format!("{REPO_TARBALL}/v{version}"), &archive, log)?;
+    download(&format!("{REPO_TARBALL}/v{version}"), &archive, log, &words)?;
     let source = staging.0.join("source");
     extract_tar_gz(&archive, &source).map_err(|e| format!("Couldn't unpack the source: {e}"))?;
     // GitHub's tarball has one top folder (`gentle-shell-<version>`).
@@ -258,9 +260,10 @@ pub fn install(log: &Log) -> Result<(), String> {
         pnpm(&node, &["install", "--frozen-lockfile"], &tower)?,
         "pnpm install",
         log,
+        &words,
     )?;
     log("Building Gentle Tower…".into());
-    run_logged(pnpm(&node, &["build"], &tower)?, "pnpm build", log)?;
+    run_logged(pnpm(&node, &["build"], &tower)?, "pnpm build", log, &words)?;
     let built = tower.join("dist");
     if !built.join("index.html").is_file() {
         return Err("The build finished without dist/index.html.".into());

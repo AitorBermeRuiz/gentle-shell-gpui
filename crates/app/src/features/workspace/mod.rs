@@ -798,6 +798,7 @@ impl Workspace {
         if crate::features::setup::first_run() {
             this.open_welcome(None, window, cx);
         } else {
+            let words = crate::features::setup::Words::read(cx);
             cx.spawn_in(window, async move |this, cx| {
                 // Not while the first agent's backend boots: on a cold disk the
                 // checks (`gentle-shell --version` is another Node start) slow
@@ -827,7 +828,10 @@ impl Workspace {
                     }
                     cx.background_executor().timer(POLL).await;
                 }
-                let probe = cx.background_executor().spawn(async { Probe::run() }).await;
+                let probe = cx
+                    .background_executor()
+                    .spawn(async move { Probe::run(&words) })
+                    .await;
                 if !probe.needs_onboarding() {
                     return;
                 }

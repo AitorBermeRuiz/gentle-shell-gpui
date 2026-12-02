@@ -11,7 +11,7 @@ use std::process::Command;
 use gentle_core::backend::Backend;
 
 use super::probe::run_logged;
-use super::{Log, fetch, refresh_paths, toolchain_dir, user_home};
+use super::{Log, Words, fetch, refresh_paths, toolchain_dir, user_home};
 use crate::features::backend;
 
 /// The gentle-stream commit the app installs, as a GitHub archive (no git
@@ -191,6 +191,7 @@ fn remote_player(choice: &Backend) -> Option<PathBuf> {
 /// for its machine is downloaded and verified here, copied there, and run
 /// there with everything inside `~/.local/share/gentle-shell-gpui/music`.
 fn remote_install(choice: &Backend, log: &Log) -> Result<(), String> {
+    let words = Words::english();
     let label = choice.label();
     let reach = || format!("Couldn't reach {label}.");
     let music = format!("{}/music", backend::toolchain(choice).ok_or_else(reach)?);
@@ -229,6 +230,7 @@ fn remote_install(choice: &Backend, log: &Log) -> Result<(), String> {
             uv_command(&["tool", "install", "--force", "--python", PYTHON, &spec])?,
             "uv tool install",
             log,
+            &words,
         )
     };
     if install(true).is_err() {
@@ -238,7 +240,12 @@ fn remote_install(choice: &Backend, log: &Log) -> Result<(), String> {
         );
         install(false)?;
     }
-    let _ = run_logged(uv_command(&["cache", "clean"])?, "uv cache clean", &|_| {});
+    let _ = run_logged(
+        uv_command(&["cache", "clean"])?,
+        "uv cache clean",
+        &|_| {},
+        &words,
+    );
     if remote_player(choice).is_none() {
         return Err(format!(
             "uv finished, but gentle-stream isn't in {music}/bin."
@@ -286,6 +293,7 @@ pub fn install(log: &Log) -> Result<(), String> {
     if let Some(choice) = super::remote::backend() {
         return remote_install(&choice, log);
     }
+    let words = Words::english();
     if !SUPPORTED {
         return Err("gentle-stream runs on macOS and Linux only.".into());
     }
@@ -307,7 +315,7 @@ pub fn install(log: &Log) -> Result<(), String> {
             PYTHON,
             &spec(samples),
         ]);
-        run_logged(command, "uv tool install", log)
+        run_logged(command, "uv tool install", log, &words)
     };
     if install(true).is_err() {
         log(
@@ -318,7 +326,7 @@ pub fn install(log: &Log) -> Result<(), String> {
     }
     let mut clean = uv_command(&uv, &music);
     clean.args(["cache", "clean"]);
-    let _ = run_logged(clean, "uv cache clean", &|_| {});
+    let _ = run_logged(clean, "uv cache clean", &|_| {}, &words);
     refresh_paths();
     if app_player().is_none() {
         return Err("uv finished, but gentle-stream isn't where it should be.".into());
@@ -330,11 +338,12 @@ pub fn install(log: &Log) -> Result<(), String> {
 /// `gentle-stream setup-samples`: the FluidR3_GM soundfont (about 120 MB,
 /// once) for sampled instruments.
 pub fn install_samples(log: &Log) -> Result<(), String> {
+    let words = Words::english();
     let player = player().ok_or("Install gentle-stream first.")?;
     log("Downloading the FluidR3_GM soundfont (about 120 MB)…".into());
     let mut command = player_command(&player);
     command.arg("setup-samples");
-    run_logged(command, "gentle-stream setup-samples", log)?;
+    run_logged(command, "gentle-stream setup-samples", log, &words)?;
     log("Sampled instruments are in place; the next piece uses them.".into());
     Ok(())
 }
@@ -349,7 +358,7 @@ pub fn remove(log: &Log) -> Result<(), String> {
         log("Stopping the music…".into());
         let mut stop = pi_rpc::command(&player);
         stop.args(["ctl", "stop"]);
-        let _ = run_logged(stop, "gentle-stream ctl stop", &|_| {});
+        let _ = run_logged(stop, "gentle-stream ctl stop", &|_| {}, &Words::english());
     }
     let music = music_dir().ok_or("This system has no app data folder.")?;
     if music.exists() {
@@ -371,7 +380,7 @@ fn remote_remove(choice: &Backend, log: &Log) -> Result<(), String> {
     let player = format!("{music}/bin/gentle-stream");
     log("Stopping the music…".into());
     if let Some(stop) = backend::in_root(choice, &[&player, "ctl", "stop"]) {
-        let _ = run_logged(stop, "gentle-stream ctl stop", &|_| {});
+        let _ = run_logged(stop, "gentle-stream ctl stop", &|_| {}, &Words::english());
     }
     log(format!("Deleting {music} in {}…", choice.label()));
     match backend::run(choice, "rm", &["-rf", &music]) {

@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use super::probe::{capture, parse_version, run_logged};
-use super::{Log, refresh_paths, toolchain_dir};
+use super::{Log, Words, refresh_paths, toolchain_dir};
 
 /// An npm package the app installs at a pinned version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,7 +186,12 @@ fn install_package(package: Package, log: &Log) -> Result<(), String> {
         .arg(&prefix)
         .arg(format!("{}@{}", package.name, package.version))
         .args(["--no-audit", "--no-fund", "--omit=dev"]);
-    run_logged(command, &format!("npm install {}", package.name), log)?;
+    run_logged(
+        command,
+        &format!("npm install {}", package.name),
+        log,
+        &Words::english(),
+    )?;
     package.entry().map(|_| ()).ok_or_else(|| {
         format!(
             "npm finished, but {} isn't where it should be.",
