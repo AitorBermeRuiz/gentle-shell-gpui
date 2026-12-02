@@ -14,15 +14,6 @@ use crate::{
     shared::{language, ui},
 };
 
-/// The copy for each alert's row.
-fn alert_label_key(alert: notifications::Alert) -> &'static str {
-    match alert {
-        notifications::Alert::TurnEnded => "settings.notifications.alert_turn_finished",
-        notifications::Alert::NeedsYou => "settings.notifications.alert_needs_you",
-        notifications::Alert::ContextHigh => "settings.notifications.alert_context_high",
-    }
-}
-
 /// Key of the copy for each alert's switch.
 fn alert_hint_key(alert: notifications::Alert) -> &'static str {
     match alert {
@@ -122,7 +113,7 @@ impl SettingsView {
             };
             card = card.child(alert_switch(
                 id,
-                language::text(cx, alert_label_key(alert)),
+                language::text(cx, alert.label_key()),
                 policy.sound(alert).is_some(),
                 alert_hint_key(alert),
                 !enabled,

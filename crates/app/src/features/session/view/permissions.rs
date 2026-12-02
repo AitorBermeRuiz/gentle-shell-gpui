@@ -36,15 +36,20 @@ impl SessionView {
         let weak = cx.entity().downgrade();
         let permissions = language::text(cx, "session.permissions.title");
         let label = match (current, pending) {
-            (Some(live), Some(next)) => format!("{} → {}", live.label(), next.label()),
-            (Some(live), None) => live.label().to_string(),
+            (Some(live), Some(next)) => format!(
+                "{} → {}",
+                language::text(cx, live.label_key()),
+                language::text(cx, next.label_key())
+            ),
+            (Some(live), None) => language::text(cx, live.label_key()),
             (None, _) => permissions.clone(),
         };
         let tooltip = match (current, pending) {
             (Some(_), Some(next)) => {
                 let switches = language::text(cx, "session.permissions.switch_soon");
                 let when = language::text(cx, "session.permissions.switch_when");
-                format!("{label} · {switches} {} {when}", next.label())
+                let next_name = language::text(cx, next.label_key());
+                format!("{label} · {switches} {next_name} {when}")
             }
             _ => {
                 let mode = language::text(cx, "session.permissions.tooltip");
@@ -126,13 +131,13 @@ impl SessionView {
                                             .text_size(rems(13. / 16.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(ui::fg())
-                                            .child(mode.label()),
+                                            .child(language::text(cx, mode.label_key())),
                                     )
                                     .child(
                                         div()
                                             .text_size(rems(12. / 16.))
                                             .text_color(ui::muted())
-                                            .child(mode.description()),
+                                            .child(language::text(cx, mode.description_key())),
                                     ),
                             )
                             .when(is_current, |this| {
@@ -173,7 +178,8 @@ impl SessionView {
                                         language::text(cx, "session.permissions.switch_soon_start");
                                     let when =
                                         language::text(cx, "session.permissions.switch_when");
-                                    format!("{switches} {} {when}.", next.label())
+                                    let next_name = language::text(cx, next.label_key());
+                                    format!("{switches} {next_name} {when}.")
                                 }
                                 None => language::text(cx, "session.permissions.applies_now"),
                             }),

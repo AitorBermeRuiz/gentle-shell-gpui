@@ -283,10 +283,8 @@ impl SessionView {
             self.restart_when_idle(&waiting, window, cx);
         }
         let mode_now = language::text(cx, "session.lifecycle.mode_now");
-        window.push_notification(
-            Notification::info(format!("{mode_now} {}", mode.label())),
-            cx,
-        );
+        let mode_name = language::text(cx, mode.label_key());
+        window.push_notification(Notification::info(format!("{mode_now} {mode_name}")), cx);
         cx.notify();
     }
 
@@ -694,7 +692,7 @@ fn mode_switch(cx: &App, mode: gentle_core::gentle_state::PermissionMode) -> Str
     format!(
         "{} {} {}",
         language::text(cx, "session.lifecycle.mode_switch.prefix"),
-        mode.label(),
+        language::text(cx, mode.label_key()),
         language::text(cx, "session.lifecycle.mode_switch.suffix")
     )
 }
