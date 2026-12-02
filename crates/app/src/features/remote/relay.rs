@@ -17,10 +17,19 @@
 //! at once on the UI thread, while the device is still connected: once it
 //! is revoked or the host stops, what it sent and is still waiting is
 //! dropped unread. A connection is served only if, when the app takes it,
-//! its device is still paired and it is still open, so one revoked before
-//! then is never served.
+//! a fresh read of the device list has its device and it is still open, so
+//! one revoked before then is never served; when that read fails, the
+//! device is told it is refused and why. Revoking a device also aborts the
+//! current run of each session where it has a request in flight or started
+//! the run.
+//!
+//! A forwarder runs on another thread and doesn't stop at once when its
+//! attachment goes, so it sends only through its attachment's [`Gate`],
+//! closed when the attachment goes: nothing it sends follows the
+//! `detached` the device gets then.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -47,6 +56,8 @@ const BACKLOG_CHECK: Duration = Duration::from_millis(100);
 
 const NOT_ATTACHED: &str = "this device is not attached to that session";
 const NO_SESSION: &str = "there is no such session";
+const UNREAD_DEVICES: &str =
+    "the host could not read its device list to check this device; try again";
 
 /// The sessions and the devices connected.
 #[derive(Default)]
@@ -76,11 +87,54 @@ struct Attachment {
     number: u64,
     /// The device's id of each request in flight, by the backend's.
     pending: Pending,
+    /// The device started the session's current run (a prompt, steer or
+    /// follow-up it sent was accepted) and no `agent_settled` came since.
+    running: Arc<AtomicBool>,
+    gate: Gate,
     process: Weak<PiProcess>,
     _forward: Task<()>,
 }
 
+impl Attachment {
+    /// Abort the session's current run when the device has a request in
+    /// flight there or started that run: what it set going stops. The
+    /// abort stops the whole run, whoever else queued work into it.
+    fn abort_work(&self) {
+        let busy = self.running.load(Ordering::SeqCst) || !self.pending.lock().unwrap().is_empty();
+        if busy && let Some(process) = self.process.upgrade() {
+            let _ = process.relay(json!({"type": "abort"}));
+        }
+    }
+}
+
+impl Drop for Attachment {
+    fn drop(&mut self) {
+        self.gate.close();
+    }
+}
+
 type Pending = Arc<Mutex<HashMap<String, String>>>;
+
+/// Whether an attachment's forwarder may still send. A send holds it, and
+/// it is closed before the device is told it was detached, so nothing the
+/// forwarder sends follows that message.
+#[derive(Clone, Default)]
+struct Gate(Arc<Mutex<bool>>);
+
+impl Gate {
+    fn close(&self) {
+        *self.0.lock().unwrap() = true;
+    }
+
+    /// Send `message` unless the gate is closed.
+    fn send(&self, connection: &Connection, message: &Value) -> Result<(), End> {
+        let closed = self.0.lock().unwrap();
+        if *closed {
+            return Err(End::Detached);
+        }
+        connection.send(message).map_err(|_| End::Behind)
+    }
+}
 
 impl Relay {
     /// How many devices are connected.
@@ -103,6 +157,7 @@ impl Relay {
     pub(super) fn stop(&mut self) {
         for peer in self.peers.drain(..) {
             for attachment in &peer.attached {
+                attachment.gate.close();
                 let detached = wire::detached(&attachment.session, "the host stopped");
                 let _ = peer.connection.send(&detached);
             }
@@ -110,10 +165,18 @@ impl Relay {
         }
     }
 
-    /// The device with public key `key` was revoked: its connections are
-    /// no longer served, so nothing it sent and is still waiting is acted
-    /// on, and its attachments stop.
+    /// The device with public key `key` was revoked: the runs and requests
+    /// it set going are aborted ([`Attachment::abort_work`]), and its
+    /// connections are no longer served, so nothing it sent and is still
+    /// waiting is acted on, and its attachments stop.
     pub(super) fn revoke(&mut self, key: &str) {
+        let revoked = self
+            .peers
+            .iter()
+            .filter(|peer| peer.connection.peer_key() == key);
+        for attachment in revoked.flat_map(|peer| &peer.attached) {
+            attachment.abort_work();
+        }
         self.peers.retain(|peer| peer.connection.peer_key() != key);
     }
 
@@ -211,19 +274,25 @@ fn release(id: &str, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Serve `connection` until it closes; a new device may have paired, so
-/// the device list is read again. One whose device is no longer paired, or
-/// that already closed (revoked between the host authenticating it and
-/// now), is dropped unserved: nothing it sent is handled.
+/// Serve `connection` until it closes. The device list is read again: a
+/// new device may have paired, and admission goes by this read alone. One
+/// whose device is no longer paired, or that already closed (revoked
+/// between the host authenticating it and now), is dropped unserved:
+/// nothing it sent is handled. When the list can't be read, the device is
+/// told it is refused and why, and its connection closes.
 pub(super) fn admit(connection: Connection, cx: &mut App) {
     let messages = connection.incoming();
     let remote = cx.global_mut::<Remote>();
-    remote.read_devices();
-    let paired = remote.devices_error.is_none()
-        && remote
-            .devices
-            .iter()
-            .any(|device| device.key == connection.peer_key());
+    if !remote.read_devices() {
+        let _ = connection.send(&wire::refused(UNREAD_DEVICES));
+        connection.finish();
+        cx.refresh_windows();
+        return;
+    }
+    let paired = remote
+        .devices
+        .iter()
+        .any(|device| device.key == connection.peer_key());
     if !paired || messages.is_closed() {
         cx.refresh_windows();
         return;
@@ -367,11 +436,15 @@ fn attach(number: u64, session: String, cx: &mut App) -> Result<(), String> {
     relay.counter += 1;
     let serial = relay.counter;
     let pending = Pending::default();
+    let running = Arc::<AtomicBool>::default();
+    let gate = Gate::default();
     let forwarder = Forwarder {
         session: session.clone(),
         connection,
         records,
         pending: pending.clone(),
+        running: running.clone(),
+        gate: gate.clone(),
         process: Arc::downgrade(&process),
         executor: cx.background_executor().clone(),
     };
@@ -384,6 +457,8 @@ fn attach(number: u64, session: String, cx: &mut App) -> Result<(), String> {
             session,
             number: serial,
             pending,
+            running,
+            gate,
             process: Arc::downgrade(&process),
             _forward: forward,
         });
@@ -398,6 +473,8 @@ enum End {
     Behind,
     /// The session's backend stopped.
     Stopped,
+    /// The attachment is gone: its gate closed.
+    Detached,
 }
 
 /// Attachment `serial` of device `number` stopped forwarding: a device that
@@ -419,6 +496,7 @@ fn ended(number: u64, serial: u64, end: End, cx: &mut App) {
             let _ = peer.connection.send(&detached);
         }
         End::Behind => relay.peers.retain(|peer| peer.number != number),
+        End::Detached => {}
     }
     cx.refresh_windows();
 }
@@ -429,6 +507,8 @@ struct Forwarder {
     connection: Arc<Connection>,
     records: async_channel::Receiver<Value>,
     pending: Pending,
+    running: Arc<AtomicBool>,
+    gate: Gate,
     process: Weak<PiProcess>,
     executor: BackgroundExecutor,
 }
@@ -512,7 +592,9 @@ impl Forwarder {
     /// Send `record` as the relay message it makes: a response to one of
     /// this device's requests with its id back, an answer written as
     /// `resolved`, anything else as an event. Other responses are not this
-    /// device's.
+    /// device's. A response that started or joined a run (a `disposition`
+    /// other than `handled`) marks the device as running it, until an
+    /// `agent_settled`.
     async fn forward(&self, record: Value) -> Result<(), End> {
         let message = match record["type"].as_str() {
             Some("response") => {
@@ -520,10 +602,20 @@ impl Forwarder {
                 let Some(id) = self.pending.lock().unwrap().remove(ours) else {
                     return Ok(());
                 };
+                if record["data"]["disposition"]
+                    .as_str()
+                    .is_some_and(|disposition| disposition != "handled")
+                {
+                    self.running.store(true, Ordering::SeqCst);
+                }
                 wire::response(&self.session, &id, record)
             }
             Some("extension_ui_response") => {
                 wire::resolved(&self.session, record["id"].as_str().unwrap_or_default())
+            }
+            Some("agent_settled") => {
+                self.running.store(false, Ordering::SeqCst);
+                wire::event(&self.session, record)
             }
             _ => wire::event(&self.session, record),
         };
@@ -548,7 +640,7 @@ impl Forwarder {
             };
             smol::future::or(caught_up, overflowed).await?;
         }
-        self.connection.send(message).map_err(|_| End::Behind)
+        self.gate.send(&self.connection, message)
     }
 }
 
@@ -557,4 +649,118 @@ fn is_question(record: &Value) -> bool {
     record["type"] == "extension_ui_request"
         && serde_json::from_value::<pi_rpc::UiRequest>(record.clone())
             .is_ok_and(|request| request.method.is_dialog())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+    use std::time::SystemTime;
+
+    use gpui_kit::{Task, TestAppContext};
+    use pi_rpc::remote::{Host, Identity};
+
+    // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
+    use super::{
+        Arc, AtomicBool, Attachment, DEVICE_BACKLOG, Duration, Forwarder, Gate, Ordering, Pending,
+        Weak, json, wire,
+    };
+
+    /// On real threads, as in the app: an attachment goes and its device is
+    /// told `detached` while its forwarder, on another thread, is still fed
+    /// records; nothing from that forwarder reaches the device after it.
+    #[gpui_kit::test]
+    fn nothing_a_running_forwarder_sends_follows_detached(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!(
+            "gentle-remote-gate-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let host = Host::open(&dir.join("host")).unwrap();
+        let port = crate::features::remote::test_port();
+        let listener = host.listen((Ipv4Addr::LOCALHOST, port).into()).unwrap();
+        let link = host
+            .pairing_link("127.0.0.1", port, SystemTime::now())
+            .unwrap();
+        let phone = Identity::load_or_create(&dir.join("phone")).unwrap();
+        let device = pi_rpc::remote::pair(&link, "phone", &phone).unwrap();
+        let connection = Arc::new(listener.connections().recv_blocking().unwrap());
+
+        let (sink, records) = async_channel::bounded(DEVICE_BACKLOG);
+        let attachment = Attachment {
+            session: "s".into(),
+            number: 1,
+            pending: Pending::default(),
+            running: Arc::default(),
+            gate: Gate::default(),
+            process: Weak::new(),
+            _forward: Task::ready(()),
+        };
+        let forwarder = Forwarder {
+            session: "s".into(),
+            connection: connection.clone(),
+            records,
+            pending: attachment.pending.clone(),
+            running: attachment.running.clone(),
+            gate: attachment.gate.clone(),
+            process: Weak::new(),
+            executor: cx.executor(),
+        };
+        let forwarding =
+            std::thread::spawn(move || smol::block_on(forwarder.run("m".into(), "s".into())));
+        sink.send_blocking(json!({"type": "response", "id": "m", "data": {"messages": []}}))
+            .unwrap();
+        sink.send_blocking(json!({"type": "response", "id": "s", "data": {}}))
+            .unwrap();
+        let feeding = Arc::new(AtomicBool::new(true));
+        let feeder = {
+            let feeding = feeding.clone();
+            std::thread::spawn(move || {
+                let mut n = 0;
+                while feeding.load(Ordering::SeqCst)
+                    && sink.send_blocking(json!({"type": "tick", "n": n})).is_ok()
+                {
+                    n += 1;
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+            })
+        };
+        let incoming = device.incoming();
+        assert_eq!(incoming.recv_blocking().unwrap()["type"], "snapshot");
+        for _ in 0..10 {
+            assert_eq!(incoming.recv_blocking().unwrap()["type"], "event");
+        }
+
+        // As `act` detaches: the attachment goes, then the device is told.
+        drop(attachment);
+        connection
+            .send(&wire::detached("s", "the device detached"))
+            .unwrap();
+        // Records keep coming meanwhile.
+        std::thread::sleep(Duration::from_millis(200));
+        feeding.store(false, Ordering::SeqCst);
+        feeder.join().unwrap();
+        forwarding.join().unwrap();
+        connection.send(&json!({"type": "end"})).unwrap();
+
+        let mut after = Vec::new();
+        let mut told = false;
+        loop {
+            let message = incoming.recv_blocking().unwrap();
+            if message["type"] == "end" {
+                break;
+            } else if told {
+                after.push(message);
+            } else {
+                told = message["type"] == "detached";
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(told, "the device was never told it was detached");
+        assert!(
+            after.is_empty(),
+            "{} messages followed detached",
+            after.len()
+        );
+    }
 }

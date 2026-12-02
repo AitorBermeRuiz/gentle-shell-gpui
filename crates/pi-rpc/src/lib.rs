@@ -95,8 +95,9 @@ impl Taps {
         });
     }
 
-    /// Forget the dialog `id`; whether it was still open. Only the call
-    /// that closes it tells the taps, so each dialog's end reaches them once.
+    /// Forget the dialog `id`; whether it was still open. Nothing is told to
+    /// the taps here: callers give them the dialog's end only when this
+    /// returns `true`, so it reaches them once.
     fn close(&mut self, id: &str) -> bool {
         let before = self.open.len();
         self.open.retain(|(open, _, _)| open != id);
@@ -305,12 +306,19 @@ impl PiProcess {
     /// the responses to [`Self::relay`] requests, and each
     /// `extension_ui_response` [`Self::respond_ui`] writes. A dialog that
     /// ends unanswered comes as a cancel too, as Pi resolves it: when its
-    /// run is aborted (an `agent_settled` with `aborted`: Pi writes nothing
-    /// for the dialog itself) or its `timeout` passes ([`Self::expire_ui`],
-    /// or noticed here first). Each dialog ends once for the taps, whichever
-    /// of these comes first; what follows writes nothing to them. Nothing
-    /// is ever waited for: `sink` is closed when it is full, and when the backend's
-    /// output ends ([`Self::ended`]). The tab's own stream is not affected.
+    /// `timeout` passes ([`Self::expire_ui`], or noticed here first), and
+    /// when a run is aborted (an `agent_settled` with `aborted`: Pi writes
+    /// nothing for the dialog itself). That last is a deliberate
+    /// approximation: the record does not tell whether a dialog was asked
+    /// with the run's abort signal, so every dialog open then is taken as
+    /// ended. One asked without it still waits in Pi: the tab keeps it and
+    /// an answer to it (the window's, or a device's through the tab) still
+    /// reaches Pi, but the taps already got its cancel, later taps don't get
+    /// it, and that answer reaches no tap. Each dialog ends once for the
+    /// taps, whichever of these comes first; what follows writes nothing to
+    /// them. Nothing is ever waited for: `sink` is closed when it is full,
+    /// and when the backend's output ends ([`Self::ended`]). The tab's own
+    /// stream is not affected.
     pub fn tap(&self, sink: async_channel::Sender<Value>) {
         let mut taps = self.taps.lock().unwrap();
         taps.expire();
@@ -531,7 +539,9 @@ fn read_records(
                 if !taps.sinks.is_empty() {
                     taps.publish(&event);
                 }
-                // The run's abort resolved every dialog waiting on it.
+                // Taken as ending every open dialog, though one asked
+                // without the run's abort signal still waits: a deliberate
+                // approximation (see `PiProcess::tap`).
                 if event["type"] == "agent_settled" && event["aborted"] == true {
                     let open: Vec<String> = taps.open.iter().map(|(id, _, _)| id.clone()).collect();
                     for id in open {

@@ -78,6 +78,19 @@ fn wait_until(cx: &mut TestAppContext, done: impl Fn(&Remote) -> bool) {
     }
 }
 
+/// The relay refuses the generative UI's event prompts by the command the
+/// window's generative UI sends: `pi-rpc` can't depend on `gentle-core`,
+/// so it spells the command itself.
+#[test]
+fn the_relay_refuses_the_generative_ui_event_command() {
+    let command = format!("/{}", gentle_core::genui::EVENT_COMMAND);
+    assert!(
+        pi_rpc::remote::relay::WINDOW_PROMPTS.contains(&command.as_str()),
+        "{command} is not among {:?}",
+        pi_rpc::remote::relay::WINDOW_PROMPTS
+    );
+}
+
 #[gpui_kit::test]
 fn switching_on_listens_and_switching_off_frees_the_port(cx: &mut TestAppContext) {
     let scratch = Scratch::new("toggle");

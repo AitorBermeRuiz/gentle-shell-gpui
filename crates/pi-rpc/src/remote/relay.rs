@@ -35,6 +35,10 @@
 //!   session closes or its backend stops, and when the host stops.
 //! - `{"type":"error","message":"…"}`, with the `session` and `id` of the
 //!   message it refuses when it has them; nothing changed.
+//! - `{"type":"refused","reason":"…"}`: the host can't serve this
+//!   connection (it could not read its device list to check this device
+//!   is still paired); it closes the connection, and nothing the device sent
+//!   is handled. Connecting again may succeed.
 
 use crate::UiAnswer;
 use crate::desktop_rpc::PROMPT_COMMAND;
@@ -46,8 +50,9 @@ const ID_LIMIT: usize = 256;
 /// Prompts a device may not send, because their answers reach the window by
 /// a channel of its own: the Desktop channel's requests, and the generative
 /// UI's events, whose outcome the window takes by surface id
-/// (`gentle_core::genui::EVENT_COMMAND`).
-const WINDOW_PROMPTS: [&str; 2] = [PROMPT_COMMAND, "/gentle-ui:event"];
+/// (`gentle_core::genui::EVENT_COMMAND`, which this crate can't depend on:
+/// the app's tests check the two match).
+pub const WINDOW_PROMPTS: [&str; 2] = [PROMPT_COMMAND, "/gentle-ui:event"];
 
 /// A message from a device, validated.
 #[derive(Debug, Clone)]
@@ -189,6 +194,10 @@ pub fn resolved(session: &str, id: &str) -> Value {
 
 pub fn detached(session: &str, reason: &str) -> Value {
     json!({"type": "detached", "session": session, "reason": reason})
+}
+
+pub fn refused(reason: &str) -> Value {
+    json!({"type": "refused", "reason": reason})
 }
 
 /// `error` for the device's `message`, refused for `reason`; it carries the

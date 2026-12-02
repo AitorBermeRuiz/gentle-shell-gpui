@@ -187,16 +187,21 @@ impl Remote {
         Ok(host)
     }
 
-    fn read_devices(&mut self) {
+    /// Read the device list again; whether it could be read.
+    fn read_devices(&mut self) -> bool {
         let Some(host) = &self.host else {
-            return;
+            return false;
         };
         match host.devices() {
             Ok(devices) => {
                 self.devices = devices;
                 self.devices_error = None;
+                true
             }
-            Err(err) => self.devices_error = Some(format!("{err:#}")),
+            Err(err) => {
+                self.devices_error = Some(format!("{err:#}"));
+                false
+            }
         }
     }
 
@@ -326,8 +331,10 @@ pub fn new_pairing(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Remove the device with public key `key`; its live connections close, and
-/// nothing it sent that is still waiting is acted on.
+/// Remove the device with public key `key`; its live connections close,
+/// nothing it sent that is still waiting is acted on, and the current run
+/// of each session where it has a request in flight or started the run is
+/// aborted.
 pub fn revoke(key: &str, cx: &mut App) {
     if !cx.has_global::<Remote>() {
         return;
