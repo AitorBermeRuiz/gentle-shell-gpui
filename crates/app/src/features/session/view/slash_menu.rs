@@ -6,7 +6,7 @@ use gpui_kit::*;
 
 use crate::features::session::SessionView;
 use crate::features::session::builtins;
-use crate::shared::ui;
+use crate::shared::{language, ui};
 use gentle_core::commands::SlashCommand;
 
 impl SessionView {
@@ -158,7 +158,10 @@ impl SessionView {
                             .px_2()
                             .pt_1()
                             .pb_1()
-                            .child(ui::section_label("Commands")),
+                            .child(ui::section_label(language::text(
+                                cx,
+                                "session.slash.section",
+                            ))),
                     )
                     .child(
                         v_flex()
@@ -213,11 +216,10 @@ impl SessionView {
                                     )
                                     // Pending commands are visible but disabled.
                                     .when(pending, |row| {
-                                        row.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .child(ui::chip("SOON", ui::faint())),
-                                        )
+                                        row.child(div().flex_shrink_0().child(ui::chip(
+                                            language::text(cx, "session.slash.soon"),
+                                            ui::faint(),
+                                        )))
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.pick_command(&name, window, cx)

@@ -24,7 +24,7 @@ use gpui_kit::*;
 
 use super::super::{SessionEvent, SessionView};
 use crate::features::files::REVEAL;
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 const NAME: &str = "answer-path";
 
@@ -163,7 +163,7 @@ impl MarkdownPlugin for AnswerPaths {
             .font_family(cx.theme().font_family.clone())
             .child(chip)
             .on_click(move |_, _, cx| open_path(&open, &view, cx))
-            .context_menu(move |menu, _, _| menu_for(menu, &found, &menu_view));
+            .context_menu(move |menu, _, cx| menu_for(menu, &found, &menu_view, cx));
         Some(InlineElement::new(span).with_baseline(baseline))
     }
 }
@@ -188,15 +188,22 @@ fn menu_for(
     menu: gpui_kit::component::menu::PopupMenu,
     found: &Found,
     view: &WeakEntity<SessionView>,
+    cx: &App,
 ) -> gpui_kit::component::menu::PopupMenu {
     let open = {
         let (found, view) = (found.clone(), view.clone());
         move |_: &ClickEvent, _: &mut Window, cx: &mut App| open_path(&found, &view, cx)
     };
     let (label, icon) = if found.dir {
-        ("Open folder", IconName::FolderOpen)
+        (
+            language::text(cx, "session.paths.open_folder"),
+            IconName::FolderOpen,
+        )
     } else {
-        ("Open file", IconName::File)
+        (
+            language::text(cx, "session.paths.open_file"),
+            IconName::File,
+        )
     };
     let menu = menu.item(
         PopupMenuItem::new(label)
@@ -208,7 +215,7 @@ fn menu_for(
     } else {
         let path = found.path.clone();
         menu.item(
-            PopupMenuItem::new("Open in default app")
+            PopupMenuItem::new(language::text(cx, "session.paths.open_default"))
                 .icon(Icon::new(IconName::ArrowUpRight))
                 .on_click(move |_, _, cx| cx.open_with_system(&path)),
         )
@@ -225,7 +232,7 @@ fn menu_for(
             .on_click(reveal),
     )
     .item(
-        PopupMenuItem::new("Copy path")
+        PopupMenuItem::new(language::text(cx, "session.paths.copy_path"))
             .icon(Icon::new(IconName::Copy))
             .on_click(copy),
     )
