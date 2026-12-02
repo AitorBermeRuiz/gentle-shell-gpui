@@ -10,6 +10,9 @@ use pi_rpc::remote::{Identity, PairingLink};
 use super::{KEY, Remote, get, listening, load, new_pairing, revoke, set};
 use crate::shared::themes;
 
+#[cfg(unix)]
+mod relay;
+
 /// A fresh folder for one test's settings and host files, removed after.
 struct Scratch(PathBuf);
 

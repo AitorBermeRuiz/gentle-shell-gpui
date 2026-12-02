@@ -77,7 +77,7 @@ fn parse_commands(data: &Value) -> Vec<(String, String)> {
 }
 
 impl SessionView {
-    pub(super) fn process(&self) -> Option<Arc<PiProcess>> {
+    pub(crate) fn process(&self) -> Option<Arc<PiProcess>> {
         match &self.backend.status {
             BackendStatus::Ready(process) => Some(process.clone()),
             _ => None,

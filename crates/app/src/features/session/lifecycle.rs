@@ -535,26 +535,7 @@ impl SessionView {
                     });
                 }
             };
-            let events = async {
-                while let Ok(first) = rx.recv().await {
-                    // One update (and one frame) for what is already queued,
-                    // up to `UPDATE_EVENTS`.
-                    let batch = drain_queued(first, &rx, UPDATE_EVENTS);
-                    let full = batch.len() == UPDATE_EVENTS;
-                    if this
-                        .update_in(cx, |this, window, cx| this.handle_batch(batch, window, cx))
-                        .is_err()
-                    {
-                        break;
-                    }
-                    if full {
-                        // A burst: let the loop handle input and draw before
-                        // the rest (`recv` would return at once without it).
-                        smol::future::yield_now().await;
-                    }
-                }
-            };
-            smol::future::zip(version, events).await;
+            smol::future::zip(version, apply_incoming(&this, &rx, cx)).await;
         });
         self.sync_chrome(cx);
         cx.notify();
@@ -664,6 +645,52 @@ impl SessionView {
         self.capture = None;
         self.usage.reset_session_stats();
         self.usage.context_latch.rearm();
+    }
+}
+
+impl SessionView {
+    /// Run `spec` as this tab's backend, its records applied as `start`
+    /// applies a resolved one's: for tests with a stand-in backend.
+    #[cfg(test)]
+    pub(crate) fn start_stand_in(
+        &mut self,
+        spec: &pi_rpc::LaunchSpec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (process, rx) = PiProcess::spawn(spec).expect("the stand-in backend starts");
+        // Never the real one when it is first drawn.
+        self.backend.started = true;
+        self.backend.status = BackendStatus::Ready(process);
+        self._io = cx.spawn_in(window, async move |this, cx| {
+            apply_incoming(&this, &rx, cx).await;
+        });
+    }
+}
+
+/// Apply what the backend sends to the tab `this`, in order, until it stops
+/// or the tab is gone.
+async fn apply_incoming(
+    this: &WeakEntity<SessionView>,
+    rx: &async_channel::Receiver<pi_rpc::Incoming>,
+    cx: &mut AsyncWindowContext,
+) {
+    while let Ok(first) = rx.recv().await {
+        // One update (and one frame) for what is already queued, up to
+        // `UPDATE_EVENTS`.
+        let batch = drain_queued(first, rx, UPDATE_EVENTS);
+        let full = batch.len() == UPDATE_EVENTS;
+        if this
+            .update_in(cx, |this, window, cx| this.handle_batch(batch, window, cx))
+            .is_err()
+        {
+            break;
+        }
+        if full {
+            // A burst: let the loop handle input and draw before the rest
+            // (`recv` would return at once without it).
+            smol::future::yield_now().await;
+        }
     }
 }
 

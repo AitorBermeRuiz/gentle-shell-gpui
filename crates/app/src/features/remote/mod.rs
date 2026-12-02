@@ -5,9 +5,11 @@
 //! `pi_rpc::remote::Host`, whose identity and paired devices live in
 //! `<app data dir>/remote`. The title bar shows a Host chip while it listens.
 //!
-//! Connections that authenticate are kept open until they close; their
-//! messages are not used yet. Switching the host off, or moving it to another
-//! address or port, closes them with the listener.
+//! Connections that authenticate are served by the session relay
+//! (`relay.rs`) until they close: a paired device lists the agent tabs,
+//! follows one and drives it. Switching the host off, or moving it to
+//! another address or port, detaches the devices and closes their
+//! connections with the listener.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -17,10 +19,11 @@ use std::time::SystemTime;
 
 use gentle_core::remote_host::RemoteHost;
 use gpui_kit::*;
-use pi_rpc::remote::{Connection, Device, Host, Listener};
+use pi_rpc::remote::{Device, Host, Listener};
 
 use crate::shared::{data_dir, qr::Qr, themes};
 
+mod relay;
 #[cfg(test)]
 mod tests;
 
@@ -68,9 +71,9 @@ pub struct Remote {
     devices: Vec<Device>,
     /// Why the device list could not be read or a device revoked.
     devices_error: Option<String>,
-    /// Connections admitted and still open, each with its number.
-    connections: Vec<(u64, Connection)>,
-    admitted: u64,
+    /// The agent tabs and the devices connected.
+    relay: relay::Relay,
+    _sessions: Subscription,
     _accept: Task<()>,
 }
 
@@ -94,6 +97,7 @@ pub(crate) fn load(store: Option<PathBuf>, dir: Option<PathBuf>, cx: &mut App) {
     let setting = RemoteHost::from_json(saved.as_ref(), &host_name);
     // A host paired before shows its devices even while it is off.
     let host_files_exist = dir.as_deref().is_some_and(Path::exists);
+    let sessions = relay::observe_sessions(cx);
     cx.set_global(Remote {
         setting,
         dir,
@@ -105,8 +109,8 @@ pub(crate) fn load(store: Option<PathBuf>, dir: Option<PathBuf>, cx: &mut App) {
         pairing: None,
         devices: Vec::new(),
         devices_error: None,
-        connections: Vec::new(),
-        admitted: 0,
+        relay: relay::Relay::default(),
+        _sessions: sessions,
         _accept: Task::ready(()),
     });
     if host_files_exist {
@@ -160,7 +164,7 @@ impl Remote {
     /// How many admitted connections are open.
     #[cfg(test)]
     pub fn connections(&self) -> usize {
-        self.connections.len()
+        self.relay.peers()
     }
 
     fn open_host(&mut self) -> Result<Arc<Host>, String> {
@@ -189,11 +193,11 @@ impl Remote {
         }
     }
 
-    /// Stop listening and close the connections it admitted.
+    /// Stop listening, detach the devices and close their connections.
     fn stop(&mut self) {
         self._accept = Task::ready(());
         self.listener = None;
-        self.connections.clear();
+        self.relay.stop();
         self.error = None;
         self.retire_code();
     }
@@ -282,36 +286,11 @@ fn restart(cx: &mut App) {
     if let Some(incoming) = incoming {
         let accept = cx.spawn(async move |cx| {
             while let Ok(connection) = incoming.recv().await {
-                cx.update(|cx| admit(connection, cx));
+                cx.update(|cx| relay::admit(connection, cx));
             }
         });
         cx.global_mut::<Remote>()._accept = accept;
     }
-    cx.refresh_windows();
-}
-
-/// Keep `connection` open until its peer leaves; a new device may have
-/// paired, so the list is read again.
-fn admit(connection: Connection, cx: &mut App) {
-    let messages = connection.incoming();
-    let remote = cx.global_mut::<Remote>();
-    remote.admitted += 1;
-    let number = remote.admitted;
-    remote.connections.push((number, connection));
-    remote.read_devices();
-    cx.spawn(async move |cx| {
-        // The session relay will read these; until then they are dropped.
-        while messages.recv().await.is_ok() {}
-        cx.update(|cx| {
-            if cx.has_global::<Remote>() {
-                cx.global_mut::<Remote>()
-                    .connections
-                    .retain(|(n, _)| *n != number);
-            }
-            cx.refresh_windows();
-        });
-    })
-    .detach();
     cx.refresh_windows();
 }
 

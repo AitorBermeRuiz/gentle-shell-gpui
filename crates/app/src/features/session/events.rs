@@ -608,7 +608,47 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dialog) = self.extension.dialogs.pop_front() else {
+        self.answer_dialog_at(0, answer, window, cx);
+    }
+
+    /// Answer the dialog `id` for a paired device, as the window would: the
+    /// first answer wins, so one already answered (or expired) is refused,
+    /// and so is an answer that doesn't fit the question.
+    pub(crate) fn answer_remote(
+        &mut self,
+        id: &str,
+        answer: UiAnswer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let index = self
+            .extension
+            .dialogs
+            .iter()
+            .position(|dialog| dialog.id == id)
+            .ok_or("that question was already answered, or it expired")?;
+        let fits = match (&self.extension.dialogs[index].method, &answer) {
+            (_, UiAnswer::Cancelled) => true,
+            (UiMethod::Confirm { .. }, UiAnswer::Confirmed(_)) => true,
+            (UiMethod::Select { options, .. }, UiAnswer::Value(value)) => options.contains(value),
+            (UiMethod::Input { .. } | UiMethod::Editor { .. }, UiAnswer::Value(_)) => true,
+            _ => false,
+        };
+        if !fits {
+            return Err("that answer does not fit the question");
+        }
+        self.answer_dialog_at(index, answer, window, cx);
+        Ok(())
+    }
+
+    fn answer_dialog_at(
+        &mut self,
+        index: usize,
+        answer: UiAnswer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dialog) = self.extension.dialogs.remove(index) else {
             return;
         };
         if let Some(process) = self.process()
@@ -617,7 +657,9 @@ impl SessionView {
             self.transcript
                 .notice(NoticeLevel::Error, format!("{error:#}"));
         }
-        self.prepare_dialog(window, cx);
+        if index == 0 {
+            self.prepare_dialog(window, cx);
+        }
         self.sync_chrome(cx);
         cx.notify();
     }
