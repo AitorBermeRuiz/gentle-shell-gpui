@@ -368,7 +368,13 @@ fn wrong_code_is_refused_and_the_valid_code_still_works() {
     let phone = device(&temp, "phone");
     let valid = link(&host, &listener, SystemTime::now());
     let mut wrong = valid.clone();
-    wrong.code = format!("x{}", &valid.code[1..]);
+    // Change the first character to one it is not, so the code always differs.
+    let first = if valid.code.starts_with('x') {
+        'y'
+    } else {
+        'x'
+    };
+    wrong.code = format!("{first}{}", &valid.code[1..]);
     let error = error_text(pair(&wrong, "Phone", &phone));
     assert!(error.contains("pairing code"), "{error}");
     assert!(host.devices().unwrap().is_empty());

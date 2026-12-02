@@ -99,7 +99,8 @@ impl Wire {
 
     /// Close the connection now: the incoming channel and the socket, and
     /// wake the writer with an empty write, which it drops. Messages already
-    /// received can still be taken.
+    /// in the incoming channel can still be taken; lines the reader had not
+    /// delivered yet are dropped.
     pub(super) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         let _ = self.outgoing.send(Vec::new());
