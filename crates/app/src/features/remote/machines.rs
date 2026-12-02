@@ -136,7 +136,7 @@ impl Machine {
                     Some(connection) => Ok(connection),
                     None => {
                         let (target, identity) = (target.clone(), identity.clone());
-                        cx.background_spawn(async move {
+                        on_own_thread(move || {
                             pi_rpc::remote::connect(
                                 &target.host,
                                 target.port,
@@ -174,6 +174,25 @@ impl Machine {
             _follow: follow,
         }
     }
+}
+
+/// Run `reach` (connecting or pairing) on a thread of its own and wait for
+/// it: it blocks, resolving the name without a bound and then for up to the
+/// handshake's deadline, and the shared background executor may have only
+/// two threads, which a few machines that are down would hold.
+async fn on_own_thread(
+    reach: impl FnOnce() -> anyhow::Result<Connection> + Send + 'static,
+) -> anyhow::Result<Connection> {
+    let (done, result) = async_channel::bounded(1);
+    std::thread::Builder::new()
+        .name("remote-reach".into())
+        .spawn(move || {
+            let _ = done.send_blocking(reach());
+        })?;
+    result
+        .recv()
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("the connecting thread stopped")))
 }
 
 fn set_state(fingerprint: &str, state: State, cx: &mut App) {
@@ -256,8 +275,7 @@ pub fn add(link: &str, device: &str, cx: &mut App) {
     let pairing = cx.spawn(async move |cx| {
         let paired = {
             let (link, identity) = (link.clone(), identity.clone());
-            cx.background_spawn(async move { pi_rpc::remote::pair(&link, &device, &identity) })
-                .await
+            on_own_thread(move || pi_rpc::remote::pair(&link, &device, &identity)).await
         };
         cx.update(|cx| paired_with(link, identity, paired, cx));
     });
