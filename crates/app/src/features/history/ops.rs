@@ -326,7 +326,7 @@ impl HistoryView {
         if abort {
             let done = format!(
                 "{} {}",
-                op.label(),
+                language::text(cx, op.label_key()),
                 language::text(cx, "history.op.aborted")
             );
             self.run_op(
@@ -338,7 +338,7 @@ impl HistoryView {
         } else {
             let done = format!(
                 "{} {}",
-                op.label(),
+                language::text(cx, op.label_key()),
                 language::text(cx, "history.op.finished")
             );
             self.run_op(
@@ -360,7 +360,7 @@ impl HistoryView {
         let title = format!(
             "{} {}?",
             language::text(cx, "history.confirm.abort_title_prefix"),
-            op.label().to_lowercase()
+            language::text(cx, op.label_key()).to_lowercase()
         );
         let why = language::text(cx, "history.confirm.abort_why");
         let ok = language::text(cx, "history.confirm.abort_ok");
