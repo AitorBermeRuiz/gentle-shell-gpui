@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 
 use super::diagram::SendState;
 use super::panel::{Body, CHROME, MAX_HEIGHT, PanelView};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// A text field's state: one line, or several.
 pub(super) enum TextField {
@@ -558,11 +558,15 @@ impl PanelView {
             return footer
                 .text_color(ui::success())
                 .child(Icon::new(IconName::CircleCheck).xsmall())
-                .child(div().flex_1().child("Submitted to the agent"))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(language::text(cx, "genui.form.submitted")),
+                )
                 .child(
                     div()
                         .text_color(ui::faint())
-                        .child("It can reopen the form to ask again"),
+                        .child(language::text(cx, "genui.form.reopen")),
                 );
         }
         if working.submitted {
@@ -573,12 +577,16 @@ impl PanelView {
                 .when(sending, |d| {
                     d.text_color(ui::muted())
                         .child(ui::spinner(gpui_kit::component::Size::XSmall, ui::info()))
-                        .child(div().flex_1().child("Submitting…"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(language::text(cx, "genui.form.sending")),
+                        )
                 })
                 .when(!sending, |d| {
                     let error = match &self.send {
                         SendState::Failed(error) => error.clone(),
-                        _ => "Not sent yet".into(),
+                        _ => language::text(cx, "genui.form.not_sent"),
                     };
                     d.child(
                         div()
@@ -592,7 +600,7 @@ impl PanelView {
                         Button::new("genui-form-edit")
                             .ghost()
                             .xsmall()
-                            .label("Edit answers")
+                            .label(language::text(cx, "genui.form.edit_answers"))
                             .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
                     )
                     .child(
@@ -600,7 +608,7 @@ impl PanelView {
                             .primary()
                             .xsmall()
                             .icon(Icon::new(IconName::Send))
-                            .label("Retry")
+                            .label(language::text(cx, "genui.form.retry"))
                             .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
                     )
                 });
@@ -613,15 +621,20 @@ impl PanelView {
                     .min_w_0()
                     .truncate()
                     .when(problems > 0, |d| {
-                        d.text_color(ui::danger()).child(if problems == 1 {
-                            "1 answer needs a fix".to_string()
-                        } else {
-                            format!("{problems} answers need a fix")
-                        })
+                        let fix = language::text(
+                            cx,
+                            if problems == 1 {
+                                "genui.form.problems.one"
+                            } else {
+                                "genui.form.problems.other"
+                            },
+                        );
+                        d.text_color(ui::danger())
+                            .child(format!("{problems} {fix}"))
                     })
                     .when(problems == 0, |d| {
                         d.text_color(ui::faint())
-                            .child("The agent gets every answer at once")
+                            .child(language::text(cx, "genui.form.all_at_once"))
                     }),
             )
             .child(
