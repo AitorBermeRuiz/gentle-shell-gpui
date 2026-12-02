@@ -23,7 +23,7 @@ use gpui_kit::*;
 use super::canvas::{self, Canvas, Drawn, Head, Shape, moved};
 use super::look;
 use super::panel::{Body, PanelView};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 pub(super) enum SeqDrag {
     /// A participant's header moving sideways (`x`: the pointer, diagram units).
@@ -658,11 +658,12 @@ impl PanelView {
             m.label.clone()
         };
         let subject = format!("message “{title}”");
+        let step = language::text(cx, "genui.sequence.step");
         let mut rows = vec![
             div()
                 .text_color(ui::muted())
                 .child(format!(
-                    "{} → {} · step {}",
+                    "{} → {} · {step} {}",
                     who(&m.from),
                     who(&m.to),
                     shown.index(&id).map_or(0, |i| i + 1)
