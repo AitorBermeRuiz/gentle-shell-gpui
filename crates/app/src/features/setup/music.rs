@@ -238,7 +238,7 @@ fn remote_install(choice: &Backend, log: &Log, words: &Words) -> Result<(), Stri
             uv_command(&["tool", "install", "--force", "--python", PYTHON, &spec])?,
             "uv tool install",
             log,
-            &words,
+            words,
         )
     };
     if install(true).is_err() {
