@@ -12,6 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{MemoryEvent, MemoryView};
+use crate::shared::language;
 use crate::shared::ui;
 
 fn kind_color(kind: &str) -> Hsla {
@@ -149,9 +150,9 @@ impl Render for MemoryView {
                         .text_sm()
                         .text_color(ui::muted())
                         .child(if self.listed.is_empty() {
-                            "Nothing remembered for this project yet. el Gentleman saves decisions, bugs and discoveries here as you work."
+                            language::text(cx, "memory.empty.nothing")
                         } else {
-                            "No memories match."
+                            language::text(cx, "memory.empty.no_match")
                         }),
                 )
                 .into_any_element()
@@ -191,7 +192,7 @@ impl Render for MemoryView {
                                                 .small()
                                                 .ghost()
                                                 .icon(Icon::new(IconName::ChevronDown))
-                                                .label("Load older memories")
+                                                .label(language::text(cx, "memory.load_more"))
                                                 .loading(self.loading)
                                                 .on_click(
                                                     cx.listener(|this, _, _, cx| {
@@ -245,7 +246,11 @@ impl Render for MemoryView {
                                             })
                                             .when(o.revision_count > 0, |d| {
                                                 d.child(ui::chip(
-                                                    format!("{} revisions", o.revision_count),
+                                                    format!(
+                                                        "{} {}",
+                                                        o.revision_count,
+                                                        language::text(cx, "memory.revisions")
+                                                    ),
                                                     ui::muted(),
                                                 ))
                                             }),
@@ -325,7 +330,7 @@ impl Render for MemoryView {
                             .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ui::fg())
-                            .child("Memory"),
+                            .child(language::text(cx, "memory.title")),
                     )
                     .child(
                         div()
@@ -335,7 +340,7 @@ impl Render for MemoryView {
                             .text_xs()
                             .text_color(ui::muted())
                             .child(match (&self.project, all) {
-                                (_, true) => "Engram · all projects".to_string(),
+                                (_, true) => language::text(cx, "memory.header.all_projects"),
                                 (Some(p), false) => format!("Engram · {p}"),
                                 (None, false) => "Engram".to_string(),
                             }),
@@ -395,7 +400,7 @@ impl Render for MemoryView {
                                     .ghost()
                                     .small()
                                     .icon(Icon::new(IconName::RefreshCw))
-                                    .tooltip("Reload")
+                                    .tooltip(language::text(cx, "memory.reload"))
                                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                             ),
                     ),
