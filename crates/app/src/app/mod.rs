@@ -150,6 +150,10 @@ pub fn run(
         cx.on_action(|_: &ZoomOut, cx| step_interface_size(interface_size::smaller, cx));
         cx.on_action(|_: &ActualSize, cx| themes::set_interface_size(interface_size::DEFAULT, cx));
         set_menus(cx);
+        // The menu bar is the one surface that keeps its labels: `set_menus`
+        // fixes them, so it runs again whenever the language changes.
+        cx.observe_global::<language::InterfaceLanguage>(set_menus)
+            .detach();
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -601,9 +605,9 @@ const TERMINAL_KEEPS: [&str; 26] = [
 
 /// The application's menu bar, in the interface language.
 ///
-/// Registered once at startup ([`language::init`](crate::shared::language::init)
-/// runs before it), so a language chosen later relabels nothing until the next
-/// start: the labels are fixed when `cx.set_menus` receives them.
+/// Called at startup ([`language::init`](crate::shared::language::init) runs
+/// before it) and again on every change of the language (the observer `run`
+/// registers): the labels are fixed when `cx.set_menus` receives them.
 fn set_menus(cx: &mut App) {
     let menu = Menu {
         name: "Gentle Shell".into(),
