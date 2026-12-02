@@ -45,6 +45,142 @@ pub struct Problem {
     pub link: Option<String>,
 }
 
+/// The text an update's failures are said in: the check and the install run
+/// on the background executor, where there is no `&App` to read the interface
+/// language from, so the screen resolves these before handing the job over.
+pub(super) struct Words {
+    // install
+    pub(super) build_dir: String,
+    pub(super) translocated: String,
+    pub(super) platform_unavailable: String,
+    pub(super) platform_unavailable_suffix: String,
+    pub(super) not_writable: String,
+    pub(super) not_writable_suffix: String,
+    pub(super) stage_failed: String,
+    pub(super) replace_failed: String,
+    pub(super) no_running_app: String,
+    pub(super) release: String,
+    pub(super) no_download_for: String,
+    pub(super) no_sums: String,
+    pub(super) no_download_folder: String,
+    pub(super) extract_failed: String,
+    pub(super) unexpected_archive: String,
+    // network
+    pub(super) reach_github: String,
+    pub(super) http: String,
+    pub(super) for_url: String,
+    pub(super) no_release: String,
+    pub(super) rate_limit: String,
+    pub(super) read_answer: String,
+    pub(super) not_stable: String,
+    pub(super) create_download: String,
+    pub(super) interrupted: String,
+    pub(super) too_large: String,
+    pub(super) write_download: String,
+    pub(super) read_sums: String,
+    // release
+    pub(super) sums_no_entry: String,
+    pub(super) verification_failed: String,
+    pub(super) expected: String,
+    pub(super) nothing_installed: String,
+    // archive
+    pub(super) one_app: String,
+    pub(super) no_macos_binary: String,
+    pub(super) archive_missing: String,
+    // cache
+    pub(super) no_data_dir: String,
+}
+
+impl Words {
+    pub(super) fn read(cx: &App) -> Self {
+        Self {
+            build_dir: language::text(cx, "app_update.error.build_dir"),
+            translocated: language::text(cx, "app_update.error.translocated"),
+            platform_unavailable: language::text(cx, "app_update.error.platform_unavailable"),
+            platform_unavailable_suffix: language::text(
+                cx,
+                "app_update.error.platform_unavailable_suffix",
+            ),
+            not_writable: language::text(cx, "app_update.error.not_writable"),
+            not_writable_suffix: language::text(cx, "app_update.error.not_writable_suffix"),
+            stage_failed: language::text(cx, "app_update.error.stage_failed"),
+            replace_failed: language::text(cx, "app_update.error.replace_failed"),
+            no_running_app: language::text(cx, "app_update.error.no_running_app"),
+            release: language::text(cx, "app_update.error.release"),
+            no_download_for: language::text(cx, "app_update.error.no_download_for"),
+            no_sums: language::text(cx, "app_update.error.no_sums"),
+            no_download_folder: language::text(cx, "app_update.error.no_download_folder"),
+            extract_failed: language::text(cx, "app_update.error.extract_failed"),
+            unexpected_archive: language::text(cx, "app_update.error.unexpected_archive"),
+            reach_github: language::text(cx, "app_update.error.reach_github"),
+            http: language::text(cx, "app_update.error.http"),
+            for_url: language::text(cx, "app_update.error.for_url"),
+            no_release: language::text(cx, "app_update.error.no_release"),
+            rate_limit: language::text(cx, "app_update.error.rate_limit"),
+            read_answer: language::text(cx, "app_update.error.read_answer"),
+            not_stable: language::text(cx, "app_update.error.not_stable"),
+            create_download: language::text(cx, "app_update.error.create_download"),
+            interrupted: language::text(cx, "app_update.error.interrupted"),
+            too_large: language::text(cx, "app_update.error.too_large"),
+            write_download: language::text(cx, "app_update.error.write_download"),
+            read_sums: language::text(cx, "app_update.error.read_sums"),
+            sums_no_entry: language::text(cx, "app_update.error.sums_no_entry"),
+            verification_failed: language::text(cx, "app_update.error.verification_failed"),
+            expected: language::text(cx, "app_update.error.expected"),
+            nothing_installed: language::text(cx, "app_update.error.nothing_installed"),
+            one_app: language::text(cx, "app_update.error.one_app"),
+            no_macos_binary: language::text(cx, "app_update.error.no_macos_binary"),
+            archive_missing: language::text(cx, "app_update.error.archive_missing"),
+            no_data_dir: language::text(cx, "app_update.error.no_data_dir"),
+        }
+    }
+
+    /// The words in English, as the catalog ships them: a job is exercised
+    /// without an `&App` to read the interface language from.
+    #[cfg(test)]
+    pub(super) fn english() -> Self {
+        let catalog = gentle_core::locale::Catalog::builtin();
+        let text = |key: &'static str| catalog.text("en", key).to_string();
+        Self {
+            build_dir: text("app_update.error.build_dir"),
+            translocated: text("app_update.error.translocated"),
+            platform_unavailable: text("app_update.error.platform_unavailable"),
+            platform_unavailable_suffix: text("app_update.error.platform_unavailable_suffix"),
+            not_writable: text("app_update.error.not_writable"),
+            not_writable_suffix: text("app_update.error.not_writable_suffix"),
+            stage_failed: text("app_update.error.stage_failed"),
+            replace_failed: text("app_update.error.replace_failed"),
+            no_running_app: text("app_update.error.no_running_app"),
+            release: text("app_update.error.release"),
+            no_download_for: text("app_update.error.no_download_for"),
+            no_sums: text("app_update.error.no_sums"),
+            no_download_folder: text("app_update.error.no_download_folder"),
+            extract_failed: text("app_update.error.extract_failed"),
+            unexpected_archive: text("app_update.error.unexpected_archive"),
+            reach_github: text("app_update.error.reach_github"),
+            http: text("app_update.error.http"),
+            for_url: text("app_update.error.for_url"),
+            no_release: text("app_update.error.no_release"),
+            rate_limit: text("app_update.error.rate_limit"),
+            read_answer: text("app_update.error.read_answer"),
+            not_stable: text("app_update.error.not_stable"),
+            create_download: text("app_update.error.create_download"),
+            interrupted: text("app_update.error.interrupted"),
+            too_large: text("app_update.error.too_large"),
+            write_download: text("app_update.error.write_download"),
+            read_sums: text("app_update.error.read_sums"),
+            sums_no_entry: text("app_update.error.sums_no_entry"),
+            verification_failed: text("app_update.error.verification_failed"),
+            expected: text("app_update.error.expected"),
+            nothing_installed: text("app_update.error.nothing_installed"),
+            one_app: text("app_update.error.one_app"),
+            no_macos_binary: text("app_update.error.no_macos_binary"),
+            archive_missing: text("app_update.error.archive_missing"),
+            no_data_dir: text("app_update.error.no_data_dir"),
+        }
+    }
+}
+
 impl Problem {
     fn new(message: impl Into<String>) -> Self {
         Self {
@@ -61,7 +197,8 @@ impl Problem {
     }
 }
 
-fn fail(what: &'static str) -> impl FnOnce(io::Error) -> Problem {
+fn fail(what: impl Into<String>) -> impl FnOnce(io::Error) -> Problem {
+    let what = what.into();
     move |e| Problem::new(format!("{what}: {e}"))
 }
 
@@ -194,10 +331,11 @@ pub fn check(manual: bool, cx: &mut App) {
         return;
     }
     set_status(Status::Checking, cx);
+    let words = Words::read(cx);
     let job = cx.spawn(async move |cx| {
         let result = cx
             .background_executor()
-            .spawn(async move { check_blocking(manual) })
+            .spawn(async move { check_blocking(manual, &words) })
             .await;
         let status = match result {
             Ok(Outcome::UpToDate) => Status::UpToDate,
@@ -229,11 +367,12 @@ pub fn install(cx: &mut App) {
         cx,
     );
     let (tx, rx) = async_channel::unbounded::<Phase>();
+    let words = Words::read(cx);
     let job = cx.spawn(async move |cx| {
         let work = cx.background_executor().spawn({
             let release = release.clone();
             async move {
-                install_blocking(&release, &mut |phase| {
+                install_blocking(&release, &words, &mut |phase| {
                     let _ = tx.try_send(phase);
                 })
             }
@@ -266,7 +405,8 @@ pub fn skip(cx: &mut App) {
     let Some(release) = status(cx).installable().cloned() else {
         return;
     };
-    let status = match skip_blocking(&release.version) {
+    let words = Words::read(cx);
+    let status = match skip_blocking(&release.version, &words) {
         Ok(()) => Status::Skipped(release.version),
         Err(e) => Status::Failed {
             problem: Problem::new(format!(

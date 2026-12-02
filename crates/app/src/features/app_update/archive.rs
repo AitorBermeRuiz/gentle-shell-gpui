@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Read as _};
 use std::path::{Component, Path, PathBuf};
 
-use super::BINARY;
+use super::{BINARY, Words};
 
 /// `__MACOSX/…` and `._name` AppleDouble entries are Finder metadata, not
 /// part of the app; extracting them would break the bundle's seal.
@@ -125,7 +125,12 @@ pub(super) fn extract(archive: &Path, dest: &Path) -> io::Result<()> {
 }
 
 /// What to install from an extracted archive, per the release layout.
-pub(super) fn find_payload(os: &str, root: &Path, version: &str) -> io::Result<PathBuf> {
+pub(super) fn find_payload(
+    os: &str,
+    root: &Path,
+    version: &str,
+    words: &Words,
+) -> io::Result<PathBuf> {
     let payload = match os {
         "macos" => {
             let apps: Vec<PathBuf> = fs::read_dir(root)?
@@ -133,12 +138,13 @@ pub(super) fn find_payload(os: &str, root: &Path, version: &str) -> io::Result<P
                 .filter(|p| p.extension().is_some_and(|x| x == "app"))
                 .collect();
             let [app] = apps.as_slice() else {
-                return Err(invalid("the archive should hold exactly one .app"));
+                return Err(invalid(words.one_app.clone()));
             };
             if !app.join("Contents").join("MacOS").join(BINARY).is_file() {
                 return Err(invalid(format!(
-                    "{} has no Contents/MacOS/{BINARY}",
-                    app.display()
+                    "{} {}",
+                    app.display(),
+                    words.no_macos_binary
                 )));
             }
             app.clone()
@@ -150,7 +156,8 @@ pub(super) fn find_payload(os: &str, root: &Path, version: &str) -> io::Result<P
         Ok(payload)
     } else {
         Err(invalid(format!(
-            "the archive has no {}",
+            "{} {}",
+            words.archive_missing,
             payload.strip_prefix(root).unwrap_or(&payload).display()
         )))
     }
@@ -206,7 +213,7 @@ mod tests {
         }
         assert!(!out.join("__MACOSX").exists());
         assert_eq!(
-            find_payload("macos", &out, "0.2.0").unwrap(),
+            find_payload("macos", &out, "0.2.0", &Words::english()).unwrap(),
             out.join("Gentle Shell.app")
         );
         fs::remove_dir_all(&dir).unwrap();
@@ -249,7 +256,7 @@ mod tests {
         assert!(status.success());
         let out = dir.join("out");
         extract_zip(&archive, &out).unwrap();
-        let app = find_payload("macos", &out, "0.2.0").unwrap();
+        let app = find_payload("macos", &out, "0.2.0", &Words::english()).unwrap();
         let extracted = app.join("Contents/MacOS").join(BINARY);
         assert_eq!(fs::read_to_string(&extracted).unwrap(), "binary");
         assert_eq!(
@@ -330,7 +337,7 @@ mod tests {
         }
         let out = dir.join("out");
         extract(&archive, &out).unwrap();
-        let payload = find_payload("linux", &out, "0.2.0").unwrap();
+        let payload = find_payload("linux", &out, "0.2.0", &Words::english()).unwrap();
         assert_eq!(fs::read(&payload).unwrap(), b"binary");
         #[cfg(unix)]
         {
@@ -340,7 +347,7 @@ mod tests {
                 0o111
             );
         }
-        assert!(find_payload("linux", &out, "0.3.0").is_err());
+        assert!(find_payload("linux", &out, "0.3.0", &Words::english()).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

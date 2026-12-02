@@ -14,6 +14,7 @@ use super::claude::forget_claude_auth;
 use super::layout::{row, section};
 use super::snapshot::Snapshot;
 use super::{SettingsEvent, SettingsView};
+use crate::features::updates::status::Words;
 use crate::shared::{language, ui};
 
 /// The Advanced / Packages page's input, status and event subscription.
@@ -115,6 +116,7 @@ impl SettingsView {
             && !updates.is_some_and(|status| {
                 status.gentle_shell.channel == pi_rpc::desktop_rpc::ShellChannel::GentleAiManaged
             });
+        let words = Words::read(cx);
         section(
             IconName::Layers,
             language::text(cx, "settings.extensions.section"),
@@ -159,7 +161,7 @@ impl SettingsView {
         .children(
             updates
                 .and_then(|status| {
-                    crate::features::updates::status::packages_note(status, available)
+                    crate::features::updates::status::packages_note(status, available, &words)
                 })
                 .map(|note| {
                     div()
@@ -202,10 +204,12 @@ impl SettingsView {
                         .and_then(|item| {
                             let update = item.state
                                 == pi_rpc::desktop_rpc::PackageUpdateState::UpdateAvailable;
-                            crate::features::updates::status::package_chip(item).map(|text| {
-                                let color = if update { ui::accent() } else { ui::muted() };
-                                ui::chip(text, color).flex_shrink_0()
-                            })
+                            crate::features::updates::status::package_chip(item, &words).map(
+                                |text| {
+                                    let color = if update { ui::accent() } else { ui::muted() };
+                                    ui::chip(text, color).flex_shrink_0()
+                                },
+                            )
                         }),
                 )
                 .child(
