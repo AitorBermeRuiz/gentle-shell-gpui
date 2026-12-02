@@ -633,6 +633,10 @@ pub fn scrollbar(handle: &gpui_kit::ScrollHandle) -> gpui_kit::component::scroll
 
 /// "Press ⌃C again to close" (`Ctrl+C` off macOS) for a double Ctrl+C's
 /// window: [`press_again_hint`].
+///
+/// Its sentence is still English: this helper takes no catalog text, so
+/// translating it means its two callers (`session`, `terminal`) pass the text
+/// in, the way they already do for [`press_again_hint`].
 pub fn close_hint(id: u64, font: SharedString) -> impl IntoElement {
     let chord = if cfg!(target_os = "macos") {
         "⌃C"
@@ -816,8 +820,14 @@ pub fn key_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> St
 }
 
 /// A footer legend entry: its key caps ([`kbd`] or [`key_button`]) and what
-/// they do, in `text_xs` `muted`.
-pub fn hint(keys: impl IntoIterator<Item = impl IntoElement>, label: &'static str) -> Div {
+/// they do, in `text_xs` `muted`. `label` is drawn as given, so a translated
+/// text fits: a static one passes as it is (`"close"`), a `String` from the
+/// catalog as itself.
+pub fn hint(
+    keys: impl IntoIterator<Item = impl IntoElement>,
+    label: impl Into<SharedString>,
+) -> Div {
+    let label: SharedString = label.into();
     h_flex()
         .flex_none()
         .gap_1()
@@ -1139,10 +1149,13 @@ impl PopoverKeys {
 }
 
 /// Segmented toggle (tabs inside a well): one shared look for every
-/// "This project / All", "Agents / Activity", "Pro / Max" switch.
+/// "This project / All", "Agents / Activity", "Pro / Max" switch. `labels`
+/// are drawn as given, so a translated text fits: static ones pass as they
+/// are (`&["Off", "On"]`), owned ones as a slice of the texts (`&[String]`,
+/// `&Vec<String>`).
 pub fn segmented(
     id: &'static str,
-    labels: &[&'static str],
+    labels: &[impl Into<SharedString> + Clone],
     selected: Option<usize>,
     on_select: impl Fn(&usize, &mut gpui_kit::Window, &mut App) + 'static,
 ) -> Div {
@@ -1159,6 +1172,7 @@ pub fn segmented(
         .border_1()
         .border_color(border())
         .children(labels.iter().enumerate().map(|(i, label)| {
+            let label: SharedString = label.clone().into();
             let active = Some(i) == selected;
             let on_select = on_select.clone();
             div()
@@ -1174,7 +1188,7 @@ pub fn segmented(
                     d.text_color(muted()).hover(|d| d.text_color(fg()))
                 })
                 .on_click(move |_, window, cx| on_select(&i, window, cx))
-                .child(*label)
+                .child(label)
         }))
 }
 
