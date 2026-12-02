@@ -254,7 +254,7 @@ impl ForkView {
         });
         match started {
             Ok(()) => self.creating = true,
-            Err(error) => self.error = Some(error.into()),
+            Err(error) => self.error = Some(error),
         }
         cx.notify();
     }
