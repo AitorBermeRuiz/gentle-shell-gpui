@@ -434,6 +434,11 @@ impl SessionView {
             input_style::follow(cx),
             // Configuration › Appearance › Task list changed: show it so.
             todo_style::follow(cx),
+            // A language chosen later: the composer and the two pickers keep
+            // the prompt they were made with until they are given the new one.
+            cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
+                this.refresh_placeholders(window, cx)
+            }),
         ];
         let live_slots = crate::shared::overlay::LiveSlots::default();
         let live_layer = cx.new(|_| crate::shared::overlay::LiveLayer::new(live_slots.clone()));
@@ -523,6 +528,21 @@ impl SessionView {
             this.ensure_started(window, cx);
         }
         this
+    }
+
+    /// A language chosen later reaches the prompts this tab keeps between
+    /// frames: the composer's, the model picker's and the prompt history's.
+    fn refresh_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = language::text(cx, "session.tab.placeholder");
+        self.composer
+            .update(cx, |state, cx| state.set_placeholder(composer, window, cx));
+        let models = language::text(cx, "session.tab.search_models");
+        self.model_search
+            .update(cx, |state, cx| state.set_placeholder(models, window, cx));
+        let prompts = language::text(cx, "session.tab.search_prompts");
+        self.history_search
+            .update(cx, |state, cx| state.set_placeholder(prompts, window, cx));
+        cx.notify();
     }
 
     /// The layer this view's live indicators move on (pulses, shimmers,
