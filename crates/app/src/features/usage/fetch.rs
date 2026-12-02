@@ -43,8 +43,7 @@ fn get_json(
         .body_mut()
         .read_to_string()
         .map_err(|error| format!("{} {error}", words.response_read))?;
-    let json =
-        serde_json::from_str(&body).map_err(|_| words.response_not_json.clone())?;
+    let json = serde_json::from_str(&body).map_err(|_| words.response_not_json.clone())?;
     Ok((status, Some(json)))
 }
 

@@ -175,7 +175,7 @@ impl SessionView {
         legacy_chips_shown: bool,
         cx: &mut Context<Self>,
     ) -> Option<Popover> {
-        let snapshot = self.subscription_snapshot();
+        let snapshot = self.subscription_snapshot(cx);
         let current = self.models.current.as_ref().map(|m| m.provider.clone());
         let chip = plan_chip(
             &snapshot.providers,

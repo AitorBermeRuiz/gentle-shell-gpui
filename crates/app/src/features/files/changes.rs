@@ -289,7 +289,7 @@ impl ChangesView {
                 format!(
                     "{} {}",
                     language::text(cx, "files.changes.repository"),
-                    path.display()
+                    path
                 )
             }),
         }
@@ -872,7 +872,7 @@ impl ChangesView {
                     ui::muted()
                 }))
                 .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+                    gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.tree_mode != tree {
@@ -1846,7 +1846,7 @@ mod tests {
                 assert_eq!(files(view), ["Untracked root.txt"]);
                 view.apply(Some(repo(&linked, "login.txt")), cx);
                 assert_eq!(files(view), ["Untracked login.txt"]);
-                let location = view.location().unwrap();
+                let location = view.location(cx).unwrap();
                 assert!(location.starts_with("Worktree: ") && location.ends_with("login"));
                 // Back on a tab at the root.
                 view.show_worktree(root.clone(), false, cx);
@@ -1854,7 +1854,7 @@ mod tests {
                 assert_eq!(files(view), ["Untracked login.txt"]);
                 view.apply(Some(repo(&root, "root.txt")), cx);
                 assert_eq!(files(view), ["Untracked root.txt"]);
-                assert_eq!(view.location(), None);
+                assert_eq!(view.location(cx), None);
             });
         });
     }

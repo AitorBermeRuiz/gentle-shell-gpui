@@ -117,22 +117,16 @@ impl UsageView {
                 )
             })
             .children(
-                cards
-                    .iter()
-                    .enumerate()
-                    .map(|(i, card)| ui::appear(("usage-card", i), Self::render_card(card, now, cx))),
+                cards.iter().enumerate().map(|(i, card)| {
+                    ui::appear(("usage-card", i), Self::render_card(card, now, cx))
+                }),
             )
             .when(!others.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(ui::faint())
-                        .child(format!(
-                            "{} {}",
-                            language::text(cx, "usage.others.prefix"),
-                            others.join(", ")
-                        )),
-                )
+                d.child(div().text_xs().text_color(ui::faint()).child(format!(
+                    "{} {}",
+                    language::text(cx, "usage.others.prefix"),
+                    others.join(", ")
+                )))
             })
             .into_any_element()
     }
@@ -189,12 +183,10 @@ impl UsageView {
                 language::text(cx, key),
             )
             .into_any_element(),
-            CardState::Failed(error) => status_line(
-                ui::danger(),
-                Some(IconName::CircleAlert),
-                error.text(cx),
-            )
-            .into_any_element(),
+            CardState::Failed(error) => {
+                status_line(ui::danger(), Some(IconName::CircleAlert), error.text(cx))
+                    .into_any_element()
+            }
             CardState::Unavailable => status_line(
                 ui::muted(),
                 None,

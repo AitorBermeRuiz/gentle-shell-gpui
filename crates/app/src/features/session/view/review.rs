@@ -434,7 +434,7 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_kit::{
-        Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _,
+        App, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _,
         TestAppContext, VisualTestContext, Window, div, px,
     };
     use pi_rpc::desktop_rpc::{

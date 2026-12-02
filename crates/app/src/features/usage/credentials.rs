@@ -176,11 +176,7 @@ pub(super) fn discover(auth: &Map<String, Value>, now: i64) -> Discovery {
                     account_id,
                 }),
             ),
-            None => card(
-                id,
-                CardState::SignIn("usage.card.no_account_id"),
-                None,
-            ),
+            None => card(id, CardState::SignIn("usage.card.no_account_id"), None),
         }
     }
     if auth.contains_key(ANTHROPIC_PROVIDER) {
@@ -366,7 +362,7 @@ pub(super) fn read_auth(path: &Path, words: &Words) -> Result<Map<String, Value>
 
 #[cfg(test)]
 mod tests {
-    use super::{CardFailure, CardState, Fetch, discover, resolve_config_value};
+    use super::{CardState, Fetch, discover, resolve_config_value};
     use gentle_core::usage::subscription::account_id_from_token;
     use serde_json::json;
     use std::collections::HashMap;

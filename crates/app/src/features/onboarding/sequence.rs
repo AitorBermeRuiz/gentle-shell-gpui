@@ -245,6 +245,8 @@ impl OnboardingView {
 
     /// Recommended and optional checks: compact rows under the steps.
     fn render_extras(&self, extras: &[&Check], after: usize, cx: &mut Context<Self>) -> AnyElement {
+        // Read before the row closure holds `cx`: the rows ask for it too.
+        let label = language::text(cx, "onboarding.sequence.extras");
         let rows = extras.iter().enumerate().map(|(i, check)| {
             let index = after + i;
             let step = self.step_of(check, false);
@@ -321,10 +323,7 @@ impl OnboardingView {
             12.,
             v_flex()
                 .gap_2()
-                .child(div().px_1().child(ui::section_label(language::text(
-                    cx,
-                    "onboarding.sequence.extras",
-                ))))
+                .child(div().px_1().child(ui::section_label(label)))
                 .child(v_flex().gap_1().children(rows)),
         )
         .into_any_element()

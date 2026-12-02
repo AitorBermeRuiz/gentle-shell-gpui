@@ -939,7 +939,7 @@ impl BrowserPanel {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::User))
-                            .label(profile_label.0)
+                            .label(profile_label)
                             .tooltip(language::text(cx, "browser.profile_tip"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let next = if this.choosing.is_some() {

@@ -187,24 +187,21 @@ fn breakdown(
             )
     };
     Some(
-        v_flex()
-            .gap_1p5()
-            .child(ui::section_label(title))
-            .child(
-                ui::well_box()
-                    .p_2()
-                    .gap_2()
-                    .children(values.chunks(2).map(|pair| {
-                        let mut line = h_flex().w_full().gap_2();
-                        for &(key, label, value) in pair {
-                            line = line.child(cell(key, label, value));
-                        }
-                        if pair.len() == 1 {
-                            line = line.child(div().flex_1().min_w_0());
-                        }
-                        line
-                    })),
-            ),
+        v_flex().gap_1p5().child(ui::section_label(title)).child(
+            ui::well_box()
+                .p_2()
+                .gap_2()
+                .children(values.chunks(2).map(|pair| {
+                    let mut line = h_flex().w_full().gap_2();
+                    for &(key, label, value) in pair {
+                        line = line.child(cell(key, label, value));
+                    }
+                    if pair.len() == 1 {
+                        line = line.child(div().flex_1().min_w_0());
+                    }
+                    line
+                })),
+        ),
     )
 }
 

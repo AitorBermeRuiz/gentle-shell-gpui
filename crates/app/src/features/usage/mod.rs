@@ -331,7 +331,7 @@ impl UsageView {
     fn usage_mode(&self, cx: &App) -> UsageMode {
         match &self.session {
             Some(session) => {
-                if session.read(cx).subscription_snapshot().legacy {
+                if session.read(cx).subscription_snapshot(cx).legacy {
                     UsageMode::Legacy
                 } else {
                     UsageMode::Rpc
@@ -377,7 +377,7 @@ impl UsageView {
     fn session_changed(&mut self, cx: &mut Context<Self>) {
         self.shell_stats_changed(cx);
         let legacy = match &self.session {
-            Some(session) => session.read(cx).subscription_snapshot().legacy,
+            Some(session) => session.read(cx).subscription_snapshot(cx).legacy,
             None => true,
         };
         match usage_action(self.mode, legacy) {
@@ -404,7 +404,7 @@ impl UsageView {
         let Some(session) = &self.session else {
             return;
         };
-        let snapshot = session.read(cx).subscription_snapshot();
+        let snapshot = session.read(cx).subscription_snapshot(cx);
         self.usage = rpc_usage_state(
             snapshot.not_ready,
             snapshot.pending,

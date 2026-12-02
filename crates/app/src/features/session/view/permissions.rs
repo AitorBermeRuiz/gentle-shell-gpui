@@ -162,7 +162,7 @@ impl SessionView {
                             .px_2()
                             .pt_1p5()
                             .pb_1()
-                            .child(ui::section_label(permissions)),
+                            .child(ui::section_label(permissions.clone())),
                     )
                     .children(rows)
                     .child(
