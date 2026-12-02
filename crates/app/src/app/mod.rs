@@ -26,7 +26,7 @@ use crate::features::workspace::{
 };
 use crate::{
     features::app_update, features::files, features::session, features::workspace,
-    platform::instance, shared::assets, shared::themes,
+    platform::instance, shared::assets, shared::language, shared::themes,
 };
 
 actions!(gentle, [ZoomIn, ZoomOut, ActualSize]);
@@ -599,31 +599,40 @@ const TERMINAL_KEEPS: [&str; 26] = [
     "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
 ];
 
+/// The application's menu bar, in the interface language.
+///
+/// Registered once at startup ([`language::init`](crate::shared::language::init)
+/// runs before it), so a language chosen later relabels nothing until the next
+/// start: the labels are fixed when `cx.set_menus` receives them.
 fn set_menus(cx: &mut App) {
-    cx.set_menus(vec![Menu {
+    let menu = Menu {
         name: "Gentle Shell".into(),
         items: vec![
-            MenuItem::action("New Tab", NewTab),
-            MenuItem::action("New Terminal Tab", NewTerminalTab),
-            MenuItem::action("New Canvas Tab", NewCanvasTab),
-            MenuItem::action("New Pane (Tiled)", TilePane),
-            MenuItem::action("Split Right", SplitRight),
-            MenuItem::action("Split Down", SplitDown),
-            MenuItem::action("Close Pane", ClosePane),
-            MenuItem::action("Close Tab", CloseTab),
-            MenuItem::action("Reopen Closed Pane", ReopenClosed),
+            MenuItem::action(language::text(cx, "menu.new_tab"), NewTab),
+            MenuItem::action(language::text(cx, "menu.new_terminal_tab"), NewTerminalTab),
+            MenuItem::action(language::text(cx, "menu.new_canvas_tab"), NewCanvasTab),
+            MenuItem::action(language::text(cx, "menu.new_pane_tiled"), TilePane),
+            MenuItem::action(language::text(cx, "menu.split_right"), SplitRight),
+            MenuItem::action(language::text(cx, "menu.split_down"), SplitDown),
+            MenuItem::action(language::text(cx, "menu.close_pane"), ClosePane),
+            MenuItem::action(language::text(cx, "menu.close_tab"), CloseTab),
+            MenuItem::action(language::text(cx, "menu.reopen_closed_pane"), ReopenClosed),
             MenuItem::separator(),
-            MenuItem::action("Toggle Sidebar", ToggleSidebar),
-            MenuItem::action("Configuration…", workspace::OpenSettings),
+            MenuItem::action(language::text(cx, "menu.toggle_sidebar"), ToggleSidebar),
+            MenuItem::action(
+                language::text(cx, "menu.configuration"),
+                workspace::OpenSettings,
+            ),
             MenuItem::separator(),
-            MenuItem::action("Zoom In", ZoomIn),
-            MenuItem::action("Zoom Out", ZoomOut),
-            MenuItem::action("Actual Size", ActualSize),
+            MenuItem::action(language::text(cx, "menu.zoom_in"), ZoomIn),
+            MenuItem::action(language::text(cx, "menu.zoom_out"), ZoomOut),
+            MenuItem::action(language::text(cx, "menu.actual_size"), ActualSize),
             MenuItem::separator(),
-            MenuItem::action("Quit Gentle Shell", Quit),
+            MenuItem::action(language::text(cx, "menu.quit"), Quit),
         ],
         disabled: false,
-    }]);
+    };
+    cx.set_menus(vec![menu]);
 }
 
 #[cfg(test)]
