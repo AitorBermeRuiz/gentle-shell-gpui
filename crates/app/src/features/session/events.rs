@@ -535,9 +535,10 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         if !target.is_subagent() {
+            let words = desktop::supervision::Words::read(cx);
             self.transcript.notice(
                 NoticeLevel::Warning,
-                desktop::supervision::Report::UnsupportedMethod.message(),
+                desktop::supervision::Report::UnsupportedMethod.message(&words),
             );
             cx.notify();
             return;

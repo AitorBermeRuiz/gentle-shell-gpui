@@ -135,8 +135,9 @@ impl SessionView {
     /// path, then send whatever the channel asked for.
     pub(super) fn apply_desktop(&mut self, applied: DesktopApplied, cx: &mut Context<Self>) {
         if let Some(report) = applied.report {
+            let words = desktop::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
             cx.notify();
         }
         self.send_desktop(applied.sends, cx);
@@ -150,8 +151,9 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         if let Some(report) = applied.report {
+            let words = desktop::supervision::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
             cx.notify();
         }
         self.send_desktop(applied.sends, cx);
@@ -168,8 +170,9 @@ impl SessionView {
         if let Some(report) = &applied.report
             && !report.is_legacy()
         {
+            let words = desktop::subscription::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
             cx.notify();
         }
         self.send_desktop(applied.sends, cx);
@@ -183,8 +186,9 @@ impl SessionView {
         if let Some(report) = &applied.report
             && !report.is_legacy()
         {
+            let words = desktop::design::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
             cx.notify();
         }
         self.send_desktop(applied.sends, cx);
@@ -206,8 +210,9 @@ impl SessionView {
         if let Some(report) = &applied.report
             && !report.is_legacy()
         {
+            let words = desktop::config::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
         }
         if applied.profile_applied {
             self.refresh_model(cx);
@@ -247,8 +252,9 @@ impl SessionView {
     /// asked for, and redraw the chip and its confirmation.
     pub(super) fn apply_review(&mut self, applied: ReviewApplied, cx: &mut Context<Self>) {
         if let Some(report) = applied.report {
+            let words = desktop::review::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
         }
         self.send_desktop(applied.sends, cx);
         // A gap seen while the review request was in flight is due now that
@@ -537,8 +543,9 @@ impl SessionView {
     /// for and reflect the server-confirmed mode into the picker.
     pub(super) fn apply_permission(&mut self, applied: PermissionApplied, cx: &mut Context<Self>) {
         if let Some(report) = applied.report {
+            let words = desktop::permission::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
             cx.notify();
         }
         self.send_desktop(applied.sends, cx);
