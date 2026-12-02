@@ -30,6 +30,12 @@
 //!   after the caller takes messages again, whichever comes first.
 //! - Memory: at most `max_queued` encrypted bytes wait for the peer; past
 //!   that the connection closes. A line is at most `line_limit` bytes.
+//! - Orderly close: [`Connection::finish`] queues TLS's `close_notify` behind
+//!   what is queued; the writer shuts the write side once it is out, and the
+//!   reader, discarding what still arrives, closes the rest when the peer
+//!   closes in turn or goes silent. Closing at once instead would discard
+//!   what is queued, or make the kernel reset the connection before the peer
+//!   read it.
 
 use super::Limits;
 use anyhow::{Result, anyhow, bail};
@@ -64,6 +70,11 @@ pub(super) struct Wire {
     queued: AtomicUsize,
     max_queued: usize,
     closed: AtomicBool,
+    /// Set by [`Connection::finish`]: nothing more is sent.
+    finishing: AtomicBool,
+    /// Woken each time the writer hands bytes to the kernel; see
+    /// [`Connection::catch_up`].
+    drained: Mutex<Vec<async_channel::Sender<()>>>,
 }
 
 impl Wire {
@@ -73,8 +84,27 @@ impl Wire {
             bail!("the connection is closed");
         }
         let mut tls = self.tls.lock().unwrap();
+        if self.finishing.load(Ordering::SeqCst) {
+            bail!("the connection is closing");
+        }
         tls.writer().write_all(plain)?;
         self.queue(&mut tls)
+    }
+
+    /// Queue `close_notify` behind everything queued, then an empty write
+    /// that tells the writer to shut the write side. Incoming messages are
+    /// no longer delivered.
+    fn finish(&self) {
+        let mut tls = self.tls.lock().unwrap();
+        if self.closed.load(Ordering::SeqCst) || self.finishing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        tls.send_close_notify();
+        if self.queue(&mut tls).is_ok() {
+            let _ = self.outgoing.send(Vec::new());
+        }
+        drop(tls);
+        self.incoming.close();
     }
 
     /// Queue every encrypted record `tls` has for the writer, closing the
@@ -106,6 +136,16 @@ impl Wire {
         let _ = self.outgoing.send(Vec::new());
         self.incoming.close();
         let _ = self.socket.shutdown(Shutdown::Both);
+        // Their waits end.
+        self.drained.lock().unwrap().clear();
+    }
+
+    /// Wake every [`Connection::catch_up`] waiting; forget those gone.
+    fn wake(&self) {
+        self.drained
+            .lock()
+            .unwrap()
+            .retain(|waiter| waiter.try_send(()).is_ok() || waiter.is_full());
     }
 }
 
@@ -133,6 +173,8 @@ impl Connection {
             queued: AtomicUsize::new(0),
             max_queued: limits.max_queued,
             closed: AtomicBool::new(false),
+            finishing: AtomicBool::new(false),
+            drained: Mutex::default(),
         });
 
         let writer = socket.try_clone()?;
@@ -175,6 +217,32 @@ impl Connection {
         self.wire.send(&line)
     }
 
+    /// Close in order: what was sent before goes out, then the connection
+    /// closes once the peer closes too, or after the silence limit. Later
+    /// sends fail, and incoming messages are no longer delivered. Dropping
+    /// the connection afterwards does not cut this short.
+    pub fn finish(&self) {
+        self.wire.finish();
+    }
+
+    /// Encrypted bytes sent and not yet handed to the kernel: how far the
+    /// peer is behind.
+    pub fn unsent(&self) -> usize {
+        self.wire.queued.load(Ordering::SeqCst)
+    }
+
+    /// Wait until at most `bytes` are [`Self::unsent`], or the connection
+    /// closes.
+    pub async fn catch_up(&self, bytes: usize) {
+        let (waiter, woken) = async_channel::bounded(1);
+        self.wire.drained.lock().unwrap().push(waiter);
+        while self.unsent() > bytes && !self.wire.closed.load(Ordering::SeqCst) {
+            if woken.recv().await.is_err() {
+                return;
+            }
+        }
+    }
+
     /// A handle that closes this connection, held by its host.
     pub(super) fn wire(&self) -> Weak<Wire> {
         Arc::downgrade(&self.wire)
@@ -183,7 +251,9 @@ impl Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.wire.close();
+        if !self.wire.finishing.load(Ordering::SeqCst) {
+            self.wire.close();
+        }
     }
 }
 
@@ -201,7 +271,8 @@ fn write_bytes(
         let now = Instant::now();
         if now >= ping_due {
             // Queued behind what is already waiting, like any other line.
-            if wire.send(b"\n").is_err() {
+            // Once finishing, none is due.
+            if wire.send(b"\n").is_err() && !wire.finishing.load(Ordering::SeqCst) {
                 break;
             }
             ping_due = now + ping_interval;
@@ -214,8 +285,15 @@ fn write_bytes(
         if wire.closed.load(Ordering::SeqCst) {
             break;
         }
+        if bytes.is_empty() && wire.finishing.load(Ordering::SeqCst) {
+            // Everything before it, `close_notify` last, is out: the reader
+            // closes the rest.
+            let _ = writer.shutdown(Shutdown::Write);
+            return;
+        }
         let written = writer.write_all(&bytes);
         wire.queued.fetch_sub(bytes.len(), Ordering::SeqCst);
+        wire.wake();
         if written.is_err() {
             break;
         }
@@ -242,8 +320,15 @@ fn read_lines(
     loop {
         // Lines already in go out before stopping, and before the next read.
         let delivering = Instant::now();
-        if !deliver_lines(&mut pending, &mut scanned, deliver, limits.line_limit) || !open {
+        let delivered = deliver_lines(&mut pending, &mut scanned, deliver, limits.line_limit);
+        let finishing = wire.finishing.load(Ordering::SeqCst);
+        if !open || !(delivered || finishing) {
             break;
+        }
+        if finishing {
+            // Nobody takes them any more.
+            pending.clear();
+            scanned = 0;
         }
         // Waiting for the caller to take messages is not the peer's silence.
         heard += delivering.elapsed();

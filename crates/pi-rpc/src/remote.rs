@@ -26,7 +26,8 @@
 //! that misses the deadline, is closed without it. After `hello` the
 //! [`Connection`] is full duplex: either end sends whenever it wants, and an
 //! empty line is a keepalive each end sends on its own (the bounds are in
-//! `remote/connection.rs`).
+//! `remote/connection.rs`). What they say then is the session relay
+//! ([`relay`]).
 
 mod client;
 mod connection;
@@ -34,6 +35,7 @@ mod devices;
 mod host;
 mod identity;
 mod pairing;
+pub mod relay;
 #[cfg(test)]
 mod tests;
 mod tls;

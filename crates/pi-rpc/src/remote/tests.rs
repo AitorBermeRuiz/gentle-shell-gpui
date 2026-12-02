@@ -810,6 +810,26 @@ fn dropping_a_connection_closes_its_socket_even_when_its_writer_is_blocked() {
 }
 
 #[test]
+fn a_finished_connection_delivers_what_it_queued_before_it_closes() {
+    let temp = TempDir::new("finish");
+    let (_host, _listener, client, served) = both_with(&temp, LIMITS);
+    // 16 MiB is well past the kernel's buffers on loopback, so most of it
+    // is still queued in the connection when it finishes.
+    let megabyte = json!({"type": "fill", "data": "x".repeat(1024 * 1024)});
+    for _ in 0..16 {
+        served.send(&megabyte).unwrap();
+    }
+    served.send(&json!({"type": "last"})).unwrap();
+    served.finish();
+    assert!(served.send(&json!({"type": "late"})).is_err());
+    drop(served);
+    let received = closes_within(client.incoming(), Duration::from_secs(20))
+        .expect("the finished connection stayed open");
+    assert_eq!(received.len(), 17);
+    assert_eq!(received[16], json!({"type": "last"}));
+}
+
+#[test]
 fn revoking_a_device_closes_its_live_connections_and_only_those() {
     let temp = TempDir::new("revoke-live");
     let (host, listener) = start(&temp.join("host"));
