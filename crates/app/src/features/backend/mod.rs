@@ -806,6 +806,75 @@ mod tests {
     }
 
     #[test]
+    fn a_same_key_waiter_after_forget_probes_again_and_keeps_the_fresh_answer() {
+        let cache = Arc::new(Probed::<String, Option<String>>::new());
+        let probes = Arc::new(AtomicUsize::new(0));
+        let (started, release) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+        let key = "Ubuntu".to_string();
+        let first = {
+            let (cache, started, release, probes, key) = (
+                cache.clone(),
+                started.clone(),
+                release.clone(),
+                probes.clone(),
+                key.clone(),
+            );
+            std::thread::spawn(move || {
+                cache.get_or_probe(&key, || {
+                    probes.fetch_add(1, Ordering::SeqCst);
+                    started.wait();
+                    release.wait();
+                    Some("stale".to_string())
+                })
+            })
+        };
+        started.wait();
+        let waiter = {
+            let (cache, probes, key) = (cache.clone(), probes.clone(), key.clone());
+            std::thread::spawn(move || {
+                cache.get_or_probe(&key, || {
+                    probes.fetch_add(1, Ordering::SeqCst);
+                    Some("fresh".to_string())
+                })
+            })
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        cache.forget();
+        release.wait();
+        assert_eq!(first.join().unwrap().as_deref(), Some("stale"));
+        assert_eq!(waiter.join().unwrap().as_deref(), Some("fresh"));
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            cache
+                .get_or_probe(&key, || Some("third".to_string()))
+                .as_deref(),
+            Some("fresh")
+        );
+    }
+
+    #[test]
+    fn many_callers_of_one_key_share_one_probe() {
+        let cache = Arc::new(Probed::<String, u32>::new());
+        let probes = Arc::new(AtomicUsize::new(0));
+        let callers: Vec<_> = (0..16)
+            .map(|_| {
+                let (cache, probes) = (cache.clone(), probes.clone());
+                std::thread::spawn(move || {
+                    cache.get_or_probe(&"K".to_string(), || {
+                        probes.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(50));
+                        7
+                    })
+                })
+            })
+            .collect();
+        for caller in callers {
+            assert_eq!(caller.join().unwrap(), 7);
+        }
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn concurrent_callers_share_one_probe() {
         let cache = Arc::new(Probed::<String, Option<String>>::new());
         let probes = Arc::new(AtomicUsize::new(0));

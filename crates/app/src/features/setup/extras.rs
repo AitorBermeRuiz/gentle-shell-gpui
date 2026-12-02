@@ -573,7 +573,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn engram_version_cache_keeps_only_found_versions() {
+    fn engram_version_cache_keeps_versions_and_misses_briefly() {
         let now = Instant::now();
         let mut cache = VersionCache::<&str>::default();
         let asked_at = cache.generation();
