@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gentle_core::backend::Backend;
 
@@ -385,25 +385,42 @@ pub fn install_engram(log: &Log) -> Result<(), String> {
     }
 }
 
-/// Each backend's `engram version` (`None` for this computer), asked until
-/// found, then kept: in WSL every ask starts a process there.
+/// Each backend's `engram version` (`None` for this computer), kept once
+/// found and for a moment when missing: in WSL every ask starts a process
+/// there.
 /// [`forget_engram_version`] asks again.
 static ENGRAM_VERSIONS: LazyLock<Mutex<VersionCache<Option<Backend>>>> =
     LazyLock::new(Mutex::default);
 
-/// Versions found per key. Only a found version is kept (a check that
-/// failed, maybe a WSL hiccup, asks again), and only when no forget came
-/// after its check started.
+/// How long a failed `engram version` is kept before asking again: long
+/// enough that callers don't start a process (a `wsl.exe` in WSL) each, short
+/// enough that a hiccup or an install from outside the app shows soon.
+const ENGRAM_MISS_KEPT: Duration = Duration::from_secs(60);
+
+/// Versions found per key, kept until [`VersionCache::forget`]; a check
+/// that found none (Engram missing, or a WSL hiccup) is kept only
+/// [`ENGRAM_MISS_KEPT`]. A result is kept only when no forget came after its
+/// check started.
 #[derive(Default)]
 struct VersionCache<K> {
     versions: HashMap<K, String>,
+    /// When each key's last check found no version.
+    misses: HashMap<K, Instant>,
     /// Bumped by every [`VersionCache::forget`].
     generation: u64,
 }
 
 impl<K: std::hash::Hash + Eq> VersionCache<K> {
-    fn known(&self, key: &K) -> Option<String> {
-        self.versions.get(key).cloned()
+    /// `Some(found)` when kept at `now` (`Some(None)`: a recent miss), `None`
+    /// when it has to be asked.
+    fn known(&self, key: &K, now: Instant) -> Option<Option<String>> {
+        if let Some(version) = self.versions.get(key) {
+            return Some(Some(version.clone()));
+        }
+        self.misses
+            .get(key)
+            .filter(|at| now.saturating_duration_since(**at) < ENGRAM_MISS_KEPT)
+            .map(|_| None)
     }
 
     /// Taken when a check starts, given back to [`VersionCache::found`].
@@ -411,16 +428,24 @@ impl<K: std::hash::Hash + Eq> VersionCache<K> {
         self.generation
     }
 
-    fn found(&mut self, key: K, asked_at: u64, version: Option<String>) {
-        if let Some(version) = version
-            && asked_at == self.generation
-        {
-            self.versions.insert(key, version);
+    fn found(&mut self, key: K, asked_at: u64, version: Option<String>, now: Instant) {
+        if asked_at != self.generation {
+            return;
+        }
+        match version {
+            Some(version) => {
+                self.misses.remove(&key);
+                self.versions.insert(key, version);
+            }
+            None => {
+                self.misses.insert(key, now);
+            }
         }
     }
 
     fn forget(&mut self) {
         self.versions.clear();
+        self.misses.clear();
         self.generation += 1;
     }
 }
@@ -433,8 +458,8 @@ pub fn engram_version() -> Option<String> {
         let versions = ENGRAM_VERSIONS
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(known) = versions.known(&choice) {
-            return Some(known);
+        if let Some(known) = versions.known(&choice, Instant::now()) {
+            return known;
         }
         versions.generation()
     };
@@ -446,7 +471,7 @@ pub fn engram_version() -> Option<String> {
     ENGRAM_VERSIONS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .found(choice, asked_at, version.clone());
+        .found(choice, asked_at, version.clone(), Instant::now());
     version
 }
 
@@ -549,24 +574,49 @@ mod tests {
 
     #[test]
     fn engram_version_cache_keeps_only_found_versions() {
+        let now = Instant::now();
         let mut cache = VersionCache::<&str>::default();
         let asked_at = cache.generation();
-        cache.found("wsl", asked_at, None);
-        assert_eq!(cache.known(&"wsl"), None, "a failed check asks again");
-        cache.found("wsl", asked_at, Some("1.2.3".into()));
-        assert_eq!(cache.known(&"wsl").as_deref(), Some("1.2.3"));
+        cache.found("wsl", asked_at, None, now);
+        assert_eq!(
+            cache.known(&"wsl", now + Duration::from_secs(1)),
+            Some(None),
+            "a miss is kept a moment, so callers don't start a process each"
+        );
+        assert_eq!(
+            cache.known(&"wsl", now + ENGRAM_MISS_KEPT),
+            None,
+            "then a failed check (maybe a WSL hiccup) asks again"
+        );
+        let asked_at = cache.generation();
+        cache.found("wsl", asked_at, Some("1.2.3".into()), now);
+        assert_eq!(
+            cache.known(&"wsl", now + ENGRAM_MISS_KEPT * 10),
+            Some(Some("1.2.3".into())),
+            "a found version is kept"
+        );
+    }
+
+    #[test]
+    fn engram_version_forget_drops_a_kept_miss() {
+        let now = Instant::now();
+        let mut cache = VersionCache::<&str>::default();
+        cache.found("wsl", cache.generation(), None, now);
+        cache.forget();
+        assert_eq!(cache.known(&"wsl", now), None);
     }
 
     #[test]
     fn engram_version_check_started_before_forget_is_not_kept() {
+        let now = Instant::now();
         let mut cache = VersionCache::<&str>::default();
         let asked_at = cache.generation();
         cache.forget();
-        cache.found("wsl", asked_at, Some("1.0.0".into()));
-        assert_eq!(cache.known(&"wsl"), None);
+        cache.found("wsl", asked_at, Some("1.0.0".into()), now);
+        assert_eq!(cache.known(&"wsl", now), None);
         let asked_at = cache.generation();
-        cache.found("wsl", asked_at, Some("1.1.0".into()));
-        assert_eq!(cache.known(&"wsl").as_deref(), Some("1.1.0"));
+        cache.found("wsl", asked_at, Some("1.1.0".into()), now);
+        assert_eq!(cache.known(&"wsl", now), Some(Some("1.1.0".into())));
     }
 
     #[test]

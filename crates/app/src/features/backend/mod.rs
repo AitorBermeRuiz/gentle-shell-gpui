@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
@@ -29,10 +29,11 @@ static SAVED: RwLock<Option<Backend>> = RwLock::new(None);
 /// `gentle-shell`); a tab starting meanwhile waits for those probes in
 /// flight ([`Probed`]) instead of asking again.
 ///
-/// Lock order, never the reverse: [`SYNCING`] → [`SHELLS`]' probe →
-/// [`PATHS`]' probe (`own_shell` asks through `run`, which reads
-/// `login_path`). [`SYNCED`], [`HOMES_OF`] and each cache's kept answers
-/// are only held briefly, with nothing taken inside them.
+/// Lock order, never the reverse: [`SYNCING`] → a [`SHELLS`] key's probe →
+/// a [`PATHS`] key's probe (`own_shell` asks through `run`, which reads
+/// `login_path`). [`SYNCED`], [`HOMES_OF`], each cache's kept answers and
+/// its map of per-key probe locks are only held briefly, with nothing taken
+/// inside them.
 pub fn init(cx: &mut App) {
     cx.background_executor()
         .spawn(async {
@@ -643,8 +644,9 @@ pub fn wsl_distros() -> Vec<Distro> {
 /// never across a probe, so [`Probed::forget`] never waits on one; an answer
 /// from a probe started before a forget is returned but not kept.
 struct Probed<K, V> {
-    /// Held across check, probe and insert.
-    probing: Mutex<()>,
+    /// One lock per key, held across check, probe and insert, so callers
+    /// asking the same key share one probe and other keys don't wait on it.
+    probing: Mutex<HashMap<K, Arc<Mutex<()>>>>,
     known: Mutex<HashMap<K, V>>,
     /// Bumped by [`Probed::forget`], with `known` held.
     generation: AtomicU64,
@@ -653,16 +655,26 @@ struct Probed<K, V> {
 impl<K: std::hash::Hash + Eq + Clone, V: Clone> Probed<K, V> {
     fn new() -> Self {
         Self {
-            probing: Mutex::new(()),
+            probing: Mutex::default(),
             known: Mutex::default(),
             generation: AtomicU64::new(0),
         }
     }
 
-    /// `key`'s kept answer, else `probe`'s (kept). Blocking while another
-    /// caller probes.
+    /// `key`'s kept answer, else `probe`'s (kept). Blocking only while
+    /// another caller probes the same key.
     fn get_or_probe(&self, key: &K, probe: impl FnOnce() -> V) -> V {
-        let _one = self.probing.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = self.known().get(key) {
+            return known.clone();
+        }
+        let slot = self
+            .probing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(key.clone())
+            .or_default()
+            .clone();
+        let _one = slot.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(known) = self.known().get(key) {
             return known.clone();
         }
@@ -698,8 +710,78 @@ impl<K: std::hash::Hash + Eq + Clone, V: Clone> Probed<K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Barrier;
     use std::sync::atomic::AtomicUsize;
-    use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn a_known_answer_does_not_wait_for_another_backends_probe() {
+        let cache = Arc::new(Probed::<String, Option<String>>::new());
+        cache.get_or_probe(&"Ubuntu".to_string(), || Some("/usr/bin".to_string()));
+        let started = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let slow = {
+            let (cache, started, release) = (cache.clone(), started.clone(), release.clone());
+            std::thread::spawn(move || {
+                cache.get_or_probe(&"docker-desktop".to_string(), || {
+                    started.wait();
+                    release.wait();
+                    None
+                })
+            })
+        };
+        started.wait();
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let cache = cache.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(cache.get_or_probe(&"Ubuntu".to_string(), || None));
+            });
+        }
+        let hit = rx.recv_timeout(Duration::from_millis(500));
+        release.wait();
+        slow.join().unwrap();
+        assert_eq!(
+            hit.expect("a kept answer returns while another backend probes")
+                .as_deref(),
+            Some("/usr/bin")
+        );
+    }
+
+    #[test]
+    fn another_backends_probe_runs_beside_a_slow_one() {
+        let cache = Arc::new(Probed::<String, Option<String>>::new());
+        let started = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let slow = {
+            let (cache, started, release) = (cache.clone(), started.clone(), release.clone());
+            std::thread::spawn(move || {
+                cache.get_or_probe(&"docker-desktop".to_string(), || {
+                    started.wait();
+                    release.wait();
+                    None
+                })
+            })
+        };
+        started.wait();
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let cache = cache.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(
+                    cache.get_or_probe(&"Ubuntu".to_string(), || Some("/usr/bin".to_string())),
+                );
+            });
+        }
+        let other = rx.recv_timeout(Duration::from_millis(500));
+        release.wait();
+        slow.join().unwrap();
+        assert_eq!(
+            other
+                .expect("another backend probes without waiting")
+                .as_deref(),
+            Some("/usr/bin")
+        );
+    }
 
     #[test]
     fn forgetting_one_backend_keeps_the_others() {
