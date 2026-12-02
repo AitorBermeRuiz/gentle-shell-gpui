@@ -9,6 +9,7 @@ use gpui_kit::*;
 
 use super::SessionView;
 use super::agents::{Helper, empty_state, now_ms, status_color};
+use crate::shared::language;
 use crate::shared::ui;
 
 impl SessionView {
@@ -27,7 +28,7 @@ impl SessionView {
         if helpers.is_empty() {
             return empty_state(
                 IconName::Bot,
-                "No subagents yet. When el Gentleman delegates work, helpers appear here live.",
+                language::text(cx, "session.agents.empty.subagents"),
             );
         }
         v_flex()
@@ -102,7 +103,7 @@ impl SessionView {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::ArrowLeft))
-                            .tooltip("Back to agents")
+                            .tooltip(language::text(cx, "session.agents.back_to_agents"))
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.show_dock_activity(None, cx)),
                             ),
@@ -138,16 +139,17 @@ impl SessionView {
             let same = self
                 .selected_helper()
                 .is_some_and(|shown| shown.id() == helper.id());
+            let elsewhere = language::text(
+                cx,
+                if same {
+                    "session.agents.dock.open_elsewhere"
+                } else {
+                    "session.agents.dock.other_helper"
+                },
+            );
             div()
                 .debug_selector(|| "agents-dock-elsewhere".into())
-                .child(empty_state(
-                    IconName::MessageSquare,
-                    if same {
-                        "This helper's activity is open in the Agents window."
-                    } else {
-                        "The Agents window shows another helper's activity; close it to see this one here."
-                    },
-                ))
+                .child(empty_state(IconName::MessageSquare, elsewhere))
                 .into_any_element()
         } else {
             self.render_helper_activity(helper, cx)
