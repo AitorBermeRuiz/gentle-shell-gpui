@@ -938,6 +938,7 @@ impl FileTreeView {
         let into = dir.clone();
         let could_not_paste = language::text(cx, "files.tree.could_not_paste");
         let no_longer_exists = language::text(cx, "files.tree.no_longer_exists");
+        let words = ops::Words::read(cx);
         self.run(
             dirs,
             move || {
@@ -946,7 +947,7 @@ impl FileTreeView {
                     return Err(format!("“{}” {no_longer_exists}", file_name(&source)));
                 }
                 let Some(dest) =
-                    ops::paste_destination(&source, source.is_dir(), &into, mode, exists)?
+                    ops::paste_destination(&source, source.is_dir(), &into, mode, &words, exists)?
                 else {
                     return Ok(None);
                 };
@@ -1180,7 +1181,8 @@ impl FileTreeView {
         }
         match editing.target {
             EditTarget::Rename(from) => {
-                let name = match ops::check_name(&typed) {
+                let words = ops::Words::read(cx);
+                let name = match ops::check_name(&typed, &words) {
                     Ok(name) => name,
                     Err(message) => {
                         window.push_notification(Notification::warning(message), cx);
@@ -1195,7 +1197,7 @@ impl FileTreeView {
                 self.run(
                     vec![parent_of(&from)],
                     move || {
-                        ops::rename(&from, &to)
+                        ops::rename(&from, &to, &words)
                             .map(|_| (from.clone(), to))
                             .map_err(|e| format!("{could_not_rename} “{}”: {e}", file_name(&from)))
                     },
@@ -1220,7 +1222,8 @@ impl FileTreeView {
                 if typed.trim().is_empty() {
                     return;
                 }
-                let path = match ops::new_entry_path(&dir, &typed) {
+                let words = ops::Words::read(cx);
+                let path = match ops::new_entry_path(&dir, &typed, &words) {
                     Ok(path) => path,
                     Err(message) => {
                         window.push_notification(Notification::warning(message), cx);
