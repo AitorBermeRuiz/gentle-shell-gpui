@@ -33,11 +33,12 @@ impl Kind {
         }
     }
 
-    fn label(self) -> &'static str {
+    /// The option's text, as the catalog key of its label.
+    fn label_key(self) -> &'static str {
         match self {
-            Kind::Local => "This computer",
-            Kind::Wsl => "WSL",
-            Kind::Command => "Command",
+            Kind::Local => "settings.general.runs_on.choice_this_computer",
+            Kind::Wsl => "settings.general.runs_on.choice_wsl",
+            Kind::Command => "settings.general.runs_on.command",
         }
     }
 
@@ -213,7 +214,10 @@ impl SettingsView {
 
     pub(super) fn runs_on_section(&self, cx: &mut Context<Self>) -> Div {
         let kinds = Kind::all();
-        let labels: Vec<&'static str> = kinds.iter().map(|k| k.label()).collect();
+        let labels: Vec<String> = kinds
+            .iter()
+            .map(|kind| language::text(cx, kind.label_key()))
+            .collect();
         let selected = kinds.iter().position(|k| *k == self.runs_on.kind);
         let pick = cx.listener(move |this, index: &usize, _, cx| {
             if let Some(kind) = Kind::all().get(*index) {

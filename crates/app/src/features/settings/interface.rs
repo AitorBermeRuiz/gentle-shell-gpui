@@ -404,6 +404,10 @@ fn visibility_row(
 ) -> Div {
     let label = label.into();
     let hint = hint.into();
+    let toggle = vec![
+        language::text(cx, "settings.toggle.hide"),
+        language::text(cx, "settings.toggle.show"),
+    ];
     h_flex()
         .gap_2()
         .py_2()
@@ -419,7 +423,7 @@ fn visibility_row(
         )
         .child(ui::segmented(
             id,
-            &["Hide", "Show"],
+            &toggle,
             Some(usize::from(visible)),
             cx.listener(move |this, index: &usize, _, cx| {
                 this.edit_presentation(|p| set(p.current_mut(), *index == 1), cx);
@@ -450,6 +454,14 @@ impl SettingsView {
         let profile = self.layout_profiles.current();
         let active = self.layout_profiles.active;
         let tab_index = usize::from(profile.vertical_tabs());
+        let tabs = vec![
+            language::text(cx, "settings.appearance.layout.choice_horizontal"),
+            language::text(cx, "settings.appearance.layout.choice_vertical"),
+        ];
+        let navigator = vec![
+            language::text(cx, "settings.appearance.layout.choice_expanded"),
+            language::text(cx, "settings.appearance.layout.choice_icon_rail"),
+        ];
 
         let mut settings = section(
             IconName::PanelLeft,
@@ -535,7 +547,7 @@ impl SettingsView {
                 )
                 .child(ui::segmented(
                     "layout-tabs",
-                    &["Horizontal", "Vertical"],
+                    &tabs,
                     Some(tab_index),
                     cx.listener(|this, index: &usize, _, cx| {
                         this.edit_presentation(
@@ -564,7 +576,7 @@ impl SettingsView {
                 false,
                 ui::segmented(
                     "layout-navigator-style",
-                    &["Expanded", "Icon rail"],
+                    &navigator,
                     Some(usize::from(profile.navigation_compact())),
                     cx.listener(|this, index: &usize, _, cx| {
                         this.edit_presentation(

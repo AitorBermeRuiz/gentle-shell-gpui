@@ -22,6 +22,14 @@ pub(super) struct Browsers {
     _task: Option<Task<()>>,
 }
 
+/// What each destination is called, as the catalog key of its label.
+fn label_key(pages: AgentPages) -> &'static str {
+    match pages {
+        AgentPages::InApp => "settings.devices.browser.choice_in_app",
+        AgentPages::Browser => "settings.devices.browser.choice_in_browser",
+    }
+}
+
 impl SettingsView {
     pub(super) fn refresh_browsers(&mut self, cx: &mut Context<Self>) {
         self.browsers._task = Some(cx.spawn(async move |this, cx| {
@@ -38,7 +46,10 @@ impl SettingsView {
 
     pub(super) fn browser_section(&self, cx: &mut Context<Self>) -> Div {
         let pages = external::agent_pages(cx);
-        let labels = AgentPages::ALL.map(AgentPages::label);
+        let labels: Vec<String> = AgentPages::ALL
+            .iter()
+            .map(|choice| language::text(cx, label_key(*choice)))
+            .collect();
         let section = section(
             IconName::Globe,
             language::text(cx, "settings.devices.browser.section"),

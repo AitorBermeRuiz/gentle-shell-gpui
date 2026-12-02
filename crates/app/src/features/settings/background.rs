@@ -425,12 +425,16 @@ impl SettingsView {
             "neutral" => Some(1),
             _ => None,
         };
+        let persona = vec![
+            language::text(cx, "settings.agents.persona.choice_gentleman"),
+            language::text(cx, "settings.agents.persona.choice_neutral"),
+        ];
         v_flex()
             .gap_1p5()
             .when(writable && !pending, |d| {
                 d.child(ui::segmented(
                     "persona-mode",
-                    &["Gentleman", "Neutral"],
+                    &persona,
                     selected,
                     cx.listener(|this, index: &usize, _, cx| {
                         this.set_persona(
@@ -470,6 +474,10 @@ impl SettingsView {
     /// Gentle Shell's agent behavior: permissions, persona and background
     /// subagents (with their existing shell-command switch).
     pub(super) fn gentle_ai_section(&self, s: &Snapshot, cx: &mut Context<Self>) -> Div {
+        let toggle = vec![
+            language::text(cx, "settings.toggle.off"),
+            language::text(cx, "settings.toggle.on"),
+        ];
         section(IconName::ShieldCheck, "Gentle AI")
             .child(row(
                 language::text(cx, "settings.agents.gentle_ai.permissions"),
@@ -503,7 +511,7 @@ impl SettingsView {
                             )
                             .child(ui::segmented(
                                 "background-subagents",
-                                &["Off", "On"],
+                                &toggle,
                                 Some(usize::from(s.background_subagents.on)),
                                 cx.listener(|this, index: &usize, _, cx| {
                                     this.set_background(*index == 1, cx)

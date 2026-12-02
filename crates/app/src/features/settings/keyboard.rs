@@ -168,6 +168,10 @@ impl SettingsView {
         let path = keymap::path()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| language::text(cx, "settings.keyboard.no_data_folder"));
+        let toggle = vec![
+            language::text(cx, "settings.toggle.off"),
+            language::text(cx, "settings.toggle.on"),
+        ];
         section(
             IconName::Keyboard,
             language::text(cx, "settings.keyboard.section"),
@@ -187,7 +191,7 @@ impl SettingsView {
                 )
                 .child(ui::segmented(
                     "vim-keys",
-                    &["Off", "On"],
+                    &toggle,
                     Some(usize::from(enabled)),
                     cx.listener(|_, index: &usize, _, cx| {
                         vim_keys::set_enabled(*index == 1, cx);

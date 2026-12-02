@@ -158,6 +158,10 @@ impl SettingsView {
             Some("pro") | None => Some(0),
             Some(_) => None,
         };
+        let plans = vec![
+            language::text(cx, "settings.models.claude.choice_plan_pro"),
+            language::text(cx, "settings.models.claude.choice_plan_max"),
+        ];
         let claude = s.claude_code.as_ref().map_or_else(
             || language::text(cx, "settings.models.claude.checking"),
             |auth| describe_auth(auth, cx),
@@ -201,7 +205,7 @@ impl SettingsView {
                     )
                     .child(ui::segmented(
                         "bridge-plan",
-                        &["Pro", "Max"],
+                        &plans,
                         plan,
                         cx.listener(|this, index: &usize, _, cx| {
                             this.set_plan(if *index == 1 { "max" } else { "pro" }, cx)
