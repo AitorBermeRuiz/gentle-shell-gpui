@@ -1302,6 +1302,144 @@ fn authentication_slots_are_counted_right_after_a_burst() {
     reconnect(&host, &listener, &phone).unwrap();
 }
 
+mod remote_session {
+    use super::*;
+    use crate::Incoming;
+    use std::task::{Context, Poll, Waker};
+
+    fn next(peer: &Connection) -> Value {
+        first_within(peer.incoming(), Duration::from_secs(2)).expect("missing device message")
+    }
+
+    fn snapshot(tab: &RemoteSession) {
+        tab.deliver(&relay::snapshot(
+            tab.session(),
+            json!([]),
+            json!({}),
+            vec![],
+        ));
+    }
+
+    fn poll<F: Future>(future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
+        future.poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    // Both ways to move a live tab to a new attachment, without lost() intervening.
+    fn changes_attachment(replace: bool) {
+        let temp = TempDir::new("session-change");
+        let (host, listener, client, served) = both_with(&temp, LIMITS);
+        let (tab, _rx) = RemoteSession::new("s");
+        tab.attach(Arc::new(client));
+        assert_eq!(next(&served), relay::attach("s"));
+        snapshot(&tab);
+        let mut old = std::pin::pin!(tab.request(json!({"type":"get_state"})));
+        let old_id = next(&served)["id"].as_str().unwrap().to_string();
+        assert!(poll(old.as_mut()).is_pending());
+        let peer = if replace {
+            let new = reconnect(&host, &listener, &device(&temp, "phone")).unwrap();
+            tab.attach(Arc::new(new));
+            listener.connections().recv_blocking().unwrap()
+        } else {
+            tab.deliver(&relay::detached("s", "the session's agent stopped"));
+            served
+        };
+        assert_eq!(next(&peer), relay::attach("s"));
+        assert!(matches!(poll(old.as_mut()), Poll::Ready(Err(_))));
+        snapshot(&tab);
+        let mut fresh = std::pin::pin!(tab.request(json!({"type":"get_state"})));
+        let id = next(&peer)["id"].as_str().unwrap().to_string();
+        let reply = |id: &str| relay::response("s", id, json!({"success":true}));
+        tab.deliver(&reply(&old_id));
+        assert!(poll(fresh.as_mut()).is_pending());
+        tab.deliver(&reply(&id));
+        assert!(matches!(poll(fresh.as_mut()), Poll::Ready(Ok(_))));
+    }
+
+    #[test]
+    fn host_detach_releases_waiters() {
+        changes_attachment(false);
+    }
+
+    #[test]
+    fn replacing_connection_releases_waiters() {
+        changes_attachment(true);
+    }
+
+    #[test]
+    fn detach_during_reattachment_ends_instead_of_waiting_or_retrying() {
+        let temp = TempDir::new("session-reattach");
+        let (_host, _listener, client, served) = both_with(&temp, LIMITS);
+        let (tab, rx) = RemoteSession::new("s");
+        let client = Arc::new(client);
+        tab.attach(client.clone());
+        assert_eq!(next(&served), relay::attach("s"));
+        // A previous tab's detach acknowledgement isn't a host-side loss.
+        tab.deliver(&relay::detached("s", "the device detached"));
+        snapshot(&tab);
+        assert!(matches!(rx.try_recv(), Ok(Incoming::Event(v)) if v["type"] == SNAPSHOT));
+        let stopped = relay::detached("s", "the session's agent stopped");
+        tab.deliver(&stopped);
+        assert_eq!(next(&served), relay::attach("s"));
+        tab.deliver(&stopped);
+        assert!(!tab.following());
+        tab.deliver(&stopped);
+        client.send(&json!({"type":"list"})).unwrap();
+        assert_eq!(next(&served), json!({"type":"list"}));
+        let rest: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(matches!(rest.last(), Some(Incoming::Exited(None))));
+        assert!(
+            rest.iter()
+                .any(|i| matches!(i, Incoming::Stderr(s) if s.contains("agent stopped")))
+        );
+    }
+
+    #[test]
+    fn a_lagging_tab_stops_explicitly_without_holding_up_its_peer() {
+        let temp = TempDir::new("session-lag");
+        let (_host, _listener, client, served) = both_with(&temp, LIMITS);
+        let client = Arc::new(client);
+        let (slow, backlog) = RemoteSession::new("slow");
+        let (live, rx) = RemoteSession::new("live");
+        for tab in [&slow, &live] {
+            tab.attach(client.clone());
+            assert_eq!(next(&served), relay::attach(tab.session()));
+            snapshot(tab);
+        }
+        assert!(backlog.try_recv().is_ok());
+        assert!(rx.try_recv().is_ok());
+        let capacity = backlog.capacity().expect("unbounded tab backlog");
+        let mut waiting = std::pin::pin!(slow.request(json!({"type":"get_state"})));
+        let _ = next(&served);
+        for n in 0..=capacity {
+            let record = json!({"type":"message_update", "n":n});
+            slow.deliver(&relay::event("slow", record.clone()));
+            live.deliver(&relay::event("live", record.clone()));
+            assert!(matches!(rx.try_recv(), Ok(Incoming::Event(v)) if v == record));
+        }
+        assert_eq!(next(&served), relay::detach("slow"));
+        assert!(!slow.following());
+        assert!(matches!(poll(waiting.as_mut()), Poll::Ready(Err(_))));
+        let mut received = 0;
+        loop {
+            match backlog.try_recv().unwrap() {
+                Incoming::Event(v) => {
+                    assert_eq!(v["n"], received);
+                    received += 1;
+                }
+                Incoming::Stderr(s) => {
+                    assert!(s.contains("fell behind"), "{s}");
+                    break;
+                }
+                other => panic!("expected a transcript record or a diagnostic, got {other:?}"),
+            }
+        }
+        assert!(received > 0);
+        assert!(matches!(backlog.try_recv(), Ok(Incoming::Exited(None))));
+        assert!(backlog.try_recv().is_err());
+        assert!(live.following());
+    }
+}
+
 /// How long after `start` the wire stays alive, up to `cap`.
 fn gone_after(
     wire: &std::sync::Weak<super::connection::Wire>,

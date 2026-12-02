@@ -25,6 +25,10 @@ pub const RESOLVED: &str = "remote_resolved";
 /// The connection to the host was lost; a [`SNAPSHOT`] comes once it is back.
 pub const RECONNECTING: &str = "remote_reconnecting";
 
+/// Keep room beyond the normal backlog for a diagnostic and an exit, so
+/// a slow tab always learns where its transcript stopped.
+const TAB_BACKLOG: usize = super::connection::INCOMING_MESSAGES;
+
 /// A host's session followed from this computer.
 pub struct RemoteSession {
     session: String,
@@ -40,17 +44,25 @@ struct Link {
     /// Whether the tab still follows the session: the host has not
     /// detached it, nor has the tab.
     following: bool,
-    /// The host sent this attachment's snapshot. What comes for the session
-    /// before it belongs to an earlier attachment (one the tab detached
-    /// before attaching again), and is dropped.
+    /// Only forward session records once this attachment has its snapshot.
     snapshot: bool,
     pending: HashMap<String, async_channel::Sender<Response>>,
+}
+
+impl Link {
+    /// No request survives the attachment that sent it, even when the next
+    /// attachment uses the same machine connection.
+    fn disconnect(&mut self) -> Option<Arc<Connection>> {
+        self.snapshot = false;
+        self.pending.clear();
+        self.connection.take()
+    }
 }
 
 impl RemoteSession {
     /// Follow the host's session `session`; the receiver gets what it sends.
     pub fn new(session: &str) -> (Arc<Self>, async_channel::Receiver<Incoming>) {
-        let (incoming, rx) = async_channel::unbounded();
+        let (incoming, rx) = async_channel::bounded(TAB_BACKLOG + 2);
         let follower = Arc::new(Self {
             session: session.to_string(),
             state: Mutex::new(Link {
@@ -75,10 +87,15 @@ impl RemoteSession {
 
     /// Attach through `connection`: the host answers with a fresh snapshot.
     pub fn attach(&self, connection: Arc<Connection>) {
-        let mut link = self.state.lock().unwrap();
+        self.attach_locked(&mut self.state.lock().unwrap(), connection);
+    }
+
+    fn attach_locked(&self, link: &mut Link, connection: Arc<Connection>) {
+        if link.disconnect().is_some() {
+            self.emit(link, Incoming::Event(json!({"type": RECONNECTING})));
+        }
         if link.following && connection.send(&wire::attach(&self.session)).is_ok() {
             link.connection = Some(connection);
-            link.snapshot = false;
         }
     }
 
@@ -86,35 +103,58 @@ impl RemoteSession {
     /// the tab hears it is reconnecting.
     pub fn lost(&self) {
         let mut link = self.state.lock().unwrap();
-        link.connection = None;
-        link.pending.clear();
+        link.disconnect();
         if link.following {
-            self.emit(Incoming::Event(json!({"type": RECONNECTING})));
+            self.emit(&mut link, Incoming::Event(json!({"type": RECONNECTING})));
         }
     }
 
     /// Act on `message`, one the host sent for this session.
     pub fn deliver(&self, message: &Value) {
         let kind = message["type"].as_str();
-        {
-            let mut link = self.state.lock().unwrap();
-            if !link.following || !(link.snapshot || matches!(kind, Some("snapshot" | "error"))) {
-                return;
-            }
-            link.snapshot |= kind == Some("snapshot");
-        }
+        let mut link = self.state.lock().unwrap();
+        let Some(connection) = link.connection.as_ref() else {
+            return;
+        };
         match kind {
             Some("snapshot") => {
-                self.emit(Incoming::Event(json!({"type": SNAPSHOT,
-                    "messages": message["messages"], "state": message["state"]})));
+                link.snapshot = true;
+                self.emit(
+                    &mut link,
+                    Incoming::Event(json!({"type": SNAPSHOT,
+                        "messages": message["messages"], "state": message["state"]})),
+                );
                 for question in message["questions"].as_array().into_iter().flatten() {
-                    self.record(question);
+                    if !link.following {
+                        break;
+                    }
+                    self.record(&mut link, question);
                 }
             }
-            Some("event") => self.record(&message["record"]),
+            Some("error") => self.refused(&mut link, message),
+            Some("detached") => {
+                let reason = message["reason"].as_str().unwrap_or("no reason given");
+                if link.snapshot {
+                    let connection = connection.clone();
+                    self.attach_locked(&mut link, connection);
+                } else if reason == "the host stopped" {
+                    // The host closes this connection next. Keep following
+                    // so lost() and the next connection can take over.
+                    link.disconnect();
+                } else if reason != "the device detached" {
+                    // Not a previous tab's detach acknowledgement. The host
+                    // could not finish this snapshot; don't retry in a loop.
+                    self.end_locked(
+                        &mut link,
+                        format!("The other machine detached this session: {reason}."),
+                    );
+                }
+            }
+            _ if !link.snapshot => {}
+            Some("event") => self.record(&mut link, &message["record"]),
             Some("response") => {
                 let id = message["id"].as_str().unwrap_or_default();
-                let waiting = self.state.lock().unwrap().pending.remove(id);
+                let waiting = link.pending.remove(id);
                 if let (Some(waiting), Ok(response)) =
                     (waiting, serde_json::from_value(message["record"].clone()))
                 {
@@ -122,20 +162,10 @@ impl RemoteSession {
                 }
             }
             Some("resolved") => {
-                self.emit(Incoming::Event(
-                    json!({"type": RESOLVED, "id": message["id"]}),
-                ));
-            }
-            Some("error") => self.refused(message),
-            // Attach again at once: a session that closed, or whose agent
-            // stopped and is not back, is refused, and the tab shows why; a
-            // host that is stopping closes the connection, and the tab
-            // attaches again once it is back.
-            Some("detached") => {
-                let connection = self.state.lock().unwrap().connection.take();
-                if let Some(connection) = connection {
-                    self.attach(connection);
-                }
+                self.emit(
+                    &mut link,
+                    Incoming::Event(json!({"type": RESOLVED, "id": message["id"]})),
+                );
             }
             _ => {}
         }
@@ -143,14 +173,16 @@ impl RemoteSession {
 
     /// The host refused a message: a request's caller gets the reason; a
     /// refused attach ends the session here.
-    fn refused(&self, message: &Value) {
+    fn refused(&self, link: &mut Link, message: &Value) {
         let reason = message["message"].as_str().unwrap_or("refused").to_string();
         let Some(id) = message["id"].as_str() else {
-            self.end(format!("The other machine refused this session: {reason}."));
+            self.end_locked(
+                link,
+                format!("The other machine refused this session: {reason}."),
+            );
             return;
         };
-        let waiting = self.state.lock().unwrap().pending.remove(id);
-        if let Some(waiting) = waiting {
+        if let Some(waiting) = link.pending.remove(id) {
             let _ = waiting.try_send(Response {
                 id: Some(id.to_string()),
                 command: String::new(),
@@ -163,28 +195,49 @@ impl RemoteSession {
 
     /// The session is no longer followed: the tab shows it stopped, with why.
     pub fn end(&self, why: String) {
-        let mut link = self.state.lock().unwrap();
+        self.end_locked(&mut self.state.lock().unwrap(), why);
+    }
+
+    fn end_locked(&self, link: &mut Link, why: String) {
+        if !link.following {
+            return;
+        }
         link.following = false;
-        link.connection = None;
-        link.pending.clear();
-        self.emit(Incoming::Stderr(why));
-        self.emit(Incoming::Exited(None));
+        link.disconnect();
+        // Every producer holds the link lock. Only these terminal items
+        // use the two reserved slots; neither can encounter a full queue.
+        let _ = self.incoming.try_send(Incoming::Stderr(why));
+        let _ = self.incoming.try_send(Incoming::Exited(None));
+        self.incoming.close();
     }
 
     /// One of the session's own records, as its backend wrote it.
-    fn record(&self, record: &Value) {
+    fn record(&self, link: &mut Link, record: &Value) {
         let Ok(line) = serde_json::to_vec(record) else {
             return;
         };
         match parse_record(&line) {
-            Ok(Record::Ui(request)) => self.emit(Incoming::Ui(request)),
-            Ok(Record::Event(event)) => self.emit(Incoming::Event(event)),
+            Ok(Record::Ui(request)) => self.emit(link, Incoming::Ui(request)),
+            Ok(Record::Event(event)) => self.emit(link, Incoming::Event(event)),
             _ => {}
         }
     }
 
-    fn emit(&self, item: Incoming) {
-        let _ = self.incoming.try_send(item);
+    fn emit(&self, link: &mut Link, item: Incoming) {
+        if self.incoming.len() < TAB_BACKLOG && self.incoming.try_send(item).is_ok() {
+            return;
+        }
+        self.notify_detach(link);
+        self.end_locked(
+            link,
+            "This tab fell behind. Reopen the session to load its current transcript.".into(),
+        );
+    }
+
+    fn notify_detach(&self, link: &Link) {
+        if let Some(connection) = &link.connection {
+            let _ = connection.send(&wire::detach(&self.session));
+        }
     }
 
     /// Send `command` to the session; the future resolves to its response.
@@ -234,10 +287,8 @@ impl RemoteSession {
     pub fn detach(&self) {
         let mut link = self.state.lock().unwrap();
         link.following = false;
-        if let Some(connection) = link.connection.take() {
-            let _ = connection.send(&wire::detach(&self.session));
-        }
-        link.pending.clear();
+        self.notify_detach(&link);
+        link.disconnect();
     }
 }
 
