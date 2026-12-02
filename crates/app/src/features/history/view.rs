@@ -1998,8 +1998,11 @@ impl HistoryView {
             Some(shown) => activity::heading(activity::total(shown), shown.len(), unit),
             None => language::text(cx, "history.activity.your_contributions"),
         };
-        // The source switcher's labels are `shared/ui`'s: English there.
-        let switcher = ["This repo", "GitHub"];
+        // The source switcher: the catalog's words for the repo and for GitHub.
+        let switcher = vec![
+            language::text(cx, "history.activity.source_repo"),
+            language::text(cx, "history.activity.source_github"),
+        ];
         let header = h_flex()
             .gap_2()
             .child(
