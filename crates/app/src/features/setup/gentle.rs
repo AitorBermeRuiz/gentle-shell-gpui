@@ -76,6 +76,7 @@ pub fn check_gentle_shell(launcher: &Result<Launcher, String>, words: &Words) ->
             Status::Failed(gentle_core::setup::failed_version(
                 &launcher.spec.launcher,
                 stderr.as_deref(),
+                &|key| words.text(key),
             )),
             Fix::Auto,
         );
@@ -180,6 +181,7 @@ pub fn install_gentle_shell(log: &Log, words: &Words) -> Result<(), String> {
 
 fn installation_action(
     found: Option<&Launcher>,
+    words: &Words,
 ) -> Result<gentle_core::setup::InstallAction, String> {
     let protected = found.is_some_and(|launcher| {
         launcher.version.is_none() && launcher.spec.requires_installer_repair()
@@ -187,18 +189,21 @@ fn installation_action(
     let stderr = found
         .filter(|_| protected)
         .and_then(|launcher| pi_rpc::version_stderr(&launcher.spec));
-    gentle_core::setup::install_action(found.map(|launcher| gentle_core::setup::Launcher {
-        path: &launcher.spec.launcher,
-        can_upgrade: launcher.version.as_ref().map(|version| {
-            parse_version(&version.gentle_shell).is_some_and(|v| v >= UPGRADE_SINCE)
+    gentle_core::setup::install_action(
+        found.map(|launcher| gentle_core::setup::Launcher {
+            path: &launcher.spec.launcher,
+            can_upgrade: launcher.version.as_ref().map(|version| {
+                parse_version(&version.gentle_shell).is_some_and(|v| v >= UPGRADE_SINCE)
+            }),
+            protected,
+            stderr: stderr.as_deref(),
         }),
-        protected,
-        stderr: stderr.as_deref(),
-    }))
+        &|key| words.text(key),
+    )
 }
 
 fn install_found(found: Option<Launcher>, log: &Log, words: &Words) -> Result<(), String> {
-    match (installation_action(found.as_ref())?, found.as_ref()) {
+    match (installation_action(found.as_ref(), words)?, found.as_ref()) {
         (gentle_core::setup::InstallAction::Upgrade, Some(launcher)) => {
             return upgrade_gentle_shell(&launcher.spec, log, words);
         }

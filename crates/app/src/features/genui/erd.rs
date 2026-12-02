@@ -564,7 +564,7 @@ impl PanelView {
                         .items_center()
                         .text_size(px(11. * scale))
                         .text_color(ui::faint())
-                        .child("no columns"),
+                        .child(language::text(cx, "genui.erd.no_columns")),
                 )
             })
             .into_any_element()
@@ -728,7 +728,11 @@ impl PanelView {
                         .font_family(ui::mono())
                         .text_size(ui::code_rems(12.))
                         .text_color(ui::muted())
-                        .child(col.ty.clone().unwrap_or_else(|| "no type".into()))
+                        .child(
+                            col.ty
+                                .clone()
+                                .unwrap_or_else(|| language::text(cx, "genui.erd.no_type")),
+                        )
                         .into_any_element(),
                     h_flex()
                         .gap_1()

@@ -161,7 +161,11 @@ fn state(this: &mut PanelView) -> Option<&mut TimelineState> {
 
 fn span(t: &Task, text: &dyn Fn(&'static str) -> String) -> String {
     if t.milestone {
-        format!("{} · milestone", short_date(t.start))
+        format!(
+            "{} · {}",
+            short_date(t.start),
+            text("genui.timeline.milestone")
+        )
     } else if t.start == t.end {
         format!("{} · {}", short_date(t.start), counted(1, DAYS, text))
     } else {
@@ -538,7 +542,10 @@ impl PanelView {
                     .absolute()
                     .left(x - rems(22. / 16.).to_pixels(rem))
                     .top(rems(4. / 16.))
-                    .child(ui::chip("Today", ui::accent())),
+                    .child(ui::chip(
+                        language::text(cx, "genui.timeline.today"),
+                        ui::accent(),
+                    )),
             );
         }
         children.push(axis.into_any_element());
@@ -745,7 +752,13 @@ impl PanelView {
                 |text: String, tone: Hsla| div().text_color(tone).child(text).into_any_element();
             let mut rows = vec![line(span(t, &|key| language::text(cx, key)), ui::muted())];
             if let Some(p) = t.progress {
-                rows.push(line(format!("{p}% done"), ui::muted()));
+                rows.push(line(
+                    format!(
+                        "{p}{}",
+                        language::text(cx, "genui.timeline.progress_suffix")
+                    ),
+                    ui::muted(),
+                ));
             }
             if !t.depends_on.is_empty() {
                 let names: Vec<String> = t
@@ -753,16 +766,31 @@ impl PanelView {
                     .iter()
                     .map(|d| shown.task(d).map_or(d.clone(), |t| t.label.clone()))
                     .collect();
-                rows.push(line(format!("After {}", names.join(", ")), ui::muted()));
+                rows.push(line(
+                    format!(
+                        "{} {}",
+                        language::text(cx, "genui.timeline.after_prefix"),
+                        names.join(", ")
+                    ),
+                    ui::muted(),
+                ));
             }
             for (di, _) in late.iter().filter(|(_, x)| *x == ti) {
                 rows.push(line(
-                    format!("Starts before “{}” ends", shown.tasks[*di].label),
+                    format!(
+                        "{} “{}” {}",
+                        language::text(cx, "genui.timeline.starts_before_prefix"),
+                        shown.tasks[*di].label,
+                        language::text(cx, "genui.timeline.starts_before_suffix")
+                    ),
                     ui::danger(),
                 ));
             }
             if critical.len() > 1 && critical.contains(&t.id) {
-                rows.push(line("On the critical path".into(), ui::accent()));
+                rows.push(line(
+                    language::text(cx, "genui.timeline.critical_path"),
+                    ui::accent(),
+                ));
             }
             rows.push(canvas::actions(vec![
                 rename,

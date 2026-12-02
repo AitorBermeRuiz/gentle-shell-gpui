@@ -10,6 +10,7 @@ use std::sync::Arc;
 use gpui_kit::*;
 
 use crate::features::setup::{self, Check, CheckId};
+use crate::shared::language;
 
 mod checks;
 mod install;
@@ -254,7 +255,9 @@ impl OnboardingView {
     /// credentials (by id): the provider check follows it from now on,
     /// instead of reading `auth.json`, `models.json` and the environment.
     pub fn adopt_signed_in(&mut self, configured: &[&str], cx: &mut Context<Self>) {
-        let answer = gentle_core::setup::registry_sign_in(configured.iter().copied());
+        let answer = gentle_core::setup::registry_sign_in(configured.iter().copied(), &|key| {
+            language::text(cx, key)
+        });
         if let Some(checks) = self.checks.as_mut() {
             with_registry(checks, &answer);
         }

@@ -41,12 +41,16 @@ pub(super) const BUILTINS: &[(&str, &str)] = &[
 ];
 
 /// The key `name`'s description is drawn from, when it is one of the app's own
-/// built-ins; a command from the backend or an extension has its own sentence.
+/// commands; a command from the backend or an extension has its own sentence.
+/// The commands still without a Desktop implementation are this crate's too:
+/// the core names them and knows their key, `menu` carries it as the row's
+/// description.
 pub(crate) fn description_key(name: &str) -> Option<&'static str> {
     BUILTINS
         .iter()
         .find(|(builtin, _)| *builtin == name)
         .map(|(_, key)| *key)
+        .or_else(|| gentle_core::commands::soon_key(name))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
