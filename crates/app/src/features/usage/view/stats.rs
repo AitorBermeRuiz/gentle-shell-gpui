@@ -69,7 +69,7 @@ impl UsageView {
                 }
             }
             StatsSource::Shell { notes: shell, .. } => {
-                notes.extend(shell.iter().map(|key| language::text(cx, *key)));
+                notes.extend(shell.iter().map(|key| language::text(cx, key)));
             }
         }
         let day_cost = match source {

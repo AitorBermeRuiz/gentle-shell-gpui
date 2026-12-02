@@ -272,7 +272,7 @@ impl FileView {
     fn show_notice(&mut self, notice: Notice, cx: &App) {
         self.meta.size = notice.size.or(self.meta.size);
         let detail = match &notice.detail {
-            Detail::Key(key) => language::text(cx, *key),
+            Detail::Key(key) => language::text(cx, key),
             Detail::Text(text) => text.clone(),
             Detail::TooLarge {
                 before,
@@ -285,9 +285,9 @@ impl FileView {
                 let comma = if notice.load_anyway { "" } else { "," };
                 format!(
                     "{size} {} {}{comma} {}",
-                    language::text(cx, *before),
+                    language::text(cx, before),
                     human_size(*limit),
-                    language::text(cx, *after)
+                    language::text(cx, after)
                 )
             }
         };
