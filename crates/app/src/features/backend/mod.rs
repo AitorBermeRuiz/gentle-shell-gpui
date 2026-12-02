@@ -23,11 +23,27 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 /// The saved choice, read once: `git` asks for it on every refresh.
 static SAVED: RwLock<Option<Backend>> = RwLock::new(None);
 
-/// Read the backend's homes, if agents run in one, in the background.
+/// Read the backend's homes, if agents run in one, in the background, and
+/// what the first tab there needs (its login PATH, its `gentle-shell`), so
+/// that tab doesn't wait on those probes.
 pub fn init(cx: &mut App) {
     cx.background_executor()
-        .spawn(async { sync_homes() })
+        .spawn(async {
+            sync_homes();
+            prewarm(&saved());
+        })
         .detach();
+}
+
+/// Ask `choice`'s login PATH and `gentle-shell` once now, as a tab start
+/// would ([`launch_spec`]); both are kept per backend. Nothing to ask on
+/// this computer. Blocking.
+fn prewarm(choice: &Backend) {
+    if *choice == Backend::Local {
+        return;
+    }
+    login_path(choice);
+    own_shell(choice);
 }
 
 /// The backend new agent tabs use; [`Backend::Local`] when none is saved.
@@ -129,8 +145,8 @@ pub fn launch_spec(
 static SHELLS: LazyLock<Mutex<HashMap<Backend, Option<String>>>> = LazyLock::new(Mutex::default);
 
 /// Where `gentle-shell` is in `choice`, asked once per backend for tab
-/// starts ([`forget_paths`] asks again).
-fn own_shell(choice: &Backend) -> Option<String> {
+/// starts and Settings ([`forget_paths`] asks again).
+pub fn own_shell(choice: &Backend) -> Option<String> {
     if let Some(known) = SHELLS.lock().ok()?.get(choice) {
         return known.clone();
     }
@@ -408,9 +424,24 @@ pub fn run(choice: &Backend, program: &str, args: &[&str]) -> Option<(bool, Stri
 /// The backend whose homes the app last pointed at ([`sync_homes`]).
 static SYNCED: Mutex<Option<Backend>> = Mutex::new(None);
 
+/// Held while the homes are being pointed at, so a reader that waits for
+/// them ([`ensure_homes`]) waits for a sync in flight instead of asking
+/// `gentle-shell --version` a second time.
+static SYNCING: Mutex<()> = Mutex::new(());
+
+/// The backend whose agent home `pi_rpc::resolve_homes` names: the one
+/// [`use_home`] last pointed the app at, `None` for this computer's own.
+static HOMES_OF: Mutex<Option<Backend>> = Mutex::new(None);
+
 /// Point the app at the saved backend's Gentle Shell homes ([`use_home`]).
 /// Blocking: it asks `gentle-shell --version` there.
 pub fn sync_homes() {
+    let _one = SYNCING.lock().unwrap_or_else(|e| e.into_inner());
+    sync_homes_now();
+}
+
+/// [`sync_homes`], with [`SYNCING`] held by the caller.
+fn sync_homes_now() {
     let choice = saved();
     let home = match choice {
         Backend::Local => None,
@@ -426,10 +457,31 @@ pub fn sync_homes() {
 /// so a screen that reads them never shows this computer's by mistake.
 /// Blocking.
 pub fn ensure_homes() {
+    let _one = SYNCING.lock().unwrap_or_else(|e| e.into_inner());
     let current = SYNCED.lock().ok().and_then(|synced| synced.clone());
     if current.as_ref() != Some(&saved()) {
-        sync_homes();
+        sync_homes_now();
     }
+}
+
+/// The text of the agent home's `settings.json` where `choice` runs agents,
+/// when this computer reads that home: its own for this computer, a WSL
+/// distro's through `\\wsl.localhost` once the app points at it; `None`
+/// otherwise (a command backend, another backend than the saved one, a
+/// missing file). Blocking: waits for the saved backend's homes.
+pub fn agent_settings(choice: &Backend) -> Option<String> {
+    if *choice == saved() {
+        ensure_homes();
+    }
+    let homes_of = HOMES_OF.lock().ok()?.clone();
+    let reads = match &homes_of {
+        Some(backend) => backend == choice,
+        None => *choice == Backend::Local,
+    };
+    if !reads {
+        return None;
+    }
+    std::fs::read_to_string(pi_rpc::resolve_homes().agent.join("settings.json")).ok()
 }
 
 /// Use `home`, the agent dir `gentle-shell --version` names in `choice`, as
@@ -443,6 +495,9 @@ pub fn use_home(choice: &Backend, home: Option<&str>) {
         .map(|dir| PathBuf::from(choice.host_path(dir)))
         .filter(|dir| dir.is_dir())
         .map(pi_rpc::backend_homes);
+    if let Ok(mut homes_of) = HOMES_OF.lock() {
+        *homes_of = homes.is_some().then(|| choice.clone());
+    }
     pi_rpc::use_backend_homes(homes);
 }
 

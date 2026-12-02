@@ -128,9 +128,44 @@ impl ModelInfo {
     }
 }
 
+/// The model a starting tab shows before its backend answers `get_state`:
+/// the agent home's default (`settings.json`), display only. It is never
+/// sent to the agent nor taken as the session's model.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) enum Provisional {
+    /// Nothing to show: not read, nothing named, or `get_state` answered.
+    #[default]
+    Off,
+    /// `settings.json` is being read; it shows when read unless `get_state`
+    /// answered first.
+    Reading,
+    /// Shown, marked provisional, until `get_state` names the real model.
+    Shown(gentle_core::agent_settings::DefaultModel),
+}
+
+impl Provisional {
+    /// The read of `settings.json` finished with `found`: it shows only while
+    /// still awaited.
+    pub(super) fn read(&mut self, found: Option<gentle_core::agent_settings::DefaultModel>) {
+        if *self == Self::Reading {
+            *self = found.map_or(Self::Off, Self::Shown);
+        }
+    }
+
+    /// The default to show in place of "No model", if any.
+    pub(super) fn shown(&self) -> Option<&gentle_core::agent_settings::DefaultModel> {
+        match self {
+            Self::Shown(model) => Some(model),
+            Self::Off | Self::Reading => None,
+        }
+    }
+}
+
 /// The session's model, the ones it can switch to, and its thinking level.
 pub(super) struct Models {
     pub(super) current: Option<ModelInfo>,
+    /// The default shown while `current` waits for `get_state`.
+    pub(super) provisional: Provisional,
     /// Agent-home default reported by this backend's Desktop channel.
     pub(super) default: Option<String>,
     pub(super) available: Vec<ModelInfo>,
@@ -148,6 +183,7 @@ impl Default for Models {
     fn default() -> Self {
         Self {
             current: None,
+            provisional: Provisional::Off,
             default: None,
             available: Vec::new(),
             loaded: false,
@@ -7920,5 +7956,36 @@ mod tests {
             json!({"kind": "explicit", "profile": "fast", "origin": "session", "source": "external"}),
         ));
         assert_eq!(desktop.session_profile(), Some("deep"));
+    }
+
+    fn opus() -> gentle_core::agent_settings::DefaultModel {
+        gentle_core::agent_settings::DefaultModel {
+            provider: Some("anthropic".into()),
+            model: "claude-opus-4-5".into(),
+            thinking: None,
+        }
+    }
+
+    #[test]
+    fn the_default_shows_while_get_state_is_awaited() {
+        let mut provisional = super::Provisional::Reading;
+        assert_eq!(provisional.shown(), None);
+        provisional.read(Some(opus()));
+        assert_eq!(provisional.shown(), Some(&opus()));
+    }
+
+    #[test]
+    fn a_read_after_get_state_answered_shows_nothing() {
+        // `get_state` answered (Off) before the file was read.
+        let mut provisional = super::Provisional::Off;
+        provisional.read(Some(opus()));
+        assert_eq!(provisional, super::Provisional::Off);
+    }
+
+    #[test]
+    fn no_default_named_shows_nothing() {
+        let mut provisional = super::Provisional::Reading;
+        provisional.read(None);
+        assert_eq!(provisional, super::Provisional::Off);
     }
 }
