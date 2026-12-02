@@ -306,6 +306,8 @@ pub struct Words {
     uv_no_target: String,
     uv_pinned_checksum: String,
     uv_no_executable: String,
+    /// Read where `chmod` exists: the message only has a caller on Unix.
+    #[cfg_attr(not(unix), allow(dead_code))]
     uv_cant_chmod: String,
 }
 
