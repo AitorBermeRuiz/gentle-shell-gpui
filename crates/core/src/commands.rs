@@ -112,7 +112,7 @@ pub fn hidden(name: &str) -> bool {
 /// the key their description is drawn from (`crates/core/locales`): both menus
 /// show the row as SOON and word it in the interface language, like the
 /// built-ins the app runs.
-const SOON: &[(&str, &'static str)] = &[
+const SOON: &[(&str, &str)] = &[
     ("tree", "session.soon.tree"),
     ("scoped-models", "session.soon.scoped_models"),
     ("import", "session.soon.import"),
