@@ -801,7 +801,7 @@ impl SessionView {
     /// What the session spent, quietly beside the send: the cost in the
     /// code font after a dollar sign (or the last response's output), the
     /// last response's tokens on click.
-    pub(super) fn render_usage_chip(&self) -> Option<impl IntoElement + use<>> {
+    pub(super) fn render_usage_chip(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let usage = self.transcript.last_usage;
         let cost = self.usage.cost;
         let (icon, label) = if cost > 0.0 {
@@ -809,31 +809,49 @@ impl SessionView {
         } else {
             (
                 IconName::ChartPie,
-                format!("out {}", format_tokens(usage?.output)),
+                format!(
+                    "{} {}",
+                    language::text(cx, "session.usage.out"),
+                    format_tokens(usage?.output)
+                ),
             )
         };
-        let rows: Vec<(&'static str, String)> = usage
+        let rows: Vec<(String, String)> = usage
             .map(|usage| {
                 vec![
-                    ("Input", format_tokens(usage.input)),
-                    ("Output", format_tokens(usage.output)),
-                    ("Cache read", format_tokens(usage.cache_read)),
+                    (
+                        language::text(cx, "session.usage.input"),
+                        format_tokens(usage.input),
+                    ),
+                    (
+                        language::text(cx, "session.usage.output"),
+                        format_tokens(usage.output),
+                    ),
+                    (
+                        language::text(cx, "session.usage.cache_read"),
+                        format_tokens(usage.cache_read),
+                    ),
                 ]
             })
             .unwrap_or_default()
             .into_iter()
-            .chain((cost > 0.0).then(|| ("Session cost", format!("${cost:.2}"))))
+            .chain((cost > 0.0).then(|| {
+                (
+                    language::text(cx, "session.usage.session_cost"),
+                    format!("${cost:.2}"),
+                )
+            }))
             .collect();
         Some(chip_popover(
             ChipPopoverOptions::new("last-usage", icon, ui::faint(), label)
-                .title("Usage")
+                .title(language::text(cx, "session.usage.title"))
                 .mono(),
             move || {
                 rows.iter()
                     .map(|(name, value)| {
                         h_flex()
                             .text_size(rems(12. / 16.))
-                            .child(div().flex_1().text_color(ui::muted()).child(*name))
+                            .child(div().flex_1().text_color(ui::muted()).child(name.clone()))
                             .child(
                                 div()
                                     .font_family(ui::mono())

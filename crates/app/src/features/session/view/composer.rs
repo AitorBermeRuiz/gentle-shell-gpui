@@ -19,7 +19,7 @@ use gpui_kit::*;
 
 use super::activity::{ChipPopoverOptions, chip_popover};
 use super::dialogs::checkbox_box;
-use super::session_details::{context_metrics, render_session_details};
+use super::session_details::{DetailsText, context_metrics, render_session_details};
 use super::{COMPOSER_MAX, FileStrip, NARROW, TINY, file_tile, image_tile, number_badge};
 use crate::features::session::attachments::{self, PastedText};
 use crate::features::session::submit::{IMAGE_TOKEN_ID, SKILL_TOKEN_ID};
@@ -107,19 +107,19 @@ impl SessionView {
         let ring_rows = [
             (
                 "used-tokens",
-                "Used tokens",
+                language::text(cx, "session.details.used_tokens"),
                 self.usage
                     .context_tokens
                     .map(|tokens| format!("{prefix}{}", format_tokens(tokens))),
             ),
             (
                 "context-window",
-                "Context window",
+                language::text(cx, "session.details.context_window"),
                 self.context_window().map(format_tokens),
             ),
             (
                 "usage",
-                "Usage",
+                language::text(cx, "session.details.usage"),
                 self.usage
                     .context_percent
                     .map(|p| format!("{prefix}{p:.0}%")),
@@ -140,22 +140,36 @@ impl SessionView {
             None
         };
         let stats_failed = self.usage.session_stats_failed;
-        let details = if expanded {
-            let mut details = vec![
-                ("Conversation", self.title()),
-                ("Project", self.cwd().display().to_string()),
-                ("Backend", self.credential_backend().label()),
+        // The popover's body is drawn again on every frame, so its text is
+        // read here, while the context is still in hand.
+        let details = expanded.then(|| {
+            let texts = DetailsText {
+                conversation: language::text(cx, "session.details.conversation"),
+                project: language::text(cx, "session.details.project"),
+                backend: language::text(cx, "session.details.backend"),
+                model: language::text(cx, "session.details.model"),
+                reasoning_effort: language::text(cx, "session.details.reasoning_effort"),
+                copy: language::text(cx, "session.details.copy"),
+                unavailable: language::text(cx, "session.details.unavailable"),
+                none_reported: language::text(cx, "session.details.none_reported"),
+                loading: language::text(cx, "session.details.loading"),
+            };
+            let mut rows = vec![
+                (texts.conversation.clone(), self.title()),
+                (texts.project.clone(), self.cwd().display().to_string()),
+                (texts.backend.clone(), self.credential_backend().label()),
             ];
             if let Some(model) = &self.models.current {
-                details.push(("Model", format!("{} / {}", model.provider, model.name)));
+                rows.push((
+                    texts.model.clone(),
+                    format!("{} / {}", model.provider, model.name),
+                ));
                 if model.reasoning {
-                    details.push(("Reasoning effort", self.models.thinking.clone()));
+                    rows.push((texts.reasoning_effort.clone(), self.models.thinking.clone()));
                 }
             }
-            details
-        } else {
-            Vec::new()
-        };
+            (texts, rows)
+        });
         let weak = cx.entity().downgrade();
         let options = ChipPopoverOptions::new("context-ring", IconName::Gauge, color, label)
             .title(language::text(cx, "session.composer.context_title"))
@@ -167,8 +181,6 @@ impl SessionView {
                 compacting,
                 cx,
             );
-        // The popover's body is drawn again on every frame, so its text is
-        // read here, while the context is still in hand.
         let advice = if percent >= 90. {
             language::text(cx, "session.composer.advice_full")
         } else if percent >= 70. {
@@ -306,11 +318,12 @@ impl SessionView {
                     })
                     .into_any_element(),
             );
-            if expanded {
+            if let Some((texts, details)) = &details {
                 rows.push(render_session_details(
-                    &details,
+                    details,
                     stats.as_deref(),
                     stats_failed,
+                    texts,
                 ));
             }
             rows
@@ -655,7 +668,7 @@ impl SessionView {
             .when(
                 crate::features::session::todo_style::style(cx)
                     == gentle_core::todo_view::TodoStyle::Chip,
-                |this| this.children(self.render_todo_chip(collapse)),
+                |this| this.children(self.render_todo_chip(collapse, cx)),
             )
             // The plan-limits chip keeps its width; the model picker before
             // it is the one that shrinks in a narrow pane, where the chip
@@ -668,7 +681,7 @@ impl SessionView {
         // What the session spent, quiet beside the send; a narrow pane
         // leaves it out.
         let usage = (!narrow)
-            .then(|| self.render_usage_chip())
+            .then(|| self.render_usage_chip(cx))
             .flatten()
             .map(|chip| {
                 div()
