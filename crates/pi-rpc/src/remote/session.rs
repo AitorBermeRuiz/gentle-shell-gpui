@@ -91,11 +91,21 @@ impl RemoteSession {
     }
 
     fn attach_locked(&self, link: &mut Link, connection: Arc<Connection>) {
-        if link.disconnect().is_some() {
+        let previous = link.disconnect();
+        let switching_connections = previous
+            .as_ref()
+            .is_some_and(|old| !Arc::ptr_eq(old, &connection));
+        if previous.is_some() {
             self.emit(link, Incoming::Event(json!({"type": RECONNECTING})));
         }
-        if link.following && connection.send(&wire::attach(&self.session)).is_ok() {
-            link.connection = Some(connection);
+        if link.following {
+            match connection.send(&wire::attach(&self.session)) {
+                Ok(()) => link.connection = Some(connection),
+                Err(error) if switching_connections => {
+                    self.end_locked(link, format!("Could not reattach this session: {error}."));
+                }
+                Err(_) => {}
+            }
         }
     }
 
@@ -132,25 +142,13 @@ impl RemoteSession {
                 }
             }
             Some("error") => self.refused(&mut link, message),
-            Some("detached") => {
-                let reason = message["reason"].as_str().unwrap_or("no reason given");
-                if link.snapshot {
-                    let connection = connection.clone();
-                    self.attach_locked(&mut link, connection);
-                } else if reason == "the host stopped" {
-                    // The host closes this connection next. Keep following
-                    // so lost() and the next connection can take over.
-                    link.disconnect();
-                } else if reason != "the device detached" {
-                    // Not a previous tab's detach acknowledgement. The host
-                    // could not finish this snapshot; don't retry in a loop.
-                    self.end_locked(
-                        &mut link,
-                        format!("The other machine detached this session: {reason}."),
-                    );
-                }
-            }
+            // A detach names the session, not the attachment. Before the new
+            // snapshot it may still belong to the previous attachment.
             _ if !link.snapshot => {}
+            Some("detached") => {
+                let connection = connection.clone();
+                self.attach_locked(&mut link, connection);
+            }
             Some("event") => self.record(&mut link, &message["record"]),
             Some("response") => {
                 let id = message["id"].as_str().unwrap_or_default();

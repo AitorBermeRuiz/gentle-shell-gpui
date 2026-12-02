@@ -1366,7 +1366,7 @@ mod remote_session {
     }
 
     #[test]
-    fn detach_during_reattachment_ends_instead_of_waiting_or_retrying() {
+    fn a_detach_before_the_new_snapshot_does_not_end_the_tab() {
         let temp = TempDir::new("session-reattach");
         let (_host, _listener, client, served) = both_with(&temp, LIMITS);
         let (tab, rx) = RemoteSession::new("s");
@@ -1381,16 +1381,45 @@ mod remote_session {
         tab.deliver(&stopped);
         assert_eq!(next(&served), relay::attach("s"));
         tab.deliver(&stopped);
-        assert!(!tab.following());
-        tab.deliver(&stopped);
+        tab.deliver(&relay::detached("s", "the host stopped"));
+        assert!(tab.following());
+        snapshot(&tab);
+        assert!(matches!(rx.try_recv(), Ok(Incoming::Event(v)) if v["type"] == RECONNECTING));
+        assert!(matches!(rx.try_recv(), Ok(Incoming::Event(v)) if v["type"] == SNAPSHOT));
         client.send(&json!({"type":"list"})).unwrap();
         assert_eq!(next(&served), json!({"type":"list"}));
-        let rest: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
-        assert!(matches!(rest.last(), Some(Incoming::Exited(None))));
+        // A stopping host can close the same socket before we read its detach.
+        client.finish();
+        tab.deliver(&relay::detached("s", "the host stopped"));
         assert!(
-            rest.iter()
-                .any(|i| matches!(i, Incoming::Stderr(s) if s.contains("agent stopped")))
+            tab.following(),
+            "the next machine connection must reattach this tab"
         );
+    }
+
+    #[test]
+    fn switching_to_a_closed_connection_ends_the_tab_with_the_send_error() {
+        let temp = TempDir::new("session-switch-failed");
+        let (host, listener, client, served) = both_with(&temp, LIMITS);
+        let (tab, rx) = RemoteSession::new("s");
+        tab.attach(Arc::new(client));
+        assert_eq!(next(&served), relay::attach("s"));
+        snapshot(&tab);
+        assert!(matches!(rx.try_recv(), Ok(Incoming::Event(v)) if v["type"] == SNAPSHOT));
+        let replacement = reconnect(&host, &listener, &device(&temp, "phone")).unwrap();
+        replacement.finish();
+        tab.attach(Arc::new(replacement));
+        assert!(!tab.following());
+        assert!(matches!(rx.try_recv(), Ok(Incoming::Event(v)) if v["type"] == RECONNECTING));
+        let Ok(Incoming::Stderr(reason)) = rx.try_recv() else {
+            panic!("missing replacement error");
+        };
+        assert!(matches!(
+            reason.as_str(),
+            "Could not reattach this session: the connection is closing."
+                | "Could not reattach this session: the connection is closed."
+        ));
+        assert!(matches!(rx.try_recv(), Ok(Incoming::Exited(None))));
     }
 
     #[test]
