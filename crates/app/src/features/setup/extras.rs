@@ -598,6 +598,18 @@ mod tests {
     }
 
     #[test]
+    fn engram_version_miss_started_before_forget_is_not_kept() {
+        // A check that failed while Engram was being installed must not hide
+        // the fresh install for ENGRAM_MISS_KEPT.
+        let now = Instant::now();
+        let mut cache = VersionCache::<&str>::default();
+        let stale = cache.generation();
+        cache.forget();
+        cache.found("wsl", stale, None, now);
+        assert_eq!(cache.known(&"wsl", now), None);
+    }
+
+    #[test]
     fn engram_version_forget_drops_a_kept_miss() {
         let now = Instant::now();
         let mut cache = VersionCache::<&str>::default();
