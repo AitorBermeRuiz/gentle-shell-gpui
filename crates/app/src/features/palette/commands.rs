@@ -132,6 +132,20 @@ pub(super) fn screen_rows(tab_layout: TabLayout, cx: &App) -> Vec<Row> {
             "Type gsd in any terminal folder to open it here as a workspace",
             PaletteAction::InstallGsd,
         ),
+        #[cfg(target_os = "linux")]
+        row(
+            IconName::Terminal,
+            "Install desktop entry",
+            "Add Gentle Shell to your application launcher",
+            PaletteAction::DesktopEntry { install: true },
+        ),
+        #[cfg(target_os = "linux")]
+        row(
+            IconName::Terminal,
+            "Remove desktop entry",
+            "Remove Gentle Shell from your application launcher",
+            PaletteAction::DesktopEntry { install: false },
+        ),
         row(
             IconName::Plus,
             "New session",

@@ -268,14 +268,8 @@ impl Render for Workspace {
             || crate::features::browser::popovers_open(cx);
         // A sidebar floating over the panes covers them too, so pane mode
         // ends when one opens.
-        if self.pane_mode && (covered || active_overlay.is_some() || !window.is_window_active()) {
-            self.pane_mode = false;
-            // Focus still parked on the pane-mode handle goes back to the
-            // active pane; an overlay that already took it keeps it.
-            if self.pane_mode_focus.is_focused(window) {
-                self.focus_active(window, cx);
-            }
-        }
+        let away = covered || active_overlay.is_some() || !window.is_window_active();
+        self.sync_pane_mode(away, window, cx);
         // The leader guide keeps its own focus; anything that covers the
         // window or takes focus away cancels it (Esc handled in the guide).
         if self.leader.is_some()
@@ -654,8 +648,8 @@ impl Render for Workspace {
                                                     None,
                                                     cx,
                                                 ))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.request_sidebar(cx)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.request_sidebar(window, cx)
                                                 })),
                                         )
                                     }),
@@ -736,6 +730,7 @@ impl Render for Workspace {
                             div()
                                 .id("files-sidebar-panel")
                                 .debug_selector(|| "files-sidebar-panel".into())
+                                .track_focus(&self.right_sidebar_focus)
                                 // Include the 6 px divider inside this wrapper;
                                 // the surface and overall row geometry stay put.
                                 .w(rems((files_width + 6.) / 16.))
@@ -797,6 +792,7 @@ impl Render for Workspace {
                 root.child(
                     div()
                         .id("responsive-tool-overlay")
+                        .track_focus(&self.right_sidebar_focus)
                         .absolute()
                         .top(rems((TITLE_BAR_HEIGHT + responsive::ROW_GAP) / 16.))
                         .bottom(rems(responsive::ROW_GAP / 16.))
@@ -819,8 +815,8 @@ impl Render for Workspace {
                                             .xsmall()
                                             .icon(Icon::new(IconName::X))
                                             .tooltip("Hide tool")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.toggle_sidebar(cx);
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_sidebar(window, cx);
                                             })),
                                     ),
                                 )

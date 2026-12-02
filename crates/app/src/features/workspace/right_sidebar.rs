@@ -52,11 +52,12 @@ impl Workspace {
         }
         let root = self.root();
         let view = cx.new(|cx| MemoryView::new_docked(root, window, cx));
-        let subscription = cx.subscribe_in(&view, window, |this, _, _: &MemoryEvent, _, cx| {
-            if this.sidebar_memory_active && this.sidebar_visible {
-                this.toggle_sidebar(cx);
-            }
-        });
+        let subscription =
+            cx.subscribe_in(&view, window, |this, _, _: &MemoryEvent, window, cx| {
+                if this.sidebar_memory_active && this.sidebar_visible {
+                    this.toggle_sidebar(window, cx);
+                }
+            });
         self.sidebar_memory = Some((view, subscription));
     }
 
@@ -68,9 +69,9 @@ impl Workspace {
         let subscription = cx.subscribe_in(
             &view,
             window,
-            |this, _, _: &crate::features::agents_dock::Close, _, cx| {
+            |this, _, _: &crate::features::agents_dock::Close, window, cx| {
                 if this.sidebar_agents_active && this.sidebar_visible {
-                    this.toggle_sidebar(cx);
+                    this.toggle_sidebar(window, cx);
                 }
             },
         );
@@ -152,7 +153,7 @@ impl Workspace {
                 }
                 this.push_pane_tab(id, window, cx);
                 if this.sidebar_visible && this.sidebar_history_active {
-                    this.toggle_sidebar(cx);
+                    this.toggle_sidebar(window, cx);
                 }
             },
         )
@@ -195,7 +196,7 @@ impl Workspace {
             cx.emit(WorkspaceEvent::FilesVisibilityChanged(false));
             cx.notify();
         } else {
-            self.toggle_sidebar(cx);
+            self.toggle_sidebar(window, cx);
         }
     }
 
@@ -216,7 +217,7 @@ impl Workspace {
         if self.sidebar_visible {
             cx.emit(WorkspaceEvent::FilesVisibilityChanged(true));
         } else {
-            self.toggle_sidebar(cx);
+            self.toggle_sidebar(window, cx);
         }
         self.schedule_save(cx);
         cx.notify();
@@ -255,11 +256,11 @@ impl Workspace {
             && self.layout_profiles.active == LayoutPreset::Expanded
             && self.sidebar_history_active
         {
-            self.request_sidebar(cx);
+            self.request_sidebar(window, cx);
             return;
         }
         if self.sidebar_visible && self.active_right_tool(cx) == tool {
-            self.request_sidebar(cx);
+            self.request_sidebar(window, cx);
             return;
         }
         self.files_sidebar_motion.requested_at = Some(std::time::Instant::now());
@@ -288,7 +289,7 @@ impl Workspace {
             ));
             cx.notify();
         } else {
-            self.toggle_sidebar(cx);
+            self.toggle_sidebar(window, cx);
         }
     }
 
@@ -362,7 +363,7 @@ impl Workspace {
 
     fn toggle_rail_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.rail_has_open_panel(cx) {
-            self.toggle_sidebar(cx);
+            self.toggle_sidebar(window, cx);
             return;
         }
         if self.overlay.is_some() {
@@ -375,7 +376,7 @@ impl Workspace {
             session.update(cx, |session, cx| session.close_agents_panel(cx));
         }
         if self.sidebar_visible {
-            self.toggle_sidebar(cx);
+            self.toggle_sidebar(window, cx);
         }
         cx.notify();
     }
@@ -457,7 +458,7 @@ impl Workspace {
             }
         }
         if self.sidebar_visible != p.sidebar_visible {
-            self.toggle_sidebar(cx);
+            self.toggle_sidebar(window, cx);
         } else {
             cx.emit(WorkspaceEvent::FilesVisibilityChanged(
                 self.files_sidebar_visible(),

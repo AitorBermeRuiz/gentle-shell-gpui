@@ -1271,6 +1271,7 @@ pub(super) mod tests {
                         music: cx.new(|cx| Music::new(window, cx)),
                         devices: cx.new(DevicePanel::new),
                         focus: cx.focus_handle(),
+                        right_sidebar_focus: cx.focus_handle(),
                     });
                     workspace.update(cx, |workspace, cx| body(workspace, window, cx));
                 })
@@ -1541,7 +1542,10 @@ pub(super) mod tests {
     fn settings_syncs_live_panel_state_from_the_workspace(cx: &mut TestAppContext) {
         let captured = Rc::new(RefCell::new(None));
         let out = captured.clone();
+        let window = Rc::new(RefCell::new(None));
+        let window_out = window.clone();
         with_workspace(cx, vec![space_with("A", &[1])], 0, move |ws, window, cx| {
+            *window_out.borrow_mut() = Some(window.window_handle());
             ws.set_tab_layout(TabLayout::Vertical, cx);
             ws.sidebar_compact = true;
             ws.tabs_sidebar_hidden = false;
@@ -1554,6 +1558,7 @@ pub(super) mod tests {
             *out.borrow_mut() = Some((cx.entity(), view.clone()));
         });
         let (workspace, view) = captured.borrow_mut().take().unwrap();
+        let window = window.borrow_mut().take().unwrap();
         let initial = cx.update(|cx| {
             (
                 view.read(cx).files_sidebar(),
@@ -1567,7 +1572,10 @@ pub(super) mod tests {
 
         // The title bar toggles Files while the screen is open; the screen's
         // cached flags must follow the workspace.
-        workspace.update(cx, |ws, cx| ws.toggle_sidebar(cx));
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |ws, cx| ws.toggle_sidebar(window, cx))
+        })
+        .unwrap();
         let after = cx.update(|cx| {
             (
                 view.read(cx).files_sidebar(),
@@ -1740,6 +1748,66 @@ pub(super) mod tests {
             assert!(!ws.pane_mode);
             let pane = ws.focused_pane().unwrap();
             assert!(ws.panes[&pane].item.focus.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn pane_mode_ends_when_focus_leaves_it(cx: &mut TestAppContext) {
+        use super::super::TogglePaneMode;
+        use crate::shared::pane::SplitAxis;
+
+        with_workspace(cx, vec![space_with("A", &[])], 0, |ws, window, cx| {
+            ws.open_workspace_tab(0, PaneKind::Terminal, window, cx);
+            let terminal = Some((PaneKind::Terminal, std::env::temp_dir()));
+            ws.split(SplitAxis::Horizontal, terminal, false, window, cx);
+            let right = ws.focused_pane().unwrap();
+            let left = ws
+                .tab()
+                .unwrap()
+                .leaves()
+                .into_iter()
+                .find(|id| *id != right)
+                .unwrap();
+
+            // Nothing moved: the mode holds.
+            ws.on_toggle_pane_mode(&TogglePaneMode, window, cx);
+            ws.sync_pane_mode(false, window, cx);
+            assert!(
+                ws.pane_mode,
+                "the mode holds while its handle has the keyboard"
+            );
+
+            // A click inside the other pane focuses it: the mode ends and
+            // the clicked pane keeps the keyboard.
+            ws.panes[&left].item.focus.focus(window, cx);
+            ws.sync_pane_mode(false, window, cx);
+            assert!(!ws.pane_mode, "click: the mode ended");
+            assert!(
+                ws.panes[&left].item.focus.is_focused(window),
+                "click: the pane keeps it"
+            );
+
+            // Tab moves focus outside the panes (the tab bar's + button).
+            ws.on_toggle_pane_mode(&TogglePaneMode, window, cx);
+            let elsewhere = cx.focus_handle();
+            elsewhere.focus(window, cx);
+            ws.sync_pane_mode(false, window, cx);
+            assert!(!ws.pane_mode, "Tab: the mode ended");
+            assert!(
+                elsewhere.is_focused(window),
+                "Tab: the focused control keeps it"
+            );
+
+            // Covering the panes (or the window going to the background)
+            // still ends it and hands the keyboard back.
+            ws.on_toggle_pane_mode(&TogglePaneMode, window, cx);
+            ws.sync_pane_mode(true, window, cx);
+            assert!(!ws.pane_mode, "covered: the mode ended");
+            let pane = ws.focused_pane().unwrap();
+            assert!(
+                ws.panes[&pane].item.focus.is_focused(window),
+                "covered: back to the pane"
+            );
         });
     }
 }

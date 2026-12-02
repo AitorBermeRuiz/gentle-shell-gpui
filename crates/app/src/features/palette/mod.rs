@@ -48,6 +48,10 @@ pub enum PaletteAction {
     Welcome,
     /// Put the `gsd` command on the user's PATH.
     InstallGsd,
+    #[cfg(target_os = "linux")]
+    DesktopEntry {
+        install: bool,
+    },
     /// The folder explorer: pick a folder and open Gentle Shell there.
     OpenExplorer,
     Agents,
