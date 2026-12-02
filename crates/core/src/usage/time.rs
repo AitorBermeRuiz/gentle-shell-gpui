@@ -115,20 +115,64 @@ pub(super) fn local_day(ms: i64, offset_secs: i64) -> i64 {
     (ms.div_euclid(1000) + offset_secs).div_euclid(DAY)
 }
 
-pub fn day_label(day: i64) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let (_, month, day) = civil_from_days(day);
-    format!("{} {day}", MONTHS[(month - 1) as usize])
+/// The twelve month names, in the catalog (`date.month.1` … `date.month.12`).
+pub const MONTH_KEYS: [&str; 12] = [
+    "date.month.1",
+    "date.month.2",
+    "date.month.3",
+    "date.month.4",
+    "date.month.5",
+    "date.month.6",
+    "date.month.7",
+    "date.month.8",
+    "date.month.9",
+    "date.month.10",
+    "date.month.11",
+    "date.month.12",
+];
+
+/// "Mar 4", or "4 mar" where the interface language writes the day first.
+///
+/// A date has no word at either end, so which of its two parts leads cannot be
+/// read off a prefix and a suffix the way the catalog places a count: the
+/// order itself is text, `date.order`.
+pub fn short_date(day: i64, text: &dyn Fn(&'static str) -> String) -> String {
+    let (_, month, date) = civil_from_days(day);
+    let month = text(MONTH_KEYS[(month - 1) as usize]);
+    if text("date.order") == "day-month" {
+        format!("{date} {month}")
+    } else {
+        format!("{month} {date}")
+    }
+}
+
+/// "Mar 2026".
+pub fn month_label(day: i64, text: &dyn Fn(&'static str) -> String) -> String {
+    let (year, month, _) = civil_from_days(day);
+    format!("{} {year}", text(MONTH_KEYS[(month - 1) as usize]))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{civil_from_days, days_from_civil, parse_iso_ms};
+    use super::{civil_from_days, days_from_civil, month_label, parse_iso_ms, short_date};
     use crate::usage::subscription::{format_reset, window_label};
 
     const NOW: i64 = 1_762_400_000_000;
+
+    /// The words each key is drawn with in one language.
+    fn read(language: &'static str) -> impl Fn(&'static str) -> String {
+        let catalog = crate::locale::Catalog::builtin();
+        move |key| catalog.text(language, key).to_string()
+    }
+
+    #[test]
+    fn a_date_reads_as_its_language_writes_it() {
+        let day = days_from_civil(2026, 3, 4);
+        assert_eq!(short_date(day, &read("en")), "Mar 4");
+        assert_eq!(short_date(day, &read("es")), "4 mar");
+        assert_eq!(month_label(day, &read("en")), "Mar 2026");
+        assert_eq!(month_label(day, &read("es")), "mar 2026");
+    }
 
     #[test]
     fn iso_timestamps_and_resets() {

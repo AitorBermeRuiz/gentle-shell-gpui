@@ -77,7 +77,9 @@ impl SessionsView {
                         }
                     )
                 ));
-                meta.push(relative_time(now, session.modified_ms));
+                meta.push(relative_time(now, session.modified_ms, &|key| {
+                    language::text(cx, key)
+                }));
                 RowText {
                     title: session.title(),
                     titled: session.name.is_some() || session.first_message.is_some(),
@@ -109,7 +111,9 @@ impl SessionsView {
                         )
                     ));
                 }
-                meta.push(relative_time(now, entry.modified as i64));
+                meta.push(relative_time(now, entry.modified as i64, &|key| {
+                    language::text(cx, key)
+                }));
                 RowText {
                     title: listed_title(entry.name.as_deref(), &entry.first_message),
                     titled: entry.name.is_some() || entry.message_count != Some(0),

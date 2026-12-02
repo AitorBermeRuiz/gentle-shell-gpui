@@ -5,7 +5,7 @@ use std::path::Path;
 
 use gentle_core::transcript::format_tokens;
 use gentle_core::usage::stats::{DayStats, ProviderStats, StatsRange, StatsSummary, format_cost};
-use gentle_core::usage::time::day_label;
+use gentle_core::usage::time::short_date;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
@@ -245,12 +245,12 @@ impl UsageView {
         let first = summary
             .daily
             .first()
-            .map(|d| day_label(d.day))
+            .map(|d| short_date(d.day, &|key| language::text(cx, key)))
             .unwrap_or_default();
         let last = summary
             .daily
             .last()
-            .map(|d| day_label(d.day))
+            .map(|d| short_date(d.day, &|key| language::text(cx, key)))
             .unwrap_or_default();
         let bar_color = match metric {
             Metric::Tokens => ui::accent(),
@@ -294,7 +294,7 @@ impl UsageView {
                         let fraction = if max > 0.0 { (v / max) as f32 } else { 0.0 };
                         let mut tip = format!(
                             "{} · {} tokens",
-                            day_label(day.day),
+                            short_date(day.day, &|key| language::text(cx, key)),
                             format_tokens(day.tokens)
                         );
                         if day_cost {

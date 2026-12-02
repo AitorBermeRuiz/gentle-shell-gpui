@@ -73,13 +73,14 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// `2d ago` → `2d`, `just now` → `now`: the row's time column.
-fn short_time(now_ms: i64, secs: i64) -> String {
-    let text = relative_time(now_ms, secs * 1000);
-    text.strip_suffix(" ago")
+fn short_time(now_ms: i64, secs: i64, cx: &App) -> String {
+    let read = |key: &'static str| language::text(cx, key);
+    let text = relative_time(now_ms, secs * 1000, &read);
+    text.strip_suffix(read("date.relative.ago").as_str())
         .map(str::to_string)
         .unwrap_or_else(|| {
-            if text == "just now" {
-                "now".into()
+            if text == read("date.relative.just_now") {
+                read("date.relative.now")
             } else {
                 text
             }
@@ -1306,7 +1307,7 @@ impl HistoryView {
                         12.
                     }))
                     .text_color(ui::faint())
-                    .child(short_time(self.now_ms, commit.time)),
+                    .child(short_time(self.now_ms, commit.time, cx)),
             )
             .when(fit == Fit::Wide, |d| {
                 d.child(
@@ -1659,7 +1660,9 @@ impl HistoryView {
                     .flex_none()
                     .text_xs()
                     .text_color(ui::faint())
-                    .child(relative_time(self.now_ms, commit.time * 1000)),
+                    .child(relative_time(self.now_ms, commit.time * 1000, &|key| {
+                        language::text(cx, key)
+                    })),
             )
             .child(div().flex_1())
             .child(
@@ -1897,7 +1900,7 @@ impl HistoryView {
         let grid: AnyElement = match shown {
             Some(shown) => {
                 let months = div().relative().h(px(14.)).children(
-                    activity::month_labels(shown)
+                    activity::month_labels(shown, &|key| language::text(cx, key))
                         .into_iter()
                         .map(|(column, name)| {
                             div()
@@ -1916,7 +1919,9 @@ impl HistoryView {
                                 if day.future {
                                     return div().size(px(cell)).into_any_element();
                                 }
-                                let summary = activity::day_summary(day, unit);
+                                let summary = activity::day_summary(day, unit, &|key| {
+                                    language::text(cx, key)
+                                });
                                 swatch(day.level)
                                     .id(("git-activity-day", w * 7 + d))
                                     .hover(|s| s.border_1().border_color(ui::fg().opacity(0.6)))
@@ -2351,7 +2356,9 @@ impl Render for CommitCard {
                         .child(detail(language::text(cx, "history.card.changed"), changed))
                         .child(detail(
                             language::text(cx, "history.card.committed"),
-                            text(relative_time(self.now_ms, commit.time * 1000)),
+                            text(relative_time(self.now_ms, commit.time * 1000, &|key| {
+                                language::text(cx, key)
+                            })),
                         ))
                         .when_some(self.branch.clone(), |d, branch| {
                             d.child(detail(

@@ -14,8 +14,8 @@ use gentle_core::genui::layout::{Point as P, Rect};
 use gentle_core::genui::style::Tint;
 use gentle_core::genui::timeline::{
     self, BAR_H, Change, DAY, DAYS, LABEL_W, ROW, Task, Timeline, TimelineLayout, day_parts,
-    month_label, short_date,
 };
+use gentle_core::usage::time::{month_label, short_date};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -163,16 +163,16 @@ fn span(t: &Task, text: &dyn Fn(&'static str) -> String) -> String {
     if t.milestone {
         format!(
             "{} · {}",
-            short_date(t.start),
+            short_date(t.start, text),
             text("genui.timeline.milestone")
         )
     } else if t.start == t.end {
-        format!("{} · {}", short_date(t.start), counted(1, DAYS, text))
+        format!("{} · {}", short_date(t.start, text), counted(1, DAYS, text))
     } else {
         format!(
             "{} – {} · {}",
-            short_date(t.start),
-            short_date(t.end),
+            short_date(t.start, text),
+            short_date(t.end, text),
             counted(t.days() as usize, DAYS, text)
         )
     }
@@ -265,16 +265,17 @@ impl PanelView {
         let mut ticks: Vec<(i64, String)> = Vec::new();
         for day in first..=last {
             let (date, monday) = day_parts(day);
+            let read = |key: &'static str| language::text(cx, key);
             let tick = if day_px >= 18. {
                 Some(if date == 1 || day == first {
-                    month_label(day)
+                    month_label(day, &read)
                 } else {
                     date.to_string()
                 })
             } else if day_px * 7. >= 36. {
-                monday.then(|| short_date(day))
+                monday.then(|| short_date(day, &read))
             } else {
-                (date == 1).then(|| month_label(day))
+                (date == 1).then(|| month_label(day, &read))
             };
             if day_px >= 18. && matches!((day + 3).rem_euclid(7), 5 | 6) {
                 shapes.push(Shape::Box {
