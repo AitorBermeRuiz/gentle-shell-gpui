@@ -936,6 +936,10 @@ impl Workspace {
         let Some(sidebar) = self.sidebar.clone() else {
             return;
         };
+        let unavailable = self
+            .focused_remote(cx)
+            .map(|machine| crate::features::remote::conversation_only(&machine));
+        sidebar.update(cx, |tree, cx| tree.set_unavailable(unavailable, cx));
         let cwd = self.active_cwd(cx);
         if self.sidebar_cwd.as_ref() == Some(&cwd) {
             return;

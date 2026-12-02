@@ -13,6 +13,8 @@ use crate::shared::themes;
 mod machines;
 #[cfg(unix)]
 mod relay;
+#[cfg(unix)]
+mod remote_tabs;
 
 /// A fresh folder for one test's settings and host files, removed after.
 struct Scratch(PathBuf);

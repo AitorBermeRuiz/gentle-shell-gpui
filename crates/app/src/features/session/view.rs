@@ -288,6 +288,7 @@ impl SessionView {
             hero: self.hero_shown(),
             backend: match self.backend.status {
                 BackendStatus::Starting => 0,
+                BackendStatus::Ready(_) if self.reconnecting => 5,
                 BackendStatus::Ready(_) => 1,
                 BackendStatus::Failed(_) => 2,
                 BackendStatus::FolderMissing => 4,
@@ -1009,11 +1010,14 @@ impl SessionView {
             "Try again"
         };
         let (title, body): (&str, String) = match &self.backend.status {
-            BackendStatus::Starting => {
-                let label = if self.backend.after_setup {
-                    "Waiting for setup to finish…"
-                } else {
-                    "Starting gentle-shell…"
+            BackendStatus::Starting | BackendStatus::Ready(_) => {
+                let label: SharedString = match (&self.remote, &self.backend.status) {
+                    (Some(at), BackendStatus::Ready(_)) if self.reconnecting => {
+                        format!("Reconnecting to {}…", at.machine_name).into()
+                    }
+                    (_, BackendStatus::Ready(_)) => return None,
+                    _ if self.backend.after_setup => "Waiting for setup to finish…".into(),
+                    _ => "Starting gentle-shell…".into(),
                 };
                 return Some(
                     h_flex()
@@ -1025,13 +1029,12 @@ impl SessionView {
                                 .text_size(rems(13. / 16.))
                                 .text_color(ui::muted())
                                 .child(ui::spinner(Size::Small, ui::accent()))
-                                .child(ui::shimmer(label, ui::muted(), ui::fg()))
+                                .child(ui::shimmer(label.clone(), ui::muted(), ui::fg()))
                                 .into_any_element()
                         }))
                         .into_any_element(),
                 );
             }
-            BackendStatus::Ready(_) => return None,
             BackendStatus::FolderMissing => return Some(self.render_folder_missing(cx)),
             BackendStatus::Failed(error) => ("Could not start gentle-shell", error.clone()),
             BackendStatus::Exited(code) => (

@@ -111,6 +111,17 @@ impl SessionView {
                 }
                 self.refresh_stats(cx);
             }
+            Some(pi_rpc::remote::SNAPSHOT) => self.apply_snapshot(event, cx),
+            Some(pi_rpc::remote::RESOLVED) => {
+                let id = event["id"].as_str().unwrap_or_default();
+                if let Some(index) = self.extension.dialogs.iter().position(|d| d.id == id) {
+                    self.extension.dialogs.remove(index);
+                    if index == 0 {
+                        self.prepare_dialog(window, cx);
+                    }
+                }
+            }
+            Some(pi_rpc::remote::RECONNECTING) => self.reconnecting = true,
             Some("session_info_changed") => {
                 self.session_name = event["name"].as_str().map(str::to_string);
             }
@@ -672,6 +683,10 @@ impl SessionView {
     }
 
     pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        // This computer's folder isn't the remote agent's.
+        if self.remote.is_some() {
+            return;
+        }
         self.git.seq += 1;
         self.git.at = Some(Instant::now());
         let cwd = self.cwd.clone();

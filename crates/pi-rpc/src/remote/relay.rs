@@ -200,6 +200,32 @@ pub fn refused(reason: &str) -> Value {
     json!({"type": "refused", "reason": reason})
 }
 
+/// `attach`, from a device.
+pub fn attach(session: &str) -> Value {
+    json!({"type": "attach", "session": session})
+}
+
+/// `detach`, from a device.
+pub fn detach(session: &str) -> Value {
+    json!({"type": "detach", "session": session})
+}
+
+/// `request`, from a device: `command` under the device's `id`.
+pub fn request(session: &str, id: &str, command: Value) -> Value {
+    json!({"type": "request", "session": session, "id": id, "command": command})
+}
+
+/// `answer`, from a device, to the question `id`.
+pub fn answer_to(session: &str, id: &str, answer: &UiAnswer) -> Value {
+    let mut message = json!({"type": "answer", "session": session, "id": id});
+    match answer {
+        UiAnswer::Value(value) => message["value"] = json!(value),
+        UiAnswer::Confirmed(confirmed) => message["confirmed"] = json!(confirmed),
+        UiAnswer::Cancelled => message["cancelled"] = json!(true),
+    }
+    message
+}
+
 /// `error` for the device's `message`, refused for `reason`; it carries the
 /// message's `session` and `id` when they are text.
 pub fn error(message: &Value, reason: &str) -> Value {

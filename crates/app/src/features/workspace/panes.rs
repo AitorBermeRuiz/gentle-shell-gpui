@@ -155,6 +155,18 @@ impl Workspace {
         if let Some(path) = resume.clone() {
             session.update(cx, |s, cx| s.resume_when_ready(path, cx));
         }
+        self.agent_pane(session, cwd, resume, window, cx)
+    }
+
+    /// A pane for the agent `session`, in `cwd`.
+    pub(super) fn agent_pane(
+        &mut self,
+        session: Entity<SessionView>,
+        cwd: PathBuf,
+        resume: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
         let id = self.alloc_id();
         let focus = session.read(cx).composer().read(cx).focus_handle(cx);
         let title = {
@@ -244,6 +256,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Another machine's agent: its files, pages and devices are there.
+        if session.read(cx).is_remote() {
+            match event {
+                SessionEvent::OpenFile { .. } | SessionEvent::OpenWeb(_) => {
+                    self.refuse_for_remote(window, cx);
+                    return;
+                }
+                SessionEvent::AgentWeb(_)
+                | SessionEvent::DesignCanvas(_)
+                | SessionEvent::Device(_)
+                | SessionEvent::DeviceCommand(_) => return,
+                _ => {}
+            }
+        }
         match event {
             // Tab titles, running dots and the saved conversation follow
             // each session; its other changes don't touch the chrome.
@@ -952,8 +978,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if kind == PaneKind::Terminal && self.refuse_for_remote(window, cx) {
+            return;
+        }
         let cwd = self.active_cwd(cx);
         self.tile(Some((kind, cwd)), window, cx);
+    }
+
+    /// Say why, and `true`, when the focused tab follows another machine's
+    /// session: what would open reads this computer.
+    pub(super) fn refuse_for_remote(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(machine) = self.focused_remote(cx) else {
+            return false;
+        };
+        let reason = crate::features::remote::conversation_only(&machine);
+        window.push_notification(Notification::info(reason), cx);
+        true
     }
 
     /// Drop `moving` on `target` at `zone`: beside it on that side, or swap

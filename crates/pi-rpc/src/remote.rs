@@ -36,6 +36,7 @@ mod host;
 mod identity;
 mod pairing;
 pub mod relay;
+mod session;
 #[cfg(test)]
 mod tests;
 mod tls;
@@ -46,6 +47,7 @@ pub use devices::Device;
 pub use host::{Host, Listener};
 pub use identity::Identity;
 pub use pairing::{CODE_LIFETIME, PairingLink};
+pub use session::{RECONNECTING, RESOLVED, RemoteSession, SNAPSHOT};
 
 use std::io::Write as _;
 use std::path::Path;

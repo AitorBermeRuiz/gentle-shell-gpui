@@ -17,7 +17,8 @@ use crate::features::session::SessionView;
 /// of 64 KiB, `ask` a confirm dialog whose id is the tag, `ask_timed` one
 /// that expires after 200 ms, `abort_run` the aborted run's
 /// `agent_settled`, and `name` renames the session to the tag. `prompt`
-/// is answered as a run that started.
+/// is answered as a run that started, or as handled when its message is
+/// `handled`.
 const STAND_IN: &str = r#"pad=$(head -c 65536 /dev/zero | tr '\0' x)
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$1"
@@ -34,6 +35,7 @@ while IFS= read -r line; do
     *'"type":"ask_timed"'*) printf '{"type":"extension_ui_request","id":"%s","method":"confirm","title":"Go?","message":"Sure?","timeout":200}\n' "$tag" ;;
     *'"type":"name"'*) printf '{"type":"session_info_changed","name":"%s"}\n' "$tag" ;;
     *'"type":"abort_run"'*) printf '{"type":"agent_settled","aborted":true}\n' ;;
+    *'"message":"handled"'*) data='{"disposition":"handled"}' ;;
     *'"type":"prompt"'*) data='{"disposition":"started"}' ;;
   esac
   printf '{"type":"response","id":"%s","command":"x","success":true,"data":%s}\n' "$id" "$data"
@@ -41,7 +43,7 @@ done"#;
 
 /// The host switched on, and an agent tab in `<scratch>/agent` running
 /// the stand-in, which logs to `<scratch>/agent.log`.
-fn hosting<'a>(
+pub(super) fn hosting<'a>(
     scratch: &Scratch,
     cx: &'a mut TestAppContext,
 ) -> (Entity<SessionView>, &'a mut VisualTestContext) {
@@ -70,7 +72,11 @@ fn hosting<'a>(
 }
 
 /// Another agent tab in `<scratch>/<name>`, running the stand-in.
-fn agent(scratch: &Scratch, name: &str, cx: &mut VisualTestContext) -> Entity<SessionView> {
+pub(super) fn agent(
+    scratch: &Scratch,
+    name: &str,
+    cx: &mut VisualTestContext,
+) -> Entity<SessionView> {
     let (dir, spec) = stand_in(scratch, name);
     cx.update(|window, cx| {
         cx.new(|cx| {
@@ -106,7 +112,7 @@ fn stand_in(scratch: &Scratch, name: &str) -> (std::path::PathBuf, pi_rpc::Launc
 }
 
 /// The commands the stand-in in `<scratch>/<name>` read, of type `kind`.
-fn read(scratch: &Scratch, name: &str, kind: &str) -> Vec<Value> {
+pub(super) fn read(scratch: &Scratch, name: &str, kind: &str) -> Vec<Value> {
     std::fs::read_to_string(scratch.0.join(format!("{name}.log")))
         .unwrap_or_default()
         .lines()
@@ -155,12 +161,12 @@ fn expect(device: &Connection, kind: &str, cx: &mut VisualTestContext) -> Value 
 }
 
 /// Close the tab `view`: the app releases it on its next update.
-fn close(view: Entity<SessionView>, cx: &mut VisualTestContext) {
+pub(super) fn close(view: Entity<SessionView>, cx: &mut VisualTestContext) {
     drop(view);
     cx.update(|_, _| {});
 }
 
-fn id(view: &Entity<SessionView>) -> String {
+pub(super) fn id(view: &Entity<SessionView>) -> String {
     view.entity_id().as_u64().to_string()
 }
 
@@ -172,7 +178,11 @@ fn attach(device: &Connection, view: &Entity<SessionView>, cx: &mut VisualTestCo
 }
 
 /// The window sends `command` to the tab's backend and gets its answer.
-fn window_request(view: &Entity<SessionView>, command: Value, cx: &mut VisualTestContext) -> Value {
+pub(super) fn window_request(
+    view: &Entity<SessionView>,
+    command: Value,
+    cx: &mut VisualTestContext,
+) -> Value {
     let process = view.read_with(cx, |view, _| view.process()).unwrap();
     let answer = process.request(command);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -201,7 +211,7 @@ fn titles(message: &Value) -> Vec<(String, String)> {
 
 /// Esc in the window, as the person would: the question shown is
 /// dismissed (cancelled).
-fn dismiss_in_window(view: &Entity<SessionView>, cx: &mut VisualTestContext) {
+pub(super) fn dismiss_in_window(view: &Entity<SessionView>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         cx.bind_keys([gpui_kit::KeyBinding::new(
             "escape",

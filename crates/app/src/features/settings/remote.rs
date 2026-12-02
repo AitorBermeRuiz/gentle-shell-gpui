@@ -438,10 +438,13 @@ impl SettingsView {
         let Some(state) = remote::get(cx) else {
             return section;
         };
-        let machines: Vec<(remote::SavedMachine, remote::MachineState)> = state
+        let machines: Vec<Listed> = state
             .machines()
             .iter()
-            .map(|machine| (machine.saved.clone(), machine.state.clone()))
+            .map(|machine| {
+                let sessions = machine.sessions.clone();
+                (machine.saved.clone(), machine.state.clone(), sessions)
+            })
             .collect();
         let adding = state.adding_machine();
         let add_error = state.add_machine_error().map(str::to_string);
@@ -449,7 +452,16 @@ impl SettingsView {
         let rows: Vec<Div> = machines
             .iter()
             .enumerate()
-            .map(|(ix, (saved, connection))| self.machine_row(ix, saved, connection, cx))
+            .map(|(ix, (saved, connection, sessions))| {
+                v_flex()
+                    .child(self.machine_row(ix, saved, connection, cx))
+                    .children(
+                        sessions
+                            .iter()
+                            .enumerate()
+                            .map(|(n, (id, title))| session_row((ix, n), saved, id, title)),
+                    )
+            })
             .collect();
         section
             .child(div().text_xs().text_color(ui::muted()).child(
@@ -588,6 +600,57 @@ impl SettingsView {
                     ),
             )
     }
+}
+
+/// A saved machine, how its connection stands and its sessions.
+type Listed = (
+    remote::SavedMachine,
+    remote::MachineState,
+    Vec<(String, String)>,
+);
+
+/// One of a connected machine's sessions: its title, and Open, which never
+/// yields; it opens as a tab of the shown workspace.
+fn session_row(ix: (usize, usize), machine: &remote::SavedMachine, id: &str, title: &str) -> Div {
+    let at = remote::SessionRef {
+        machine: machine.fingerprint.clone(),
+        machine_name: machine.name.clone(),
+        session: id.to_string(),
+        title: title.to_string(),
+    };
+    h_flex()
+        .pl_4()
+        .py_0p5()
+        .gap_2()
+        .child(
+            Icon::new(IconName::MessageSquare)
+                .xsmall()
+                .text_color(ui::muted()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(ui::fg())
+                .child(title.to_string()),
+        )
+        .child(
+            Button::new(SharedString::from(format!(
+                "remote-open-session-{}-{}",
+                ix.0, ix.1
+            )))
+            .ghost()
+            .xsmall()
+            .flex_none()
+            .icon(Icon::new(IconName::ExternalLink))
+            .label("Open")
+            .tooltip("Open as a tab of this workspace; its agent keeps running there")
+            .on_click(move |_, window, cx| {
+                window.dispatch_action(Box::new(remote::OpenSession(at.clone())), cx)
+            }),
+        )
 }
 
 /// A status line under a control: an icon and wrapping text in `color`.

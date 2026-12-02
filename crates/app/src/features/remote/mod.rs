@@ -13,7 +13,9 @@
 //!
 //! The other way round, this computer reaches machines it paired with
 //! (`machines.rs`): each is added from its pairing link, saved next to this
-//! computer's identity and kept connected while the app is open.
+//! computer's identity and kept connected while the app is open. Their
+//! sessions open as conversation-only tabs ([`OpenSession`]), which are
+//! never saved nor listed to this machine's own devices.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -34,9 +36,34 @@ mod tests;
 
 pub use gentle_core::remote_machines::Machine as SavedMachine;
 pub use machines::{
-    Machine, State as MachineState, add as add_machine, remove as remove_machine,
+    Machine, State as MachineState, add as add_machine, follow, remove as remove_machine,
     rename as rename_machine,
 };
+
+/// One of a machine's sessions, as a tab follows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionRef {
+    /// The machine's key fingerprint.
+    pub machine: String,
+    pub machine_name: String,
+    /// The host's id of the session.
+    pub session: String,
+    pub title: String,
+}
+
+/// Open `SessionRef` as a tab of the shown workspace.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = remote, no_json)]
+pub struct OpenSession(pub SessionRef);
+
+/// Why a remote tab's Files, Git, Terminal and Browser show nothing: they
+/// read this computer, and its agent runs on `machine`.
+pub fn conversation_only(machine: &str) -> String {
+    format!(
+        "This tab's agent runs on {machine}. Files, Git, Terminal and Browser show this \
+         computer, so they aren't available for it; its conversation is."
+    )
+}
 
 /// A loopback port for a test host, free when chosen. It comes from
 /// 20000-29999, which no system hands out for port 0 (the ephemeral ranges

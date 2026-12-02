@@ -1624,4 +1624,104 @@ mod tests {
             assert!(pane_focus.is_focused(window));
         });
     }
+
+    /// A workspace showing a tab that follows another machine's session
+    /// (its machine isn't known here, so it never connects), with a
+    /// terminal factory that would open one.
+    fn with_remote_tab(
+        cx: &mut TestAppContext,
+    ) -> (gpui_kit::Entity<Workspace>, gpui_kit::VisualTestContext) {
+        let (workspace, mut cx) = workspace_window(cx);
+        cx.update(|window, cx| {
+            crate::features::files::init(cx);
+            cx.set_global(PaneFactories {
+                terminal: Some(Rc::new(|_, _, cx| PaneItem {
+                    kind: PaneKind::Terminal,
+                    view: cx.new(|_| Invisible).into(),
+                    focus: cx.focus_handle(),
+                    title: Rc::new(|_| "Terminal".into()),
+                    unsaved: None,
+                })),
+                ..Default::default()
+            });
+            let at = crate::features::remote::SessionRef {
+                machine: "SHA256:unknown".into(),
+                machine_name: "studio".into(),
+                session: "7".into(),
+                title: "agent".into(),
+            };
+            workspace.update(cx, |ws, cx| {
+                ws.on_open_remote_session(&crate::features::remote::OpenSession(at), window, cx)
+            });
+        });
+        cx.run_until_parked();
+        (workspace, cx)
+    }
+
+    #[gpui::test]
+    fn a_remote_tab_is_shown_but_never_saved(cx: &mut TestAppContext) {
+        let (workspace, cx) = with_remote_tab(cx);
+        workspace.read_with(&cx, |ws, cx| {
+            assert_eq!(ws.spaces[0].tabs.len(), 1);
+            let pane = &ws.panes[&ws.focused_pane().unwrap()];
+            assert_eq!(pane.title.as_ref(), "agent · studio");
+            assert!(ws.snapshot(cx).workspaces[0].tabs.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn files_git_terminal_and_browser_say_why_a_remote_tab_has_none(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+
+        let (workspace, mut cx) = with_remote_tab(cx);
+        let session = workspace.read_with(&cx, |ws, _| ws.active_session().unwrap());
+        cx.update(|window, cx| {
+            let tree = cx.new(|cx| {
+                crate::features::files::FileTreeView::new(std::env::temp_dir(), window, cx)
+            });
+            workspace.update(cx, |ws, cx| {
+                ws.sidebar = Some(tree.clone());
+                ws.sync_sidebar_cwd(cx);
+            });
+            let reason = tree.read(cx).unavailable().map(str::to_string);
+            assert!(
+                reason.is_some_and(|r| r.contains("studio")),
+                "Files and Git"
+            );
+        });
+        // Each says why instead of opening: a terminal, a page, a file.
+        let shown = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.notifications(cx).len())
+        };
+        let panes = workspace.read_with(&cx, |ws, _| ws.panes.len());
+        let before = shown(&mut cx);
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.on_new_terminal_tab(&super::super::NewTerminalTab, window, cx)
+            })
+        });
+        assert_eq!(shown(&mut cx), before + 1, "Terminal");
+        cx.update(|_, cx| {
+            session.update(cx, |_, cx| {
+                cx.emit(crate::features::session::SessionEvent::OpenWeb(
+                    "http://localhost:3000".into(),
+                ))
+            })
+        });
+        assert_eq!(shown(&mut cx), before + 2, "Browser");
+        cx.update(|_, cx| {
+            session.update(cx, |_, cx| {
+                cx.emit(crate::features::session::SessionEvent::OpenFile {
+                    path: "/srv/app/main.rs".into(),
+                    line: None,
+                })
+            })
+        });
+        assert_eq!(shown(&mut cx), before + 3, "a file of the conversation");
+        workspace.read_with(&cx, |ws, _| {
+            assert_eq!(ws.panes.len(), panes, "nothing opened");
+            assert!(ws.stages.is_empty(), "no browser card");
+        });
+    }
 }

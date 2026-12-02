@@ -367,7 +367,7 @@ impl SessionView {
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::features::onboarding::setup_running(cx) {
+        if self.remote.is_none() && crate::features::onboarding::setup_running(cx) {
             self.start_after_setup(window, cx);
             return;
         }
@@ -409,6 +409,10 @@ impl SessionView {
         self.usage.reset_context();
         self.fork_pending = false;
         self.set_model_default(None, cx);
+        if self.remote.is_some() {
+            self.follow_remote(window, cx);
+            return;
+        }
         // A folder that's gone starts nothing: spawning there would blame
         // the launcher. The tab says so and keeps the conversation it would
         // resume for when the folder is back, never resuming it elsewhere.
@@ -537,6 +541,27 @@ impl SessionView {
             };
             smol::future::zip(version, apply_incoming(&this, &rx, cx)).await;
         });
+        self.sync_chrome(cx);
+        cx.notify();
+    }
+
+    /// Follow the other machine's session instead of starting a backend:
+    /// its snapshot comes once its machine is connected.
+    fn follow_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.remote.clone() else {
+            return;
+        };
+        self.reconnecting = false;
+        self._io = Task::ready(());
+        match crate::features::remote::follow(&at, cx) {
+            Ok((session, rx)) => {
+                self.backend.status = BackendStatus::Ready(Link::Remote(session));
+                self._io = cx.spawn_in(window, async move |this, cx| {
+                    apply_incoming(&this, &rx, cx).await;
+                });
+            }
+            Err(error) => self.backend.status = BackendStatus::Failed(error),
+        }
         self.sync_chrome(cx);
         cx.notify();
     }

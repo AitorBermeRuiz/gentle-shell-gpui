@@ -6,15 +6,24 @@
 //! as a device alike. While the app is open each machine is kept connected:
 //! a connection that drops, fails or is refused is tried again every
 //! [`RETRY`].
+//!
+//! A connected machine lists its sessions, and a tab follows one through
+//! the machine's connection ([`follow`]): what the host sends for a session
+//! goes to the tabs following it. When the connection drops they show they
+//! are reconnecting, and once it is back they attach again and get a fresh
+//! snapshot.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use gentle_core::remote_machines::{self, Machine as Saved};
 use gpui_kit::*;
-use pi_rpc::remote::{Connection, Identity, PairingLink};
+use pi_rpc::Incoming;
+use pi_rpc::remote::{Connection, Identity, PairingLink, RemoteSession};
+use serde_json::{Value, json};
 
-use super::Remote;
+use super::{Remote, SessionRef};
 
 /// The machine list, in the host's directory.
 const FILE: &str = "machines.json";
@@ -27,6 +36,8 @@ const BAD_LINK: &str = "That isn't a pairing link. Copy the whole link the other
 const BAD_CODE: &str = "The pairing code is wrong, expired or already used. Create a new \
                         code on the other machine and paste its link.";
 const NO_DIR: &str = "This system has no data folder for the machine list.";
+const GONE: &str = "This machine is no longer in the list of machines.";
+const OPEN: &str = "This session is already open in a tab.";
 
 /// How a machine's connection stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +54,11 @@ pub enum State {
 pub struct Machine {
     pub saved: Saved,
     pub state: State,
+    /// Its sessions (id, title) as it last listed them, while connected.
+    pub sessions: Vec<(String, String)>,
+    connection: Option<Arc<Connection>>,
+    /// The tabs following its sessions.
+    followers: Vec<Weak<RemoteSession>>,
     /// Connects, reads and reconnects; dropping it closes the connection.
     _follow: Task<()>,
 }
@@ -150,16 +166,19 @@ impl Machine {
                 let state = match connected {
                     Ok(connection) => {
                         let incoming = connection.incoming();
-                        cx.update(|cx| set_state(&target.fingerprint, State::Connected, cx));
+                        let connection = Arc::new(connection);
+                        cx.update(|cx| attached(&target.fingerprint, connection, cx));
                         let mut refused = None;
                         while let Ok(message) = incoming.recv().await {
                             // After `hello`: the host can't serve it now.
                             if message["type"] == "refused" {
                                 let reason = message["reason"].as_str().unwrap_or("no reason");
                                 refused = Some(refused_by_host(reason));
+                            } else {
+                                cx.update(|cx| route(&target.fingerprint, &message, cx));
                             }
                         }
-                        drop(connection);
+                        cx.update(|cx| lost(&target.fingerprint, cx));
                         refused.unwrap_or(State::Connecting)
                     }
                     Err(error) => failure(&error, &target, false),
@@ -171,9 +190,31 @@ impl Machine {
         Self {
             saved,
             state,
+            sessions: Vec::new(),
+            connection: None,
+            followers: Vec::new(),
             _follow: follow,
         }
     }
+
+    /// The tabs following its sessions, while they do.
+    fn followers(&mut self) -> Vec<Arc<RemoteSession>> {
+        self.followers
+            .retain(|follower| follower.upgrade().is_some_and(|f| f.following()));
+        self.followers.iter().filter_map(Weak::upgrade).collect()
+    }
+}
+
+/// The machine whose key is `fingerprint`.
+fn machine<'a>(fingerprint: &str, cx: &'a mut App) -> Option<&'a mut Machine> {
+    if !cx.has_global::<Remote>() {
+        return None;
+    }
+    let machines = &mut cx.global_mut::<Remote>().machines;
+    machines
+        .list
+        .iter_mut()
+        .find(|machine| machine.saved.fingerprint == fingerprint)
 }
 
 /// Run `reach` (connecting or pairing) on a thread of its own and wait for
@@ -196,19 +237,83 @@ async fn on_own_thread(
 }
 
 fn set_state(fingerprint: &str, state: State, cx: &mut App) {
-    if !cx.has_global::<Remote>() {
-        return;
-    }
-    let machines = &mut cx.global_mut::<Remote>().machines;
-    if let Some(machine) = machines
-        .list
-        .iter_mut()
-        .find(|machine| machine.saved.fingerprint == fingerprint)
+    if let Some(machine) = machine(fingerprint, cx)
         && machine.state != state
     {
         machine.state = state;
         cx.refresh_windows();
     }
+}
+
+/// `connection` to the machine is up: it is asked for its sessions, and
+/// the tabs following them attach again.
+fn attached(fingerprint: &str, connection: Arc<Connection>, cx: &mut App) {
+    let Some(machine) = machine(fingerprint, cx) else {
+        return;
+    };
+    let _ = connection.send(&json!({"type": "list"}));
+    for follower in machine.followers() {
+        follower.attach(connection.clone());
+    }
+    machine.connection = Some(connection);
+    machine.state = State::Connected;
+    cx.refresh_windows();
+}
+
+/// Give `message` from the machine to whom it is for: its session list to
+/// the machine, a session's messages to the tabs following that session.
+fn route(fingerprint: &str, message: &Value, cx: &mut App) {
+    let Some(machine) = machine(fingerprint, cx) else {
+        return;
+    };
+    if message["type"] == "sessions" {
+        machine.sessions = message["sessions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| Some((s["id"].as_str()?.into(), s["title"].as_str()?.into())))
+            .collect();
+        cx.refresh_windows();
+    } else if let Some(session) = message["session"].as_str() {
+        for follower in machine.followers() {
+            if follower.session() == session {
+                follower.deliver(message);
+            }
+        }
+    }
+}
+
+/// The connection to the machine is gone: its tabs show they reconnect.
+fn lost(fingerprint: &str, cx: &mut App) {
+    let Some(machine) = machine(fingerprint, cx) else {
+        return;
+    };
+    machine.connection = None;
+    machine.sessions.clear();
+    for follower in machine.followers() {
+        follower.lost();
+    }
+    cx.refresh_windows();
+}
+
+/// Follow `at` in a tab: what its host sends for it comes on the receiver.
+/// It attaches now when its machine is connected, else once it is.
+pub fn follow(
+    at: &SessionRef,
+    cx: &mut App,
+) -> Result<(Arc<RemoteSession>, async_channel::Receiver<Incoming>), String> {
+    let machine = machine(&at.machine, cx).ok_or(GONE)?;
+    let followers = machine.followers();
+    if followers.iter().any(|f| f.session() == at.session) {
+        return Err(OPEN.into());
+    }
+    let (follower, incoming) = RemoteSession::new(&at.session);
+    match &machine.connection {
+        Some(connection) => follower.attach(connection.clone()),
+        None => follower.lost(),
+    }
+    machine.followers.push(Arc::downgrade(&follower));
+    Ok((follower, incoming))
 }
 
 fn refused_by_host(reason: &str) -> State {
@@ -326,13 +431,16 @@ fn paired_with(
     };
     machines.error = None;
     let fingerprint = saved.fingerprint.clone();
-    let machine = Machine::follow(saved, identity, Some(connection), cx);
+    let mut machine = Machine::follow(saved, identity, Some(connection), cx);
     let list = &mut cx.global_mut::<Remote>().machines.list;
     match list
         .iter_mut()
         .find(|known| known.saved.fingerprint == fingerprint)
     {
-        Some(known) => *known = machine,
+        Some(known) => {
+            machine.followers = std::mem::take(&mut known.followers);
+            *known = machine;
+        }
         None => list.push(machine),
     }
     cx.refresh_windows();
@@ -347,6 +455,13 @@ pub fn remove(fingerprint: &str, cx: &mut App) {
     match machines.change(|list| list.retain(|saved| saved.fingerprint != fingerprint)) {
         Ok(_) => {
             machines.error = None;
+            for machine in &mut machines.list {
+                if machine.saved.fingerprint == fingerprint {
+                    for follower in machine.followers() {
+                        follower.end(GONE.into());
+                    }
+                }
+            }
             machines
                 .list
                 .retain(|machine| machine.saved.fingerprint != fingerprint);

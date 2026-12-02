@@ -127,6 +127,12 @@ impl Relay {
         self.peers.len()
     }
 
+    /// How many sessions devices are attached to, in all.
+    #[cfg(test)]
+    pub(super) fn attachments(&self) -> usize {
+        self.peers.iter().map(|peer| peer.attached.len()).sum()
+    }
+
     /// Messages received from devices and not handled yet.
     #[cfg(test)]
     pub(super) fn waiting(&self) -> usize {
@@ -191,7 +197,8 @@ fn relay_mut(cx: &mut App) -> Option<&mut Relay> {
 /// Follow every agent tab built from now on as a session.
 pub(super) fn observe_sessions(cx: &mut App) -> Subscription {
     cx.observe_new(|view: &mut SessionView, window, cx| {
-        let Some(window) = window else {
+        // Another machine's session: listing it would loop back to it.
+        let (Some(window), false) = (window, view.is_remote()) else {
             return;
         };
         let entity = cx.entity();

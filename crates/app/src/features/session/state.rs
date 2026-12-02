@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use pi_rpc::remote::RemoteSession;
 use pi_rpc::{PiProcess, Response, UiAnswer, UiMethod};
 use serde_json::Value;
 
@@ -29,16 +30,20 @@ pub(super) enum BackendStatus {
     Exited(Option<i32>),
 }
 
-/// What a tab talks to once its backend is up: its own process.
+/// What a tab talks to once its backend is up: its own process, or a
+/// session of another machine followed through this computer's connection
+/// to it.
 #[derive(Clone)]
 pub(super) enum Link {
     Local(Arc<PiProcess>),
+    Remote(Arc<RemoteSession>),
 }
 
 /// A [`Link`] that doesn't keep its backend alive: what a request's answer
 /// remembers, so it applies only while the tab still talks to the same one.
 pub(super) enum WeakLink {
     Local(Weak<PiProcess>),
+    Remote(Weak<RemoteSession>),
 }
 
 /// A response on its way, holding only its channel (see `PiProcess::request`).
@@ -49,6 +54,7 @@ impl Link {
     pub(super) fn request(&self, command: Value) -> Answer {
         match self {
             Link::Local(process) => Box::pin(process.request(command)),
+            Link::Remote(session) => Box::pin(session.request(command)),
         }
     }
 
@@ -56,20 +62,25 @@ impl Link {
     pub(super) fn respond_ui(&self, id: &str, answer: UiAnswer) -> anyhow::Result<()> {
         match self {
             Link::Local(process) => process.respond_ui(id, answer),
+            Link::Remote(session) => session.respond_ui(id, answer),
         }
     }
 
-    /// The dialog `id` passed its timeout unanswered.
+    /// The dialog `id` passed its timeout unanswered. A host resolves its
+    /// own questions and tells its devices.
     pub(super) fn expire_ui(&self, id: &str) {
         match self {
             Link::Local(process) => process.expire_ui(id),
+            Link::Remote(_) => {}
         }
     }
 
-    /// Ask the backend to stop, without waiting for it.
+    /// Ask the backend to stop, without waiting for it; a remote session is
+    /// detached, and keeps running on its host.
     pub(super) fn shutdown(&self, grace: Duration) {
         match self {
             Link::Local(process) => process.shutdown(grace),
+            Link::Remote(session) => session.detach(),
         }
     }
 
@@ -77,12 +88,14 @@ impl Link {
     pub(super) fn process(&self) -> Option<&Arc<PiProcess>> {
         match self {
             Link::Local(process) => Some(process),
+            Link::Remote(_) => None,
         }
     }
 
     pub(super) fn downgrade(&self) -> WeakLink {
         match self {
             Link::Local(process) => WeakLink::Local(Arc::downgrade(process)),
+            Link::Remote(session) => WeakLink::Remote(Arc::downgrade(session)),
         }
     }
 }
@@ -94,6 +107,10 @@ impl WeakLink {
             (WeakLink::Local(weak), Link::Local(process)) => {
                 Weak::as_ptr(weak) == Arc::as_ptr(process)
             }
+            (WeakLink::Remote(weak), Link::Remote(session)) => {
+                Weak::as_ptr(weak) == Arc::as_ptr(session)
+            }
+            _ => false,
         }
     }
 }
