@@ -431,7 +431,7 @@ impl SessionView {
     }
 
     /// A: a chip beside the model and effort; the list opens above it.
-    pub(super) fn render_todo_chip(&self, collapse: bool) -> Option<AnyElement> {
+    pub(super) fn render_todo_chip(&self, collapse: bool, cx: &App) -> Option<AnyElement> {
         if self.todo.tasks.is_empty() {
             return None;
         }
@@ -450,7 +450,7 @@ impl SessionView {
         };
         let tasks = self.todo.tasks.clone();
         let options = ChipPopoverOptions::new("todo", IconName::ListTodo, tone(progress), label)
-            .title("Todos")
+            .title(language::text(cx, "session.todo.title"))
             .count(progress.label());
         Some(
             div()

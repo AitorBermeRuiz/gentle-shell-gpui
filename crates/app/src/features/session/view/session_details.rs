@@ -10,11 +10,35 @@ use gpui_kit::*;
 
 use crate::shared::ui;
 
-type Row = (&'static str, String);
+/// A row the panel draws itself: its label, already in the interface language,
+/// and its value.
+type Row = (String, String);
+
+/// A row of Pi's `get_session_stats`: its label is the one
+/// [`gentle_core::session_stats::rows`] emits, in English, since [`value_for`]
+/// finds it by that name. Those labels are never translated here; the whole
+/// statistics block stays in English with them.
+type Stat = (&'static str, String);
+
+/// The panel's own text, read where a context is in hand: its callers draw it
+/// inside the popover's body, which runs again on every frame without one.
+pub(super) struct DetailsText {
+    /// The card's heading, and the label of its first row.
+    pub conversation: String,
+    pub project: String,
+    pub backend: String,
+    pub model: String,
+    pub reasoning_effort: String,
+    /// The copy button's tooltip, before the row's label.
+    pub copy: String,
+    pub unavailable: String,
+    pub none_reported: String,
+    pub loading: String,
+}
 
 /// Live usage is the primary figure, with the two supporting values beside it.
 pub(super) fn context_metrics(
-    rows: &[(&'static str, &'static str, Option<String>); 3],
+    rows: &[(&'static str, String, Option<String>); 3],
     color: Hsla,
 ) -> Div {
     let metric = |index: usize, prominent: bool| {
@@ -27,7 +51,7 @@ pub(super) fn context_metrics(
             .flex_1()
             .min_w_0()
             .gap_0p5()
-            .child(ui::section_label(*label))
+            .child(ui::section_label(label.clone()))
             .child(
                 div()
                     .when_some(selector, |d, selector| {
@@ -55,7 +79,7 @@ pub(super) fn context_metrics(
         .child(metric(1, false))
 }
 
-fn value_for<'a>(rows: &'a [Row], label: &str) -> Option<&'a str> {
+fn value_for<'a>(rows: &'a [Stat], label: &str) -> Option<&'a str> {
     rows.iter()
         .find(|(key, _)| *key == label)
         .map(|(_, value)| value.as_str())
@@ -84,7 +108,7 @@ fn metric_tile(label: &'static str, value: &str, color: Hsla) -> Div {
 
 /// Pair related metrics rather than laying every number out vertically.
 /// An unreported value stays absent, including from partial responses.
-fn metrics(rows: &[Row], labels: &[&'static str]) -> Div {
+fn metrics(rows: &[Stat], labels: &[&'static str]) -> Div {
     let values: Vec<_> = labels
         .iter()
         .filter_map(|&label| value_for(rows, label).map(|value| (label, value)))
@@ -106,7 +130,7 @@ fn metrics(rows: &[Row], labels: &[&'static str]) -> Div {
     }))
 }
 
-fn breakdown(rows: &[Row], title: &'static str, labels: &[&'static str]) -> Option<Div> {
+fn breakdown(rows: &[Stat], title: &'static str, labels: &[&'static str]) -> Option<Div> {
     let values: Vec<_> = labels
         .iter()
         .filter_map(|&label| value_for(rows, label).map(|value| (label, value)))
@@ -151,10 +175,10 @@ fn breakdown(rows: &[Row], title: &'static str, labels: &[&'static str]) -> Opti
 
 /// Long paths and identifiers don't determine the card width; the tooltip
 /// and copy button retain access to the complete value.
-fn metadata_row(label: &'static str, value: &str) -> Div {
+fn metadata_row(label: &str, value: &str, copy: &str) -> Div {
     let selector = format!("context-session-detail-{label}-{value}");
     let full = value.to_owned();
-    let copy = full.clone();
+    let copied = full.clone();
     h_flex()
         .w_full()
         .min_w_0()
@@ -183,23 +207,27 @@ fn metadata_row(label: &'static str, value: &str) -> Div {
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(IconName::Copy))
-                .tooltip(format!("Copy {label}"))
+                .tooltip(format!("{copy} {label}"))
                 .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                 }),
         )
 }
 
 pub(super) fn render_session_details(
     details: &[Row],
-    stats: Option<&[Row]>,
+    stats: Option<&[Stat]>,
     failed: bool,
+    texts: &DetailsText,
 ) -> AnyElement {
     let values = stats.unwrap_or_default();
     let mut body = v_flex()
         .debug_selector(|| "context-session-details".into())
         .min_w_0()
         .gap_3();
+    // The statistics stay in English with the labels `Stat` carries: a heading
+    // alone in the interface language would sit over rows naming themselves in
+    // English.
     if let Some(values) = stats.filter(|values| !values.is_empty()) {
         body = body
             .child(ui::section_label("Session totals"))
@@ -224,18 +252,23 @@ pub(super) fn render_session_details(
             ));
     } else {
         let message = if failed {
-            "Session statistics unavailable."
+            &texts.unavailable
         } else if stats.is_some() {
-            "No statistics reported."
+            &texts.none_reported
         } else {
-            "Loading session statistics…"
+            &texts.loading
         };
-        body = body.child(div().text_xs().text_color(ui::muted()).child(message));
+        body = body.child(
+            div()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(message.clone()),
+        );
     }
     body.child(
         v_flex()
             .gap_1p5()
-            .child(ui::section_label("Conversation"))
+            .child(ui::section_label(texts.conversation.clone()))
             .child(
                 ui::card()
                     .p_2()
@@ -243,13 +276,14 @@ pub(super) fn render_session_details(
                     .children(
                         details
                             .iter()
-                            .map(|(label, value)| metadata_row(label, value)),
+                            .map(|(label, value)| metadata_row(label, value, &texts.copy)),
                     )
                     .children(
                         ["Session ID", "Session file"]
                             .into_iter()
                             .filter_map(|label| {
-                                value_for(values, label).map(|value| metadata_row(label, value))
+                                value_for(values, label)
+                                    .map(|value| metadata_row(label, value, &texts.copy))
                             }),
                     ),
             ),
