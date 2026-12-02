@@ -7,7 +7,7 @@
 
 use gentle_core::genui::chart::Chart;
 use gentle_core::genui::checklist::Checklist;
-use gentle_core::genui::edits::{Editable as _, plural};
+use gentle_core::genui::edits::{Editable as _, Words, counted};
 use gentle_core::genui::form::Form;
 use gentle_core::genui::kanban::{self, Board, card_count};
 use gentle_core::genui::live::Live;
@@ -43,6 +43,22 @@ pub(super) const CHROME: f32 = 38. + 38.;
 /// The tallest a panel gets in the conversation (px at 100 %); more
 /// scrolls inside, or opens expanded.
 pub(super) const MAX_HEIGHT: f32 = 480.;
+
+/// The words a table's header counts are drawn with.
+const ROWS: Words = Words {
+    one: "genui.table.counts.rows.one",
+    other: "genui.table.counts.rows.other",
+};
+
+const COLUMNS: Words = Words {
+    one: "genui.table.counts.columns.one",
+    other: "genui.table.counts.columns.other",
+};
+
+const SELECTED: Words = Words {
+    one: "genui.table.counts.selected.one",
+    other: "genui.table.counts.selected.other",
+};
 
 /// Wire kind, header icon, and the key the title is drawn from.
 const KINDS: [(&str, IconName, &str); 10] = [
@@ -348,20 +364,25 @@ impl Body {
 
     /// The header's counts.
     fn stats(&self, cx: &App) -> String {
+        let read = |key: &'static str| language::text(cx, key);
         match self {
             Body::Table(s) => {
                 let t = s.edits.working();
                 let mut text = format!(
                     "{} · {}",
-                    plural(t.rows.len(), "row"),
-                    plural(t.columns.len(), "column")
+                    counted(t.rows.len(), ROWS, &read),
+                    counted(t.columns.len(), COLUMNS, &read)
                 );
                 if !t.selection.is_empty() {
-                    text.push_str(&format!(" · {} selected", t.selection.len()));
+                    text.push_str(&format!(
+                        " · {} {}",
+                        t.selection.len(),
+                        SELECTED.text(t.selection.len(), &read)
+                    ));
                 }
                 text
             }
-            Body::Form(s) => gentle_core::genui::form::field_count(s.edits.working()),
+            Body::Form(s) => gentle_core::genui::form::field_count(s.edits.working(), &read),
             Body::Checklist(s) => {
                 let c = s.edits.working();
                 format!(
@@ -372,18 +393,18 @@ impl Body {
                     language::text(cx, "genui.panel.stats.done")
                 )
             }
-            Body::Kanban(s) => card_count(s.edits.working()),
+            Body::Kanban(s) => card_count(s.edits.working(), &read),
             Body::Chart(s) => format!(
                 "{} · {} {}",
                 s.chart.kind.name(),
                 s.chart.series.len(),
                 language::text(cx, "genui.panel.stats.series")
             ),
-            Body::Review(s) => s.edits.working().stats(),
-            Body::Sequence(s) => sequence::counts(s.edits.working()),
-            Body::Erd(s) => erd::counts(s.edits.working()),
-            Body::State(s) => states::counts(s.edits.working()),
-            Body::Timeline(s) => timeline::counts(s.edits.working()),
+            Body::Review(s) => s.edits.working().stats(&read),
+            Body::Sequence(s) => sequence::counts(s.edits.working(), &read),
+            Body::Erd(s) => erd::counts(s.edits.working(), &read),
+            Body::State(s) => states::counts(s.edits.working(), &read),
+            Body::Timeline(s) => timeline::counts(s.edits.working(), &read),
         }
     }
 
@@ -988,7 +1009,7 @@ impl PanelView {
         if pending > 0 {
             let (count, send) = match &self.body {
                 Some(Body::Review(s)) => (
-                    s.edits.working().progress(),
+                    s.edits.working().progress(&|key| language::text(cx, key)),
                     language::text(cx, "genui.panel.send_decisions"),
                 ),
                 _ => {

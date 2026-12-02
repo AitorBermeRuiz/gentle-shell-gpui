@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value, json};
 
 use super::diagram::{Errors, MAX_LABEL, array, id_of, text, truncate};
-use super::edits::{Editable, fresh_id, list_names, plural};
+use super::edits::{Editable, Words, counted, fresh_id, list_names, plural};
 use super::form::is_date;
 use super::layout::{self, EdgePath, Point, Rect};
 use super::style::Tint;
@@ -679,13 +679,13 @@ impl Editable for Timeline {
                 let name = after.name(task);
                 if was.days() == now.days() {
                     let by = now.start - was.start;
-                    let days = plural(by.unsigned_abs() as usize, "day");
+                    let days = plural(by.unsigned_abs() as usize, "day", "days");
                     let way = if by > 0 { "later" } else { "earlier" };
                     format!("moved {name} {days} {way} ({})", span(now))
                 } else {
                     format!(
                         "made {name} {} ({})",
-                        plural(now.days() as usize, "day"),
+                        plural(now.days() as usize, "day", "days"),
                         span(now)
                     )
                 }
@@ -928,21 +928,32 @@ pub fn link(from: &Rect, to: &Rect) -> EdgePath {
     ])
 }
 
-/// The header's counts.
-pub fn counts(timeline: &Timeline) -> String {
+/// The header's counts, in the interface language.
+pub fn counts(timeline: &Timeline, text: &dyn Fn(&'static str) -> String) -> String {
     let (Some(first), Some(last)) = (
         timeline.tasks.iter().map(|t| t.start).min(),
         timeline.tasks.iter().map(|t| t.end).max(),
     ) else {
-        return plural(0, "task");
+        return counted(0, TASKS, text);
     };
     format!(
         "{} · {} – {}",
-        plural(timeline.tasks.len(), "task"),
+        counted(timeline.tasks.len(), TASKS, text),
         short_date(first),
         short_date(last)
     )
 }
+
+const TASKS: Words = Words {
+    one: "genui.timeline.counts.tasks.one",
+    other: "genui.timeline.counts.tasks.other",
+};
+
+/// A task's span, as its row counts it ("3 days").
+pub const DAYS: Words = Words {
+    one: "genui.timeline.counts.days.one",
+    other: "genui.timeline.counts.days.other",
+};
 
 #[cfg(test)]
 mod tests {

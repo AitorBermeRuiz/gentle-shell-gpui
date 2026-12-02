@@ -7,10 +7,10 @@
 
 use std::rc::Rc;
 
-use gentle_core::genui::edits::{Editable as _, Edits};
+use gentle_core::genui::edits::{Editable as _, Edits, counted};
 use gentle_core::genui::erd::{
-    self, COLUMN_ROW, Cardinality, Change, Column, ColumnPatch, End, Erd, ErdLayout, HEADER,
-    Relation, Table,
+    self, COLUMN_ROW, COLUMNS, Cardinality, Change, Column, ColumnPatch, End, Erd, ErdLayout,
+    HEADER, Relation, Table,
 };
 use gentle_core::genui::layout::{Point as P, Rect};
 use gentle_core::genui::refs::CodeRef;
@@ -644,7 +644,7 @@ impl PanelView {
                         .text_color(ui::muted())
                         .child(format!(
                             "{} · {}",
-                            gentle_core::genui::edits::plural(t.columns.len(), "column"),
+                            counted(t.columns.len(), COLUMNS, &|key| language::text(cx, key)),
                             t.id
                         ))
                         .into_any_element(),

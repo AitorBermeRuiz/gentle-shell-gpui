@@ -5,7 +5,7 @@
 use serde_json::{Map, Value, json};
 
 use super::diagram::{Errors, MAX_LABEL, MAX_TEXT, array, id_of, text, truncate};
-use super::edits::{Editable, format_number, number, plural};
+use super::edits::{Editable, Words, counted, format_number, number};
 
 pub const MAX_FIELDS: usize = 50;
 pub const MAX_OPTIONS: usize = 50;
@@ -557,23 +557,42 @@ impl Editable for Form {
     }
 }
 
-/// "3 fields" / "3 fields, 1 required".
-pub fn field_count(form: &Form) -> String {
+/// "3 fields" / "3 fields, 1 required", in the interface language.
+pub fn field_count(form: &Form, text: &dyn Fn(&'static str) -> String) -> String {
     let required = form.fields.iter().filter(|f| f.required).count();
     if required == 0 {
-        plural(form.fields.len(), "field")
+        counted(form.fields.len(), FIELDS, text)
     } else {
         format!(
-            "{}, {required} required",
-            plural(form.fields.len(), "field")
+            "{}, {required} {}",
+            counted(form.fields.len(), FIELDS, text),
+            // The word agrees with the count, as the fields' does.
+            REQUIRED.text(required, text)
         )
     }
 }
+
+const FIELDS: Words = Words {
+    one: "genui.form.counts.fields.one",
+    other: "genui.form.counts.fields.other",
+};
+
+const REQUIRED: Words = Words {
+    one: "genui.form.counts.required.one",
+    other: "genui.form.counts.required.other",
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::genui::edits::Edits;
+
+    /// The text each key is drawn with in English: the header's words when the
+    /// interface language is the default one.
+    fn english() -> impl Fn(&'static str) -> String {
+        let catalog = crate::locale::Catalog::builtin();
+        move |key| catalog.text("en", key).to_string()
+    }
 
     fn sample() -> Form {
         Form::parse(&json!({
@@ -606,7 +625,7 @@ mod tests {
             Some("2026-01-01")
         );
         assert_eq!(f.field("env").unwrap().option_label("prod"), "Production");
-        assert_eq!(field_count(&f), "7 fields, 2 required");
+        assert_eq!(field_count(&f, &english()), "7 fields, 2 required");
     }
 
     #[test]
