@@ -17,6 +17,11 @@ pub(super) fn render(
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let default_theme = language::text(cx, "settings.appearance.terminal.default");
+    let banner = snapshot
+        .banner
+        .as_ref()
+        .map(|banner| super::super::snapshot::describe_banner(banner, cx))
+        .unwrap_or_else(|| language::text(cx, "settings.appearance.terminal.banner_default"));
     v_flex()
         .gap_3()
         .child(view.interface_section(cx))
@@ -44,7 +49,7 @@ pub(super) fn render(
             ))
             .child(row(
                 language::text(cx, "settings.appearance.terminal.banner"),
-                or_dash(&snapshot.banner, "pink · rose on · text on"),
+                banner,
             ))
             .child(
                 div()

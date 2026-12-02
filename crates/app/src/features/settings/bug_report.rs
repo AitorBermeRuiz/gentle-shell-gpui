@@ -72,7 +72,7 @@ impl SettingsView {
     pub(super) fn bug_report_section(&self, cx: &mut Context<Self>) -> Div {
         let target = self.bug_report.target;
         let description = self.bug_report.description.read(cx).value().to_string();
-        let version = super::app::version();
+        let version = super::app::version(cx);
         let draft = report(target, &description, &version);
         let issues = target.issues_url();
         section(

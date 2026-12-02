@@ -7,6 +7,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::updates::status::{main_update_target, pi_update_available, status_rows};
+use crate::shared::language;
 
 use super::super::{
     SettingsView, app,
@@ -37,46 +38,53 @@ fn backend_updates_section(
         status.and_then(|status| main_update_target(&status.gentle_shell, snapshot.managed)),
     );
     let pi = status.is_some_and(|status| pi_update_available(status, snapshot.managed));
-    section(IconName::RefreshCw, "Gentle Shell and Engram")
-        .child(row("Versions", snapshot.versions.join(" · ")))
-        .children(
-            status
-                .into_iter()
-                .flat_map(|status| status_rows(status, snapshot.managed))
-                .map(|(label, text)| row(label, text)),
+    let check = if view.waiting_for_tab() {
+        language::text(cx, "settings.updates.waiting_for_tab")
+    } else if view.shell_reports_updates() == Some(true) {
+        language::text(cx, "settings.updates.checking")
+    } else {
+        language::text(cx, "settings.updates.check")
+    };
+    section(
+        IconName::RefreshCw,
+        language::text(cx, "settings.updates.backend.section"),
+    )
+    .child(row(
+        language::text(cx, "settings.updates.backend.versions"),
+        snapshot.versions.join(" · "),
+    ))
+    .children(
+        status
+            .into_iter()
+            .flat_map(|status| status_rows(status, snapshot.managed))
+            .map(|(label, text)| row(label, text)),
+    )
+    .when_some(view.shell_reports_updates(), |card, checking| {
+        card.child(
+            h_flex().pt_2().child(
+                Button::new("shell-update-check")
+                    .small()
+                    .ghost()
+                    .icon(Icon::new(IconName::RefreshCw))
+                    .label(check)
+                    .loading(checking)
+                    .disabled(checking)
+                    .on_click(cx.listener(|this, _, _, cx| this.reload_with(true, cx))),
+            ),
         )
-        .when_some(view.shell_reports_updates(), |card, checking| {
-            card.child(
-                h_flex().pt_2().child(
-                    Button::new("shell-update-check")
-                        .small()
-                        .ghost()
-                        .icon(Icon::new(IconName::RefreshCw))
-                        .label(if view.waiting_for_tab() {
-                            "Waiting for the agent tab to start…"
-                        } else if checking {
-                            "Checking Gentle Shell for updates…"
-                        } else {
-                            "Check for updates"
-                        })
-                        .loading(checking)
-                        .disabled(checking)
-                        .on_click(cx.listener(|this, _, _, cx| this.reload_with(true, cx))),
-                ),
-            )
-        })
-        .when_some(view.update_offer(snapshot), |card, offer| {
-            card.child(view.render_update(offer, cx))
-        })
-        .when_some(main, |card, commit| {
-            card.child(view.render_main_update(commit, cx))
-        })
-        .children(
-            view.shell_update
-                .result
-                .as_ref()
-                .map(upgrade::upgrade_result),
-        )
-        .children(view.render_pi_update(pi, cx))
-        .child(view.render_engram_update(snapshot.engram_update.clone(), cx))
+    })
+    .when_some(view.update_offer(snapshot), |card, offer| {
+        card.child(view.render_update(offer, cx))
+    })
+    .when_some(main, |card, commit| {
+        card.child(view.render_main_update(commit, cx))
+    })
+    .children(
+        view.shell_update
+            .result
+            .as_ref()
+            .map(|result| upgrade::upgrade_result(result, cx)),
+    )
+    .children(view.render_pi_update(pi, cx))
+    .child(view.render_engram_update(snapshot.engram_update.clone(), cx))
 }

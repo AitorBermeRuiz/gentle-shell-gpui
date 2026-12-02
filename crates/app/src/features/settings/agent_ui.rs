@@ -8,19 +8,17 @@ use gpui_kit::*;
 
 use super::SettingsView;
 use super::layout::section;
-use crate::{features::genui, shared::ui};
+use crate::{
+    features::genui,
+    shared::{language, ui},
+};
 
-fn hint(mode: Mode) -> &'static str {
+/// What each mode does, as the catalog key of its hint.
+fn hint_key(mode: Mode) -> &'static str {
     match mode {
-        Mode::Proactive => {
-            "The agent shows a diagram, table, form, checklist, chart or review on its own when one clearly beats a text answer: a system with several parts, a plan of four or more steps, options to compare, several questions at once, risky edits. Never for short answers, and at most one new UI per reply."
-        }
-        Mode::WhenAsked => {
-            "Only when you ask for one (\"draw it\", \"as a table\", \"let me review the changes first\"), or to update one already shown."
-        }
-        Mode::Off => {
-            "The agent has no gentle_ui tool. UIs already in a conversation stay and your edits still reach it, but it can't change them; Insert UI template still works."
-        }
+        Mode::Proactive => "settings.agents.agent_ui.hint_proactive",
+        Mode::WhenAsked => "settings.agents.agent_ui.hint_when_asked",
+        Mode::Off => "settings.agents.agent_ui.hint_off",
     }
 }
 
@@ -28,7 +26,11 @@ impl SettingsView {
     pub(super) fn agent_ui_section(&self, cx: &mut Context<Self>) -> Div {
         let mode = genui::mode::mode(cx);
         let labels = Mode::ALL.map(Mode::label);
-        section(IconName::Shapes, "Agent UI").child(
+        section(
+            IconName::Shapes,
+            language::text(cx, "settings.agents.agent_ui.section"),
+        )
+        .child(
             v_flex()
                 .pt_1()
                 .gap_1p5()
@@ -41,7 +43,7 @@ impl SettingsView {
                                 .flex_shrink_0()
                                 .text_xs()
                                 .text_color(ui::muted())
-                                .child("Shows UIs"),
+                                .child(language::text(cx, "settings.agents.agent_ui.shows")),
                         )
                         .child(ui::segmented(
                             "agent-ui-mode",
@@ -53,10 +55,18 @@ impl SettingsView {
                             }),
                         )),
                 )
-                .child(div().text_xs().text_color(ui::faint()).child(hint(mode)))
-                .child(div().text_xs().text_color(ui::faint()).child(
-                    "Every agent tab follows it from its next turn. Saved in the app's settings.json (genuiMode).",
-                )),
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(ui::faint())
+                        .child(language::text(cx, hint_key(mode))),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(ui::faint())
+                        .child(language::text(cx, "settings.agents.agent_ui.saved")),
+                ),
         )
     }
 }

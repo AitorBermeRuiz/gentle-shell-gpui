@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{SettingsEvent, SettingsView, navigation};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -36,7 +36,7 @@ impl Render for SettingsView {
                     div()
                         .text_xs()
                         .text_color(ui::muted())
-                        .child("Reading configuration…"),
+                        .child(language::text(cx, "settings.reading_config")),
                 )
                 .into_any_element(),
             (_, None) => h_flex()
@@ -46,7 +46,7 @@ impl Render for SettingsView {
                 .text_sm()
                 .text_color(ui::muted())
                 .child(Spinner::new().small().color(ui::accent()))
-                .child("Reading your Gentle Shell configuration…")
+                .child(language::text(cx, "settings.reading"))
                 .into_any_element(),
         };
         let (backdrop, panel) = ui::workspace_screen(Some(960.));
@@ -73,7 +73,7 @@ impl Render for SettingsView {
                                 .text_base()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ui::fg())
-                                .child("Configuration"),
+                                .child(language::text(cx, "settings.title")),
                         )
                         .child(
                             div()
@@ -82,14 +82,14 @@ impl Render for SettingsView {
                                 .truncate()
                                 .text_xs()
                                 .text_color(ui::muted())
-                                .child("Manage Gentle Shell and the desktop experience"),
+                                .child(language::text(cx, "settings.subtitle")),
                         )
                         .child(
                             Button::new("settings-refresh")
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::RefreshCw))
-                                .tooltip("Reload and check for updates")
+                                .tooltip(language::text(cx, "settings.reload"))
                                 .on_click(cx.listener(|this, _, _, cx| this.reload_with(true, cx))),
                         )
                         .child(
@@ -138,13 +138,13 @@ impl Render for SettingsView {
                                                 .text_base()
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(ui::fg())
-                                                .child(page.label()),
+                                                .child(language::text(cx, page.label())),
                                         )
                                         .child(
                                             div()
                                                 .text_xs()
                                                 .text_color(ui::muted())
-                                                .child(page.description()),
+                                                .child(language::text(cx, page.description())),
                                         ),
                                 )
                                 .child(
