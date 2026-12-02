@@ -23,6 +23,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::features::session::SessionView;
 use crate::shared::diagnostics::{enabled, set_enabled};
+use crate::shared::language;
 
 /// Prints the ranking of a recording (the newest without a path) and exits.
 pub const REPORT_FLAG: &str = "--diagnostics-report";
@@ -173,9 +174,14 @@ pub fn start(cx: &mut App) {
 /// Start a new recording (ending any running one); its file's path.
 pub fn start_recording(cx: &mut App) -> Result<PathBuf, String> {
     stop_recording(cx);
-    let dir = folder().ok_or("no data folder to record into")?;
-    let recorder = Recorder::open(&dir)
-        .map_err(|error| format!("could not start a recording in {}: {error}", dir.display()))?;
+    let dir = folder().ok_or_else(|| language::text(cx, "diagnostics.error.no_folder"))?;
+    let recorder = Recorder::open(&dir).map_err(|error| {
+        format!(
+            "{} {}: {error}",
+            language::text(cx, "diagnostics.error.couldnt_start_prefix"),
+            dir.display()
+        )
+    })?;
     let path = recorder.path.clone();
     eprintln!("Diagnostics: recording to {}", path.display());
     set_enabled(true);

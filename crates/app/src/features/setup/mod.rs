@@ -65,6 +65,8 @@ pub enum Fix {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Check {
     pub id: CheckId,
+    /// These two are the keys of the row's texts, not the texts: the screen
+    /// draws them with `language::text`.
     pub title: &'static str,
     pub summary: &'static str,
     pub need: Need,
@@ -164,41 +166,43 @@ fn refresh_paths() {
 
 // ── Checks ─────────────────────────────────────────────────────────────────
 
+/// The key of a check's title and of its summary, and what it takes to pass
+/// it (see `language::text`).
 fn meta(id: CheckId) -> (&'static str, &'static str, Need) {
     match id {
         CheckId::Node => (
-            "Node.js",
-            "Runs Gentle Shell and its packages (22.19 or newer, with npm).",
+            "setup.check.node.title",
+            "setup.check.node.summary",
             Need::Required,
         ),
         CheckId::Go => (
-            "Go",
-            "Builds the Gentle AI companion on Windows (1.25.10 or newer).",
+            "setup.check.go.title",
+            "setup.check.go.summary",
             Need::Required,
         ),
         CheckId::GentleShell => (
-            "Gentle Shell",
-            "The gentle-pi launcher and the Pi agent it bundles.",
+            "setup.check.gentle_shell.title",
+            "setup.check.gentle_shell.summary",
             Need::Required,
         ),
         CheckId::Setup => (
-            "Companion setup",
-            "Gentle AI's packages, skills and memory in your Gentle Shell home.",
+            "setup.check.setup.title",
+            "setup.check.setup.summary",
             Need::Required,
         ),
         CheckId::Provider => (
-            "AI provider",
-            "Sign in to at least one model provider to chat.",
+            "setup.check.provider.title",
+            "setup.check.provider.summary",
             Need::Required,
         ),
         CheckId::Git => (
-            "Git",
-            "Reviews, worktrees, changes and branches.",
+            "setup.check.git.title",
+            "setup.check.git.summary",
             Need::Recommended,
         ),
         CheckId::Engram => (
-            "Engram",
-            "Long-term memory across sessions.",
+            "setup.check.engram.title",
+            "setup.check.engram.summary",
             Need::Optional,
         ),
     }
