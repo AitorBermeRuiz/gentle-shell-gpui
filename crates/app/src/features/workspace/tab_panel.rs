@@ -4,6 +4,7 @@
 //! is drawn in `sidebars/`.
 
 use super::*;
+use crate::shared::language;
 
 fn platform_select_modifier(event: &ClickEvent, cx: &App) -> bool {
     event.modifiers().secondary(cx)
@@ -96,11 +97,12 @@ impl Workspace {
         layout: TabLayout,
         compact: bool,
         workspace: WeakEntity<Self>,
+        cx: &App,
     ) -> PopupMenu {
         let horizontal = workspace.clone();
         let vertical = workspace.clone();
         menu.item(
-            PopupMenuItem::new("Horizontal tabs")
+            PopupMenuItem::new(language::text(cx, "workspace.tabs.horizontal"))
                 .checked(layout == TabLayout::Horizontal)
                 .on_click(move |_, _, cx| {
                     let _ = horizontal.update(cx, |this, cx| {
@@ -109,7 +111,7 @@ impl Workspace {
                 }),
         )
         .item(
-            PopupMenuItem::new("Vertical tabs")
+            PopupMenuItem::new(language::text(cx, "workspace.tabs.vertical"))
                 .checked(layout == TabLayout::Vertical)
                 .on_click(move |_, _, cx| {
                     let _ = vertical
@@ -118,11 +120,14 @@ impl Workspace {
         )
         .when(layout == TabLayout::Vertical, |menu| {
             menu.separator().item(
-                keyed_menu_item("Compact sidebar", &ToggleCompactSidebar)
-                    .checked(compact)
-                    .on_click(move |_, _, cx| {
-                        let _ = workspace.update(cx, |this, cx| this.toggle_sidebar_compact(cx));
-                    }),
+                keyed_menu_item(
+                    language::text(cx, "workspace.tabs.compact_sidebar"),
+                    &ToggleCompactSidebar,
+                )
+                .checked(compact)
+                .on_click(move |_, _, cx| {
+                    let _ = workspace.update(cx, |this, cx| this.toggle_sidebar_compact(cx));
+                }),
             )
         })
     }
@@ -186,7 +191,7 @@ impl Workspace {
     pub(super) fn new_tab_tile(
         id: &'static str,
         icon: IconName,
-        label: &'static str,
+        label: SharedString,
         tooltip: SharedString,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
@@ -218,6 +223,7 @@ impl Workspace {
         menu: PopupMenu,
         weak: WeakEntity<Self>,
         tab: TabMenu,
+        cx: &App,
     ) -> PopupMenu {
         let TabMenu {
             space,
@@ -232,18 +238,22 @@ impl Workspace {
             (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak);
         let mut menu = menu
             .item(
-                PopupMenuItem::new(if pinned { "Unpin tab" } else { "Pin tab" })
-                    .icon(Icon::new(if pinned {
-                        IconName::PinOff
-                    } else {
-                        IconName::Pin
-                    }))
-                    .on_click(move |_, _, cx| {
-                        let _ = pin.update(cx, |this, cx| this.toggle_tab_pin(space, id, cx));
-                    }),
+                PopupMenuItem::new(if pinned {
+                    language::text(cx, "workspace.tabs.unpin")
+                } else {
+                    language::text(cx, "workspace.tabs.pin")
+                })
+                .icon(Icon::new(if pinned {
+                    IconName::PinOff
+                } else {
+                    IconName::Pin
+                }))
+                .on_click(move |_, _, cx| {
+                    let _ = pin.update(cx, |this, cx| this.toggle_tab_pin(space, id, cx));
+                }),
             )
             .item(
-                PopupMenuItem::new("Rename")
+                PopupMenuItem::new(language::text(cx, "workspace.menu.rename"))
                     .icon(Icon::new(IconName::Pencil))
                     // Renaming needs a live session, which an unbuilt tab
                     // doesn't have (and building it just to rename isn't worth it).
@@ -263,7 +273,7 @@ impl Workspace {
             menu = menu
                 .separator()
                 .item(
-                    PopupMenuItem::new("Move up")
+                    PopupMenuItem::new(language::text(cx, "workspace.tabs.move_up"))
                         .icon(Icon::new(IconName::ArrowUp))
                         .disabled(!can_up)
                         .on_click(move |_, _, cx| {
@@ -271,7 +281,7 @@ impl Workspace {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("Move down")
+                    PopupMenuItem::new(language::text(cx, "workspace.tabs.move_down"))
                         .icon(Icon::new(IconName::ArrowDown))
                         .disabled(!can_down)
                         .on_click(move |_, _, cx| {
@@ -280,7 +290,7 @@ impl Workspace {
                 );
         }
         menu.separator().item(
-            PopupMenuItem::new("Close tab")
+            PopupMenuItem::new(language::text(cx, "workspace.tabs.close"))
                 .icon(Icon::new(IconName::X))
                 .on_click(move |_, window, cx| {
                     let _ = close.update(cx, |this, cx| {
@@ -297,11 +307,12 @@ impl Workspace {
         weak: WeakEntity<Self>,
         layout: TabLayout,
         compact: bool,
+        cx: &App,
     ) -> PopupMenu {
         let new_space = weak.clone();
         let menu = menu
             .item(
-                PopupMenuItem::new("New workspace")
+                PopupMenuItem::new(language::text(cx, "workspace.menu.new_workspace"))
                     .icon(Icon::new(IconName::FolderPlus))
                     .on_click(move |_, window, cx| {
                         let _ = new_space
@@ -309,7 +320,7 @@ impl Workspace {
                     }),
             )
             .separator();
-        Self::tab_placement_menu(menu, layout, compact, weak)
+        Self::tab_placement_menu(menu, layout, compact, weak, cx)
     }
 
     // ── Tab multi-selection ───────────────────────────────────────────────
@@ -506,7 +517,7 @@ impl Workspace {
                             .focused
                             .min(saved.layout.leaves().len().saturating_sub(1)),
                     )
-                    .map(super::sidebars::saved_title)
+                    .map(|pane| super::sidebars::saved_title(pane, cx))
                     .unwrap_or_default();
                 if let Some(closed) =
                     closed::Closed::unbuilt(space, tab.id, *idx, tab.pinned, saved, title)
@@ -602,6 +613,7 @@ impl Workspace {
         menu: PopupMenu,
         weak: WeakEntity<Self>,
         selection: MultiTabMenu,
+        cx: &App,
     ) -> PopupMenu {
         let MultiTabMenu {
             space,
@@ -613,11 +625,15 @@ impl Workspace {
         let close_ids = ids;
         let pin = weak.clone();
         let close = weak;
-        let pin_label = if any_unpinned {
-            format!("Pin {count} tabs")
-        } else {
-            format!("Unpin {count} tabs")
-        };
+        let pin_label = format!(
+            "{} {count} {}",
+            if any_unpinned {
+                language::text(cx, "workspace.tabs.pin_count.prefix")
+            } else {
+                language::text(cx, "workspace.tabs.unpin_count.prefix")
+            },
+            language::text(cx, "workspace.tabs.other")
+        );
         menu.item(
             PopupMenuItem::new(pin_label.clone())
                 .icon(Icon::new(if any_unpinned {
@@ -633,13 +649,17 @@ impl Workspace {
         )
         .separator()
         .item(
-            PopupMenuItem::new(format!("Close {count} tabs"))
-                .icon(Icon::new(IconName::X))
-                .on_click(move |_, window, cx| {
-                    let _ = close.update(cx, |this, cx| {
-                        this.close_selected_tabs(space, close_ids.clone(), window, cx)
-                    });
-                }),
+            PopupMenuItem::new(format!(
+                "{} {count} {}",
+                language::text(cx, "workspace.tabs.close_count.prefix"),
+                language::text(cx, "workspace.tabs.other")
+            ))
+            .icon(Icon::new(IconName::X))
+            .on_click(move |_, window, cx| {
+                let _ = close.update(cx, |this, cx| {
+                    this.close_selected_tabs(space, close_ids.clone(), window, cx)
+                });
+            }),
         )
     }
 }
@@ -784,7 +804,7 @@ impl Workspace {
                         .leaves()
                         .iter()
                         .find(|pane| inside(&pane.cwd, folder))
-                        .map(super::sidebars::saved_title),
+                        .map(|pane| super::sidebars::saved_title(pane, cx)),
                     None => tab
                         .leaves()
                         .iter()
@@ -903,13 +923,13 @@ pub(super) fn after_removal(space: &mut Space, index: usize) {
 
 /// A menu entry with the keys bound to `action` on its right, read when the
 /// menu opens (`ui::action_keys`).
-pub(super) fn keyed_menu_item(label: &'static str, action: &'static dyn Action) -> PopupMenuItem {
+pub(super) fn keyed_menu_item(label: String, action: &'static dyn Action) -> PopupMenuItem {
     PopupMenuItem::element(move |_, cx| {
         h_flex()
             .w_full()
             .gap_3()
             .justify_between()
-            .child(label)
+            .child(label.clone())
             .when_some(ui::action_keys(action, None, cx), |d, keys| {
                 d.child(div().text_xs().text_color(ui::muted()).child(keys))
             })
