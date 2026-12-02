@@ -11,7 +11,7 @@ use gpui_kit::*;
 use pi_rpc::desktop_rpc::DesktopMethod;
 use pi_rpc::{UiAnswer, UiMethod};
 
-use crate::shared::ui;
+use crate::shared::{language, ui};
 use gentle_core::double_interrupt::{self, Outcome};
 use gentle_core::transcript::{NoticeLevel, Transcript};
 
@@ -331,12 +331,16 @@ impl SessionView {
             TextareaState::new(window, cx)
                 .auto_grow(1, 10)
                 .submit_on_enter(true)
-                .placeholder("What are we cooking?")
+                .placeholder(language::text(cx, "session.tab.placeholder"))
         });
         let dialog_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8));
-        let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models…"));
-        let history_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search prompts…"));
+        let model_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(language::text(cx, "session.tab.search_models"))
+        });
+        let history_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "session.tab.search_prompts"))
+        });
         // GPUI keeps decoded images until told to drop them.
         cx.on_release(|this, cx| {
             this.image_cache.release_all(cx);
@@ -686,10 +690,8 @@ impl SessionView {
                 .iter()
                 .any(|command| command.name == name)
         {
-            self.note(
-                format!("/{name} is not available on this agent's backend."),
-                cx,
-            );
+            let not_available = language::text(cx, "session.tab.not_available");
+            self.note(format!("/{name} {not_available}"), cx);
             return;
         }
         let weak = cx.entity().downgrade();
@@ -812,7 +814,8 @@ impl SessionView {
     /// Put `text` on the clipboard and say so.
     fn copy_text(&mut self, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.toast(Notification::success("Copied to the clipboard."), cx);
+        let copied = language::text(cx, "session.view.copied");
+        self.toast(Notification::success(copied), cx);
     }
 
     /// Run `f` with this tab's window, after the current update.

@@ -770,5 +770,9 @@
   "session.usage.out": "out",
   "session.usage.output": "Output",
   "session.usage.session_cost": "Session cost",
-  "session.usage.title": "Usage"
+  "session.usage.title": "Usage",
+  "session.tab.not_available": "is not available on this agent's backend.",
+  "session.tab.placeholder": "What are we cooking?",
+  "session.tab.search_models": "Search models…",
+  "session.tab.search_prompts": "Search prompts…"
 }
