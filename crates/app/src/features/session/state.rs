@@ -1019,8 +1019,12 @@ pub(in crate::features::session) mod desktop {
         }
 
         /// The subscription slice's snapshot, as the Usage screen reads it.
-        pub(in crate::features::session) fn subscription_snapshot(&self) -> subscription::Snapshot {
-            self.subscription.snapshot()
+        pub(in crate::features::session) fn subscription_snapshot(
+            &self,
+            cx: &App,
+        ) -> subscription::Snapshot {
+            self.subscription
+                .snapshot_with(&subscription::Words::read(cx))
         }
 
         /// Ask the server for the whole-account subscription usage once.
@@ -2877,6 +2881,24 @@ pub(in crate::features::session) mod desktop {
             }
         }
 
+        #[cfg(test)]
+        impl Words {
+            /// The words in English, as the catalog ships them: the snapshot is
+            /// exercised from state alone, with no `&App` to read the
+            /// interface language from.
+            fn english() -> Self {
+                let catalog = gentle_core::locale::Catalog::builtin();
+                let text = |key: &'static str| catalog.text("en", key).to_string();
+                Self {
+                    unsupported: text("session.state.subscription.unsupported"),
+                    not_ready: text("session.state.still_loading"),
+                    timeout: text("session.state.subscription.timeout"),
+                    failed_prefix: text("session.state.subscription.failed_prefix"),
+                    resync: text("session.state.subscription.resync"),
+                }
+            }
+        }
+
         impl Report {
             /// What the conversation says about it.
             pub(in crate::features::session) fn message(&self, words: &Words) -> String {
@@ -2953,8 +2975,9 @@ pub(in crate::features::session) mod desktop {
                 self.capabilities.as_ref()
             }
 
-            /// The state the Usage screen renders from.
-            pub(in crate::features::session) fn snapshot(&self) -> Snapshot {
+            /// The state the Usage screen renders from, its report worded by
+            /// `words`: the caller has the `&App` the language is read from.
+            pub(in crate::features::session) fn snapshot_with(&self, words: &Words) -> Snapshot {
                 Snapshot {
                     providers: self.providers.clone(),
                     legacy: self.legacy(),
@@ -2964,8 +2987,15 @@ pub(in crate::features::session) mod desktop {
                         .report
                         .as_ref()
                         .filter(|report| !report.is_legacy() && !matches!(report, Report::NotReady))
-                        .map(Report::message),
+                        .map(|report| report.message(words)),
                 }
+            }
+
+            /// The same snapshot with the report in English: read from state,
+            /// with no `&App` to read the interface language from.
+            #[cfg(test)]
+            pub(in crate::features::session) fn snapshot(&self) -> Snapshot {
+                self.snapshot_with(&Words::english())
             }
 
             /// Whether the peer is known to lack the methods, or refused one it

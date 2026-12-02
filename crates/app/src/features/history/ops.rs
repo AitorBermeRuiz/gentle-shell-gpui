@@ -227,9 +227,9 @@ impl HistoryView {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, hash) = (this.clone(), hash.clone());
             alert
-                .title(title)
-                .description(why)
-                .ok_text(ok)
+                .title(title.clone())
+                .description(why.clone())
+                .ok_text(ok.clone())
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
@@ -253,9 +253,9 @@ impl HistoryView {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, tag) = (this.clone(), tag.clone());
             alert
-                .title(title)
-                .description(why)
-                .ok_text(ok)
+                .title(title.clone())
+                .description(why.clone())
+                .ok_text(ok.clone())
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
@@ -367,9 +367,9 @@ impl HistoryView {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
-                .title(title)
-                .description(why)
-                .ok_text(ok)
+                .title(title.clone())
+                .description(why.clone())
+                .ok_text(ok.clone())
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {

@@ -475,8 +475,11 @@ impl SessionView {
 
     /// The Usage screen's snapshot of this session's subscription usage. Pure
     /// read: the screen decides how to render, never this session.
-    pub(crate) fn subscription_snapshot(&self) -> super::state::desktop::subscription::Snapshot {
-        self.desktop.subscription_snapshot()
+    pub(crate) fn subscription_snapshot(
+        &self,
+        cx: &App,
+    ) -> super::state::desktop::subscription::Snapshot {
+        self.desktop.subscription_snapshot(cx)
     }
 
     /// The providers this session spends from: its model's provider, then

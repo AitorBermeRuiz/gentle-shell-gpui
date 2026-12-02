@@ -281,7 +281,7 @@ impl SessionView {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> Option<Popover> {
-        let snapshot = self.subscription_snapshot();
+        let snapshot = self.subscription_snapshot(cx);
         let chip = plan_chip(
             &snapshot.providers,
             snapshot.legacy,

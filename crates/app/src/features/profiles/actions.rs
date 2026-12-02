@@ -776,7 +776,7 @@ impl ProfilesView {
                                             path.display()
                                         ));
                                     }
-                                    for path in declared {
+                                    for _ in declared {
                                         message.push_str(&format!(
                                             "{}{DECLARATION}{}{from}{}",
                                             language::text(

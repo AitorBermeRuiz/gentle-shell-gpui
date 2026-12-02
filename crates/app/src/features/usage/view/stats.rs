@@ -86,16 +86,17 @@ impl UsageView {
         };
         let ranges = segmented()
             .child(range_button("usage-range-all", range_all, StatsRange::All))
-            .child(range_button("usage-range-30d", range_month, StatsRange::Month))
+            .child(range_button(
+                "usage-range-30d",
+                range_month,
+                StatsRange::Month,
+            ))
             .child(range_button("usage-range-7d", range_week, StatsRange::Week));
         let totals = Self::render_totals(summary, cx);
         let chart = self.render_chart(summary, day_cost, cx);
-        let models = Self::render_models(summary, cx);
-        let providers = summary
-            .providers
-            .as_deref()
-            .map(|providers| Self::render_providers(providers, cx));
-        let projects = Self::render_projects(summary, cx);
+        let models = Self::render_models(summary);
+        let providers = summary.providers.as_deref().map(Self::render_providers);
+        let projects = Self::render_projects(summary);
         v_flex()
             .gap_4()
             .child(
