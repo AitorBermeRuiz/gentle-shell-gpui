@@ -67,14 +67,14 @@ fn tone_icon(name: IconName, color: Hsla) -> AnyElement {
     Icon::new(name).small().text_color(color).into_any_element()
 }
 
-fn standing_chip(standing: Standing) -> Div {
+fn standing_chip(standing: Standing, cx: &App) -> Div {
     let color = match standing {
         Standing::Current => ui::success(),
         Standing::Stale => ui::warning(),
         Standing::Unverified => ui::muted(),
         Standing::Issues => ui::danger(),
     };
-    ui::chip(standing.label(), color)
+    ui::chip(language::text(cx, standing.label_key()), color)
 }
 
 impl Ask {
@@ -450,7 +450,7 @@ impl DocsView {
                             .child(line),
                     ),
             )
-            .children(doc.standing.map(standing_chip))
+            .children(doc.standing.map(|standing| standing_chip(standing, cx)))
     }
 }
 

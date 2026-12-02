@@ -491,7 +491,7 @@ impl HistoryView {
             format!(
                 "{} {}",
                 language::text(cx, "history.tool.pull_tip_prefix"),
-                self.pull_mode.label()
+                language::text(cx, self.pull_mode.label_key())
             ),
         )
         .disabled(busy || history.upstream.is_none())
@@ -510,7 +510,7 @@ impl HistoryView {
                     for mode in PullMode::ALL {
                         let weak = weak.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(mode.label())
+                            PopupMenuItem::new(language::text(cx, mode.label_key()))
                                 .checked(mode == chosen)
                                 .on_click(move |_, _, cx| {
                                     let _ =
@@ -776,7 +776,7 @@ impl HistoryView {
                                 .text_color(ui::fg())
                                 .child(format!(
                                     "{} {}",
-                                    op.label(),
+                                    language::text(cx, op.label_key()),
                                     language::text(cx, "history.banner.in_progress_suffix")
                                 )),
                         )
