@@ -115,7 +115,7 @@ This shape is a guideline, not a mandatory template. A small feature should stay
 
 ### Current session boundary
 
-`SessionView` is a tab: one `gentle-shell --mode rpc` backend and its conversation. Its logic is split by responsibility into `impl SessionView` blocks in sibling modules; `session/mod.rs` keeps the struct, the constructor, the public API used by the window (`workspace/mod.rs`), notifications to the window (`SessionEvent`, `sync_chrome`), actions and module wiring:
+`SessionView` is a tab: one `gentle-shell --mode rpc` backend and its conversation. It talks to that backend through a `Link` (`state.rs`): its own process, or another machine's session followed through that machine's connection (a remote tab, see `docs/integrations.md`). Its logic is split by responsibility into `impl SessionView` blocks in sibling modules; `session/mod.rs` keeps the struct, the constructor, the public API used by the window (`workspace/mod.rs`), notifications to the window (`SessionEvent`, `sync_chrome`), actions and module wiring:
 
 ```text
 session/
