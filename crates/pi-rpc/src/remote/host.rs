@@ -223,6 +223,7 @@ impl Host {
         let listener =
             TcpListener::bind(address).with_context(|| format!("could not listen on {address}"))?;
         let local_addr = listener.local_addr()?;
+        close_on_fork(&listener);
         // Polled, so the thread notices a stop without a connection to wake
         // it, and dropping the listener can wait for the port to close.
         listener.set_nonblocking(true)?;
@@ -360,6 +361,37 @@ impl Host {
         Ok(())
     }
 }
+
+/// Keep `socket` out of children started with fork (a `Command` with
+/// `pre_exec`, or one that sets `PATH` for a bare program name). Such a child
+/// holds a copy of every descriptor until it execs, close-on-exec ones
+/// included, so a listener dropped meanwhile would keep its port. A macOS
+/// that doesn't know the flag ignores it or refuses it, and listening goes on
+/// as before.
+#[cfg(target_os = "macos")]
+fn close_on_fork(socket: &TcpListener) {
+    use std::ffi::c_int;
+    use std::os::fd::AsRawFd as _;
+    unsafe extern "C" {
+        fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+    }
+    // <sys/fcntl.h>
+    const F_GETFD: c_int = 1;
+    const F_SETFD: c_int = 2;
+    const FD_CLOFORK: c_int = 2;
+    let fd = socket.as_raw_fd();
+    // SAFETY: `fd` stays open while `socket` is borrowed, and these commands
+    // only read and set its descriptor flags.
+    unsafe {
+        let flags = fcntl(fd, F_GETFD);
+        if flags != -1 {
+            fcntl(fd, F_SETFD, flags | FD_CLOFORK);
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn close_on_fork(_: &TcpListener) {}
 
 /// Tell the peer why it is refused; the error for the host's side.
 fn refuse(session: &mut Handshake, reason: &str) -> anyhow::Error {

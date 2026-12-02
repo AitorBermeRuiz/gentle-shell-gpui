@@ -864,6 +864,42 @@ fn dropping_the_listener_frees_its_port_and_delivers_nothing_more() {
     assert!(connections.recv_blocking().is_err());
 }
 
+/// A child started with fork (a `Command` with `pre_exec`, or one that sets
+/// `PATH` for a bare program name) holds a copy of every descriptor until it
+/// execs; the listener's must not be among them.
+#[cfg(target_os = "macos")]
+#[test]
+fn dropping_the_listener_frees_its_port_while_a_forked_child_waits_to_exec() {
+    use std::io::Write as _;
+    use std::os::unix::net::UnixStream;
+    use std::os::unix::process::CommandExt as _;
+
+    let temp = TempDir::new("listener-fork");
+    let (_host, listener) = start(&temp.join("host"));
+    let address = listener.local_addr();
+    // The child says it forked, then waits for the word to exec.
+    let (forked, mut forked_seen) = UnixStream::pair().unwrap();
+    let (mut go, go_seen) = UnixStream::pair().unwrap();
+    let mut command = std::process::Command::new("/usr/bin/true");
+    // SAFETY: between fork and exec the closure only writes and reads its
+    // own sockets, which allocates nothing.
+    unsafe {
+        command.pre_exec(move || {
+            (&forked).write_all(b"f")?;
+            (&go_seen).read_exact(&mut [0])?;
+            Ok(())
+        });
+    }
+    let child = std::thread::spawn(move || command.status());
+    forked_seen.read_exact(&mut [0]).unwrap();
+
+    drop(listener);
+    let free = TcpListener::bind(address);
+    go.write_all(b"g").unwrap();
+    assert!(child.join().unwrap().unwrap().success());
+    free.expect("the port is still taken");
+}
+
 #[test]
 fn revoking_during_admission_never_leaves_the_device_connected() {
     let temp = TempDir::new("revoke-race");
