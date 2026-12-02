@@ -301,7 +301,7 @@ impl HistoryView {
         let remote = self.default_remote();
         let done = format!(
             "{} {}",
-            op.label(),
+            language::text(cx, op.label_key()),
             language::text(cx, "history.op.lfs_done")
         );
         self.run_op(

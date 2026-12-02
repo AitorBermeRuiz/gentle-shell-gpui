@@ -626,7 +626,7 @@ impl HistoryView {
                         for op in Lfs::ALL {
                             let weak = weak.clone();
                             menu = menu.item(
-                                PopupMenuItem::new(op.label())
+                                PopupMenuItem::new(language::text(cx, op.label_key()))
                                     .icon(Icon::new(IconName::Database))
                                     .disabled(busy || (op == Lfs::Push && !has_remote))
                                     .on_click(move |_, _, cx| {
