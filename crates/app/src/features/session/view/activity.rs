@@ -340,7 +340,7 @@ impl SessionView {
         }
         let now = now_ms();
         let rows: Vec<(String, String, String, Hsla, Option<String>)> = self
-            .job_rows()
+            .job_rows(cx)
             .iter()
             .take(20)
             .map(|row| {

@@ -785,7 +785,7 @@ impl SessionView {
             conversation: self.conversation,
             models: self.models.rev,
             skills: self.skill_dirs.len(),
-            todo: self.todo_brief(),
+            todo: self.todo_brief(cx),
         };
         if self.chrome.as_ref() != Some(&chrome) {
             self.chrome = Some(chrome);

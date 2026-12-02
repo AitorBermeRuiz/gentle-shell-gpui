@@ -348,12 +348,13 @@ impl SessionView {
     }
 
     /// The list's progress and lines for the tab, while it has tasks.
-    pub fn todo_brief(&self) -> Option<TodoBrief> {
+    pub fn todo_brief(&self, cx: &App) -> Option<TodoBrief> {
         if self.todo.tasks.is_empty() {
             return None;
         }
         let progress = Progress::of(&self.todo.tasks);
-        let mut lines = format!("Todos {}", progress.label());
+        let brief = language::text(cx, "session.todo.brief.prefix");
+        let mut lines = format!("{brief} {}", progress.label());
         for task in &self.todo.tasks {
             let mark = match task.status.as_str() {
                 "done" => "✓",
@@ -754,7 +755,7 @@ impl SessionView {
             )
         });
         let jobs = self.jobs_visible().then(|| {
-            let rows = self.job_rows();
+            let rows = self.job_rows(cx);
             let running = rows.iter().filter(|row| row.is_running()).count();
             let hidden = rows.len().saturating_sub(PANEL_ROWS);
             let mut items: Vec<AnyElement> = rows
