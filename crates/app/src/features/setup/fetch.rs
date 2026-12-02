@@ -308,9 +308,9 @@ fn verify(name: &str, actual: &str, sums: &str, words: &Words) -> Result<(), Str
 fn extract(archive: &Path, dest: &Path, words: &Words) -> Result<(), String> {
     let name = archive.file_name().unwrap_or_default().to_string_lossy();
     let result = if name.ends_with(".zip") {
-        extract_zip(archive, dest)
+        extract_zip(archive, dest, &words.extraction)
     } else if name.ends_with(".tar.xz") {
-        extract_tar_xz(archive, dest)
+        extract_tar_xz(archive, dest, &words.extraction)
     } else {
         extract_tar_gz(archive, dest)
     };

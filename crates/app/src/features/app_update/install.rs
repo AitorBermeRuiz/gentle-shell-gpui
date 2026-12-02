@@ -243,7 +243,8 @@ pub(super) fn install_blocking(
         verify_digest(&asset.name, &actual, &sums, words)?;
         progress(Phase::Installing);
         let unpacked = work.join("unpacked");
-        extract(&archive, &unpacked).map_err(fail(words.extract_failed.clone()))?;
+        extract(&archive, &unpacked, &words.extraction)
+            .map_err(fail(words.extract_failed.clone()))?;
         let payload = find_payload(std::env::consts::OS, &unpacked, &release.version, words)
             .map_err(fail(words.unexpected_archive.clone()))?;
         replace(&target, &payload, words)?;

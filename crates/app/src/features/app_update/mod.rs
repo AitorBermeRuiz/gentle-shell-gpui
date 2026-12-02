@@ -23,7 +23,9 @@ mod network;
 mod relaunch;
 mod release;
 
-pub use archive::{extract_tar_gz, extract_tar_xz, extract_zip};
+// The extraction functions are `crate::features`'s: the setup installs unpack
+// their downloads with the same code, and their words are read here.
+pub(in crate::features) use archive::{extract_tar_gz, extract_tar_xz, extract_zip};
 pub use release::{Release, expected_digest, is_dev};
 
 use cache::{check_blocking, skip_blocking};
@@ -87,6 +89,7 @@ pub(super) struct Words {
     pub(super) one_app: String,
     pub(super) no_macos_binary: String,
     pub(super) archive_missing: String,
+    pub(super) extraction: Extraction,
     // cache
     pub(super) no_data_dir: String,
 }
@@ -131,6 +134,7 @@ impl Words {
             one_app: language::text(cx, "app_update.error.one_app"),
             no_macos_binary: language::text(cx, "app_update.error.no_macos_binary"),
             archive_missing: language::text(cx, "app_update.error.archive_missing"),
+            extraction: Extraction::of(|key| language::text(cx, key)),
             no_data_dir: language::text(cx, "app_update.error.no_data_dir"),
         }
     }
@@ -176,8 +180,45 @@ impl Words {
             one_app: text("app_update.error.one_app"),
             no_macos_binary: text("app_update.error.no_macos_binary"),
             archive_missing: text("app_update.error.archive_missing"),
+            extraction: Extraction::english(),
             no_data_dir: text("app_update.error.no_data_dir"),
         }
+    }
+}
+
+/// The text a failed extraction is said in. Extraction answers with an
+/// `io::Error`, which carries only its message, and it runs wherever the
+/// archive is unpacked (the background executor, or a caller without an
+/// `&App`), so those words are read where there is a context and handed over.
+///
+/// It is apart from [`Words`] because the toolchain installs under `setup`
+/// unpack archives too, with their own words.
+pub(super) struct Extraction {
+    pub(super) entry_outside: String,
+    pub(super) links_prefix: String,
+    pub(super) links_suffix: String,
+    pub(super) symlink_suffix: String,
+    pub(super) not_xz: String,
+}
+
+impl Extraction {
+    /// One field per text, each read by its key.
+    pub(super) fn of(text: impl Fn(&'static str) -> String) -> Self {
+        Self {
+            entry_outside: text("app_update.error.entry_outside"),
+            links_prefix: text("app_update.error.links_prefix"),
+            links_suffix: text("app_update.error.links_suffix"),
+            symlink_suffix: text("app_update.error.symlink_suffix"),
+            not_xz: text("app_update.error.not_xz"),
+        }
+    }
+
+    /// The words in English, as the catalog ships them: extraction is
+    /// exercised without an `&App` to read the interface language from.
+    #[cfg(test)]
+    pub(super) fn english() -> Self {
+        let catalog = gentle_core::locale::Catalog::builtin();
+        Self::of(|key| catalog.text("en", key).to_string())
     }
 }
 
