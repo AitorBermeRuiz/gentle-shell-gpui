@@ -14,6 +14,8 @@ use std::path::PathBuf;
 
 use gpui_kit::{App, BorrowAppContext as _, Global, Task};
 
+use crate::shared::language;
+
 mod archive;
 mod cache;
 mod install;
@@ -139,18 +141,33 @@ pub fn status(cx: &App) -> &Status {
 }
 
 /// The title-bar pill: `(label, tooltip)` while an update waits for the user.
-pub fn badge(cx: &App) -> Option<(&'static str, String)> {
+pub fn badge(cx: &App) -> Option<(String, String)> {
+    let available = |version: &str| {
+        format!(
+            "Gentle Shell {version} {}",
+            language::text(cx, "app_update.available")
+        )
+    };
     match &cx.try_global::<AppUpdate>()?.status {
-        Status::Available(r) => {
-            Some(("Update", format!("Gentle Shell {} is available", r.version)))
-        }
+        Status::Available(r) => Some((
+            language::text(cx, "app_update.badge.update"),
+            available(&r.version),
+        )),
         Status::Downloading { release: r, .. } | Status::Installing(r) => Some((
-            "Updating…",
-            format!("Installing Gentle Shell {}", r.version),
+            language::text(cx, "app_update.badge.updating"),
+            format!(
+                "{} {}",
+                language::text(cx, "app_update.installing_prefix"),
+                r.version
+            ),
         )),
         Status::Ready { release: r, .. } => Some((
-            "Restart to update",
-            format!("Gentle Shell {} is installed", r.version),
+            language::text(cx, "app_update.badge.restart"),
+            format!(
+                "Gentle Shell {} {}",
+                r.version,
+                language::text(cx, "app_update.installed")
+            ),
         )),
         _ => None,
     }
@@ -252,7 +269,10 @@ pub fn skip(cx: &mut App) {
     let status = match skip_blocking(&release.version) {
         Ok(()) => Status::Skipped(release.version),
         Err(e) => Status::Failed {
-            problem: Problem::new(format!("Couldn't remember the skip: {e}")),
+            problem: Problem::new(format!(
+                "{} {e}",
+                language::text(cx, "app_update.error.skip_prefix")
+            )),
             release: Some(release),
         },
     };
@@ -272,8 +292,10 @@ pub fn restart(cx: &mut App) {
         Err(e) => set_status(
             Status::Failed {
                 problem: Problem::new(format!(
-                    "Gentle Shell {} is installed, but the restart couldn't be scheduled ({e}). Quit and reopen the app.",
-                    release.version
+                    "Gentle Shell {} {} ({e}). {}",
+                    release.version,
+                    language::text(cx, "app_update.error.restart_prefix"),
+                    language::text(cx, "app_update.error.restart_suffix")
                 )),
                 release: None,
             },
