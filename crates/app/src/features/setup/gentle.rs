@@ -609,8 +609,9 @@ mod tests {
     #[test]
     fn installation_keeps_npm_fallback_and_upgrade_threshold() {
         use gentle_core::setup::InstallAction;
+        let words = Words::english();
 
-        assert_eq!(installation_action(None), Ok(InstallAction::Npm));
+        assert_eq!(installation_action(None, &words), Ok(InstallAction::Npm));
         let broken = BrokenLauncher::new();
         let path = broken.dir.join("npm.cmd");
         std::fs::write(&path, "@node gentle-shell.mjs %*\r\n").unwrap();
@@ -625,7 +626,10 @@ mod tests {
             },
             version: None,
         };
-        assert_eq!(installation_action(Some(&launcher)), Ok(InstallAction::Npm));
+        assert_eq!(
+            installation_action(Some(&launcher), &words),
+            Ok(InstallAction::Npm)
+        );
         for (version, expected) in [
             ("4.0.9", InstallAction::Npm),
             ("dev", InstallAction::Npm),
@@ -634,7 +638,7 @@ mod tests {
         ] {
             launcher.version = parse_launcher_version(&format!("gentle-shell {version}\n"));
             assert_eq!(
-                installation_action(Some(&launcher)),
+                installation_action(Some(&launcher), &words),
                 Ok(expected),
                 "{version}"
             );
