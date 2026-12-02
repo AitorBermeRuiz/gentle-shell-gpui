@@ -860,7 +860,11 @@ impl CanvasView {
                         .when(active, |d| d.border_2().border_color(ui::accent()))
                         .hover(|d| d.bg(ui::surface_hover()))
                         .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(c.name()).build(window, cx)
+                            gpui_kit::component::tooltip::Tooltip::new(language::text(
+                                cx,
+                                c.label_key(),
+                            ))
+                            .build(window, cx)
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let fill = this.picks_fill_color();
@@ -932,8 +936,12 @@ impl CanvasView {
                 .h(px(18.)),
             )
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(format!("{}: {}", p.name(), p.hint()))
-                    .build(window, cx)
+                gpui_kit::component::tooltip::Tooltip::new(format!(
+                    "{}: {}",
+                    language::text(cx, p.name_key()),
+                    language::text(cx, p.hint_key())
+                ))
+                .build(window, cx)
             })
             .on_click(cx.listener(move |this, _, _, cx| this.restyle(move |s| s.pen = p, cx)))
         });

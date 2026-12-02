@@ -872,7 +872,10 @@ impl BrowserPanel {
         let maximized = self.card.maximized();
         let docked = self.mode() == Mode::Docked;
         let preferred_docked = self.mode == Mode::Docked;
-        let profile_label = self.profile(cx).label();
+        let profile = self.profile(cx);
+        let profile_label = profile
+            .name_part()
+            .unwrap_or_else(|| language::text(cx, profile.label_key()));
         h_flex()
             .id("browser-header")
             .h(rems(floating::HEADER / 16.))
@@ -1069,7 +1072,10 @@ impl BrowserPanel {
                     .into_iter()
                     .enumerate()
                     .map(|(ix, profile)| {
-                        let (name, kind) = profile.label();
+                        let kind = language::text(cx, profile.label_key());
+                        let label = profile
+                            .name_part()
+                            .map_or_else(|| kind.clone(), |name| format!("{name} · {kind}"));
                         let selected = profile == current;
                         Button::new(("browser-profile-pick", ix))
                             .ghost()
@@ -1079,11 +1085,7 @@ impl BrowserPanel {
                             } else {
                                 IconName::User
                             }))
-                            .label(if kind.is_empty() {
-                                name
-                            } else {
-                                format!("{name} · {kind}")
-                            })
+                            .label(label)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pick_profile(profile.clone(), cx)
                             }))
@@ -1128,7 +1130,10 @@ impl BrowserPanel {
                 )
                 .into_any_element(),
             Choosing::Clearing => {
-                let (name, _) = self.profile(cx).label();
+                let profile = self.profile(cx);
+                let name = profile
+                    .name_part()
+                    .unwrap_or_else(|| language::text(cx, profile.label_key()));
                 pane.child(div().text_sm().text_color(ui::fg()).child(format!(
                     "{} {name}{}",
                     language::text(cx, "browser.profiles.clear_prefix"),
