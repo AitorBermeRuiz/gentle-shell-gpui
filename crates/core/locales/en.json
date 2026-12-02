@@ -485,5 +485,15 @@
   "settings.about.third_party.section": "Third-party licenses",
   "settings.about.third_party.description": "The animated scenes and the Rust crates built into the app keep their own licenses.",
   "settings.about.scenes_license": "Scenes license",
-  "settings.about.dependencies": "Dependencies"
+  "settings.about.dependencies": "Dependencies",
+  "notices.title": "Notifications",
+  "notices.unread_suffix": " new",
+  "notices.mark_all_read": "Mark all read",
+  "notices.clear": "Clear",
+  "notices.empty": "No notifications",
+  "notices.ago.now": "now",
+  "notices.reach.session_gone": "session no longer open",
+  "notices.reach.session_gone.why": "The session that sent this is no longer open: its pane shows another one now.",
+  "notices.reach.pane_closed": "pane closed",
+  "notices.reach.pane_closed.why": "The pane that sent this notification was closed."
 }
