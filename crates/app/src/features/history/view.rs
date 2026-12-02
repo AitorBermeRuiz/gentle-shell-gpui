@@ -2092,7 +2092,7 @@ impl HistoryView {
                 .text_xs()
                 .text_color(ui::muted())
                 .child(Spinner::new().xsmall().color(ui::muted()))
-                .child(language::text(cx, *doing)),
+                .child(language::text(cx, doing)),
             (None, Some(Outcome::Done(text)), _) => line(
                 Some((IconName::CircleCheck, ui::success())),
                 text.clone(),
