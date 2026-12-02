@@ -2981,7 +2981,10 @@
   "date.relative.hours": " h",
   "date.relative.days": " d",
   "date.relative.weeks": " sem",
-  "date.relative.months": " mes",
-  "date.relative.years": " a",
-  "date.relative.ago": " atrás"
+  "date.relative.months.one": " mes",
+  "date.relative.months.other": " meses",
+  "date.relative.years.one": " año",
+  "date.relative.years.other": " años",
+  "date.relative.order": "ago-count",
+  "date.relative.ago": "hace "
 }

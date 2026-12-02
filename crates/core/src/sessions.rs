@@ -154,19 +154,51 @@ pub fn parse_iso_ms(s: &str) -> Option<i64> {
 
 /// "2d ago", "just now": how long ago `then_ms` was, for the lists' rows.
 /// The units and the word for the past are the catalog's
-/// (`date.relative.*`), so a language spells them its own way.
+/// (`date.relative.*`), which also says where that word goes: English after
+/// the count ("5m ago"), Spanish before it ("hace 5 min").
 pub fn relative_time(now_ms: i64, then_ms: i64, text: &dyn Fn(&'static str) -> String) -> String {
-    let ago =
-        |n: i64, unit: &'static str| format!("{n}{}{}", text(unit), text("date.relative.ago"));
+    let ago = |n: i64, unit: String| {
+        let count = format!("{n}{unit}");
+        let word = text("date.relative.ago");
+        if text("date.relative.order") == "ago-count" {
+            format!("{word}{count}")
+        } else {
+            format!("{count}{word}")
+        }
+    };
+    // The long units are named in full in a language that writes them out, so
+    // they are spelled for one and for the rest.
+    let unit =
+        |n: i64, one: &'static str, other: &'static str| text(if n == 1 { one } else { other });
     let secs = (now_ms - then_ms).max(0) / 1000;
     match secs {
         0..60 => text("date.relative.just_now"),
-        60..3600 => ago(secs / 60, "date.relative.minutes"),
-        3600..86_400 => ago(secs / 3600, "date.relative.hours"),
-        86_400..604_800 => ago(secs / 86_400, "date.relative.days"),
-        604_800..2_592_000 => ago(secs / 604_800, "date.relative.weeks"),
-        2_592_000..31_536_000 => ago(secs / 2_592_000, "date.relative.months"),
-        _ => ago(secs / 31_536_000, "date.relative.years"),
+        60..3600 => ago(secs / 60, text("date.relative.minutes")),
+        3600..86_400 => ago(secs / 3600, text("date.relative.hours")),
+        86_400..604_800 => ago(secs / 86_400, text("date.relative.days")),
+        604_800..2_592_000 => ago(secs / 604_800, text("date.relative.weeks")),
+        2_592_000..31_536_000 => {
+            let months = secs / 2_592_000;
+            ago(
+                months,
+                unit(
+                    months,
+                    "date.relative.months.one",
+                    "date.relative.months.other",
+                ),
+            )
+        }
+        _ => {
+            let years = secs / 31_536_000;
+            ago(
+                years,
+                unit(
+                    years,
+                    "date.relative.years.one",
+                    "date.relative.years.other",
+                ),
+            )
+        }
     }
 }
 
@@ -346,18 +378,31 @@ mod tests {
             "2w ago"
         );
         assert_eq!(
+            relative_time(now, now - 40 * 86_400_000, &english),
+            "1mo ago"
+        );
+        assert_eq!(
             relative_time(now, now - 400 * 86_400_000, &english),
             "1y ago"
         );
         let spanish = read("es");
         assert_eq!(relative_time(now, now - 30_000, &spanish), "ahora mismo");
-        assert_eq!(
-            relative_time(now, now - 5 * 60_000, &spanish),
-            "5 min atrás"
-        );
+        assert_eq!(relative_time(now, now - 5 * 60_000, &spanish), "hace 5 min");
         assert_eq!(
             relative_time(now, now - 2 * 86_400_000, &spanish),
-            "2 d atrás"
+            "hace 2 d"
+        );
+        assert_eq!(
+            relative_time(now, now - 35 * 86_400_000, &spanish),
+            "hace 1 mes"
+        );
+        assert_eq!(
+            relative_time(now, now - 400 * 86_400_000, &spanish),
+            "hace 1 año"
+        );
+        assert_eq!(
+            relative_time(now, now - 800 * 86_400_000, &spanish),
+            "hace 2 años"
         );
     }
 }

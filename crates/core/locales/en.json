@@ -2981,7 +2981,10 @@
   "date.relative.hours": "h",
   "date.relative.days": "d",
   "date.relative.weeks": "w",
-  "date.relative.months": "mo",
-  "date.relative.years": "y",
+  "date.relative.months.one": "mo",
+  "date.relative.months.other": "mo",
+  "date.relative.years.one": "y",
+  "date.relative.years.other": "y",
+  "date.relative.order": "count-ago",
   "date.relative.ago": " ago"
 }

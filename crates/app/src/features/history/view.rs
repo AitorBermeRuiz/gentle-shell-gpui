@@ -72,19 +72,22 @@ fn clip(text: &str, max: usize) -> String {
     format!("{cut}…")
 }
 
-/// `2d ago` → `2d`, `just now` → `now`: the row's time column.
+/// `2d ago` → `2d`, `hace 2 d` → `2 d`, `just now` → `now`: the row's time
+/// column. The count is composed once and then the language's word for the
+/// past is taken off the end it sits on, so both placements stay short.
 fn short_time(now_ms: i64, secs: i64, cx: &App) -> String {
     let read = |key: &'static str| language::text(cx, key);
     let text = relative_time(now_ms, secs * 1000, &read);
-    text.strip_suffix(read("date.relative.ago").as_str())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            if text == read("date.relative.just_now") {
-                read("date.relative.now")
-            } else {
-                text
-            }
-        })
+    if text == read("date.relative.just_now") {
+        return read("date.relative.now");
+    }
+    let word = read("date.relative.ago");
+    let short = if read("date.relative.order") == "ago-count" {
+        text.strip_prefix(word.as_str())
+    } else {
+        text.strip_suffix(word.as_str())
+    };
+    short.unwrap_or(&text).to_string()
 }
 
 /// The author's picture in a circle, else their initials; a petal dot marks
