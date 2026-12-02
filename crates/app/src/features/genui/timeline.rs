@@ -564,10 +564,7 @@ impl PanelView {
                 }) => Some(CursorStyle::ResizeLeftRight),
                 _ => None,
             },
-            empty: shown
-                .tasks
-                .is_empty()
-                .then_some("No tasks yet. Add one with +."),
+            empty: shown.tasks.is_empty().then_some("genui.timeline.empty"),
         }
     }
 

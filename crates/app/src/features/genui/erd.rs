@@ -365,10 +365,7 @@ impl PanelView {
             details,
             cursor: matches!(s.drag, Some(ErdDrag::Connect { .. }))
                 .then_some(CursorStyle::Crosshair),
-            empty: shown
-                .tables
-                .is_empty()
-                .then_some("No tables yet. Add one with +."),
+            empty: shown.tables.is_empty().then_some("genui.erd.empty"),
         }
     }
 
