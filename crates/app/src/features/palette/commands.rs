@@ -597,6 +597,12 @@ pub(super) fn command_row(command: SlashCommand, cx: &App) -> Option<Row> {
     if commands::hidden(&name) {
         return None;
     }
+    // The app's own built-ins carry a text key here; a backend command brings
+    // its own sentence.
+    let detail = match session::builtins::description_key(&name) {
+        Some(key) => language::text(cx, key),
+        None => detail,
+    };
     let (group, icon) = if name.starts_with("skill:") {
         (language::text(cx, "palette.group.skills"), IconName::Zap)
     } else if name.starts_with("gentle:") {
@@ -882,6 +888,24 @@ mod tests {
                 PaletteAction::ToggleCompactSidebar
             ))
         );
+    }
+
+    #[gpui::test]
+    fn built_in_rows_draw_the_description_of_the_interface_language(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            // Whatever sentence the row was built with, a built-in draws the
+            // catalog's text for its key.
+            let row =
+                command_row(command("compact", "session.builtins.compact", false), cx).unwrap();
+            assert_eq!(
+                row.detail,
+                "Compact the conversation context (optional: what to keep)"
+            );
+            // A backend command keeps the sentence it came with.
+            let row =
+                command_row(command("custom:command", "Third-party command", false), cx).unwrap();
+            assert_eq!(row.detail, "Third-party command");
+        });
     }
 
     #[gpui::test]
