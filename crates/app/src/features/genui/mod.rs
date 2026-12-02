@@ -655,17 +655,17 @@ impl GenUi {
         match status {
             // A review that waits for the user's decisions shows while the
             // call runs (its partial result carries the surface).
-            ToolStatus::Running if snapshot.is_none() => return view::drawing_card(&title),
+            ToolStatus::Running if snapshot.is_none() => return view::drawing_card(&title, cx),
             ToolStatus::Running => {}
             ToolStatus::Failed => return view::failed_card(&title, output),
             ToolStatus::Done => {}
         }
         if self.closed.contains(&ix) {
-            return view::superseded_row(&title, 0, true);
+            return view::superseded_row(&title, 0, true, cx);
         }
         match self.render_home(ix, &title, cx) {
             Some(live) => live,
-            None => view::superseded_row(&title, snapshot.map_or(0, |s| s.version), false),
+            None => view::superseded_row(&title, snapshot.map_or(0, |s| s.version), false, cx),
         }
     }
 
@@ -675,10 +675,10 @@ impl GenUi {
         let id = self.homes.get(&ix)?;
         let surface = self.surfaces.get(id)?;
         if self.expanded.as_ref() == Some(id) {
-            return Some(view::expanded_row(surface.clone(), title));
+            return Some(view::expanded_row(surface.clone(), title, cx));
         }
         if self.pins.contains(id) {
-            return Some(view::pinned_row(surface.clone(), title));
+            return Some(view::pinned_row(surface.clone(), title, cx));
         }
         Some(
             div()
@@ -698,6 +698,6 @@ impl GenUi {
     pub fn render_event(&self, ix: usize, details: &serde_json::Value, cx: &App) -> AnyElement {
         let title = details["title"].as_str().unwrap_or_default();
         self.render_home(ix, title, cx)
-            .unwrap_or_else(|| view::event_card(details))
+            .unwrap_or_else(|| view::event_card(details, cx))
     }
 }
