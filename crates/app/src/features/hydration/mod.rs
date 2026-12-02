@@ -21,12 +21,6 @@ const KEY: &str = "hydration";
 /// so a timer that wakes a hair early can't count the same one twice.
 const SETTLE: Duration = Duration::from_secs(1);
 
-/// What Configuration's segmented control calls each of [`INTERVALS`]. The
-/// control takes static text, so these stay as they are; the card asks
-/// [`label`] for the translated ones.
-pub const LABELS: [&str; INTERVALS.len()] =
-    ["20 min", "30 min", "45 min", "1 hour", "90 min", "2 hours"];
-
 /// The same intervals as catalog keys, for the card's text.
 const LABEL_KEYS: [&str; INTERVALS.len()] = [
     "hydration.every.20",

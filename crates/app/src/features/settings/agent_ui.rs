@@ -13,6 +13,15 @@ use crate::{
     shared::{language, ui},
 };
 
+/// What the mode is called, as the catalog key of its label.
+fn label_key(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Proactive => "settings.agents.agent_ui.choice_proactive",
+        Mode::WhenAsked => "settings.agents.agent_ui.choice_when_asked",
+        Mode::Off => "settings.agents.agent_ui.choice_off",
+    }
+}
+
 /// What each mode does, as the catalog key of its hint.
 fn hint_key(mode: Mode) -> &'static str {
     match mode {
@@ -25,7 +34,10 @@ fn hint_key(mode: Mode) -> &'static str {
 impl SettingsView {
     pub(super) fn agent_ui_section(&self, cx: &mut Context<Self>) -> Div {
         let mode = genui::mode::mode(cx);
-        let labels = Mode::ALL.map(Mode::label);
+        let labels: Vec<String> = Mode::ALL
+            .iter()
+            .map(|choice| language::text(cx, label_key(*choice)))
+            .collect();
         section(
             IconName::Shapes,
             language::text(cx, "settings.agents.agent_ui.section"),

@@ -145,6 +145,10 @@ impl SettingsView {
         on: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        let toggle = vec![
+            language::text(cx, "settings.toggle.off"),
+            language::text(cx, "settings.toggle.on"),
+        ];
         v_flex()
             .pt_2()
             .gap_0p5()
@@ -161,7 +165,7 @@ impl SettingsView {
                     )
                     .child(ui::segmented(
                         id,
-                        &["Off", "On"],
+                        &toggle,
                         Some(usize::from(on)),
                         cx.listener(move |this, index: &usize, _, cx| {
                             this.set_device_switch(switch, *index == 1, cx)

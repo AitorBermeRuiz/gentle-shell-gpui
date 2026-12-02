@@ -16,6 +16,14 @@ use crate::{
 impl SettingsView {
     pub(super) fn hydration_section(&self, cx: &mut Context<Self>) -> Div {
         let reminder = hydration::reminder(cx);
+        let toggle = vec![
+            language::text(cx, "settings.toggle.off"),
+            language::text(cx, "settings.toggle.on"),
+        ];
+        let every: Vec<String> = INTERVALS
+            .iter()
+            .map(|minutes| hydration::label(cx, *minutes))
+            .collect();
         let set = |change: fn(Reminder, usize) -> Reminder| {
             move |_: &mut Self, index: &usize, _: &mut Window, cx: &mut Context<Self>| {
                 hydration::set(change(hydration::reminder(cx), *index), cx);
@@ -31,7 +39,7 @@ impl SettingsView {
             false,
             ui::segmented(
                 "hydration-enabled",
-                &["Off", "On"],
+                &toggle,
                 Some(usize::from(reminder.enabled)),
                 cx.listener(set(|r, index| Reminder {
                     enabled: index == 1,
@@ -44,7 +52,7 @@ impl SettingsView {
             !reminder.enabled,
             ui::segmented(
                 "hydration-every",
-                &hydration::LABELS,
+                &every,
                 INTERVALS.iter().position(|m| *m == reminder.every_minutes),
                 cx.listener(set(|r, index| Reminder {
                     every_minutes: INTERVALS[index],

@@ -14,6 +14,15 @@ use crate::{
     shared::{language, ui},
 };
 
+/// The copy for each alert's row.
+fn alert_label_key(alert: notifications::Alert) -> &'static str {
+    match alert {
+        notifications::Alert::TurnEnded => "settings.notifications.alert_turn_finished",
+        notifications::Alert::NeedsYou => "settings.notifications.alert_needs_you",
+        notifications::Alert::ContextHigh => "settings.notifications.alert_context_high",
+    }
+}
+
 /// Key of the copy for each alert's switch.
 fn alert_hint_key(alert: notifications::Alert) -> &'static str {
     match alert {
@@ -34,6 +43,10 @@ fn alert_switch(
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let label = label.into();
+    let toggle = vec![
+        language::text(cx, "settings.toggle.off"),
+        language::text(cx, "settings.toggle.on"),
+    ];
     v_flex()
         .pt_2()
         .gap_0p5()
@@ -50,7 +63,7 @@ fn alert_switch(
                 )
                 .child(ui::segmented(
                     id,
-                    &["Off", "On"],
+                    &toggle,
                     Some(usize::from(on)),
                     cx.listener(move |this, index: &usize, _, cx| {
                         this.set_notification(change(*index == 1), cx)
@@ -109,7 +122,7 @@ impl SettingsView {
             };
             card = card.child(alert_switch(
                 id,
-                alert.label(),
+                language::text(cx, alert_label_key(alert)),
                 policy.sound(alert).is_some(),
                 alert_hint_key(alert),
                 !enabled,
