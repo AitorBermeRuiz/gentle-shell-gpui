@@ -25,7 +25,7 @@ use super::refs::{RefsEvent, RefsView};
 use super::{FileDrag, file_icon, status_color};
 use crate::features::git::{self, GitSnapshot};
 use crate::platform::ides;
-use crate::shared::{themes, ui};
+use crate::shared::{language, themes, ui};
 
 const ROW_HEIGHT: f32 = 26.;
 const INDENT: f32 = 14.;
@@ -46,6 +46,18 @@ pub const REVEAL: &str = if cfg!(target_os = "macos") {
 } else {
     "Reveal in File Manager"
 };
+
+/// [`REVEAL`] as a text key, so the tree's menus draw it in the interface
+/// language.
+fn reveal_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "files.tree.reveal_finder"
+    } else if cfg!(target_os = "windows") {
+        "files.tree.reveal_explorer"
+    } else {
+        "files.tree.reveal_manager"
+    }
+}
 
 actions!(
     file_tree,
@@ -881,13 +893,14 @@ impl FileTreeView {
             return;
         };
         let parent = parent_of(&path);
+        let could_not_duplicate = language::text(cx, "files.tree.could_not_duplicate");
         self.run(
             vec![parent],
             move || {
                 let dest = ops::copy_name(&path, is_dir, |p| p.symlink_metadata().is_ok());
                 ops::copy_all(&path, &dest)
                     .map(|_| dest)
-                    .map_err(|e| format!("Couldn't duplicate “{}”: {e}", file_name(&path)))
+                    .map_err(|e| format!("{could_not_duplicate} “{}”: {e}", file_name(&path)))
             },
             |this, dest, _, cx| {
                 this.selected = Some(dest);
@@ -923,12 +936,14 @@ impl FileTreeView {
             dirs.push(parent_of(&source));
         }
         let into = dir.clone();
+        let could_not_paste = language::text(cx, "files.tree.could_not_paste");
+        let no_longer_exists = language::text(cx, "files.tree.no_longer_exists");
         self.run(
             dirs,
             move || {
                 let exists = |p: &Path| p.symlink_metadata().is_ok();
                 if !exists(&source) {
-                    return Err(format!("“{}” no longer exists", file_name(&source)));
+                    return Err(format!("“{}” {no_longer_exists}", file_name(&source)));
                 }
                 let Some(dest) =
                     ops::paste_destination(&source, source.is_dir(), &into, mode, exists)?
@@ -939,7 +954,7 @@ impl FileTreeView {
                     ClipMode::Copy => ops::copy_all(&source, &dest),
                     ClipMode::Cut => ops::move_entry(&source, &dest),
                 }
-                .map_err(|e| format!("Couldn't paste “{}”: {e}", file_name(&source)))?;
+                .map_err(|e| format!("{could_not_paste} “{}”: {e}", file_name(&source)))?;
                 Ok(Some((source, dest)))
             },
             move |this, moved, _, cx| {
@@ -967,6 +982,8 @@ impl FileTreeView {
             return;
         };
         let parent = parent_of(&path);
+        let could_not_move = language::text(cx, "files.tree.could_not_move");
+        let to_trash = language::text(cx, "files.tree.to_trash");
         // Keep the place in the list: the next row, else the previous one.
         let next = self.row_index(&path).and_then(|ix| {
             let depth = self.rows[ix].depth;
@@ -984,7 +1001,7 @@ impl FileTreeView {
             move || {
                 ops::trash(&path)
                     .map(|_| path.clone())
-                    .map_err(|e| format!("Couldn't move “{}” to the Trash: {e}", file_name(&path)))
+                    .map_err(|e| format!("{could_not_move} “{}” {to_trash}: {e}", file_name(&path)))
             },
             move |this, path, _, cx| {
                 this.forget(&path);
@@ -1085,8 +1102,18 @@ impl FileTreeView {
         {
             self.load_dir(dir.clone(), cx);
         }
-        let placeholder = if is_dir { "Folder name" } else { "File name" };
-        self.begin_edit(EditTarget::New { dir, is_dir }, "", placeholder, window, cx);
+        let placeholder = if is_dir {
+            language::text(cx, "files.tree.folder_name")
+        } else {
+            language::text(cx, "files.tree.file_name")
+        };
+        self.begin_edit(
+            EditTarget::New { dir, is_dir },
+            "",
+            &placeholder,
+            window,
+            cx,
+        );
         if let Some(ix) = self
             .rows
             .iter()
@@ -1100,7 +1127,7 @@ impl FileTreeView {
         &mut self,
         target: EditTarget,
         value: &str,
-        placeholder: &'static str,
+        placeholder: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1164,12 +1191,13 @@ impl FileTreeView {
                     return;
                 }
                 let to = from.with_file_name(name);
+                let could_not_rename = language::text(cx, "files.tree.could_not_rename");
                 self.run(
                     vec![parent_of(&from)],
                     move || {
                         ops::rename(&from, &to)
                             .map(|_| (from.clone(), to))
-                            .map_err(|e| format!("Couldn't rename “{}”: {e}", file_name(&from)))
+                            .map_err(|e| format!("{could_not_rename} “{}”: {e}", file_name(&from)))
                     },
                     |this, (from, to), _, cx| {
                         this.moved(&from, &to);
@@ -1200,12 +1228,15 @@ impl FileTreeView {
                     }
                 };
                 let created = path.clone();
+                let could_not_create = language::text(cx, "files.tree.could_not_create");
                 self.run(
                     vec![dir.clone()],
                     move || {
                         ops::create(&created, is_dir)
                             .map(|_| created.clone())
-                            .map_err(|e| format!("Couldn't create “{}”: {e}", file_name(&created)))
+                            .map_err(|e| {
+                                format!("{could_not_create} “{}”: {e}", file_name(&created))
+                            })
                     },
                     move |this, path, _, cx| {
                         // `a/b/c.rs` shows with its new folders open.
@@ -1384,9 +1415,9 @@ impl FileTreeView {
     fn render_files(&self, cx: &mut Context<Self>) -> AnyElement {
         let body = if self.rows.is_empty() {
             let text = if self.children.contains_key(&self.root) {
-                "This folder is empty"
+                language::text(cx, "files.tree.empty")
             } else {
-                "Loading…"
+                language::text(cx, "files.tree.loading")
             };
             empty_state(IconName::FolderOpen, text).into_any_element()
         } else {
@@ -1459,7 +1490,7 @@ impl FileTreeView {
             .child(body)
             .vertical_scrollbar(&self.scroll)
             .context_menu(move |menu, window, cx| match tree.upgrade() {
-                Some(tree) => tree.read(cx).context_menu(menu, window.rem_size()),
+                Some(tree) => tree.read(cx).context_menu(menu, cx, window.rem_size()),
                 None => menu,
             })
             .into_any_element()
@@ -1468,11 +1499,11 @@ impl FileTreeView {
     /// The right-click menu for the target entry, Tern's layout: open,
     /// paths, reveal, edit, trash. Items dispatch the tree's actions, so the
     /// shortcuts show beside them.
-    fn context_menu(&self, menu: PopupMenu, rem_size: Pixels) -> PopupMenu {
+    fn context_menu(&self, menu: PopupMenu, cx: &App, rem_size: Pixels) -> PopupMenu {
         let (_, is_dir) = self.target();
         let entry = self.target_entry().is_some();
-        let item = |label: &'static str, icon: IconName, action: Box<dyn Action>| {
-            PopupMenuItem::new(label)
+        let item = |key: &'static str, icon: IconName, action: Box<dyn Action>| {
+            PopupMenuItem::new(language::text(cx, key))
                 .icon(Icon::new(icon))
                 .action(action)
         };
@@ -1480,26 +1511,30 @@ impl FileTreeView {
             .action_context(self.focus.clone())
             .min_w(rems(250. / 16.).to_pixels(rem_size));
         let menu = if is_dir {
-            menu.item(item("New File…", IconName::FilePlus, Box::new(NewFile)))
-                .item(item(
-                    "New Folder…",
-                    IconName::FolderPlus,
-                    Box::new(NewFolder),
-                ))
+            menu.item(item(
+                "files.tree.menu_new_file",
+                IconName::FilePlus,
+                Box::new(NewFile),
+            ))
+            .item(item(
+                "files.tree.menu_new_folder",
+                IconName::FolderPlus,
+                Box::new(NewFolder),
+            ))
         } else {
-            menu.item(item("Open", IconName::File, Box::new(Open)))
+            menu.item(item("files.tree.menu_open", IconName::File, Box::new(Open)))
                 .item(item(
-                    "Open to the Side",
+                    "files.tree.menu_open_side",
                     IconName::Columns2,
                     Box::new(OpenToSide),
                 ))
                 .item(item(
-                    "Open in New Tab",
+                    "files.tree.menu_open_tab",
                     IconName::Plus,
                     Box::new(OpenInNewTab),
                 ))
                 .item(item(
-                    "Open with Default App",
+                    "files.tree.menu_open_default",
                     IconName::ArrowUpRight,
                     Box::new(OpenWithDefaultApp),
                 ))
@@ -1507,38 +1542,62 @@ impl FileTreeView {
         let menu = menu
             .separator()
             .item(item(
-                "Insert Path",
+                "files.tree.menu_insert_path",
                 IconName::Terminal,
                 Box::new(InsertPath),
             ))
-            .item(item("Copy Path", IconName::Copy, Box::new(CopyPath)))
             .item(item(
-                "Copy Relative Path",
+                "files.tree.menu_copy_path",
+                IconName::Copy,
+                Box::new(CopyPath),
+            ))
+            .item(item(
+                "files.tree.menu_copy_rel_path",
                 IconName::Copy,
                 Box::new(CopyRelativePath),
             ))
             .separator()
             .item(item(
-                REVEAL,
+                reveal_key(),
                 IconName::FolderInput,
                 Box::new(RevealInFinder),
             ))
             .separator();
         let menu = if entry {
-            menu.item(item("Rename…", IconName::Pencil, Box::new(Rename)))
-                .item(item("Duplicate", IconName::CopyPlus, Box::new(Duplicate)))
-                .item(item("Cut", IconName::Scissors, Box::new(CutEntry)))
-                .item(item("Copy", IconName::Copy, Box::new(CopyEntry)))
+            menu.item(item(
+                "files.tree.menu_rename",
+                IconName::Pencil,
+                Box::new(Rename),
+            ))
+            .item(item(
+                "files.tree.menu_duplicate",
+                IconName::CopyPlus,
+                Box::new(Duplicate),
+            ))
+            .item(item(
+                "files.tree.menu_cut",
+                IconName::Scissors,
+                Box::new(CutEntry),
+            ))
+            .item(item(
+                "files.tree.menu_copy",
+                IconName::Copy,
+                Box::new(CopyEntry),
+            ))
         } else {
             menu
         };
         let menu = menu.item(
-            item("Paste", IconName::ClipboardPaste, Box::new(PasteEntry))
-                .disabled(self.clipboard.is_none()),
+            item(
+                "files.tree.menu_paste",
+                IconName::ClipboardPaste,
+                Box::new(PasteEntry),
+            )
+            .disabled(self.clipboard.is_none()),
         );
         if entry {
             menu.separator().item(item(
-                "Move to Trash",
+                "files.tree.menu_trash",
                 IconName::Trash,
                 Box::new(MoveToTrash),
             ))
@@ -1548,7 +1607,13 @@ impl FileTreeView {
     }
 
     /// The ⋯ menu: view options for the whole tree.
-    fn more_menu(&self, menu: PopupMenu, tree: WeakEntity<Self>, rem_size: Pixels) -> PopupMenu {
+    fn more_menu(
+        &self,
+        menu: PopupMenu,
+        tree: WeakEntity<Self>,
+        cx: &App,
+        rem_size: Pixels,
+    ) -> PopupMenu {
         let act = |f: fn(&mut Self, &mut Context<Self>)| {
             let tree = tree.clone();
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -1559,17 +1624,17 @@ impl FileTreeView {
         let menu = menu
             .min_w(rems(220. / 16.).to_pixels(rem_size))
             .item(
-                PopupMenuItem::new("Refresh")
+                PopupMenuItem::new(language::text(cx, "files.tree.refresh"))
                     .icon(Icon::new(IconName::RefreshCw))
                     .on_click(act(Self::refresh)),
             )
             .item(
-                PopupMenuItem::new("Collapse All")
+                PopupMenuItem::new(language::text(cx, "files.tree.collapse_all"))
                     .icon(Icon::new(IconName::ChevronsDownUp))
                     .on_click(act(Self::collapse_all)),
             )
             .item(
-                PopupMenuItem::new(REVEAL)
+                PopupMenuItem::new(language::text(cx, reveal_key()))
                     .icon(Icon::new(IconName::FolderInput))
                     .on_click({
                         let root = root.clone();
@@ -1577,15 +1642,21 @@ impl FileTreeView {
                     }),
             )
             .separator();
+        let open_in = language::text(cx, "files.tree.open_in");
+        let could_not_open = language::text(cx, "files.tree.could_not_open");
         let menu = self.ides.iter().fold(menu, |menu, ide| {
             let (ide, root) = (ide.clone(), root.clone());
+            let could_not_open = could_not_open.clone();
             menu.item(
-                PopupMenuItem::new(format!("Open in {}", ide.name))
+                PopupMenuItem::new(format!("{open_in} {}", ide.name))
                     .icon(Icon::new(IconName::CodeXml))
                     .on_click(move |_, window, cx| {
                         if let Err(err) = ides::open(&ide, &root) {
                             window.push_notification(
-                                Notification::error(format!("Couldn't open {}: {err}", ide.name)),
+                                Notification::error(format!(
+                                    "{could_not_open} {}: {err}",
+                                    ide.name
+                                )),
                                 cx,
                             );
                         }
@@ -1598,13 +1669,13 @@ impl FileTreeView {
             menu.separator()
         };
         menu.item(
-            PopupMenuItem::new("Show Ignored Files")
+            PopupMenuItem::new(language::text(cx, "files.tree.show_ignored"))
                 .checked(self.show_ignored)
                 .on_click(act(Self::toggle_ignored)),
         )
     }
 
-    fn header_button(id: &'static str, icon: IconName, tooltip: &'static str) -> Button {
+    fn header_button(id: &'static str, icon: IconName, tooltip: String) -> Button {
         Button::new(id)
             .ghost()
             .xsmall()
@@ -1631,6 +1702,7 @@ impl Render for FileTreeView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let files = self.tab == Tab::Files;
         let tree = cx.entity().downgrade();
+        let change_folder = language::text(cx, "files.tree.change_folder");
         let header = h_flex()
             .h(rems(40. / 16.))
             .pl_3()
@@ -1659,31 +1731,43 @@ impl Render for FileTreeView {
                             .text_color(ui::fg())
                             .child(self.name.clone()),
                     )
-                    .tooltip(|window, cx| Tooltip::new("Change folder").build(window, cx))
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(change_folder.clone()).build(window, cx)
+                    })
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(FileTreeEvent::ChooseFolder))),
             )
             .when(files, |d| {
                 d.child(
-                    Self::header_button("file-tree-new-file", IconName::FilePlus, "New File")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.start_new(false, window, cx)),
-                        ),
+                    Self::header_button(
+                        "file-tree-new-file",
+                        IconName::FilePlus,
+                        language::text(cx, "files.tree.new_file"),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.start_new(false, window, cx))),
                 )
                 .child(
-                    Self::header_button("file-tree-new-folder", IconName::FolderPlus, "New Folder")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.start_new(true, window, cx)),
-                        ),
+                    Self::header_button(
+                        "file-tree-new-folder",
+                        IconName::FolderPlus,
+                        language::text(cx, "files.tree.new_folder"),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.start_new(true, window, cx))),
                 )
                 .child(
-                    Self::header_button("file-tree-more", IconName::Ellipsis, "More")
-                        .dropdown_menu(move |menu, window, cx| match tree.upgrade() {
+                    Self::header_button(
+                        "file-tree-more",
+                        IconName::Ellipsis,
+                        language::text(cx, "files.tree.more"),
+                    )
+                    .dropdown_menu(move |menu, window, cx| {
+                        match tree.upgrade() {
                             Some(view) => {
                                 view.read(cx)
-                                    .more_menu(menu, tree.clone(), window.rem_size())
+                                    .more_menu(menu, tree.clone(), cx, window.rem_size())
                             }
                             None => menu,
-                        }),
+                        }
+                    }),
                 )
             });
         // Only the visible tab polls git, so the badge reads whichever one is
@@ -1732,7 +1816,7 @@ impl Render for FileTreeView {
                         div()
                             .text_size(rems(12.5 / 16.))
                             .text_color(ui::faint())
-                            .child("Search files"),
+                            .child(language::text(cx, "files.tree.search")),
                     ),
             )
         });
@@ -1746,7 +1830,9 @@ impl Render for FileTreeView {
                     .shown()
                     .branch
                     .clone()
-                    .unwrap_or_else(|| "detached".into());
+                    .unwrap_or_else(|| language::text(cx, "files.tree.detached"));
+                let branches_tip = language::text(cx, "files.tree.tip_branches");
+                let changes_tip = language::text(cx, "files.tree.tip_changes");
                 let changed = change_count;
                 h_flex()
                     .flex_none()
@@ -1766,7 +1852,9 @@ impl Render for FileTreeView {
                             .cursor_pointer()
                             .text_color(ui::muted())
                             .hover(|s| s.text_color(ui::fg()))
-                            .tooltip(|window, cx| Tooltip::new("Branches").build(window, cx))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(branches_tip.clone()).build(window, cx)
+                            })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.set_tab(Tab::Branches, window, cx)
                             }))
@@ -1798,14 +1886,16 @@ impl Render for FileTreeView {
                                 ui::faint()
                             })
                             .hover(|s| s.text_color(ui::fg()))
-                            .tooltip(|window, cx| Tooltip::new("Changes").build(window, cx))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(changes_tip.clone()).build(window, cx)
+                            })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.set_tab(Tab::Changes, window, cx)
                             }))
                             .child(if changed > 0 {
                                 format!("±{changed}")
                             } else {
-                                "clean".to_string()
+                                language::text(cx, "files.tree.clean")
                             }),
                     )
             });
@@ -1858,7 +1948,7 @@ fn row_shell(id: SharedString, depth: usize, highlighted: bool) -> Stateful<Div>
         })
 }
 
-fn empty_state(icon: IconName, text: &'static str) -> Div {
+fn empty_state(icon: IconName, text: String) -> Div {
     v_flex()
         .flex_1()
         .items_center()

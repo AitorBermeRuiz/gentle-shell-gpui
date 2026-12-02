@@ -26,7 +26,7 @@ use gpui_kit::*;
 
 use super::status_color;
 use crate::features::git::{self, ChangeGroup, EntryKind, StatusEntry, WorkTree};
-use crate::shared::{themes, ui};
+use crate::shared::{language, themes, ui};
 
 const POLL: Duration = Duration::from_secs(3);
 const ROW_HEIGHT: f32 = 26.;
@@ -158,7 +158,7 @@ pub struct ChangesView {
     stash_message: Entity<InputState>,
     amend: bool,
     generating: bool,
-    /// What a running commit/push is doing, for the status line.
+    /// What a running commit/push is doing, for the status line: a text key.
     busy: Option<&'static str>,
     error: Option<String>,
     visible: bool,
@@ -185,14 +185,19 @@ impl Focusable for ChangesView {
 
 impl ChangesView {
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let summary = cx.new(|cx| InputState::new(window, cx).placeholder("Summary"));
+        let summary = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "files.changes.summary_placeholder"))
+        });
         let description = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 8)
-                .placeholder("Why this change…")
+                .placeholder(language::text(cx, "files.changes.description_placeholder"))
         });
-        let stash_message =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Message (optional)"));
+        let stash_message = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "files.changes.message_placeholder"))
+        });
         let focus = cx.focus_handle();
         // The primary button reads "Generate" until a summary exists.
         let subscriptions = vec![cx.subscribe(&summary, |_, _, event: &InputEvent, cx| {
@@ -273,16 +278,20 @@ impl ChangesView {
     /// The line over the list saying where the changes are: another
     /// worktree the focused tab works in, or the repository the root is
     /// nested in.
-    fn location(&self) -> Option<String> {
+    fn location(&self, cx: &App) -> Option<String> {
         let repo = self.repo.as_ref()?.as_ref()?;
         match &self.worktree_label {
-            Some(label) if self.worktree.as_ref() == Some(&repo.toplevel) => {
-                Some(format!("Worktree: {label}"))
-            }
-            _ => repo
-                .repository
-                .as_ref()
-                .map(|path| format!("Repository: {path}")),
+            Some(label) if self.worktree.as_ref() == Some(&repo.toplevel) => Some(format!(
+                "{} {label}",
+                language::text(cx, "files.changes.worktree")
+            )),
+            _ => repo.repository.as_ref().map(|path| {
+                format!(
+                    "{} {}",
+                    language::text(cx, "files.changes.repository"),
+                    path.display()
+                )
+            }),
         }
     }
 
@@ -635,25 +644,29 @@ impl ChangesView {
             .next()
             .unwrap_or(&entry.path)
             .to_string();
-        let title = format!("Discard changes to \u{201c}{name}\u{201d}?");
-        let description = match (group, entry.index) {
-            (ChangeGroup::Untracked, _) => "The untracked file is deleted.",
-            (ChangeGroup::Unstaged, _) => "Unstaged edits go back to the staged version.",
-            (ChangeGroup::Staged, 'A' | 'C') => {
-                "The new file is removed from the index and deleted."
-            }
-            (ChangeGroup::Staged, _) => {
-                "The file goes back to the last commit, staged edits included."
-            }
+        let title = format!(
+            "{} \u{201c}{name}\u{201d}?",
+            language::text(cx, "files.changes.discard_title")
+        );
+        let why = match (group, entry.index) {
+            (ChangeGroup::Untracked, _) => "files.changes.discard_untracked",
+            (ChangeGroup::Unstaged, _) => "files.changes.discard_unstaged",
+            (ChangeGroup::Staged, 'A' | 'C') => "files.changes.discard_new_staged",
+            (ChangeGroup::Staged, _) => "files.changes.discard_staged",
         };
-        let description = format!("{description} This can't be undone.");
+        let description = format!(
+            "{} {}",
+            language::text(cx, why),
+            language::text(cx, "files.changes.discard_no_undo")
+        );
+        let discard = language::text(cx, "files.changes.discard");
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, entry) = (this.clone(), entry.clone());
             alert
                 .title(title.clone())
                 .description(description.clone())
-                .ok_text("Discard")
+                .ok_text(discard.clone())
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
@@ -673,18 +686,19 @@ impl ChangesView {
         let input = self.stash_message.clone();
         let this = cx.entity().downgrade();
         let first = Cell::new(true);
+        let title = language::text(cx, "files.changes.stash_title");
+        let why = language::text(cx, "files.changes.stash_why");
+        let stash = language::text(cx, "files.changes.stash");
         window.open_alert_dialog(cx, move |alert, window, cx| {
             if first.replace(false) {
                 input.update(cx, |state, cx| state.focus(window, cx));
             }
             let (this, message) = (this.clone(), input.clone());
             alert
-                .title("Stash all changes")
-                .description(
-                    "Staged, unstaged and untracked changes move to a new stash and the working tree is left clean.",
-                )
+                .title(title.clone())
+                .description(why.clone())
                 .child(div().pt_2().child(Input::new(&input).small()))
-                .ok_text("Stash")
+                .ok_text(stash.clone())
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     let message = message.read(cx).value().to_string();
@@ -720,7 +734,7 @@ impl ChangesView {
         };
         let summary = self.summary_text(cx);
         if summary.is_empty() && !self.amend {
-            self.error = Some("Write a summary, or let Gentle Shell write it".into());
+            self.error = Some(language::text(cx, "files.changes.no_summary"));
             cx.notify();
             return;
         }
@@ -728,10 +742,11 @@ impl ChangesView {
         let amend = self.amend;
         let root = self.root.clone();
         self.busy = Some(if push {
-            "Committing and pushing…"
+            "files.changes.committing_push"
         } else {
-            "Committing…"
+            "files.changes.committing"
         });
+        let push_failed = language::text(cx, "files.changes.push_failed");
         self.error = None;
         cx.notify();
         self._commit = cx.spawn_in(window, async move |this, cx| {
@@ -743,8 +758,7 @@ impl ChangesView {
                         git::commit(&toplevel, &summary, &description, amend).and_then(|()| {
                             committed = true;
                             if push {
-                                git::push(&toplevel)
-                                    .map_err(|e| format!("Committed, but the push failed: {e}"))
+                                git::push(&toplevel).map_err(|e| format!("{push_failed} {e}"))
                             } else {
                                 Ok(())
                             }
@@ -840,7 +854,7 @@ impl ChangesView {
 
     fn render_header(&self, cx: &mut Context<Self>) -> Div {
         let has_changes = self.change_count() > 0;
-        let mode = |id: &'static str, icon: IconName, tree: bool, tip: &'static str| {
+        let mode = |id: &'static str, icon: IconName, tree: bool, tip: String| {
             let active = self.tree_mode == tree;
             div()
                 .id(id)
@@ -888,7 +902,7 @@ impl ChangesView {
                     .text_size(rems(13.5 / 16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ui::fg())
-                    .child("Working tree"),
+                    .child(language::text(cx, "files.changes.working_tree")),
             )
             .child(
                 h_flex()
@@ -897,12 +911,17 @@ impl ChangesView {
                     .gap(px(2.))
                     .rounded_lg()
                     .bg(ui::well())
-                    .child(mode("changes-mode-list", IconName::List, false, "List"))
+                    .child(mode(
+                        "changes-mode-list",
+                        IconName::List,
+                        false,
+                        language::text(cx, "files.changes.list"),
+                    ))
                     .child(mode(
                         "changes-mode-tree",
                         IconName::ListTree,
                         true,
-                        "Group by folder",
+                        language::text(cx, "files.changes.group_by_folder"),
                     )),
             )
             .child(
@@ -910,7 +929,7 @@ impl ChangesView {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::Archive))
-                    .tooltip("Stash all changes")
+                    .tooltip(language::text(cx, "files.changes.stash_title"))
                     .disabled(!has_changes)
                     .on_click(cx.listener(|this, _, window, cx| this.open_stash(window, cx))),
             )
@@ -924,10 +943,24 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) -> Div {
         let (label, action, id) = match group {
-            ChangeGroup::Staged => ("Staged", "Unstage all", "changes-unstage-all"),
-            ChangeGroup::Unstaged => ("Unstaged", "Stage all", "changes-stage-all"),
-            ChangeGroup::Untracked => ("Untracked", "Stage all", "changes-stage-untracked"),
+            ChangeGroup::Staged => (
+                "files.changes.staged",
+                "files.changes.unstage_all",
+                "changes-unstage-all",
+            ),
+            ChangeGroup::Unstaged => (
+                "files.changes.unstaged",
+                "files.changes.stage_all",
+                "changes-stage-all",
+            ),
+            ChangeGroup::Untracked => (
+                "files.changes.untracked",
+                "files.changes.stage_all",
+                "changes-stage-untracked",
+            ),
         };
+        let label = language::text(cx, label);
+        let action = language::text(cx, action);
         let all = move |this: &mut Self, cx: &mut Context<Self>| match group {
             ChangeGroup::Staged => this.git_op(git::unstage_all, cx),
             ChangeGroup::Unstaged => this.git_op(git::stage_tracked, cx),
@@ -956,7 +989,7 @@ impl ChangesView {
                     .small()
                     .checked(group == ChangeGroup::Staged && !empty)
                     .disabled(empty)
-                    .tooltip(action)
+                    .tooltip(action.clone())
                     .on_click(move |_, _, cx| {
                         let _ = weak.update(cx, |this, cx| all(this, cx));
                     }),
@@ -1225,7 +1258,7 @@ impl ChangesView {
                 )
             })
             .on_click(cx.listener(move |this, _, _, cx| this.click_entry(&path, group, cx)))
-            .context_menu(move |menu, _, _| {
+            .context_menu(move |menu, _, cx| {
                 let entry = menu_entry.clone();
                 let deleted = match group {
                     ChangeGroup::Staged => entry.index == 'D',
@@ -1257,16 +1290,19 @@ impl ChangesView {
                     }
                 };
                 menu.item(
-                    PopupMenuItem::new("Open file")
+                    PopupMenuItem::new(language::text(cx, "files.changes.open_file"))
                         .icon(Icon::new(IconName::File))
                         .disabled(deleted)
                         .on_click(open),
                 )
                 .item(
-                    PopupMenuItem::new(match group {
-                        ChangeGroup::Staged => "Unstage",
-                        ChangeGroup::Unstaged | ChangeGroup::Untracked => "Stage",
-                    })
+                    PopupMenuItem::new(language::text(
+                        cx,
+                        match group {
+                            ChangeGroup::Staged => "files.changes.unstage",
+                            ChangeGroup::Unstaged | ChangeGroup::Untracked => "files.changes.stage",
+                        },
+                    ))
                     .icon(Icon::new(match group {
                         ChangeGroup::Staged => IconName::Minus,
                         ChangeGroup::Unstaged | ChangeGroup::Untracked => IconName::Plus,
@@ -1275,7 +1311,7 @@ impl ChangesView {
                 )
                 .separator()
                 .item(
-                    PopupMenuItem::new("Discard changes…")
+                    PopupMenuItem::new(language::text(cx, "files.changes.discard_menu"))
                         .icon(Icon::new(IconName::Undo2))
                         .disabled(entry.kind == EntryKind::Conflict)
                         .on_click(discard),
@@ -1287,15 +1323,26 @@ impl ChangesView {
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let repo = match &self.repo {
             None => {
-                return empty_state(IconName::RefreshCw, "Reading git status…").into_any_element();
+                return empty_state(
+                    IconName::RefreshCw,
+                    language::text(cx, "files.changes.reading_status"),
+                )
+                .into_any_element();
             }
             Some(None) => {
-                return empty_state(IconName::GitBranch, "Not a git repository").into_any_element();
+                return empty_state(
+                    IconName::GitBranch,
+                    language::text(cx, "files.not_a_git_repo"),
+                )
+                .into_any_element();
             }
             Some(Some(repo)) => repo,
         };
         if repo.tree.entries.is_empty() {
-            let clean = empty_state(IconName::CircleCheck, "Working tree clean");
+            let clean = empty_state(
+                IconName::CircleCheck,
+                language::text(cx, "files.changes.clean"),
+            );
             if !self.offers_stashes || repo.stashes == 0 {
                 return clean.into_any_element();
             }
@@ -1305,8 +1352,8 @@ impl ChangesView {
                         .outline()
                         .small()
                         .icon(Icon::new(IconName::Archive))
-                        .label("Show stashes")
-                        .tooltip("Open the stashes in Branches")
+                        .label(language::text(cx, "files.changes.show_stashes"))
+                        .tooltip(language::text(cx, "files.changes.show_stashes_why"))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesEvent::ShowStashes))),
                 )
                 .into_any_element();
@@ -1344,9 +1391,15 @@ impl ChangesView {
         // "Generate" alone keeps the footer inside the sidebar; the tooltip
         // and the menu spell out "Generate message".
         let (primary_label, primary_tip) = if writes {
-            ("Generate", "Generate message")
+            (
+                language::text(cx, "files.changes.generate"),
+                language::text(cx, "files.changes.generate_message"),
+            )
         } else {
-            ("Commit", "Commit")
+            (
+                language::text(cx, "files.changes.commit"),
+                language::text(cx, "files.changes.commit"),
+            )
         };
         let working = self.busy.is_some() || self.generating;
         let weak = cx.entity().downgrade();
@@ -1398,9 +1451,7 @@ impl ChangesView {
                                     .icon(Icon::new(IconName::Sparkles))
                                     .loading(self.generating)
                                     .disabled(!ready || working || !staged)
-                                    .tooltip(
-                                        "Write the message from the staged diff with Gentle Shell",
-                                    )
+                                    .tooltip(language::text(cx, "files.changes.write_message_why"))
                                     .on_click(
                                         cx.listener(|this, _, window, cx| {
                                             this.generate(window, cx)
@@ -1411,10 +1462,10 @@ impl ChangesView {
                                 Button::new("changes-amend")
                                     .ghost()
                                     .xsmall()
-                                    .label("Amend")
+                                    .label(language::text(cx, "files.changes.amend"))
                                     .selected(self.amend)
                                     .disabled(!ready || working)
-                                    .tooltip("Rewrite the last commit instead of making a new one")
+                                    .tooltip(language::text(cx, "files.changes.amend_why"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_amend(window, cx)
                                     })),
@@ -1431,11 +1482,20 @@ impl ChangesView {
                                     .text_size(rems(11.5 / 16.))
                                     .text_color(ui::muted())
                                     .when_some(self.busy, |d, busy| {
-                                        d.child(Spinner::new().xsmall().color(ui::accent()))
-                                            .child(div().min_w_0().truncate().child(busy))
+                                        d.child(Spinner::new().xsmall().color(ui::accent())).child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(language::text(cx, busy)),
+                                        )
                                     })
                                     .when(self.generating, |d| {
-                                        d.child(div().min_w_0().truncate().child("Writing…"))
+                                        d.child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(language::text(cx, "files.changes.writing")),
+                                        )
                                     }),
                             ),
                     )
@@ -1459,28 +1519,32 @@ impl ChangesView {
                                         cx.listener(|this, _, window, cx| this.primary(window, cx)),
                                     ),
                             )
-                            .dropdown_menu(move |menu, _, _| {
+                            .dropdown_menu(move |menu, _, cx| {
                                 let item =
-                                    |label: &'static str, icon: IconName, push: Option<bool>| {
+                                    |key: &'static str, icon: IconName, push: Option<bool>| {
                                         let weak = weak.clone();
-                                        PopupMenuItem::new(label).icon(Icon::new(icon)).on_click(
-                                            move |_, window, cx| {
+                                        PopupMenuItem::new(language::text(cx, key))
+                                            .icon(Icon::new(icon))
+                                            .on_click(move |_, window, cx| {
                                                 let _ = weak.update(cx, |this, cx| match push {
                                                     Some(push) => this.commit(push, window, cx),
                                                     None => this.generate(window, cx),
                                                 });
-                                            },
-                                        )
+                                            })
                                     };
                                 menu.item(item(
-                                    "Commit",
+                                    "files.changes.commit",
                                     IconName::GitCommitHorizontal,
                                     Some(false),
                                 ))
-                                .item(item("Commit & Push", IconName::Upload, Some(true)))
+                                .item(item(
+                                    "files.changes.commit_push",
+                                    IconName::Upload,
+                                    Some(true),
+                                ))
                                 .separator()
                                 .item(item(
-                                    "Generate message",
+                                    "files.changes.generate_message",
                                     IconName::Sparkles,
                                     None,
                                 ))
@@ -1523,7 +1587,7 @@ impl Render for ChangesView {
             .on_action(cx.listener(Self::stage_selected))
             .on_action(cx.listener(Self::unstage_selected))
             .child(self.render_header(cx))
-            .when_some(self.location(), |d, line| {
+            .when_some(self.location(cx), |d, line| {
                 // The tail (the repository's or worktree's own name) is what
                 // a narrow sidebar cuts, so the tooltip carries the whole line.
                 let tip = line.clone();
@@ -1574,7 +1638,7 @@ fn status_badge(badge: char) -> Div {
         .child(badge.to_string())
 }
 
-fn empty_state(icon: IconName, text: &'static str) -> Div {
+fn empty_state(icon: IconName, text: String) -> Div {
     v_flex()
         .flex_1()
         .items_center()
