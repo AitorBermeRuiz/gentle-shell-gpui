@@ -2835,5 +2835,20 @@
   "app_update.error.one_app": "el archivo debería tener exactamente un .app",
   "app_update.error.no_macos_binary": "no tiene Contents/MacOS/gentle-shell-gpui",
   "app_update.error.archive_missing": "el archivo no tiene",
-  "app_update.error.no_data_dir": "no hay directorio de datos"
+  "app_update.error.no_data_dir": "no hay directorio de datos",
+  "menu.actual_size": "Tamaño real",
+  "menu.close_pane": "Cerrar panel",
+  "menu.close_tab": "Cerrar pestaña",
+  "menu.configuration": "Configuración…",
+  "menu.new_canvas_tab": "Pestaña de lienzo nueva",
+  "menu.new_pane_tiled": "Panel nuevo (en mosaico)",
+  "menu.new_tab": "Pestaña nueva",
+  "menu.new_terminal_tab": "Pestaña de terminal nueva",
+  "menu.quit": "Salir de Gentle Shell",
+  "menu.reopen_closed_pane": "Reabrir el panel cerrado",
+  "menu.split_down": "Dividir abajo",
+  "menu.split_right": "Dividir a la derecha",
+  "menu.toggle_sidebar": "Mostrar u ocultar la barra de Archivos",
+  "menu.zoom_in": "Acercar",
+  "menu.zoom_out": "Alejar"
 }

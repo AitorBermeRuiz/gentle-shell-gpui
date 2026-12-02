@@ -2835,5 +2835,20 @@
   "app_update.error.one_app": "the archive should hold exactly one .app",
   "app_update.error.no_macos_binary": "has no Contents/MacOS/gentle-shell-gpui",
   "app_update.error.archive_missing": "the archive has no",
-  "app_update.error.no_data_dir": "no data directory"
+  "app_update.error.no_data_dir": "no data directory",
+  "menu.actual_size": "Actual Size",
+  "menu.close_pane": "Close Pane",
+  "menu.close_tab": "Close Tab",
+  "menu.configuration": "Configuration…",
+  "menu.new_canvas_tab": "New Canvas Tab",
+  "menu.new_pane_tiled": "New Pane (Tiled)",
+  "menu.new_tab": "New Tab",
+  "menu.new_terminal_tab": "New Terminal Tab",
+  "menu.quit": "Quit Gentle Shell",
+  "menu.reopen_closed_pane": "Reopen Closed Pane",
+  "menu.split_down": "Split Down",
+  "menu.split_right": "Split Right",
+  "menu.toggle_sidebar": "Toggle Sidebar",
+  "menu.zoom_in": "Zoom In",
+  "menu.zoom_out": "Zoom Out"
 }
