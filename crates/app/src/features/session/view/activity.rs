@@ -12,6 +12,7 @@ use gpui_kit::*;
 use super::{TINY, clock, composer_width};
 use crate::features::session::SessionView;
 use crate::features::session::agents::now_ms;
+use crate::shared::language;
 use crate::shared::ui;
 use gentle_core::gentle_state::JobOutcome;
 use gentle_core::tools;
@@ -64,11 +65,10 @@ impl SessionView {
                 }
                 _ => None,
             });
-        let provider = self
-            .models
-            .current
-            .as_ref()
-            .map_or_else(|| "the agent".to_string(), |m| m.provider.clone());
+        let provider = self.models.current.as_ref().map_or_else(
+            || language::text(cx, "session.activity.the_agent"),
+            |m| m.provider.clone(),
+        );
         let sections = self.desktop.sections();
         // Gentle Shell's own ODD phase (`implementing…`) when its session feed
         // reports one; the phase inferred from tool calls otherwise.
@@ -81,11 +81,21 @@ impl SessionView {
             .map(|question| {
                 let text = gentle_core::text::first_line(&question.question, 80);
                 if question.terminal_only {
-                    format!("Answer in Gentle Shell's terminal: {text}")
+                    format!(
+                        "{} {text}",
+                        language::text(cx, "session.activity.answer_in_terminal.prefix")
+                    )
                 } else {
-                    format!("Waiting for an answer: {text}")
+                    format!(
+                        "{} {text}",
+                        language::text(cx, "session.activity.waiting_answer.prefix")
+                    )
                 }
             });
+
+        let stopping_word = language::text(cx, "session.activity.stopping");
+        let waiting_for = language::text(cx, "session.activity.waiting.prefix");
+        let working = language::text(cx, "session.activity.working");
 
         let left = h_flex()
             .flex_1()
@@ -123,11 +133,15 @@ impl SessionView {
                 })
                 .child(div().h(rems(10. / 16.)).w(px(1.)).bg(ui::border_strong()))
                 .map(|this| match (waiting, feed_phase, self.activity.phase) {
-                    _ if stopping => this.child(div().text_color(ui::muted()).child("✿ stopping…")),
+                    _ if stopping => this.child(
+                        div()
+                            .text_color(ui::muted())
+                            .child(format!("✿ {stopping_word}")),
+                    ),
                     (Some(_), _, _) => this.child(
                         div()
                             .text_color(ui::petal())
-                            .child(format!("✿ waiting for {provider}…")),
+                            .child(format!("✿ {waiting_for} {provider}…")),
                     ),
                     (None, Some(label), _) => {
                         this.child(div().text_color(ui::petal()).child(format!("✿ {label}")))
@@ -136,7 +150,7 @@ impl SessionView {
                         this.child(div().text_color(ui::petal()).child(format!("✿ {phase}…")))
                     }
                     (None, None, None) => {
-                        this.child(div().text_color(ui::petal()).child("✿ working…"))
+                        this.child(div().text_color(ui::petal()).child(format!("✿ {working}")))
                     }
                 })
                 .when_some(current_tool, |this, tool| {
@@ -242,8 +256,16 @@ impl SessionView {
             // behind the composer.
             .children(self.render_todo_ring(cx))
             .when(self.activity.queued > 0, |this| {
+                let unit = language::text(
+                    cx,
+                    if self.activity.queued == 1 {
+                        "session.activity.queued.one"
+                    } else {
+                        "session.activity.queued.other"
+                    },
+                );
                 this.child(ui::chip(
-                    format!("{} queued", self.activity.queued),
+                    format!("{} {unit}", self.activity.queued),
                     ui::warning(),
                 ))
             })
@@ -423,7 +445,7 @@ impl SessionView {
         .into_any_element();
         let card = chip_popover(
             ChipPopoverOptions::new("jobs", IconName::Activity, color, label)
-                .title("Background jobs")
+                .title(language::text(cx, "session.activity.background_jobs"))
                 .count(format!("{}/{}", tally.running, tally.total))
                 // Output reads better long and low, as wide as the input,
                 // than tall over the conversation.
@@ -612,6 +634,15 @@ impl SessionView {
         let weak = cx.entity().downgrade();
         let open_agents = weak.clone();
         let ids: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
+        let active_unit = language::text(
+            cx,
+            if active == 1 {
+                "session.activity.active.one"
+            } else {
+                "session.activity.active.other"
+            },
+        );
+        let total_unit = language::text(cx, "session.activity.total");
         chip_popover(
             ChipPopoverOptions::new(
                 "helpers",
@@ -619,16 +650,16 @@ impl SessionView {
                 color,
                 format!("{active}/{total}"),
             )
-            .title("Helpers")
+            .title(language::text(cx, "session.activity.helpers"))
             .pill(
-                format!("{active} active"),
+                format!("{active} {active_unit}"),
                 if active > 0 {
                     ui::warning()
                 } else {
                     ui::muted()
                 },
             )
-            .pill(format!("{total} total"), ui::muted())
+            .pill(format!("{total} {total_unit}"), ui::muted())
             .row_click(std::rc::Rc::new(move |ix, _, cx| {
                 if let Some(id) = ids.get(ix).cloned() {
                     let _ = weak.update(cx, |_, cx| {
@@ -644,7 +675,7 @@ impl SessionView {
                             .xsmall()
                             .icon(Icon::new(IconName::Users))
                             .label(ui::with_action_keys(
-                                "Open Agents",
+                                &language::text(cx, "session.activity.open_agents"),
                                 &crate::features::session::ToggleAgents,
                                 Some(crate::features::session::CONTEXT),
                                 cx,
@@ -726,9 +757,17 @@ impl SessionView {
         if files == 0 {
             return None;
         }
+        let unit = language::text(
+            cx,
+            if files == 1 {
+                "session.activity.files.one"
+            } else {
+                "session.activity.files.other"
+            },
+        );
         let tip = format!(
-            "Review changes · {files} {}",
-            if files == 1 { "file" } else { "files" }
+            "{} {files} {unit}",
+            language::text(cx, "session.activity.review_changes.prefix")
         );
         Some(
             h_flex()
@@ -819,9 +858,15 @@ fn render_memory_button(
     cx: &mut Context<SessionView>,
 ) -> impl IntoElement + use<> {
     let opens = match (target.observation, &target.project) {
-        (Some(id), _) => format!("Open memory #{id}"),
-        (None, Some(project)) => format!("Open {project}'s memories"),
-        (None, None) => "Open Memory".to_string(),
+        (Some(id), _) => format!(
+            "{}{id}",
+            language::text(cx, "session.activity.open_memory.prefix")
+        ),
+        (None, Some(project)) => format!(
+            "{} {project}",
+            language::text(cx, "session.activity.open_memories.prefix")
+        ),
+        (None, None) => language::text(cx, "session.activity.open_memory_plain"),
     };
     let tip = format!("{status}\n{opens}");
     h_flex()
@@ -1112,10 +1157,10 @@ pub(super) fn chip_popover(
                         .id("context-ring")
                         .when(!open && !compacting, |ring| {
                             ring.tooltip(|window, cx| {
-                                Tooltip::element(|_, _| {
+                                Tooltip::element(|_, cx| {
                                     div()
                                         .debug_selector(|| "context-ring-tooltip".into())
-                                        .child("Context usage and compaction")
+                                        .child(language::text(cx, "session.activity.context_tooltip"))
                                 })
                                 .build(window, cx)
                             })
