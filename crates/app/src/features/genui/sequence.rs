@@ -605,9 +605,16 @@ impl PanelView {
     ) -> Option<AnyElement> {
         let (what, id) = key.split_once(':')?;
         let id = id.to_string();
+        let ask_label = language::text(cx, "genui.sequence.ask");
+        let delete_label = language::text(cx, "genui.sequence.delete");
         let rename = {
             let key = key.to_string();
-            canvas::action("genui-seq-rename", IconName::Pencil, "Rename").on_click(
+            canvas::action(
+                "genui-seq-rename",
+                IconName::Pencil,
+                language::text(cx, "genui.sequence.rename"),
+            )
+            .on_click(
                 cx.listener(move |this, _, window, cx| this.sequence_rename(&key, window, cx)),
             )
         };
@@ -638,7 +645,7 @@ impl PanelView {
                     ),
                     canvas::actions(vec![
                         rename,
-                        canvas::action("genui-seq-ask", IconName::MessageSquare, "Ask about this")
+                        canvas::action("genui-seq-ask", IconName::MessageSquare, ask_label.clone())
                             .on_click(cx.listener(move |this, _, _, cx| this.ask(&subject, cx))),
                     ]),
                 ],
@@ -695,9 +702,9 @@ impl PanelView {
         let gone = id.clone();
         rows.push(canvas::actions(vec![
             rename,
-            canvas::action("genui-seq-ask", IconName::MessageSquare, "Ask about this")
+            canvas::action("genui-seq-ask", IconName::MessageSquare, ask_label.clone())
                 .on_click(cx.listener(move |this, _, _, cx| this.ask(&subject, cx))),
-            canvas::action("genui-seq-delete", IconName::Trash, "Delete")
+            canvas::action("genui-seq-delete", IconName::Trash, delete_label.clone())
                 .on_click(cx.listener(move |this, _, _, cx| this.remove_message(&gone, cx))),
         ]));
         Some(canvas::details(

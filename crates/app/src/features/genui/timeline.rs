@@ -24,7 +24,7 @@ use gpui_kit::*;
 use super::canvas::{self, Canvas, Drawn, Head, Shape, moved};
 use super::look;
 use super::panel::{Body, PanelView};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// How close (px) a press must be to a dependency to pick it.
 const PICK: f32 = 6.;
@@ -724,6 +724,7 @@ impl PanelView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (what, rest) = key.split_once(':')?;
+        let ask_label = language::text(cx, "genui.timeline.ask");
         if what == "t" {
             let ti = shown.index(rest)?;
             let t = &shown.tasks[ti];
@@ -731,7 +732,12 @@ impl PanelView {
             let gone = t.id.clone();
             let rename = {
                 let key = key.to_string();
-                canvas::action("genui-tl-rename", IconName::Pencil, "Rename").on_click(
+                canvas::action(
+                    "genui-tl-rename",
+                    IconName::Pencil,
+                    language::text(cx, "genui.timeline.rename"),
+                )
+                .on_click(
                     cx.listener(move |this, _, window, cx| this.timeline_rename(&key, window, cx)),
                 )
             };
@@ -760,13 +766,16 @@ impl PanelView {
             }
             rows.push(canvas::actions(vec![
                 rename,
-                canvas::action("genui-tl-ask", IconName::MessageSquare, "Ask about this")
+                canvas::action("genui-tl-ask", IconName::MessageSquare, ask_label.clone())
                     .on_click(cx.listener(move |this, _, _, cx| this.ask(&subject, cx))),
-                canvas::action("genui-tl-delete", IconName::Trash, "Delete").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.timeline_remove(Change::RemoveTask { task: gone.clone() }, cx)
-                    },
-                )),
+                canvas::action(
+                    "genui-tl-delete",
+                    IconName::Trash,
+                    language::text(cx, "genui.timeline.delete"),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.timeline_remove(Change::RemoveTask { task: gone.clone() }, cx)
+                })),
             ]));
             return Some(canvas::details(
                 if t.milestone {
@@ -789,18 +798,21 @@ impl PanelView {
             ui::info(),
             title,
             vec![canvas::actions(vec![
-                canvas::action("genui-tl-unlink", IconName::Unlink, "Remove").on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.timeline_remove(
-                            Change::RemoveDependency {
-                                task: task.clone(),
-                                on: on.clone(),
-                            },
-                            cx,
-                        )
-                    }),
-                ),
-                canvas::action("genui-tl-ask", IconName::MessageSquare, "Ask about this")
+                canvas::action(
+                    "genui-tl-unlink",
+                    IconName::Unlink,
+                    language::text(cx, "genui.timeline.remove"),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.timeline_remove(
+                        Change::RemoveDependency {
+                            task: task.clone(),
+                            on: on.clone(),
+                        },
+                        cx,
+                    )
+                })),
+                canvas::action("genui-tl-ask", IconName::MessageSquare, ask_label.clone())
                     .on_click(cx.listener(move |this, _, _, cx| this.ask(&subject, cx))),
             ])],
             cx,

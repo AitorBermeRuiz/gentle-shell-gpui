@@ -88,13 +88,16 @@ pub(super) fn status_color(status: Status) -> Hsla {
     }
 }
 
-pub(super) fn style_name(style: EdgeStyle) -> &'static str {
-    match style {
-        EdgeStyle::Sync => "sync call",
-        EdgeStyle::Async => "async",
-        EdgeStyle::Data => "data flow",
-        EdgeStyle::Dependency => "dependency",
-    }
+pub(super) fn style_name(cx: &App, style: EdgeStyle) -> String {
+    language::text(
+        cx,
+        match style {
+            EdgeStyle::Sync => "genui.details.style.sync_call",
+            EdgeStyle::Async => "genui.details.style.async",
+            EdgeStyle::Data => "genui.details.style.data_flow",
+            EdgeStyle::Dependency => "genui.details.style.dependency",
+        },
+    )
 }
 
 /// Where nodes and edges show this frame: the layout, or on their way to
@@ -566,7 +569,7 @@ impl DiagramView {
                 let (x, y) = at(p.x - width / 2., p.y - height / 2.);
                 let highlighted = selected_edge == Some(ix) || self.hover_edge == Some(ix);
                 let style =
-                    (edge.style != EdgeStyle::Sync && s >= 0.5).then(|| style_name(edge.style));
+                    (edge.style != EdgeStyle::Sync && s >= 0.5).then(|| style_name(cx, edge.style));
                 body = body.child(
                     v_flex()
                         .absolute()

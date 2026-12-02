@@ -25,7 +25,7 @@ use super::diagram::{DiagramEvent, snap};
 use super::look;
 use super::panel::{Body, PanelView};
 use super::share::RefState;
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// How close (px) a press must be to a relation to pick it.
 const PICK: f32 = 6.;
@@ -621,12 +621,14 @@ impl PanelView {
 
     fn erd_details(&self, shown: &Erd, key: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (what, rest) = key.split_once(':')?;
-        let rename =
-            |id: &'static str, label: &'static str, target: String, cx: &mut Context<Self>| {
-                canvas::action(id, IconName::Pencil, label).on_click(
-                    cx.listener(move |this, _, window, cx| this.erd_rename(&target, window, cx)),
-                )
-            };
+        let rename_label = language::text(cx, "genui.erd.rename");
+        let ask_label = language::text(cx, "genui.erd.ask");
+        let delete_label = language::text(cx, "genui.erd.delete");
+        let rename = |id: &'static str, label: String, target: String, cx: &mut Context<Self>| {
+            canvas::action(id, IconName::Pencil, label).on_click(
+                cx.listener(move |this, _, window, cx| this.erd_rename(&target, window, cx)),
+            )
+        };
         // A table (and its columns) take the table's tone, as on its card.
         let tone_of = |t: &Table| {
             let ix = shown.tables.iter().position(|x| x.id == t.id);
@@ -656,22 +658,31 @@ impl PanelView {
                     )
                 }));
                 rows.push(canvas::actions(vec![
-                    rename("genui-erd-rename", "Rename", key.to_string(), cx),
-                    canvas::action("genui-erd-add-column", IconName::Plus, "Column").on_click(
+                    rename(
+                        "genui-erd-rename",
+                        rename_label.clone(),
+                        key.to_string(),
+                        cx,
+                    ),
+                    canvas::action(
+                        "genui-erd-add-column",
+                        IconName::Plus,
+                        language::text(cx, "genui.erd.column"),
+                    )
+                    .on_click(
                         cx.listener(move |this, _, window, cx| this.add_column(&add, window, cx)),
                     ),
-                    canvas::action("genui-erd-ask", IconName::MessageSquare, "Ask about this")
+                    canvas::action("genui-erd-ask", IconName::MessageSquare, ask_label.clone())
                         .on_click(cx.listener(move |this, _, _, cx| this.ask(&subject, cx))),
-                    canvas::action("genui-erd-delete", IconName::Trash, "Delete").on_click(
-                        cx.listener(move |this, _, _, cx| {
+                    canvas::action("genui-erd-delete", IconName::Trash, delete_label.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.erd_remove(
                                 Change::RemoveTable {
                                     table: gone.clone(),
                                 },
                                 cx,
                             )
-                        }),
-                    ),
+                        })),
                 ]));
                 Some(canvas::details(
                     t.icon.and_then(look::icon).unwrap_or(IconName::Database),
@@ -733,12 +744,22 @@ impl PanelView {
                         .into_any_element()
                 }));
                 rows.push(canvas::actions(vec![
-                    rename("genui-erd-rename", "Rename", key.to_string(), cx),
-                    rename("genui-erd-type", "Type", column_key("y", &end), cx),
-                    canvas::action("genui-erd-ask", IconName::MessageSquare, "Ask about this")
+                    rename(
+                        "genui-erd-rename",
+                        rename_label.clone(),
+                        key.to_string(),
+                        cx,
+                    ),
+                    rename(
+                        "genui-erd-type",
+                        language::text(cx, "genui.erd.type"),
+                        column_key("y", &end),
+                        cx,
+                    ),
+                    canvas::action("genui-erd-ask", IconName::MessageSquare, ask_label.clone())
                         .on_click(cx.listener(move |this, _, _, cx| this.ask(&subject, cx))),
-                    canvas::action("genui-erd-delete", IconName::Trash, "Delete").on_click(
-                        cx.listener(move |this, _, _, cx| {
+                    canvas::action("genui-erd-delete", IconName::Trash, delete_label.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.erd_remove(
                                 Change::RemoveColumn {
                                     table: gone.table.clone(),
@@ -746,8 +767,7 @@ impl PanelView {
                                 },
                                 cx,
                             )
-                        }),
-                    ),
+                        })),
                 ]));
                 Some(canvas::details(
                     if col.pk {
@@ -791,23 +811,33 @@ impl PanelView {
                             cx,
                         ),
                         canvas::actions(vec![
-                            rename("genui-erd-rename", "Label", key.to_string(), cx),
+                            rename(
+                                "genui-erd-rename",
+                                language::text(cx, "genui.erd.label"),
+                                key.to_string(),
+                                cx,
+                            ),
                             canvas::action(
                                 "genui-erd-ask",
                                 IconName::MessageSquare,
-                                "Ask about this",
+                                ask_label.clone(),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| this.ask(&subject, cx))),
-                            canvas::action("genui-erd-delete", IconName::Trash, "Delete").on_click(
-                                cx.listener(move |this, _, _, cx| {
+                            canvas::action(
+                                "genui-erd-delete",
+                                IconName::Trash,
+                                delete_label.clone(),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     this.erd_remove(
                                         Change::RemoveRelation {
                                             relation: gone.clone(),
                                         },
                                         cx,
                                     )
-                                }),
-                            ),
+                                },
+                            )),
                         ]),
                     ],
                     cx,
