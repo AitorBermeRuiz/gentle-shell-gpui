@@ -599,10 +599,11 @@ impl SettingsView {
         }
         self.engram.upgrading = true;
         self.engram.result = None;
+        let words = crate::features::setup::Words::read(cx);
         self.engram._job = cx.spawn(async move |this, cx| {
             let (result, lines) = cx
                 .background_executor()
-                .spawn(async move { super::services::updates::upgrade_engram() })
+                .spawn(async move { super::services::updates::upgrade_engram(&words) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.engram.upgrading = false;

@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::App;
 use serde_json::json;
 
+use crate::features::app_update::Extraction;
 use crate::shared::language;
 
 pub use fetch::diagram_renderer_source;
@@ -113,6 +114,9 @@ pub struct Words {
     error_read: String,
     error_install: String,
     error_unpack: String,
+    /// What the archive itself refuses, in `app_update`'s words: these
+    /// downloads are unpacked by its code.
+    extraction: Extraction,
     error_start: String,
     error_didnt_finish: String,
     error_failed_exit: String,
@@ -311,8 +315,9 @@ impl Words {
         Self::of(|key| language::text(cx, key))
     }
 
-    /// The English words, for Engram's update (whose own screen threads its
-    /// language in its own slice) and for the tests.
+    /// The English words, for the Engram update's latest-release lookup
+    /// (asked from the background executor, with no `&App` to read the
+    /// language from) and for the tests.
     fn english() -> Self {
         let catalog = gentle_core::locale::Catalog::builtin();
         Self::of(|key| catalog.text(gentle_core::locale::DEFAULT, key).to_string())
@@ -345,6 +350,7 @@ impl Words {
             error_read: text("setup.error.read"),
             error_install: text("setup.error.install"),
             error_unpack: text("setup.error.unpack"),
+            extraction: Extraction::of(&text),
             error_start: text("setup.error.start"),
             error_didnt_finish: text("setup.error.didnt_finish"),
             error_failed_exit: text("setup.error.failed_exit"),
@@ -794,9 +800,11 @@ pub fn engram_latest() -> Result<String, String> {
 
 /// Blocking: update Engram the way it was installed (Homebrew, or the
 /// release binary in the app's toolchain); the version it runs afterwards.
-pub fn upgrade_engram(log: &(dyn Fn(String) + Send + Sync)) -> Result<String, String> {
-    let words = Words::english();
-    extras::upgrade_engram(log, &words)
+pub fn upgrade_engram(
+    log: &(dyn Fn(String) + Send + Sync),
+    words: &Words,
+) -> Result<String, String> {
+    extras::upgrade_engram(log, words)
 }
 
 /// Blocking: installs `id` unattended, streaming progress lines to `log`.
