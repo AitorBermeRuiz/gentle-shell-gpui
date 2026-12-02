@@ -10,6 +10,10 @@
 //! follows one and drives it. Switching the host off, or moving it to
 //! another address or port, detaches the devices and closes their
 //! connections with the listener.
+//!
+//! The other way round, this computer reaches machines it paired with
+//! (`machines.rs`): each is added from its pairing link, saved next to this
+//! computer's identity and kept connected while the app is open.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -23,9 +27,16 @@ use pi_rpc::remote::{Device, Host, Listener};
 
 use crate::shared::{data_dir, qr::Qr, themes};
 
+mod machines;
 mod relay;
 #[cfg(test)]
 mod tests;
+
+pub use gentle_core::remote_machines::Machine as SavedMachine;
+pub use machines::{
+    Machine, State as MachineState, add as add_machine, remove as remove_machine,
+    rename as rename_machine,
+};
 
 /// A loopback port for a test host, free when chosen. It comes from
 /// 20000-29999, which no system hands out for port 0 (the ephemeral ranges
@@ -80,6 +91,8 @@ pub struct Remote {
     devices_error: Option<String>,
     /// The agent tabs and the devices connected.
     relay: relay::Relay,
+    /// The machines this computer reaches.
+    machines: machines::Machines,
     _sessions: Subscription,
     _accept: Task<()>,
 }
@@ -105,6 +118,7 @@ pub(crate) fn load(store: Option<PathBuf>, dir: Option<PathBuf>, cx: &mut App) {
     // A host paired before shows its devices even while it is off.
     let host_files_exist = dir.as_deref().is_some_and(Path::exists);
     let sessions = relay::observe_sessions(cx);
+    let machines = machines::Machines::load(dir.clone(), cx);
     cx.set_global(Remote {
         setting,
         dir,
@@ -117,6 +131,7 @@ pub(crate) fn load(store: Option<PathBuf>, dir: Option<PathBuf>, cx: &mut App) {
         devices: Vec::new(),
         devices_error: None,
         relay: relay::Relay::default(),
+        machines,
         _sessions: sessions,
         _accept: Task::ready(()),
     });
@@ -166,6 +181,26 @@ impl Remote {
 
     pub fn devices_error(&self) -> Option<&str> {
         self.devices_error.as_deref()
+    }
+
+    /// The machines this computer reaches, in the order they were added.
+    pub fn machines(&self) -> &[Machine] {
+        &self.machines.list
+    }
+
+    /// Why the machine list could not be read or saved.
+    pub fn machines_error(&self) -> Option<&str> {
+        self.machines.error.as_deref()
+    }
+
+    /// A machine is being paired.
+    pub fn adding_machine(&self) -> bool {
+        self.machines.adding
+    }
+
+    /// Why the last machine could not be added.
+    pub fn add_machine_error(&self) -> Option<&str> {
+        self.machines.add_error.as_deref()
     }
 
     /// How many admitted connections are open.

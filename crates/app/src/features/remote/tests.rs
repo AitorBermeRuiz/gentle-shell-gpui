@@ -10,6 +10,7 @@ use pi_rpc::remote::{Identity, PairingLink};
 use super::{KEY, Remote, get, listening, load, new_pairing, revoke, set};
 use crate::shared::themes;
 
+mod machines;
 #[cfg(unix)]
 mod relay;
 

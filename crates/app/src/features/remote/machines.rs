@@ -1,0 +1,392 @@
+//! The machines this computer reaches. Each one is added from the pairing
+//! link its host shows (Configuration → Remote access → Machines): this
+//! computer pairs with it under the name the person gives, pins its key and
+//! saves it in `<remote>/machines.json` (`gentle_core::remote_machines`),
+//! next to `identity.key`, the key this computer is known by as a host and
+//! as a device alike. While the app is open each machine is kept connected:
+//! a connection that drops, fails or is refused is tried again every
+//! [`RETRY`].
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use gentle_core::remote_machines::{self, Machine as Saved};
+use gpui_kit::*;
+use pi_rpc::remote::{Connection, Identity, PairingLink};
+
+use super::Remote;
+
+/// The machine list, in the host's directory.
+const FILE: &str = "machines.json";
+
+/// How long a machine waits before it is tried again.
+const RETRY: Duration = Duration::from_secs(5);
+
+const BAD_LINK: &str = "That isn't a pairing link. Copy the whole link the other machine \
+                        shows, starting with gentle-shell://pair.";
+const BAD_CODE: &str = "The pairing code is wrong, expired or already used. Create a new \
+                        code on the other machine and paste its link.";
+const NO_DIR: &str = "This system has no data folder for the machine list.";
+
+/// How a machine's connection stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    Connecting,
+    Connected,
+    /// Why it can't be reached; it is tried again.
+    Unreachable(String),
+    /// Why it, or this computer, refused the connection; it is tried again.
+    Refused(String),
+}
+
+/// A machine this computer reaches.
+pub struct Machine {
+    pub saved: Saved,
+    pub state: State,
+    /// Connects, reads and reconnects; dropping it closes the connection.
+    _follow: Task<()>,
+}
+
+pub(super) struct Machines {
+    /// `<app data dir>/remote`; `None` when the system has no data dir.
+    dir: Option<PathBuf>,
+    pub(super) list: Vec<Machine>,
+    /// Why the list could not be read or saved.
+    pub(super) error: Option<String>,
+    pub(super) adding: bool,
+    pub(super) add_error: Option<String>,
+    /// This computer's key, read on first use.
+    identity: Option<Identity>,
+    _adding: Task<()>,
+}
+
+impl Machines {
+    /// Read the saved machines and start connecting to each.
+    pub(super) fn load(dir: Option<PathBuf>, cx: &mut App) -> Self {
+        let mut machines = Self {
+            dir,
+            list: Vec::new(),
+            error: None,
+            adding: false,
+            add_error: None,
+            identity: None,
+            _adding: Task::ready(()),
+        };
+        let saved = match machines.dir.as_deref().map(read) {
+            None => Vec::new(),
+            Some(Ok(saved)) => saved,
+            Some(Err(error)) => {
+                machines.error = Some(error);
+                Vec::new()
+            }
+        };
+        if saved.is_empty() {
+            return machines;
+        }
+        match machines.identity() {
+            Ok(identity) => {
+                machines.list = saved
+                    .into_iter()
+                    .map(|saved| Machine::follow(saved, identity.clone(), None, cx))
+                    .collect();
+            }
+            Err(error) => machines.error = Some(error),
+        }
+        machines
+    }
+
+    fn identity(&mut self) -> Result<Identity, String> {
+        if let Some(identity) = &self.identity {
+            return Ok(identity.clone());
+        }
+        let dir = self.dir.as_deref().ok_or(NO_DIR)?;
+        let identity = Identity::load_or_create(dir).map_err(|err| format!("{err:#}"))?;
+        self.identity = Some(identity.clone());
+        Ok(identity)
+    }
+
+    /// Read the saved list, `edit` it and save it; the list saved.
+    fn change(&self, edit: impl FnOnce(&mut Vec<Saved>)) -> Result<Vec<Saved>, String> {
+        let dir = self.dir.as_deref().ok_or(NO_DIR)?;
+        let mut list = read(dir)?;
+        edit(&mut list);
+        write(dir, &list)?;
+        Ok(list)
+    }
+}
+
+impl Machine {
+    /// Keep `saved` connected, starting with `connection` when there is one.
+    fn follow(
+        saved: Saved,
+        identity: Identity,
+        connection: Option<Connection>,
+        cx: &mut App,
+    ) -> Self {
+        let state = if connection.is_some() {
+            State::Connected
+        } else {
+            State::Connecting
+        };
+        let target = saved.clone();
+        let follow = cx.spawn(async move |cx| {
+            let mut next = connection;
+            loop {
+                let connected = match next.take() {
+                    Some(connection) => Ok(connection),
+                    None => {
+                        let (target, identity) = (target.clone(), identity.clone());
+                        cx.background_spawn(async move {
+                            pi_rpc::remote::connect(
+                                &target.host,
+                                target.port,
+                                &target.fingerprint,
+                                &identity,
+                            )
+                        })
+                        .await
+                    }
+                };
+                let state = match connected {
+                    Ok(connection) => {
+                        let incoming = connection.incoming();
+                        cx.update(|cx| set_state(&target.fingerprint, State::Connected, cx));
+                        let mut refused = None;
+                        while let Ok(message) = incoming.recv().await {
+                            // After `hello`: the host can't serve it now.
+                            if message["type"] == "refused" {
+                                let reason = message["reason"].as_str().unwrap_or("no reason");
+                                refused = Some(refused_by_host(reason));
+                            }
+                        }
+                        drop(connection);
+                        refused.unwrap_or(State::Connecting)
+                    }
+                    Err(error) => failure(&error, &target, false),
+                };
+                cx.update(|cx| set_state(&target.fingerprint, state, cx));
+                cx.background_executor().timer(RETRY).await;
+            }
+        });
+        Self {
+            saved,
+            state,
+            _follow: follow,
+        }
+    }
+}
+
+fn set_state(fingerprint: &str, state: State, cx: &mut App) {
+    if !cx.has_global::<Remote>() {
+        return;
+    }
+    let machines = &mut cx.global_mut::<Remote>().machines;
+    if let Some(machine) = machines
+        .list
+        .iter_mut()
+        .find(|machine| machine.saved.fingerprint == fingerprint)
+        && machine.state != state
+    {
+        machine.state = state;
+        cx.refresh_windows();
+    }
+}
+
+fn refused_by_host(reason: &str) -> State {
+    let reason = reason.trim_end_matches('.');
+    State::Refused(format!("The other machine refused: {reason}."))
+}
+
+/// Why reaching `target` failed, in plain words. `pairing`: it was being
+/// added, so nothing was saved.
+fn failure(error: &anyhow::Error, target: &Saved, pairing: bool) -> State {
+    // The words are `pi_rpc::remote`'s: the tests reach each case for real.
+    let chain = format!("{error:#}");
+    if chain.contains("does not match the pinned fingerprint") {
+        return State::Refused(if pairing {
+            "The machine that answered isn't the one that made this link: its key \
+             doesn't match. Nothing was saved."
+                .into()
+        } else {
+            "The machine that answered isn't the one paired: its key changed. If it was \
+             set up again, remove it and pair again."
+                .into()
+        });
+    }
+    match error.to_string().strip_prefix("the host refused: ") {
+        Some("the pairing code is wrong, expired or already used") => {
+            State::Refused(BAD_CODE.into())
+        }
+        Some(reason) => refused_by_host(reason),
+        None => State::Unreachable(format!(
+            "Couldn't reach {}:{}. Check that the other machine is on, hosting and \
+             reachable from this network. ({chain})",
+            target.host, target.port
+        )),
+    }
+}
+
+/// Pair with the machine whose pairing link is `link`, this computer named
+/// `device` there, and save it. A machine paired again keeps its name.
+pub fn add(link: &str, device: &str, cx: &mut App) {
+    if !cx.has_global::<Remote>() {
+        return;
+    }
+    let machines = &mut cx.global_mut::<Remote>().machines;
+    if machines.adding {
+        return;
+    }
+    let checked = PairingLink::parse(link.trim())
+        .map_err(|_| BAD_LINK.to_string())
+        .and_then(|link| {
+            let device = remote_machines::parse_name(device)
+                .map_err(|_| "Enter a name for this computer.".to_string())?;
+            Ok((link, device, machines.identity()?))
+        });
+    let (link, device, identity) = match checked {
+        Ok(checked) => checked,
+        Err(error) => {
+            machines.add_error = Some(error);
+            cx.refresh_windows();
+            return;
+        }
+    };
+    machines.adding = true;
+    machines.add_error = None;
+    let pairing = cx.spawn(async move |cx| {
+        let paired = {
+            let (link, identity) = (link.clone(), identity.clone());
+            cx.background_spawn(async move { pi_rpc::remote::pair(&link, &device, &identity) })
+                .await
+        };
+        cx.update(|cx| paired_with(link, identity, paired, cx));
+    });
+    cx.global_mut::<Remote>().machines._adding = pairing;
+    cx.refresh_windows();
+}
+
+/// Pairing with `link` ended: save the machine and keep it connected, or
+/// say why not.
+fn paired_with(
+    link: PairingLink,
+    identity: Identity,
+    paired: anyhow::Result<Connection>,
+    cx: &mut App,
+) {
+    let machines = &mut cx.global_mut::<Remote>().machines;
+    machines.adding = false;
+    let new = Saved {
+        name: link.host.clone(),
+        host: link.host,
+        port: link.port,
+        fingerprint: link.fingerprint,
+    };
+    let connection = match paired {
+        Ok(connection) => connection,
+        Err(error) => {
+            machines.add_error = Some(match failure(&error, &new, true) {
+                State::Unreachable(words) | State::Refused(words) => words,
+                State::Connecting | State::Connected => format!("{error:#}"),
+            });
+            cx.refresh_windows();
+            return;
+        }
+    };
+    let saved = machines.change(|list| remote_machines::add(list, new.clone()));
+    let saved = match saved {
+        Ok(list) => list
+            .into_iter()
+            .find(|saved| saved.fingerprint == new.fingerprint)
+            .unwrap_or(new),
+        Err(error) => {
+            machines.add_error = Some(format!(
+                "Paired, but the machine list couldn't be saved: {error}"
+            ));
+            cx.refresh_windows();
+            return;
+        }
+    };
+    machines.error = None;
+    let fingerprint = saved.fingerprint.clone();
+    let machine = Machine::follow(saved, identity, Some(connection), cx);
+    let list = &mut cx.global_mut::<Remote>().machines.list;
+    match list
+        .iter_mut()
+        .find(|known| known.saved.fingerprint == fingerprint)
+    {
+        Some(known) => *known = machine,
+        None => list.push(machine),
+    }
+    cx.refresh_windows();
+}
+
+/// Forget the machine whose key is `fingerprint`: its connection closes.
+pub fn remove(fingerprint: &str, cx: &mut App) {
+    if !cx.has_global::<Remote>() {
+        return;
+    }
+    let machines = &mut cx.global_mut::<Remote>().machines;
+    match machines.change(|list| list.retain(|saved| saved.fingerprint != fingerprint)) {
+        Ok(_) => {
+            machines.error = None;
+            machines
+                .list
+                .retain(|machine| machine.saved.fingerprint != fingerprint);
+        }
+        Err(error) => machines.error = Some(error),
+    }
+    cx.refresh_windows();
+}
+
+/// Call the machine whose key is `fingerprint` `name`, or say why `name`
+/// can't be one. A save that fails is kept in the list's error.
+pub fn rename(fingerprint: &str, name: &str, cx: &mut App) -> Result<(), &'static str> {
+    let name = remote_machines::parse_name(name)?;
+    if !cx.has_global::<Remote>() {
+        return Ok(());
+    }
+    let machines = &mut cx.global_mut::<Remote>().machines;
+    let saved = machines.change(|list| {
+        if let Some(saved) = list.iter_mut().find(|s| s.fingerprint == fingerprint) {
+            saved.name = name.clone();
+        }
+    });
+    match saved {
+        Ok(_) => {
+            machines.error = None;
+            if let Some(machine) = machines
+                .list
+                .iter_mut()
+                .find(|machine| machine.saved.fingerprint == fingerprint)
+            {
+                machine.saved.name = name;
+            }
+        }
+        Err(error) => machines.error = Some(error),
+    }
+    cx.refresh_windows();
+    Ok(())
+}
+
+/// The saved machines; none when the file doesn't exist yet.
+fn read(dir: &Path) -> Result<Vec<Saved>, String> {
+    let path = dir.join(FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => remote_machines::parse(&text).map_err(|e| format!("{} is {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("Couldn't read {}: {e}", path.display())),
+    }
+}
+
+/// Save `list` atomically: a temp file renamed over the list.
+fn write(dir: &Path, list: &[Saved]) -> Result<(), String> {
+    let path = dir.join(FILE);
+    let temp = dir.join(format!(".{FILE}.{}.tmp", std::process::id()));
+    let written = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(&temp, remote_machines::to_text(list)))
+        .and_then(|()| std::fs::rename(&temp, &path));
+    written.map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        format!("Couldn't save {}: {e}", path.display())
+    })
+}
