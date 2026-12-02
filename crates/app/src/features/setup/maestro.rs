@@ -13,7 +13,7 @@ use serde_json::Value;
 use gentle_core::backend::Backend;
 
 use super::probe::{output_of, parse_version, run_logged};
-use super::{Log, fetch, refresh_paths, toolchain_dir, user_home};
+use super::{Log, Words, fetch, refresh_paths, toolchain_dir, user_home};
 use crate::features::backend;
 
 /// Maestro runs on Java 17 or newer.
@@ -193,6 +193,7 @@ pub fn disconnect(log: &Log) -> Result<(), String> {
         launcher()?.launcher_command(["mcp", "remove", SERVER]),
         "gentle-shell mcp remove",
         log,
+        &Words::english(),
     )
 }
 
@@ -263,7 +264,12 @@ pub fn install(log: &Log) -> Result<(), String> {
     }
     args.extend([maestro.as_ref(), "mcp"]);
     log("Connecting Maestro to the agent (gentle-shell mcp add maestro)…".into());
-    run_logged(spec.launcher_command(&args), "gentle-shell mcp add", log)?;
+    run_logged(
+        spec.launcher_command(&args),
+        "gentle-shell mcp add",
+        log,
+        &Words::english(),
+    )?;
     refresh_paths();
     if is_registered(&pi_rpc::resolve_homes().agent) {
         log("Done. New sessions (or /reload in an open one) have the maestro tools.".into());
@@ -398,7 +404,12 @@ fn remote_install(choice: &Backend, log: &Log) -> Result<(), String> {
     log(format!(
         "Connecting Maestro to the agent in {label} (gentle-shell mcp add maestro)…"
     ));
-    run_logged(spec.launcher_command(args), "gentle-shell mcp add", log)?;
+    run_logged(
+        spec.launcher_command(args),
+        "gentle-shell mcp add",
+        log,
+        &Words::english(),
+    )?;
     if remote_status(choice).is_some_and(|status| status.connected) {
         log("Done. New sessions (or /reload in an open one) have the maestro tools.".into());
         Ok(())
