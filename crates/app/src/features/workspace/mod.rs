@@ -673,6 +673,10 @@ impl Workspace {
             cx.observe_global::<crate::features::app_update::AppUpdate>(|_, cx| cx.notify()),
             // The water reminder paints over the window while it shows.
             cx.observe_global::<crate::features::hydration::Hydration>(|_, cx| cx.notify()),
+            // A language chosen later is read again where the tab bar kept what
+            // it last read (a title, a brief): the title poll would get to them
+            // a second later.
+            cx.observe_global::<language::InterfaceLanguage>(|this, cx| this.refresh_titles(cx)),
             // Keep a multi-stage grid filling the window as it resizes. A
             // lone card keeps whatever size the user gave it.
             cx.observe_window_bounds(window, |this, window, cx| {
