@@ -260,7 +260,7 @@ impl Workspace {
         if session.read(cx).is_remote() {
             match event {
                 SessionEvent::OpenFile { .. } | SessionEvent::OpenWeb(_) => {
-                    self.refuse_for_remote(window, cx);
+                    self.refuse_for_remote(Some(session), window, cx);
                     return;
                 }
                 SessionEvent::AgentWeb(_)
@@ -334,8 +334,7 @@ impl Workspace {
                 self.finish_fork(id, session, original.clone(), window, cx);
             }
             SessionEvent::OpenMemory(target) => {
-                let cwd = session.read(cx).cwd().clone();
-                self.open_memory(cwd, target.clone(), window, cx)
+                self.open_memory(Some(session), target.clone(), window, cx)
             }
             SessionEvent::Effort(level) => {
                 if let Some(level) = crate::shared::surge::Level::of(level) {
@@ -978,19 +977,26 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if kind == PaneKind::Terminal && self.refuse_for_remote(window, cx) {
+        if kind == PaneKind::Terminal && self.refuse_for_remote(None, window, cx) {
             return;
         }
         let cwd = self.active_cwd(cx);
         self.tile(Some((kind, cwd)), window, cx);
     }
 
-    /// Say why, and `true`, when the focused tab follows another machine's
-    /// session: what would open reads this computer.
-    pub(super) fn refuse_for_remote(&self, window: &mut Window, cx: &mut App) -> bool {
-        let Some(machine) = self.focused_remote(cx) else {
-            return false;
+    /// An agent action belongs to its issuer even when another pane now has
+    /// focus. Window actions without an issuer belong to the focused pane.
+    pub(super) fn refuse_for_remote(
+        &self,
+        source: Option<&Entity<SessionView>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let machine = match source {
+            Some(session) => session.read(cx).remote_machine().map(str::to_owned),
+            None => self.focused_remote(cx),
         };
+        let Some(machine) = machine else { return false };
         let reason = crate::features::remote::conversation_only(&machine);
         window.push_notification(Notification::info(reason), cx);
         true

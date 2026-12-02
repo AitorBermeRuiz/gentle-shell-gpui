@@ -71,6 +71,8 @@ mod stages;
 mod tab_panel;
 mod tabs;
 mod view;
+#[cfg(test)]
+pub(crate) use view::tests::isolated as isolate_test_homes;
 
 use menu::{OpenMenu, WorkspaceRename};
 

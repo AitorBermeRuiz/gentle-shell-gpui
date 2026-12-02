@@ -252,8 +252,8 @@ impl SessionView {
             self.permission
                 .set_permission_mode(self.desktop.session(), wire_mode, Some(true));
         match mode_action(applied.report.as_ref()) {
-            ModeAction::Legacy => self.legacy_choose_mode(mode, window, cx),
-            ModeAction::Request | ModeAction::Report => self.apply_permission(applied, cx),
+            ModeAction::Legacy if !self.is_remote() => self.legacy_choose_mode(mode, window, cx),
+            _ => self.apply_permission(applied, cx),
         }
     }
 

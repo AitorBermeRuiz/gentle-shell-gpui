@@ -275,7 +275,10 @@ impl SessionView {
                 self.list.remeasure_items(changed);
             }
             self.request_images(from, dirty.reset, cx);
-            self.genui.set_root(&self.cwd, cx);
+            // A remote transcript's paths do not belong to this workspace.
+            if !self.is_remote() {
+                self.genui.set_root(&self.cwd, cx);
+            }
             self.genui
                 .sync(&self.transcript.items, from, dirty.reset, cx);
             let session = self.session_file();
@@ -430,6 +433,13 @@ impl SessionView {
             }
             entry.1.clone()
         };
+        // A remote answer names the host's paths, never this computer's.
+        let local_paths = |view: TextView| {
+            view.plugin(paths::AnswerPaths {
+                lookup: self.paths.clone(),
+                view: cx.entity().downgrade(),
+            })
+        };
         let mut column = v_flex().gap_2();
         match plan {
             gentle_core::markdown::MarkdownPlan::Segmented(segments)
@@ -477,10 +487,7 @@ impl SessionView {
                     .image_source(move |uri| {
                         diagrams.image(uri).unwrap_or_else(|| uri.clone().into())
                     })
-                    .plugin(paths::AnswerPaths {
-                        lookup: self.paths.clone(),
-                        view: cx.entity().downgrade(),
-                    });
+                    .when(!self.is_remote(), local_paths);
                     column = if code {
                         if let Some(block) = block {
                             column.child(
@@ -627,10 +634,7 @@ impl SessionView {
                         .image_source(move |uri| {
                             diagrams.image(uri).unwrap_or_else(|| uri.clone().into())
                         })
-                        .plugin(paths::AnswerPaths {
-                            lookup: self.paths.clone(),
-                            view: cx.entity().downgrade(),
-                        }),
+                        .when(!self.is_remote(), local_paths),
                 );
             }
         }

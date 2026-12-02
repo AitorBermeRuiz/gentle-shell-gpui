@@ -385,7 +385,9 @@ impl SessionView {
                         self.send_desktop(sends, cx);
                     }
                     Some(desktop::permission::Report::UnsupportedMethod) => {
-                        if let Some(mode) = requested_mode {
+                        if !self.is_remote()
+                            && let Some(mode) = requested_mode
+                        {
                             self.legacy_choose_mode_deferred(mode, cx);
                             legacy_fallback = true;
                         } else {
@@ -805,22 +807,32 @@ impl SessionView {
                     let _ = this.update(cx, |this, cx| this.toast(note, cx));
                 });
             }
-            DiagramEvent::OpenRef(code_ref) => match code_ref.resolve(&self.cwd) {
-                Some(path) if path.is_file() => cx.emit(SessionEvent::OpenFile {
-                    path,
-                    line: code_ref.line,
-                }),
-                Some(_) => self.warn(
-                    format!("{} isn't in the workspace.", code_ref.path),
-                    window,
-                    cx,
-                ),
-                None => self.warn(
-                    format!("{} is outside the workspace.", code_ref.path),
-                    window,
-                    cx,
-                ),
-            },
+            DiagramEvent::OpenRef(code_ref) => {
+                if let Some(machine) = self.remote_machine() {
+                    self.warn(
+                        crate::features::remote::conversation_only(machine),
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                match code_ref.resolve(&self.cwd) {
+                    Some(path) if path.is_file() => cx.emit(SessionEvent::OpenFile {
+                        path,
+                        line: code_ref.line,
+                    }),
+                    Some(_) => self.warn(
+                        format!("{} isn't in the workspace.", code_ref.path),
+                        window,
+                        cx,
+                    ),
+                    None => self.warn(
+                        format!("{} is outside the workspace.", code_ref.path),
+                        window,
+                        cx,
+                    ),
+                }
+            }
             DiagramEvent::Notice(Ok(text)) => {
                 window.push_notification(Notification::success(text.clone()), cx)
             }

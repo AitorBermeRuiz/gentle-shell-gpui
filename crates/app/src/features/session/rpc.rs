@@ -1269,6 +1269,10 @@ impl SessionView {
     /// `/export [path]`: RPC `export_html` to `path`, or where the save
     /// dialog says (`~/Downloads/<session>.html` suggested), then reveal it.
     pub(super) fn export_html(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        if let Some(machine) = self.remote_machine() {
+            self.note(crate::features::remote::conversation_only(machine), cx);
+            return;
+        }
         if let Some(path) = path {
             self.export_to(expand_home(&path), cx);
             return;
