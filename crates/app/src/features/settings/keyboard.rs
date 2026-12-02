@@ -69,6 +69,18 @@ impl KeymapUi {
         }
     }
 
+    /// A language chosen later: the shortcuts search keeps the prompt it was
+    /// made with until it is given the new one.
+    pub(super) fn refresh_placeholder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) {
+        let search = language::text(cx, "settings.keyboard.search");
+        self.search
+            .update(cx, |state, cx| state.set_placeholder(search, window, cx));
+    }
+
     /// Leaving the page stops waiting for keys.
     pub(super) fn cancel_capture(&mut self) {
         self.capture = None;

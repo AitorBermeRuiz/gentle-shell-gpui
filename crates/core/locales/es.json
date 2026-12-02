@@ -1639,6 +1639,7 @@
   "workspace.tabs.unpin": "Soltar la pestaña",
   "workspace.tabs.unpin_count.prefix": "Soltar",
   "workspace.tabs.vertical": "Pestañas verticales",
+  "explorer.filter_placeholder": "Filtrar o pegar una ruta…",
   "palette.activity.needs_you": "te necesita",
   "palette.activity.needs_you_other": "te necesitan",
   "palette.activity.working": "trabajando",

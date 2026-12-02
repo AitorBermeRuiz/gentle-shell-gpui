@@ -123,12 +123,19 @@ impl RefsView {
             InputState::new(window, cx)
                 .placeholder(language::text(cx, "files.refs.filter_placeholder"))
         });
-        let subscriptions = vec![cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
-            if let InputEvent::Change = event {
-                this.relayout(cx);
-                cx.notify();
-            }
-        })];
+        let subscriptions = vec![
+            cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    this.relayout(cx);
+                    cx.notify();
+                }
+            }),
+            // A language chosen later: the filter keeps the prompt it was made
+            // with until it is given the new one.
+            cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
+                this.refresh_placeholder(window, cx)
+            }),
+        ];
         let mut this = Self {
             root,
             repo: None,
@@ -163,6 +170,16 @@ impl RefsView {
             }
         });
         this
+    }
+
+    /// A language chosen later: the filter keeps the prompt it was made with
+    /// until it is given the new one.
+    fn refresh_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = language::text(cx, "files.refs.filter_placeholder");
+        self.filter.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx)
+        });
+        cx.notify();
     }
 
     /// Pause polling while hidden; showing the tab re-reads the refs.

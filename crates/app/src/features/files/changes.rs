@@ -200,11 +200,18 @@ impl ChangesView {
         });
         let focus = cx.focus_handle();
         // The primary button reads "Generate" until a summary exists.
-        let subscriptions = vec![cx.subscribe(&summary, |_, _, event: &InputEvent, cx| {
-            if let InputEvent::Change = event {
-                cx.notify();
-            }
-        })];
+        let subscriptions = vec![
+            cx.subscribe(&summary, |_, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    cx.notify();
+                }
+            }),
+            // A language chosen later: the commit box's three fields keep the
+            // prompts they were made with until they are given the new ones.
+            cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
+                this.refresh_placeholders(window, cx)
+            }),
+        ];
         let vim_keys = crate::shared::vim_keys::follow(cx);
         let mut this = Self {
             root,
@@ -255,6 +262,23 @@ impl ChangesView {
             }
         });
         this
+    }
+
+    /// A language chosen later: the commit summary, the description and the
+    /// stash message keep the prompt they were made with until they are given
+    /// the new one.
+    fn refresh_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let summary = language::text(cx, "files.changes.summary_placeholder");
+        self.summary
+            .update(cx, |state, cx| state.set_placeholder(summary, window, cx));
+        let description = language::text(cx, "files.changes.description_placeholder");
+        self.description.update(cx, |state, cx| {
+            state.set_placeholder(description, window, cx)
+        });
+        let message = language::text(cx, "files.changes.message_placeholder");
+        self.stash_message
+            .update(cx, |state, cx| state.set_placeholder(message, window, cx));
+        cx.notify();
     }
 
     /// Pause polling while hidden; showing the tab re-reads status.

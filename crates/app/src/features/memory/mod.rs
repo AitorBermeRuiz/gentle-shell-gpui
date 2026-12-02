@@ -46,6 +46,9 @@ pub struct MemoryView {
     loading: bool,
     _load: Task<()>,
     _subscription: Subscription,
+    /// Re-set the search's prompt when the interface language changes: the
+    /// docked copy of this view is made once and kept.
+    _language: Subscription,
 }
 
 impl EventEmitter<MemoryEvent> for MemoryView {}
@@ -66,6 +69,10 @@ impl MemoryView {
                 this.reload(cx);
             }
         });
+        let language_subscription = cx
+            .observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
+                this.refresh_placeholder(window, cx)
+            });
         let mut this = Self {
             cwd,
             docked: false,
@@ -85,6 +92,7 @@ impl MemoryView {
             loading: false,
             _load: Task::ready(()),
             _subscription: subscription,
+            _language: language_subscription,
         };
         this.reload(cx);
         this
@@ -95,6 +103,16 @@ impl MemoryView {
         let mut view = Self::new(cwd, MemoryTarget::default(), window, cx);
         view.docked = true;
         view
+    }
+
+    /// A language chosen later: the search keeps the prompt it was made with
+    /// until it is given the new one.
+    fn refresh_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = language::text(cx, "memory.search.placeholder");
+        self.query.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx)
+        });
+        cx.notify();
     }
 
     /// The scope and search from the start: the newest page, or the matches.
