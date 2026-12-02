@@ -379,10 +379,14 @@ impl Render for MemoryView {
                             .flex_none()
                             .gap_2()
                             .justify_between()
-                            .child(
+                            .child({
+                                let scope = vec![
+                                    language::text(cx, "memory.scope.this_project"),
+                                    language::text(cx, "memory.scope.all_projects"),
+                                ];
                                 ui::segmented(
                                     "memory-scope",
-                                    &["This project", "All projects"],
+                                    &scope,
                                     Some(usize::from(all)),
                                     cx.listener(|this, index: &usize, _, cx| {
                                         let all = *index == 1;
@@ -392,8 +396,8 @@ impl Render for MemoryView {
                                         }
                                     }),
                                 )
-                                .debug_selector(|| "memory-scope".into()),
-                            )
+                                .debug_selector(|| "memory-scope".into())
+                            })
                             .child(
                                 Button::new("memory-refresh")
                                     .debug_selector(|| "memory-refresh".into())

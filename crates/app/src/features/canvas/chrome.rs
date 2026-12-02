@@ -981,21 +981,20 @@ impl CanvasView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             // Only shapes with an inside have a fill to pick a color for.
             .when(controls.fill, |d| {
+                let tabs = vec![
+                    language::text(cx, "canvas.style.tab_stroke"),
+                    language::text(cx, "canvas.style.tab_fill"),
+                ];
                 d.child(
-                    ui::segmented(
-                        "canvas-style-tab",
-                        &["Stroke", "Fill"],
-                        Some(usize::from(fill_tab)),
-                        {
-                            let weak = cx.entity().downgrade();
-                            move |i, _, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.fill_tab = *i == 1;
-                                    cx.notify();
-                                });
-                            }
-                        },
-                    )
+                    ui::segmented("canvas-style-tab", &tabs, Some(usize::from(fill_tab)), {
+                        let weak = cx.entity().downgrade();
+                        move |i, _, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.fill_tab = *i == 1;
+                                cx.notify();
+                            });
+                        }
+                    })
                     .w_full()
                     .justify_center(),
                 )
