@@ -2259,7 +2259,7 @@ fn session_info_opens_existing_context_popover(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| {
         assert_eq!(
             view.usage.session_stats.as_deref(),
-            Some(&[("Total tokens", "1234".to_owned())][..])
+            Some(&[("session.details.total_tokens", "1234".to_owned())][..])
         );
         view.reset_conversation();
         assert!(view.usage.session_stats.is_none());

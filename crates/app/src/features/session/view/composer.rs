@@ -143,6 +143,10 @@ impl SessionView {
         // The popover's body is drawn again on every frame, so its text is
         // read here, while the context is still in hand.
         let details = expanded.then(|| {
+            let mut names: Vec<(&'static str, String)> = Vec::new();
+            for &(key, _) in stats.iter().flatten() {
+                names.push((key, language::text(cx, key)));
+            }
             let texts = DetailsText {
                 conversation: language::text(cx, "session.details.conversation"),
                 project: language::text(cx, "session.details.project"),
@@ -153,6 +157,10 @@ impl SessionView {
                 unavailable: language::text(cx, "session.details.unavailable"),
                 none_reported: language::text(cx, "session.details.none_reported"),
                 loading: language::text(cx, "session.details.loading"),
+                totals: language::text(cx, "session.details.session_totals"),
+                token_breakdown: language::text(cx, "session.details.token_breakdown"),
+                message_breakdown: language::text(cx, "session.details.message_breakdown"),
+                names,
             };
             let mut rows = vec![
                 (texts.conversation.clone(), self.title()),
