@@ -28,6 +28,7 @@ use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
 
 use crate::features::setup::music::{self as setup, MusicStatus};
+use crate::shared::language;
 
 /// How often a window in the background checks whether it came back.
 const INACTIVE_POLL: Duration = Duration::from_secs(2);
@@ -108,7 +109,9 @@ impl EventEmitter<MusicChanged> for Music {}
 
 impl Music {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mood = cx.new(|cx| InputState::new(window, cx).placeholder("Describe a mood…"));
+        let mood = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(language::text(cx, "music.mood.placeholder"))
+        });
         let volume = cx.new(|_| {
             SliderState::new()
                 .min(0.)
@@ -368,10 +371,7 @@ impl Music {
             PathBuf::from("gentle-shell")
         } else {
             let Ok(spec) = pi_rpc::resolve_backend(&std::env::temp_dir()) else {
-                self.note = Some((
-                    "Install Gentle Shell first: it reads the mood.".into(),
-                    false,
-                ));
+                self.note = Some((language::text(cx, "music.install_first"), false));
                 cx.notify();
                 return;
             };
@@ -432,9 +432,14 @@ impl Music {
             let _ = this.update(cx, |this, cx| {
                 this.job = None;
                 this.note = match &result {
-                    Ok(Some(state)) if note_on_success => {
-                        Some((format!("Now playing {}", state.name), true))
-                    }
+                    Ok(Some(state)) if note_on_success => Some((
+                        format!(
+                            "{} {}",
+                            language::text(cx, "music.now_playing.prefix"),
+                            state.name
+                        ),
+                        true,
+                    )),
                     Ok(_) => None,
                     Err(error) => Some((error.clone(), false)),
                 };
