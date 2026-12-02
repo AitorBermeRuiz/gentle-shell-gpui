@@ -2530,5 +2530,7 @@
   "session.state.reads.not_offered": "Este Gentle Shell no ofrece eso por Desktop.",
   "session.state.reads.timeout": "Gentle Shell no respondió a tiempo.",
   "session.state.reads.dropped": "Gentle Shell se reinició antes de responder.",
-  "session.state.reads.failed_prefix": "La solicitud falló"
+  "session.state.reads.failed_prefix": "La solicitud falló",
+  "ui.close_hint.mac": "Presioná ⌃C otra vez para cerrar",
+  "ui.close_hint.other": "Presioná Ctrl+C otra vez para cerrar"
 }
