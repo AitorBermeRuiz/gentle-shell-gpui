@@ -379,7 +379,7 @@ impl JobRow {
             .map(ui::format_duration)
     }
 
-    /// Its state as the peer names it ("running", "exit 0", …).
+    /// Its state: `exit 0`, `no exit code`, or the word the peer sends.
     pub(super) fn state(&self) -> &str {
         &self.state
     }
@@ -400,27 +400,37 @@ impl JobRow {
         }
     }
 
-    /// `job {id}` and `no exit code` stay English: a row is built by
-    /// [`SessionView::job_rows`], which has no `App` (the activity line and the
-    /// task panel read the same rows), so they wait for that reader to pass one.
-    fn from_desktop(job: &DesktopJob) -> Self {
-        let outcome = if desktop::output::is_running(job) {
+    /// Whether the job runs, finished or failed. The tally reads it alone, so
+    /// counting jobs never builds the words a row shows.
+    fn desktop_outcome(job: &DesktopJob) -> JobOutcome {
+        if desktop::output::is_running(job) {
             JobOutcome::Running
         } else if matches!(job.exit_code, Some(JobExitCode::Code(0))) && job.status != "failed" {
             JobOutcome::Succeeded
         } else {
             JobOutcome::Failed
+        }
+    }
+
+    /// The words come from the catalog: a row is built where the reader is
+    /// (`SessionView::job_rows`), for the tabs that have one.
+    fn from_desktop(job: &DesktopJob, cx: &App) -> Self {
+        let outcome = Self::desktop_outcome(job);
+        let label = if job.label.is_empty() {
+            let job_word = language::text(cx, "session.agents.job.prefix");
+            format!("{job_word} {}", job.id)
+        } else {
+            job.label.clone()
         };
         Self {
             id: job.id.clone(),
-            label: if job.label.is_empty() {
-                format!("job {}", job.id)
-            } else {
-                job.label.clone()
-            },
+            label,
             state: match &job.exit_code {
-                Some(JobExitCode::Code(code)) => format!("exit {code}"),
-                Some(JobExitCode::Null) => "no exit code".to_string(),
+                Some(JobExitCode::Code(code)) => {
+                    let exit = language::text(cx, "session.cards.exit_code");
+                    format!("{exit} {code}")
+                }
+                Some(JobExitCode::Null) => language::text(cx, "session.agents.job.no_exit_code"),
                 None => job.status.clone(),
             },
             outcome,
@@ -460,12 +470,12 @@ impl SessionView {
     /// Every background job, newest first: the structured list once the
     /// channel seeded it, the legacy records (already newest first, with no
     /// start time) otherwise.
-    pub(super) fn job_rows(&self) -> Vec<JobRow> {
+    pub(super) fn job_rows(&self, cx: &App) -> Vec<JobRow> {
         let mut rows: Vec<JobRow> = if self.desktop.jobs_ready() {
             self.desktop
                 .jobs()
                 .iter()
-                .map(JobRow::from_desktop)
+                .map(|job| JobRow::from_desktop(job, cx))
                 .collect()
         } else {
             self.activity.jobs.iter().map(JobRow::from_legacy).collect()
@@ -484,9 +494,14 @@ impl SessionView {
         }
     }
 
-    /// How many jobs run, of how many: the composer's Jobs chip.
+    /// How many jobs run, of how many: the composer's Jobs chip. Counting
+    /// reads the outcomes alone, so it needs no words and no reader.
     pub(super) fn job_tally(&self) -> JobTally {
-        JobTally::of(self.job_rows().iter().map(JobRow::outcome))
+        if self.desktop.jobs_ready() {
+            JobTally::of(self.desktop.jobs().iter().map(JobRow::desktop_outcome))
+        } else {
+            JobTally::of(self.activity.jobs.iter().map(Job::outcome))
+        }
     }
 
     /// What job `id`'s row shows of its output.
@@ -613,7 +628,7 @@ impl SessionView {
                     .map(|read| (job.id.clone(), read.output.clone()))
             });
             let jobs = self
-                .job_rows()
+                .job_rows(cx)
                 .iter()
                 .map(|row| {
                     let status = row.outcome.word();
@@ -1087,7 +1102,7 @@ impl SessionView {
         let selected_id = selected.map(|h| h.id().to_string());
         let tab = self.agents_panel.tab;
         let on_jobs = tab == AgentsTab::Jobs;
-        let jobs = self.job_rows();
+        let jobs = self.job_rows(cx);
         let (summary_line, running_now, count) = if on_jobs {
             let running = jobs.iter().filter(|j| j.is_running()).count() as u64;
             let finished = jobs.len() as u64 - running;
