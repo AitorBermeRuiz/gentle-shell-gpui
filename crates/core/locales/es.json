@@ -495,5 +495,14 @@
   "notices.reach.session_gone": "sesión ya no abierta",
   "notices.reach.session_gone.why": "La sesión que envió esto ya no está abierta: su panel ahora muestra otra.",
   "notices.reach.pane_closed": "panel cerrado",
-  "notices.reach.pane_closed.why": "Se cerró el panel que envió esta notificación."
+  "notices.reach.pane_closed.why": "Se cerró el panel que envió esta notificación.",
+  "hydration.card.title": "Es hora de tomar agua",
+  "hydration.card.body.prefix": "Un vaso ahora, y otro en",
+  "hydration.every.20": "20 min",
+  "hydration.every.30": "30 min",
+  "hydration.every.45": "45 min",
+  "hydration.every.60": "1 hora",
+  "hydration.every.90": "90 min",
+  "hydration.every.120": "2 horas",
+  "hydration.every.other": "un rato"
 }

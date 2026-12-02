@@ -495,5 +495,14 @@
   "notices.reach.session_gone": "session no longer open",
   "notices.reach.session_gone.why": "The session that sent this is no longer open: its pane shows another one now.",
   "notices.reach.pane_closed": "pane closed",
-  "notices.reach.pane_closed.why": "The pane that sent this notification was closed."
+  "notices.reach.pane_closed.why": "The pane that sent this notification was closed.",
+  "hydration.card.title": "Time for some water",
+  "hydration.card.body.prefix": "A glass now, and another in",
+  "hydration.every.20": "20 min",
+  "hydration.every.30": "30 min",
+  "hydration.every.45": "45 min",
+  "hydration.every.60": "1 hour",
+  "hydration.every.90": "90 min",
+  "hydration.every.120": "2 hours",
+  "hydration.every.other": "a while"
 }
