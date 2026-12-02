@@ -481,5 +481,15 @@
   "settings.about.third_party.section": "Licencias de terceros",
   "settings.about.third_party.description": "Las escenas animadas y los crates de Rust incluidos en la app mantienen sus propias licencias.",
   "settings.about.scenes_license": "Licencia de las escenas",
-  "settings.about.dependencies": "Dependencias"
+  "settings.about.dependencies": "Dependencias",
+  "notices.title": "Notificaciones",
+  "notices.unread_suffix": " sin leer",
+  "notices.mark_all_read": "Marcar todo como leído",
+  "notices.clear": "Limpiar",
+  "notices.empty": "No hay notificaciones",
+  "notices.ago.now": "ahora",
+  "notices.reach.session_gone": "sesión ya no abierta",
+  "notices.reach.session_gone.why": "La sesión que envió esto ya no está abierta: su panel ahora muestra otra.",
+  "notices.reach.pane_closed": "panel cerrado",
+  "notices.reach.pane_closed.why": "Se cerró el panel que envió esta notificación."
 }
