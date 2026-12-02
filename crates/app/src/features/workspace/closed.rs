@@ -4,6 +4,7 @@
 //! their folder, files at their path.
 
 use super::*;
+use crate::shared::language;
 
 /// How many closes can be undone.
 pub(super) const KEEP: usize = 20;
@@ -84,7 +85,11 @@ impl Workspace {
         }
         let title = match closing {
             [one] => self.pane_title(*one),
-            _ => SharedString::from(format!("{} panes", closing.len())),
+            _ => SharedString::from(format!(
+                "{} {}",
+                closing.len(),
+                language::text(cx, "workspace.tabs.panes")
+            )),
         };
         let closed = Closed {
             space,
@@ -107,9 +112,15 @@ impl Workspace {
         };
         let weak = cx.entity().downgrade();
         let note = Notification::info(format!(
-            "Closed \u{201c}{}\u{201d}. {}.",
+            "{} \u{201c}{}\u{201d}. {}.",
+            language::text(cx, "workspace.closed.prefix"),
             closed.title.trim_end_matches(" •"),
-            ui::with_action_keys("Click to reopen", &ReopenClosed, None, cx)
+            ui::with_action_keys(
+                &language::text(cx, "workspace.closed.reopen"),
+                &ReopenClosed,
+                None,
+                cx
+            )
         ))
         .id::<Closed>()
         .on_click(move |_, window, cx| {
@@ -237,7 +248,7 @@ impl Workspace {
 /// closed pane right now, else its palette command.
 pub(super) fn reopen_keys(cx: &App) -> SharedString {
     ui::action_keys(&ReopenClosed, None, cx)
-        .unwrap_or_else(|| "the palette's Reopen closed pane".into())
+        .unwrap_or_else(|| language::text(cx, "workspace.closed.palette_command").into())
 }
 
 #[cfg(test)]

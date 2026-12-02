@@ -4,6 +4,7 @@ use super::badge::{Mark, workspace_avatar};
 use super::menu::WorkspaceMenuSource;
 use super::tab_panel::TabMenu;
 use super::*;
+use crate::shared::language;
 use gpui_kit::component::Selectable as _;
 
 impl Workspace {
@@ -66,18 +67,18 @@ impl Workspace {
         let elsewhere = self.elsewhere_activity();
         let (tip, dot) = if elsewhere.needs_you > 0 {
             (
-                "Switch workspace · an agent in another one needs you",
+                language::text(cx, "workspace.chip.needs_you"),
                 Some(ui::warning()),
             )
         } else if elsewhere.working > 0 {
             (
-                "Switch workspace · agents are working in another one",
+                language::text(cx, "workspace.chip.working"),
                 Some(ui::accent()),
             )
         } else {
-            ("Switch workspace", None)
+            (language::text(cx, "workspace.chip.switch"), None)
         };
-        let tip = ui::with_action_keys(tip, &OpenWorkspaces, None, cx);
+        let tip = ui::with_action_keys(&tip, &OpenWorkspaces, None, cx);
         Some(
             h_flex()
                 .id("workspace-chip")
@@ -186,7 +187,7 @@ impl Workspace {
                 let count = tab.state.len();
                 let title = match (&focused, &saved) {
                     (Some(id), _) => self.pane_title(*id),
-                    (None, Some(saved)) => sidebars::saved_title(saved),
+                    (None, Some(saved)) => sidebars::saved_title(saved, cx),
                     _ => SharedString::default(),
                 };
                 let icon_color = if active { ui::petal() } else { ui::faint() };
@@ -383,7 +384,12 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .child(
                         title_button("new-tab", IconName::Plus)
-                            .tooltip(ui::with_action_keys("New tab", &NewTab, None, cx))
+                            .tooltip(ui::with_action_keys(
+                                &language::text(cx, "workspace.tabs.new"),
+                                &NewTab,
+                                None,
+                                cx,
+                            ))
                             .dropdown_menu(move |menu, window, cx| {
                                 new_tab_menu(menu, weak.clone(), window, cx)
                             })
@@ -435,17 +441,17 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 title_button("title-layout", IconName::LayoutDashboard)
-                    .tooltip("Panes: tile, split, unsplit or close the focused one")
+                    .tooltip(language::text(cx, "workspace.layout.tooltip"))
                     .dropdown_menu(move |menu, window, cx| {
                         type Act = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
                         let entry = |icon: IconName,
-                                     label: &'static str,
-                                     detail: &'static str,
+                                     label: String,
+                                     detail: String,
                                      keys: Option<SharedString>,
                                      act: Act| {
                             let weak = weak.clone();
                             PopupMenuItem::element(move |_, _| {
-                                menu_row(icon, label, detail, keys.clone())
+                                menu_row(icon, label.clone(), detail.clone(), keys.clone())
                             })
                             .on_click(move |_, window, cx| {
                                 let _ = weak.update(cx, |this, cx| act(this, window, cx));
@@ -455,6 +461,7 @@ impl Workspace {
                             let weak = weak.clone();
                             let target = target.clone();
                             let keys = ui::action_keys(&ClosePane, None, cx);
+                            let close_text = language::text(cx, "workspace.layout.close.prefix");
                             PopupMenuItem::element(move |_, _| {
                                 h_flex()
                                     .debug_selector(|| "layout-close".into())
@@ -463,12 +470,9 @@ impl Workspace {
                                     .w_full()
                                     .child(Icon::new(IconName::X).small().text_color(ui::danger()))
                                     .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_sm()
-                                            .child(format!("Close \u{201c}{target}\u{201d}")),
+                                        div().flex_1().min_w_0().truncate().text_sm().child(
+                                            format!("{close_text} \u{201c}{target}\u{201d}"),
+                                        ),
                                     )
                                     .when_some(keys.clone(), |d, keys| d.child(ui::kbd(keys)))
                             })
@@ -482,15 +486,15 @@ impl Workspace {
                             .min_w(rems(280. / 16.).to_pixels(window.rem_size()))
                             .item(entry(
                                 IconName::LayoutDashboard,
-                                "New pane, tiled",
-                                "Same kind, beside the focused one",
+                                language::text(cx, "workspace.layout.tile"),
+                                language::text(cx, "workspace.layout.tile_why"),
                                 ui::action_keys(&TilePane, None, cx),
                                 |this, window, cx| this.on_tile_pane(&TilePane, window, cx),
                             ))
                             .item(entry(
                                 IconName::Columns2,
-                                "Split right",
-                                "Same kind, to the right",
+                                language::text(cx, "workspace.layout.split_right"),
+                                language::text(cx, "workspace.layout.split_right_why"),
                                 ui::action_keys(&SplitRight, None, cx),
                                 |this, window, cx| {
                                     this.split(SplitAxis::Horizontal, None, false, window, cx)
@@ -498,15 +502,15 @@ impl Workspace {
                             ))
                             .item(entry(
                                 IconName::Rows2,
-                                "Split down",
-                                "Same kind, below",
+                                language::text(cx, "workspace.layout.split_down"),
+                                language::text(cx, "workspace.layout.split_down_why"),
                                 ui::action_keys(&SplitDown, None, cx),
                                 |this, window, cx| this.on_split_down(&SplitDown, window, cx),
                             ))
                             .item(entry(
                                 IconName::Bot,
-                                "Split with agent",
-                                "New agent pane",
+                                language::text(cx, "workspace.layout.split_agent"),
+                                language::text(cx, "workspace.layout.split_agent_why"),
                                 None,
                                 |this, window, cx| {
                                     this.on_new_agent_pane(&NewAgentPane, window, cx)
@@ -514,8 +518,8 @@ impl Workspace {
                             ))
                             .item(entry(
                                 IconName::SquareTerminal,
-                                "Split with terminal",
-                                "New terminal pane",
+                                language::text(cx, "workspace.layout.split_terminal"),
+                                language::text(cx, "workspace.layout.split_terminal_why"),
                                 None,
                                 |this, window, cx| {
                                     this.on_new_terminal_pane(&NewTerminalPane, window, cx)
@@ -526,8 +530,8 @@ impl Workspace {
                             menu.separator()
                                 .item(entry(
                                     IconName::ExternalLink,
-                                    "Move to new tab",
-                                    "The focused pane, in a tab of its own",
+                                    language::text(cx, "workspace.layout.move_to_tab"),
+                                    language::text(cx, "workspace.layout.move_to_tab_why"),
                                     None,
                                     |this, window, cx| {
                                         if let Some(pane) = this.focused_pane() {
@@ -537,8 +541,8 @@ impl Workspace {
                                 ))
                                 .item(entry(
                                     IconName::Ungroup,
-                                    "Unsplit tab",
-                                    "Every pane in a tab of its own",
+                                    language::text(cx, "workspace.layout.unsplit"),
+                                    language::text(cx, "workspace.layout.unsplit_why"),
                                     None,
                                     |this, window, cx| this.unsplit_tab(window, cx),
                                 ))
@@ -572,7 +576,7 @@ impl Workspace {
                 title_button("title-screens", IconName::Settings)
                     .selected(open_screen)
                     .tooltip(ui::with_action_keys(
-                        "Configuration, profiles, memory, sessions, providers",
+                        &language::text(cx, "workspace.screens.tooltip"),
                         &OpenSettings,
                         None,
                         cx,
@@ -580,13 +584,13 @@ impl Workspace {
                     .dropdown_menu(move |menu, window, cx| {
                         type Open = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
                         let entry = |icon: IconName,
-                                     label: &'static str,
-                                     detail: &'static str,
+                                     label: String,
+                                     detail: String,
                                      keys: Option<SharedString>,
                                      open: Open| {
                             let weak = weak.clone();
                             PopupMenuItem::element(move |_, _| {
-                                menu_row(icon, label, detail, keys.clone())
+                                menu_row(icon, label.clone(), detail.clone(), keys.clone())
                             })
                             .on_click(move |_, window, cx| {
                                 let _ = weak.update(cx, |this, cx| open(this, window, cx));
@@ -595,22 +599,22 @@ impl Workspace {
                         menu.min_w(rems(280. / 16.).to_pixels(window.rem_size()))
                             .item(entry(
                                 IconName::Settings,
-                                "Configuration",
-                                "Theme, models, integrations, updates",
+                                language::text(cx, "workspace.screens.configuration"),
+                                language::text(cx, "workspace.screens.configuration_why"),
                                 ui::action_keys(&OpenSettings, None, cx),
                                 |this, window, cx| this.open_settings(window, cx),
                             ))
                             .item(entry(
                                 IconName::Route,
-                                "Profiles",
-                                "Model and effort per agent",
+                                language::text(cx, "workspace.screens.profiles"),
+                                language::text(cx, "workspace.screens.profiles_why"),
                                 None,
                                 |this, window, cx| this.open_profiles(window, cx),
                             ))
                             .item(entry(
                                 IconName::Brain,
-                                "Memory",
-                                "Engram observations",
+                                language::text(cx, "workspace.screens.memory"),
+                                language::text(cx, "workspace.screens.memory_why"),
                                 None,
                                 |this, window, cx| {
                                     let cwd = this.active_cwd(cx);
@@ -619,15 +623,15 @@ impl Workspace {
                             ))
                             .item(entry(
                                 IconName::RotateCcwClock,
-                                "Sessions",
-                                "Resume a past session",
+                                language::text(cx, "workspace.screens.sessions"),
+                                language::text(cx, "workspace.screens.sessions_why"),
                                 ui::action_keys(&OpenSessions, None, cx),
                                 |this, window, cx| this.open_sessions(window, cx),
                             ))
                             .item(entry(
                                 IconName::KeyRound,
-                                "Providers",
-                                "Sign-in and API keys",
+                                language::text(cx, "workspace.screens.providers"),
+                                language::text(cx, "workspace.screens.providers_why"),
                                 ui::action_keys(&OpenProviders, None, cx),
                                 |this, window, cx| this.open_providers(window, cx),
                             ))
@@ -941,13 +945,13 @@ impl Workspace {
                 .gap_3()
                 .text_sm()
                 .text_color(ui::muted())
-                .child("No workspace open")
+                .child(language::text(cx, "workspace.empty.no_workspace"))
                 .child(
                     Button::new("empty-open-folder")
                         .primary()
                         .small()
                         .icon(Icon::new(IconName::FolderOpen))
-                        .label("Open folder")
+                        .label(language::text(cx, "workspace.open_folder"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.on_open_explorer(&OpenExplorer, window, cx)
                         })),
@@ -960,13 +964,13 @@ impl Workspace {
                 .gap_3()
                 .text_sm()
                 .text_color(ui::muted())
-                .child("No agents in this workspace yet")
+                .child(language::text(cx, "workspace.empty.no_agents"))
                 .child(
                     Button::new("empty-new-tab")
                         .primary()
                         .small()
                         .icon(Icon::new(IconName::Plus))
-                        .label("Open agent")
+                        .label(language::text(cx, "workspace.empty.open_agent"))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.on_new_tab(&NewTab, window, cx)),
                         ),
@@ -992,17 +996,18 @@ pub(super) fn new_tab_menu(
     window: &Window,
     cx: &App,
 ) -> PopupMenu {
-    let item =
-        |icon: IconName, label: &'static str, detail: &'static str, keys: Option<SharedString>| {
-            PopupMenuItem::element(move |_, _| menu_row(icon, label, detail, keys.clone()))
-        };
+    let item = |icon: IconName, label: String, detail: String, keys: Option<SharedString>| {
+        PopupMenuItem::element(move |_, _| {
+            menu_row(icon, label.clone(), detail.clone(), keys.clone())
+        })
+    };
     let (agent, terminal, canvas, tower) = (weak.clone(), weak.clone(), weak.clone(), weak);
     menu.min_w(rems(260. / 16.).to_pixels(window.rem_size()))
         .item(
             item(
                 IconName::Bot,
-                "Agent tab",
-                "Gentle Shell in this folder",
+                language::text(cx, "workspace.new_tab.agent"),
+                language::text(cx, "workspace.new_tab.agent_why"),
                 ui::action_keys(&NewTab, None, cx),
             )
             .on_click(move |_, window, cx| {
@@ -1012,8 +1017,8 @@ pub(super) fn new_tab_menu(
         .item(
             item(
                 IconName::SquareTerminal,
-                "Terminal tab",
-                "A shell in this folder",
+                language::text(cx, "workspace.new_tab.terminal"),
+                language::text(cx, "workspace.new_tab.terminal_why"),
                 ui::action_keys(&NewTerminalTab, None, cx),
             )
             .on_click(move |_, window, cx| {
@@ -1025,8 +1030,8 @@ pub(super) fn new_tab_menu(
         .item(
             item(
                 IconName::PenTool,
-                "Canvas tab",
-                "A whiteboard: ink, shapes, notes",
+                language::text(cx, "workspace.new_tab.canvas"),
+                language::text(cx, "workspace.new_tab.canvas_why"),
                 ui::action_keys(&NewCanvasTab, None, cx),
             )
             .on_click(move |_, window, cx| {
@@ -1038,8 +1043,8 @@ pub(super) fn new_tab_menu(
         .item(
             item(
                 IconName::Building2,
-                "Tower tab",
-                "Gentle Tower: every session as a floor",
+                language::text(cx, "workspace.new_tab.tower"),
+                language::text(cx, "workspace.new_tab.tower_why"),
                 None,
             )
             .on_click(move |_, window, cx| {
@@ -1052,12 +1057,15 @@ pub(super) fn new_tab_menu(
 /// it (none when `keys` is `None`; see `ui::action_keys`).
 pub(super) fn menu_row(
     icon: IconName,
-    label: &'static str,
-    detail: &'static str,
+    label: String,
+    detail: String,
     keys: Option<SharedString>,
 ) -> impl IntoElement {
     h_flex()
-        .debug_selector(move || label.into())
+        .debug_selector({
+            let selector = label.clone();
+            move || selector
+        })
         .gap_2p5()
         .py_0p5()
         .w_full()

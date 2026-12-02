@@ -1,6 +1,7 @@
 //! Workspace tools share the existing sidebar slot and its resize/slide state.
 
 use super::*;
+use crate::shared::language;
 
 pub(super) const ACTIVITY_BAR_WIDTH: f32 = 42.;
 
@@ -690,11 +691,14 @@ impl Workspace {
                     .text_color(ui::muted())
                     .hover(|d| d.bg(ui::surface_hover()))
                     .tooltip(move |window, cx| {
-                        Tooltip::new(if panel_open {
-                            "Hide panels"
-                        } else {
-                            "Show panel"
-                        })
+                        Tooltip::new(language::text(
+                            cx,
+                            if panel_open {
+                                "workspace.rail.hide_panels"
+                            } else {
+                                "workspace.rail.show_panel"
+                            },
+                        ))
                         .build(window, cx)
                     })
                     .on_click(

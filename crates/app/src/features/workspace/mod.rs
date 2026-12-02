@@ -41,6 +41,7 @@ use crate::features::workspaces::{
     self, Badge, LayoutPreset, LayoutProfiles, LayoutTool, SavedPane, SavedState, SavedTab,
     SavedWorkspace, TabLayout, ToolPlacement,
 };
+use crate::shared::language;
 use crate::shared::pane::{
     AskAgent, CloseViewer, OpenCommitDiff, OpenTerminalAt, PaneDirection, PaneFactories, PaneId,
     PaneItem, PaneKind, PaneTree, ShowInPane, SplitAxis,
@@ -642,7 +643,10 @@ impl Workspace {
                 }
             })
             .collect();
-        let tab_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search tabs"));
+        let tab_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "workspace.tabs.search_placeholder"))
+        });
         let music = cx.new(|cx| Music::new(window, cx));
         let devices = cx.new(DevicePanel::new);
         let mut lifecycle = vec![
