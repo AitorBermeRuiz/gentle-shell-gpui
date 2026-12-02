@@ -46,7 +46,7 @@ impl SettingsView {
         if self.music.job.is_some() {
             return;
         }
-        self.music.job = Some(label);
+        self.music.job = Some(label.clone());
         self.music.log.clear();
         self.music.note = None;
         let (tx, rx) = async_channel::unbounded::<String>();

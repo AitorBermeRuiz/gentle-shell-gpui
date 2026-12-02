@@ -59,7 +59,7 @@ impl SettingsView {
         if self.maestro.job.is_some() {
             return;
         }
-        self.maestro.job = Some(label);
+        self.maestro.job = Some(label.clone());
         self.maestro.log.clear();
         self.maestro.note = None;
         let (tx, rx) = async_channel::unbounded::<String>();

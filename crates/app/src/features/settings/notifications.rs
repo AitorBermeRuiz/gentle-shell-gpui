@@ -33,6 +33,7 @@ fn alert_switch(
     change: impl Fn(bool) -> notifications::Change + 'static,
     cx: &mut Context<SettingsView>,
 ) -> Div {
+    let label = label.into();
     v_flex()
         .pt_2()
         .gap_0p5()
