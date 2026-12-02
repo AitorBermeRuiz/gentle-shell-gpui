@@ -84,6 +84,7 @@ fn switching_on_listens_and_switching_off_frees_the_port(cx: &mut TestAppContext
     let port = free_port();
     cx.update(|cx| set(on(port), cx));
     cx.update(|cx| assert_eq!(listening(cx), Some(local(port))));
+    cx.update(|cx| assert_eq!(get(cx).unwrap().save_error(), None));
     assert!(!port_is_free(port));
     // The host's files live in `<app data dir>/remote`.
     assert!(scratch.0.join("remote").is_dir());
@@ -224,22 +225,123 @@ fn a_code_dies_when_the_host_is_switched_off(cx: &mut TestAppContext) {
         )
     });
     cx.update(|cx| set(on(port), cx));
+    cx.update(|cx| assert_eq!(listening(cx), Some(local(port))));
     let late = Identity::load_or_create(&scratch.0.join("late")).unwrap();
-    assert!(pi_rpc::remote::pair(&PairingLink::parse(&link).unwrap(), "Late", &late).is_err());
+    assert_host_refuses_code(&link, &late);
     cx.update(|cx| assert!(get(cx).unwrap().devices().is_empty()));
 }
 
+/// Pairing with `link` is refused by the host for its code, not lost to a
+/// connection failure.
+fn assert_host_refuses_code(link: &str, device: &Identity) {
+    let refused = pi_rpc::remote::pair(&PairingLink::parse(link).unwrap(), "Late", device)
+        .err()
+        .expect("the old code paired");
+    let refused = format!("{refused:#}");
+    assert!(
+        refused.contains("refused") && refused.contains("pairing code"),
+        "{refused}"
+    );
+}
+
 #[gpui_kit::test]
-fn switching_on_again_after_a_failed_listen_retries(cx: &mut TestAppContext) {
-    let scratch = Scratch::new("retry");
+fn a_code_dies_when_only_the_reach_address_changes(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let scratch = Scratch::new("reach-code");
     scratch.start(cx);
     let port = free_port();
-    let busy = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
     cx.update(|cx| set(on(port), cx));
-    cx.update(|cx| assert_eq!(listening(cx), None));
+    cx.update(new_pairing);
+    let link = shown_link(cx);
 
-    // The port is free now: choosing On again listens.
-    drop(busy);
+    cx.update(|cx| {
+        set(
+            RemoteHost {
+                reach: "localhost".into(),
+                ..on(port)
+            },
+            cx,
+        )
+    });
+    cx.update(|cx| {
+        let remote = get(cx).unwrap();
+        assert!(remote.pairing().is_none());
+        assert_eq!(remote.listening(), Some(local(port)));
+    });
+    let late = Identity::load_or_create(&scratch.0.join("late")).unwrap();
+    assert_host_refuses_code(&link, &late);
+    cx.update(|cx| {
+        let remote = get(cx).unwrap();
+        assert_eq!(remote.listening(), Some(local(port)));
+        assert!(remote.devices().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn switching_off_closes_a_connected_peer(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let scratch = Scratch::new("off-peer");
+    scratch.start(cx);
+    let port = free_port();
     cx.update(|cx| set(on(port), cx));
-    cx.update(|cx| assert_eq!(listening(cx), Some(local(port))));
+    cx.update(new_pairing);
+    let link = PairingLink::parse(&shown_link(cx)).unwrap();
+    let phone = Identity::load_or_create(&scratch.0.join("phone")).unwrap();
+    let connection = pi_rpc::remote::pair(&link, "Phone", &phone).unwrap();
+    wait_until(cx, |remote| remote.connections() == 1);
+
+    cx.update(|cx| {
+        set(
+            RemoteHost {
+                enabled: false,
+                ..on(port)
+            },
+            cx,
+        )
+    });
+    cx.update(|cx| assert_eq!(get(cx).unwrap().connections(), 0));
+    // The peer sees its connection close.
+    let incoming = connection.incoming();
+    let (closed, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while incoming.recv_blocking().is_ok() {}
+        let _ = closed.send(());
+    });
+    assert!(
+        wait.recv_timeout(Duration::from_secs(10)).is_ok(),
+        "the peer's connection stayed open"
+    );
+}
+
+#[gpui_kit::test]
+fn a_failed_save_is_kept_and_the_choice_still_applies(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("unsaved");
+    // A folder where the settings file should be: it can't be written.
+    std::fs::create_dir_all(scratch.settings()).unwrap();
+    scratch.start(cx);
+    cx.update(|cx| assert_eq!(get(cx).unwrap().save_error(), None));
+
+    let port = free_port();
+    cx.update(|cx| set(on(port), cx));
+    cx.update(|cx| {
+        let remote = get(cx).unwrap();
+        assert!(remote.save_error().is_some_and(|e| !e.is_empty()));
+        assert_eq!(remote.listening(), Some(local(port)));
+    });
+
+    cx.update(|cx| {
+        set(
+            RemoteHost {
+                enabled: false,
+                ..on(port)
+            },
+            cx,
+        )
+    });
+    cx.update(|cx| {
+        let remote = get(cx).unwrap();
+        assert!(remote.save_error().is_some_and(|e| !e.is_empty()));
+        assert_eq!(remote.listening(), None);
+        assert!(!remote.setting().enabled);
+    });
 }

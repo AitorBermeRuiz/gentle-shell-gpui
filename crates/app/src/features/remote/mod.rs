@@ -60,6 +60,9 @@ pub struct Remote {
     listener: Option<Listener>,
     /// Why the host is not listening although it is on.
     error: Option<String>,
+    /// Why the last change could not be saved: it applies until the app
+    /// closes, and the saved value is read at the next start.
+    save_error: Option<String>,
     /// The code minted last, or why it could not be.
     pairing: Option<Result<Pairing, String>>,
     devices: Vec<Device>,
@@ -90,7 +93,7 @@ pub(crate) fn load(store: Option<PathBuf>, dir: Option<PathBuf>, cx: &mut App) {
         .and_then(|path| themes::read_key(path, KEY));
     let setting = RemoteHost::from_json(saved.as_ref(), &host_name);
     // A host paired before shows its devices even while it is off.
-    let paired_before = dir.as_deref().is_some_and(Path::exists);
+    let host_files_exist = dir.as_deref().is_some_and(Path::exists);
     cx.set_global(Remote {
         setting,
         dir,
@@ -98,6 +101,7 @@ pub(crate) fn load(store: Option<PathBuf>, dir: Option<PathBuf>, cx: &mut App) {
         host: None,
         listener: None,
         error: None,
+        save_error: None,
         pairing: None,
         devices: Vec::new(),
         devices_error: None,
@@ -105,7 +109,7 @@ pub(crate) fn load(store: Option<PathBuf>, dir: Option<PathBuf>, cx: &mut App) {
         admitted: 0,
         _accept: Task::ready(()),
     });
-    if paired_before {
+    if host_files_exist {
         let remote = cx.global_mut::<Remote>();
         if let Err(err) = remote.open_host() {
             remote.devices_error = Some(err);
@@ -135,6 +139,10 @@ impl Remote {
 
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    pub fn save_error(&self) -> Option<&str> {
+        self.save_error.as_deref()
     }
 
     pub fn pairing(&self) -> Option<&Result<Pairing, String>> {
@@ -186,12 +194,28 @@ impl Remote {
         self._accept = Task::ready(());
         self.listener = None;
         self.connections.clear();
-        self.pairing = None;
         self.error = None;
-        // A code minted before lives in the host until it expires: open the
-        // host again so a code that left the screen can no longer pair.
-        if self.host.take().is_some() {
-            let _ = self.open_host();
+        self.retire_code();
+    }
+
+    /// Take the code minted last off the screen so it can no longer pair.
+    /// It lives in the host until it is used or expires, and the host has no
+    /// way to cancel it, so a new code that is never shown replaces it:
+    /// 128 random bits nobody holds. The listener and its connections keep
+    /// running. When that fails, the screen says so.
+    fn retire_code(&mut self) {
+        if self.pairing.take().is_none() {
+            return;
+        }
+        let Some(host) = &self.host else {
+            return;
+        };
+        // Any valid address and port: the link is dropped.
+        if let Err(err) = host.pairing_link("localhost", 1, SystemTime::now()) {
+            self.pairing = Some(Err(format!(
+                "The last pairing code could not be retired and works until it \
+                 expires: {err:#}"
+            )));
         }
     }
 }
@@ -215,13 +239,13 @@ pub fn set(setting: RemoteHost, cx: &mut App) {
         || remote.setting.socket_addr() != setting.socket_addr();
     remote.setting = setting.clone();
     // A code on screen carries the old address or port.
-    remote.pairing = None;
+    remote.retire_code();
     // Written here, in order: two saves on other threads could land
     // swapped and leave the earlier choice on disk.
-    if let Some(path) = &remote.store
-        && let Err(err) = themes::write_key(path, KEY, setting.to_json())
-    {
-        eprintln!("gentle-shell-gpui: could not save remote access: {err}");
+    if let Some(path) = &remote.store {
+        remote.save_error = themes::write_key(path, KEY, setting.to_json())
+            .err()
+            .map(|err| err.to_string());
     }
     if relisten {
         restart(cx);

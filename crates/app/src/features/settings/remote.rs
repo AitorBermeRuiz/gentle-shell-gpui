@@ -27,6 +27,15 @@ enum Field {
 impl Field {
     const ALL: [Field; 3] = [Field::Address, Field::Port, Field::Reach];
 
+    /// Its place in [`Self::ALL`], and in [`RemoteUi`]'s arrays.
+    fn index(self) -> usize {
+        match self {
+            Field::Address => 0,
+            Field::Port => 1,
+            Field::Reach => 2,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Field::Address => "Listen on",
@@ -64,9 +73,9 @@ impl Field {
 
 pub(super) struct RemoteUi {
     /// One input per [`Field`], in its order.
-    inputs: [Entity<InputState>; 3],
+    inputs: [Entity<InputState>; Field::ALL.len()],
     /// Why the text in each field was refused; the setting kept its value.
-    refused: [Option<&'static str>; 3],
+    refused: [Option<&'static str>; Field::ALL.len()],
     _inputs: Vec<Subscription>,
 }
 
@@ -95,7 +104,7 @@ impl RemoteUi {
             .collect();
         Self {
             inputs,
-            refused: [None; 3],
+            refused: [None; Field::ALL.len()],
             _inputs: subscriptions,
         }
     }
@@ -113,12 +122,12 @@ impl SettingsView {
         let Some(setting) = remote::get(cx).map(|remote| remote.setting().clone()) else {
             return;
         };
-        let text = self.remote.inputs[field as usize]
+        let text = self.remote.inputs[field.index()]
             .read(cx)
             .value()
             .to_string();
         let applied = field.apply(setting, &text);
-        self.remote.refused[field as usize] = applied.as_ref().err().copied();
+        self.remote.refused[field.index()] = applied.as_ref().err().copied();
         if let Ok(setting) = applied {
             remote::set(setting, cx);
         }
@@ -137,15 +146,21 @@ impl SettingsView {
         let setting = state.setting().clone();
         let listening = state.listening();
         let error = state.error().map(str::to_string);
-        let switch = cx.listener(|_, index: &usize, _, cx| {
+        let unsaved = state.save_error().map(|error| {
+            status_line(
+                IconName::CircleAlert,
+                ui::danger(),
+                format!("Applies until the app closes, but couldn't be saved: {error}"),
+            )
+        });
+        // Switching on with no address to be reached at is refused under
+        // that field, as a typed value is.
+        let switch = cx.listener(|this, index: &usize, _, cx| {
             if let Some(setting) = remote::get(cx).map(|remote| remote.setting().clone()) {
-                remote::set(
-                    RemoteHost {
-                        enabled: *index == 1,
-                        ..setting
-                    },
-                    cx,
-                );
+                match setting.switched(*index == 1) {
+                    Ok(setting) => remote::set(setting, cx),
+                    Err(reason) => this.remote.refused[Field::Reach.index()] = Some(reason),
+                }
             }
             cx.notify();
         });
@@ -173,6 +188,7 @@ impl SettingsView {
                     switch,
                 ),
             ))
+            .children(unsaved)
             .children(status)
             .children(Field::ALL.map(|field| self.remote_field(field)))
             .child(div().pt_2().text_xs().text_color(ui::faint()).child(
@@ -184,7 +200,7 @@ impl SettingsView {
     }
 
     fn remote_field(&self, field: Field) -> Div {
-        let refused = self.remote.refused[field as usize];
+        let refused = self.remote.refused[field.index()];
         control(
             field.label(),
             false,
@@ -194,7 +210,7 @@ impl SettingsView {
                 .gap_1()
                 .child(
                     ui::field().w_full().h(rems(30. / 16.)).child(
-                        Input::new(&self.remote.inputs[field as usize])
+                        Input::new(&self.remote.inputs[field.index()])
                             .appearance(false)
                             .small(),
                     ),
@@ -266,10 +282,11 @@ impl SettingsView {
                                         }),
                                 ),
                             )
-                            .child(div().text_xs().text_color(ui::faint()).child(
-                                "Valid for 10 minutes and works once. A new code replaces \
+                            .child(div().text_xs().text_color(ui::faint()).child(format!(
+                                "Valid for {} minutes and works once. A new code replaces \
                                  this one.",
-                            )),
+                                pi_rpc::remote::CODE_LIFETIME.as_secs() / 60
+                            ))),
                     )
                     .into_any_element()
             }

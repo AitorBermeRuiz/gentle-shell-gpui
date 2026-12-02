@@ -83,6 +83,15 @@ impl RemoteHost {
         })
     }
 
+    /// This setting switched on or off, or why it can't be switched on: an
+    /// empty address to be reached at would be saved, then read back as off.
+    pub fn switched(self, enabled: bool) -> Result<Self, &'static str> {
+        if enabled {
+            parse_reach(&self.reach)?;
+        }
+        Ok(Self { enabled, ..self })
+    }
+
     /// Where the host listens.
     pub fn socket_addr(&self) -> SocketAddr {
         SocketAddr::new(self.listen, self.port)
@@ -210,6 +219,28 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn switching_on_needs_an_address_to_be_reached_at() {
+        let nameless = RemoteHost::off("  ");
+        assert_eq!(
+            nameless.clone().switched(true),
+            Err("Enter the address other machines use to reach this one.")
+        );
+        assert_eq!(
+            RemoteHost::off("box").switched(true),
+            Ok(RemoteHost {
+                enabled: true,
+                ..RemoteHost::off("box")
+            })
+        );
+        // Off is always taken.
+        let on = RemoteHost {
+            enabled: true,
+            ..nameless
+        };
+        assert_eq!(on.switched(false), Ok(RemoteHost::off("")));
     }
 
     #[test]
