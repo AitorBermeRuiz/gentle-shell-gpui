@@ -15,12 +15,21 @@
 //! - Liveness: each end sends a keepalive (an empty line) every
 //!   `ping_interval`, and closes when it has heard nothing for
 //!   `silence_limit` or a write has made no progress for that long. The
-//!   reader is the timer: its socket reads time out at the next keepalive or
-//!   silence deadline.
+//!   writer sends the keepalives: it waits for bytes to write until the next
+//!   one is due. The reader watches the silence: its socket reads time out at
+//!   the silence deadline.
+//! - Back-pressure: at most [`INCOMING_MESSAGES`] received messages wait for
+//!   the caller; past that the reader stops reading until the caller takes
+//!   one, and TCP holds the peer back. Keepalives keep going out meanwhile,
+//!   and the time the reader waits for the caller is not counted as the
+//!   peer's silence, so a caller that stops taking messages does not make
+//!   either end close a live connection (a peer whose own writes then make
+//!   no progress for `silence_limit` still closes, as for any peer that
+//!   stops reading). A peer that vanishes meanwhile is noticed when the
+//!   kernel gives up on the unacknowledged keepalives, or `silence_limit`
+//!   after the caller takes messages again, whichever comes first.
 //! - Memory: at most `max_queued` encrypted bytes wait for the peer; past
-//!   that the connection closes. At most [`INCOMING_MESSAGES`] received
-//!   messages wait for the caller; past that the reader stops reading, and
-//!   TCP holds the peer back. A line is at most `line_limit` bytes.
+//!   that the connection closes. A line is at most `line_limit` bytes.
 
 use super::Limits;
 use anyhow::{Result, anyhow, bail};
@@ -28,6 +37,7 @@ use serde_json::Value;
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -47,7 +57,8 @@ pub struct Connection {
 pub(super) struct Wire {
     tls: Mutex<rustls::Connection>,
     socket: TcpStream,
-    outgoing: async_channel::Sender<Vec<u8>>,
+    /// To the writer, which waits on it with a timeout to send keepalives.
+    outgoing: mpsc::Sender<Vec<u8>>,
     incoming: async_channel::Receiver<Value>,
     /// Encrypted bytes queued for the writer and not written yet.
     queued: AtomicUsize,
@@ -82,15 +93,16 @@ impl Wire {
             bail!("the peer is not reading; the connection is closed");
         }
         self.outgoing
-            .try_send(bytes)
+            .send(bytes)
             .map_err(|_| anyhow!("the connection is closed"))
     }
 
-    /// Close the connection now: both channels and the socket, which wakes
-    /// both threads. Messages already received can still be taken.
+    /// Close the connection now: the incoming channel and the socket, and
+    /// wake the writer with an empty write, which it drops. Messages already
+    /// received can still be taken.
     pub(super) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        self.outgoing.close();
+        let _ = self.outgoing.send(Vec::new());
         self.incoming.close();
         let _ = self.socket.shutdown(Shutdown::Both);
     }
@@ -110,7 +122,7 @@ impl Connection {
         // Encrypted bytes go to our own queue right away, so rustls holds at
         // most one message; the queue has the bound.
         tls.set_buffer_limit(None);
-        let (outgoing, to_write) = async_channel::unbounded::<Vec<u8>>();
+        let (outgoing, to_write) = mpsc::channel::<Vec<u8>>();
         let (deliver, incoming) = async_channel::bounded(INCOMING_MESSAGES);
         let wire = Arc::new(Wire {
             tls: Mutex::new(tls),
@@ -122,27 +134,23 @@ impl Connection {
             closed: AtomicBool::new(false),
         });
 
-        let mut writer = socket.try_clone()?;
+        let writer = socket.try_clone()?;
         {
             let wire = wire.clone();
             std::thread::Builder::new()
                 .name("remote-write".into())
-                .spawn(move || {
-                    while let Ok(bytes) = to_write.recv_blocking() {
-                        let written = writer.write_all(&bytes);
-                        wire.queued.fetch_sub(bytes.len(), Ordering::SeqCst);
-                        if written.is_err() {
-                            break;
-                        }
-                    }
-                    wire.close();
-                })?;
+                .spawn(move || write_bytes(writer, &wire, &to_write, limits.ping_interval))?;
         }
-        {
+        let reading = {
             let wire = wire.clone();
             std::thread::Builder::new()
                 .name("remote-read".into())
-                .spawn(move || read_lines(socket, &wire, received, &deliver, limits))?;
+                .spawn(move || read_lines(socket, &wire, received, &deliver, limits))
+        };
+        if let Err(error) = reading {
+            // The writer is running: closing wakes it and shuts the socket.
+            wire.close();
+            return Err(error.into());
         }
         Ok(Self { peer_key, wire })
     }
@@ -178,9 +186,45 @@ impl Drop for Connection {
     }
 }
 
+/// Put the encrypted bytes `to_write` brings on the wire, and a keepalive
+/// every `ping_interval`, until a write fails or makes no progress for the
+/// socket's write timeout, or the connection is closed.
+fn write_bytes(
+    mut writer: TcpStream,
+    wire: &Wire,
+    to_write: &mpsc::Receiver<Vec<u8>>,
+    ping_interval: Duration,
+) {
+    let mut ping_due = Instant::now() + ping_interval;
+    loop {
+        let now = Instant::now();
+        if now >= ping_due {
+            // Queued behind what is already waiting, like any other line.
+            if wire.send(b"\n").is_err() {
+                break;
+            }
+            ping_due = now + ping_interval;
+        }
+        let bytes = match to_write.recv_timeout(ping_due.saturating_duration_since(now)) {
+            Ok(bytes) => bytes,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        if wire.closed.load(Ordering::SeqCst) {
+            break;
+        }
+        let written = writer.write_all(&bytes);
+        wire.queued.fetch_sub(bytes.len(), Ordering::SeqCst);
+        if written.is_err() {
+            break;
+        }
+    }
+    wire.close();
+}
+
 /// Decrypt what the socket brings and deliver each line as a JSON object,
-/// sending keepalives on the way, until the peer closes or goes silent, the
-/// socket fails, the peer breaks the protocol, or the connection is closed.
+/// until the peer closes or goes silent, the socket fails, the peer breaks
+/// the protocol, or the connection is closed.
 fn read_lines(
     mut socket: TcpStream,
     wire: &Wire,
@@ -192,32 +236,21 @@ fn read_lines(
     // How much of `pending` is known to hold no newline.
     let mut scanned = 0;
     let mut heard = Instant::now();
-    let mut pinged = Instant::now();
     // Plaintext rustls decrypted during authentication that nobody read.
     let mut open = drain_plaintext(&mut wire.tls.lock().unwrap(), &mut pending);
     loop {
         // Lines already in go out before stopping, and before the next read.
+        let delivering = Instant::now();
         if !deliver_lines(&mut pending, &mut scanned, deliver, limits.line_limit) || !open {
             break;
         }
+        // Waiting for the caller to take messages is not the peer's silence.
+        heard += delivering.elapsed();
         if pending.len() > limits.line_limit || wire.closed.load(Ordering::SeqCst) {
             break;
         }
-        let now = Instant::now();
-        if now >= heard + limits.silence_limit {
-            break;
-        }
-        if now >= pinged + limits.ping_interval {
-            if wire.send(b"\n").is_err() {
-                break;
-            }
-            pinged = now;
-        }
-        let wake = (heard + limits.silence_limit).min(pinged + limits.ping_interval);
-        let wait = wake
-            .saturating_duration_since(Instant::now())
-            .max(Duration::from_millis(1));
-        if socket.set_read_timeout(Some(wait)).is_err() {
+        let wait = (heard + limits.silence_limit).saturating_duration_since(Instant::now());
+        if wait.is_zero() || socket.set_read_timeout(Some(wait)).is_err() {
             break;
         }
         let read = match socket.read(&mut chunk) {

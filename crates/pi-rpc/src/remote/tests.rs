@@ -128,6 +128,33 @@ fn authenticated(host: &Host, listener: &Listener, identity: &Identity) -> (Hand
     (session, served)
 }
 
+/// Both ends of one connection with `limits`; the client is built from a raw
+/// handshake, since [`connect`] always uses [`LIMITS`].
+fn both_with(temp: &TempDir, limits: Limits) -> (Arc<Host>, Listener, Connection, Connection) {
+    let (host, listener) = start_with(&temp.join("host"), limits);
+    let phone = device(temp, "phone");
+    host.add_device("Phone", &phone.public_key(), SystemTime::now())
+        .unwrap();
+    let mut session = raw_session(&host, &listener, &phone);
+    session
+        .send(&json!({"type": "hello", "version": PROTOCOL_VERSION}))
+        .unwrap();
+    assert_eq!(session.receive_line().unwrap()["type"], "hello");
+    let peer = session.peer_key().unwrap();
+    let client = session.into_connection(peer, limits).unwrap();
+    let served = listener.connections().recv_blocking().unwrap();
+    (host, listener, client, served)
+}
+
+/// Keepalives every 100 ms, silence limit 600 ms.
+fn short_liveness() -> Limits {
+    Limits {
+        ping_interval: Duration::from_millis(100),
+        silence_limit: Duration::from_millis(600),
+        ..LIMITS
+    }
+}
+
 /// Everything `incoming` delivers until it closes, when that is within
 /// `within`; `None` when it stays open.
 fn closes_within(incoming: async_channel::Receiver<Value>, within: Duration) -> Option<Vec<Value>> {
@@ -661,6 +688,98 @@ fn messages_nobody_takes_hold_the_peer_back_without_loss() {
 }
 
 #[test]
+fn a_stalled_consumer_keeps_the_connection() {
+    let temp = TempDir::new("stall");
+    let (_host, _listener, client, served) = both_with(&temp, short_liveness());
+    let total = INCOMING_MESSAGES + 6;
+    for n in 0..total {
+        client.send(&json!({"type": "n", "n": n})).unwrap();
+    }
+    // Nobody takes messages for more than three silence limits.
+    std::thread::sleep(Duration::from_millis(2000));
+    let incoming = served.incoming();
+    for n in 0..total {
+        assert_eq!(incoming.recv_blocking().unwrap()["n"], n);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    client.send(&json!({"type": "up"})).unwrap();
+    assert_eq!(
+        first_within(served.incoming(), Duration::from_secs(3)),
+        Some(json!({"type": "up"}))
+    );
+}
+
+#[test]
+fn a_peer_that_vanishes_while_the_consumer_is_stalled_is_dropped_once_it_reads() {
+    let temp = TempDir::new("stall-vanished");
+    let (host, listener) = start_with(&temp.join("host"), short_liveness());
+    let phone = device(&temp, "phone");
+    let (mut session, served) = authenticated(&host, &listener, &phone);
+    let total = INCOMING_MESSAGES + 6;
+    for n in 0..total {
+        session.send(&json!({"type": "n", "n": n})).unwrap();
+    }
+    // From here the peer neither reads nor writes, and nobody takes
+    // messages for more than three silence limits.
+    std::thread::sleep(Duration::from_millis(2000));
+    let received = closes_within(served.incoming(), Duration::from_secs(5))
+        .expect("the silence was never noticed once the consumer read");
+    assert_eq!(received.len(), total);
+}
+
+#[test]
+fn an_idle_connection_stays_usable_in_both_directions() {
+    let temp = TempDir::new("idle");
+    let (_host, _listener, client, served) = both_with(&temp, short_liveness());
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(
+        client.incoming().is_empty() && served.incoming().is_empty(),
+        "a keepalive was delivered"
+    );
+    assert!(
+        !client.incoming().is_closed() && !served.incoming().is_closed(),
+        "closed while idle"
+    );
+    client.send(&json!({"type": "up"})).unwrap();
+    served.send(&json!({"type": "down"})).unwrap();
+    assert_eq!(
+        first_within(served.incoming(), Duration::from_secs(3)),
+        Some(json!({"type": "up"}))
+    );
+    assert_eq!(
+        first_within(client.incoming(), Duration::from_secs(3)),
+        Some(json!({"type": "down"}))
+    );
+}
+
+#[test]
+fn a_peer_that_writes_but_never_reads_is_closed() {
+    let temp = TempDir::new("write-timeout");
+    let (host, listener) = start_with(&temp.join("host"), short_liveness());
+    let phone = device(&temp, "phone");
+    let (mut session, served) = authenticated(&host, &listener, &phone);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopper = stop.clone();
+    // The peer keeps talking, so only the blocked write can close it.
+    let pinger = std::thread::spawn(move || {
+        while !stopper.load(Ordering::SeqCst) && session.send_bytes(b"\n").is_ok() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let megabyte = json!({"type": "fill", "data": "x".repeat(1024 * 1024)});
+    for _ in 0..16 {
+        let _ = served.send(&megabyte);
+    }
+    let closed = closes_within(served.incoming(), Duration::from_secs(6));
+    stop.store(true, Ordering::SeqCst);
+    let _ = pinger.join();
+    assert!(
+        closed.is_some(),
+        "a blocked writer never closed the connection"
+    );
+}
+
+#[test]
 fn dropping_a_connection_closes_its_socket_even_when_its_writer_is_blocked() {
     let temp = TempDir::new("drop-blocked");
     let (host, listener) = start(&temp.join("host"));
@@ -737,6 +856,38 @@ fn dropping_the_listener_frees_its_port_and_delivers_nothing_more() {
         .unwrap();
     let _ = session.receive_line();
     assert!(connections.recv_blocking().is_err());
+}
+
+#[test]
+fn revoking_during_admission_never_leaves_the_device_connected() {
+    let temp = TempDir::new("revoke-race");
+    let (host, listener) = start(&temp.join("host"));
+    for i in 0..40u64 {
+        let phone = device(&temp, &format!("p{i}"));
+        host.add_device("Phone", &phone.public_key(), SystemTime::now())
+            .unwrap();
+        // Spread the revocation over the whole admission, 0 to 25 ms.
+        let delay = Duration::from_micros(i * 625);
+        let client = std::thread::scope(|scope| {
+            let client = scope.spawn(|| reconnect(&host, &listener, &phone));
+            std::thread::sleep(delay);
+            assert!(host.revoke(&phone.public_key()).unwrap());
+            client.join().unwrap()
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        while let Ok(served) = listener.connections().try_recv() {
+            assert!(
+                closes_within(served.incoming(), Duration::from_secs(3)).is_some(),
+                "iteration {i}: host side open"
+            );
+        }
+        if let Ok(client) = client {
+            assert!(
+                closes_within(client.incoming(), Duration::from_secs(3)).is_some(),
+                "iteration {i}: client open"
+            );
+        }
+    }
 }
 
 #[cfg(not(windows))]
