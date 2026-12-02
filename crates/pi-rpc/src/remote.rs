@@ -21,9 +21,12 @@
 //!   only), then
 //! - `{"type":"hello","version":1}` → `{"type":"hello","version":1}`.
 //!
-//! A refused peer gets `{"type":"refused","reason":"…"}` and the connection
-//! closes. After `hello` the [`Connection`] is full duplex: either end sends
-//! whenever it wants.
+//! A peer whose first message is well formed but not allowed gets
+//! `{"type":"refused","reason":"…"}`; a malformed or oversized one, or one
+//! that misses the deadline, is closed without it. After `hello` the
+//! [`Connection`] is full duplex: either end sends whenever it wants, and an
+//! empty line is a keepalive each end sends on its own (the bounds are in
+//! `remote/connection.rs`).
 
 mod client;
 mod connection;
@@ -45,9 +48,51 @@ pub use pairing::{CODE_LIFETIME, PairingLink};
 use std::io::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// The protocol version both ends announce in `hello`.
 pub const PROTOCOL_VERSION: u64 = 1;
+
+/// How long a peer has, from the TCP connection, to finish the TLS handshake
+/// and the authentication exchange.
+const AUTH_DEADLINE: Duration = Duration::from_secs(10);
+
+/// How often each end of a [`Connection`] sends a keepalive (an empty line).
+/// Shorter than the idle timeouts of common NAT mappings.
+const PING_INTERVAL: Duration = Duration::from_secs(15);
+
+/// How long a [`Connection`] waits without receiving anything, keepalives
+/// included, or without its peer accepting a write, before it closes: three
+/// missed keepalives.
+const SILENCE_LIMIT: Duration = Duration::from_secs(45);
+
+/// The longest line accepted after authentication, newline excluded: room
+/// for a large session event, still a bound.
+const LINE_LIMIT: usize = 32 * 1024 * 1024;
+
+/// How many encrypted bytes a [`Connection`] may hold waiting for its peer to
+/// read them. Reaching it closes the connection. Room for two lines of
+/// [`LINE_LIMIT`].
+const MAX_QUEUED_BYTES: usize = 64 * 1024 * 1024;
+
+/// The bounds a host or a device applies. Always [`LIMITS`] outside tests,
+/// which shorten them.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    auth_deadline: Duration,
+    ping_interval: Duration,
+    silence_limit: Duration,
+    line_limit: usize,
+    max_queued: usize,
+}
+
+const LIMITS: Limits = Limits {
+    auth_deadline: AUTH_DEADLINE,
+    ping_interval: PING_INTERVAL,
+    silence_limit: SILENCE_LIMIT,
+    line_limit: LINE_LIMIT,
+    max_queued: MAX_QUEUED_BYTES,
+};
 
 /// Write `bytes` to `dir/name` atomically (a temp file renamed over it),
 /// creating `dir` when missing. On Unix the file is readable by its owner

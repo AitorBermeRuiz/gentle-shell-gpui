@@ -1,11 +1,14 @@
 //! The remote rules through the public API, over `127.0.0.1` port 0.
 
-use super::host::MAX_AUTHENTICATING;
-use super::tls::{Handshake, client_config};
+use super::client::connect_any;
+use super::connection::INCOMING_MESSAGES;
+use super::host::{MAX_AUTHENTICATING, MAX_AUTHENTICATING_PER_ADDRESS, Slots};
+use super::tls::{Handshake, client_config, server_config};
 use super::*;
-use serde_json::json;
+use rustls::sign::CertifiedKey;
+use serde_json::{Value, json};
 use std::io::{ErrorKind, Read as _};
-use std::net::TcpStream;
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -36,7 +39,11 @@ impl Drop for TempDir {
 }
 
 fn start(dir: &Path) -> (Arc<Host>, Listener) {
-    let host = Host::open(dir).unwrap();
+    start_with(dir, LIMITS)
+}
+
+fn start_with(dir: &Path, limits: Limits) -> (Arc<Host>, Listener) {
+    let host = Host::open_with(dir, limits).unwrap();
     let listener = host.listen("127.0.0.1:0".parse().unwrap()).unwrap();
     (host, listener)
 }
@@ -61,11 +68,112 @@ fn reconnect(host: &Host, listener: &Listener, identity: &Identity) -> anyhow::R
 
 /// A TLS session to the host as `identity`, before any message.
 fn raw_session(host: &Host, listener: &Listener, identity: &Identity) -> Handshake {
-    let config = client_config(identity, &host.identity().fingerprint()).unwrap();
-    let socket = TcpStream::connect(listener.local_addr()).unwrap();
+    session_with(host, listener, identity.certified_key().unwrap()).unwrap()
+}
+
+/// A TLS session to the host presenting `key`, before any message.
+fn session_with(
+    host: &Host,
+    listener: &Listener,
+    key: Arc<CertifiedKey>,
+) -> anyhow::Result<Handshake> {
+    let config = client_config(key, &host.identity().fingerprint())?;
+    let socket = TcpStream::connect(listener.local_addr())?;
     let name = rustls::pki_types::ServerName::from(listener.local_addr().ip());
-    let tls = rustls::ClientConnection::new(config, name).unwrap();
-    Handshake::complete(tls.into(), socket, Instant::now()).unwrap()
+    let tls = rustls::ClientConnection::new(config, name)?;
+    Handshake::complete(tls.into(), socket, Instant::now() + LIMITS.auth_deadline)
+}
+
+/// `public`'s key with `signer`'s private key: a peer claiming a key it
+/// does not hold.
+fn mismatched(public: &Identity, signer: &Identity) -> Arc<CertifiedKey> {
+    let public = public.certified_key().unwrap();
+    let signer = signer.certified_key().unwrap();
+    Arc::new(CertifiedKey::new(public.cert.clone(), signer.key.clone()))
+}
+
+/// A one-connection host on 127.0.0.1 presenting `key`, answering `hello`
+/// with `version`. Its port, and the thread to join.
+fn fake_host(
+    key: Arc<CertifiedKey>,
+    version: u64,
+) -> (u16, std::thread::JoinHandle<anyhow::Result<()>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let host = std::thread::spawn(move || {
+        let (socket, _) = listener.accept()?;
+        let tls = rustls::ServerConnection::new(server_config(key)?)?;
+        let deadline = Instant::now() + LIMITS.auth_deadline;
+        let mut session = Handshake::complete(tls.into(), socket, deadline)?;
+        session.receive_line()?;
+        session.send(&json!({"type": "hello", "version": version}))?;
+        // Stay until the client has read the answer and gone.
+        let _ = session.receive_line();
+        Ok(())
+    });
+    (port, host)
+}
+
+/// `identity` as a paired device, authenticated over a raw TLS session, and
+/// the host's side of that connection.
+fn authenticated(host: &Host, listener: &Listener, identity: &Identity) -> (Handshake, Connection) {
+    host.add_device("Device", &identity.public_key(), SystemTime::now())
+        .unwrap();
+    let mut session = raw_session(host, listener, identity);
+    session
+        .send(&json!({"type": "hello", "version": PROTOCOL_VERSION}))
+        .unwrap();
+    assert_eq!(session.receive_line().unwrap()["type"], "hello");
+    let served = listener.connections().recv_blocking().unwrap();
+    (session, served)
+}
+
+/// Everything `incoming` delivers until it closes, when that is within
+/// `within`; `None` when it stays open.
+fn closes_within(incoming: async_channel::Receiver<Value>, within: Duration) -> Option<Vec<Value>> {
+    let (done, closed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut received = Vec::new();
+        while let Ok(message) = incoming.recv_blocking() {
+            received.push(message);
+        }
+        let _ = done.send(received);
+    });
+    closed.recv_timeout(within).ok()
+}
+
+/// The first message `incoming` delivers within `within`.
+fn first_within(incoming: async_channel::Receiver<Value>, within: Duration) -> Option<Value> {
+    let (done, first) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if let Ok(message) = incoming.recv_blocking() {
+            let _ = done.send(message);
+        }
+    });
+    first.recv_timeout(within).ok()
+}
+
+/// Read `socket` until the other end closes it, within `within`: how many
+/// bytes came, or `None` when it stayed open.
+fn read_until_closed(socket: &TcpStream, within: Duration) -> Option<usize> {
+    let mut socket = socket.try_clone().unwrap();
+    let deadline = Instant::now() + within;
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut total = 0;
+    loop {
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())?;
+        socket.set_read_timeout(Some(left)).unwrap();
+        match socket.read(&mut buffer) {
+            Ok(0) => return Some(total),
+            Ok(n) => total += n,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return None;
+            }
+            Err(_) => return Some(total),
+        }
+    }
 }
 
 /// Wait up to `within` for the host to close `socket`; how long it took, or
@@ -355,11 +463,11 @@ fn a_pairing_link_never_shows_its_code() {
 }
 
 #[test]
-fn connections_over_the_authentication_bound_are_closed_at_once() {
+fn connections_over_an_address_bound_are_closed_at_once() {
     let temp = TempDir::new("bound");
     let (host, listener) = start(&temp.join("host"));
     let phone = device(&temp, "phone");
-    let idle: Vec<TcpStream> = (0..MAX_AUTHENTICATING)
+    let idle: Vec<TcpStream> = (0..MAX_AUTHENTICATING_PER_ADDRESS)
         .map(|_| TcpStream::connect(listener.local_addr()).unwrap())
         .collect();
     let mut extra = TcpStream::connect(listener.local_addr()).unwrap();
@@ -382,6 +490,32 @@ fn connections_over_the_authentication_bound_are_closed_at_once() {
         }
     }
     assert_eq!(host.devices().unwrap().len(), 1);
+}
+
+#[test]
+fn authentication_slots_bound_each_address_and_the_total() {
+    let mut slots = Slots::default();
+    let first = IpAddr::from([10, 0, 0, 1]);
+    for _ in 0..MAX_AUTHENTICATING_PER_ADDRESS {
+        assert!(slots.take(first));
+    }
+    assert!(!slots.take(first));
+    // Other addresses take the rest, up to the total.
+    let mut taken = MAX_AUTHENTICATING_PER_ADDRESS;
+    let mut next = 2;
+    while taken < MAX_AUTHENTICATING {
+        let address = IpAddr::from([10, 0, 0, next]);
+        for _ in 0..MAX_AUTHENTICATING_PER_ADDRESS.min(MAX_AUTHENTICATING - taken) {
+            assert!(slots.take(address));
+            taken += 1;
+        }
+        next += 1;
+    }
+    assert!(!slots.take(IpAddr::from([10, 0, 0, 200])));
+    // A released slot is free again, for its address too.
+    slots.release(first);
+    assert!(slots.take(first));
+    assert!(!slots.take(first));
 }
 
 #[test]
@@ -444,12 +578,491 @@ fn malformed_first_lines_leave_the_device_list_unchanged() {
 #[test]
 fn a_silent_peer_is_dropped_at_the_deadline() {
     let temp = TempDir::new("silent");
-    let (host, listener) = start(&temp.join("host"));
+    let deadline = Duration::from_secs(1);
+    let limits = Limits {
+        auth_deadline: deadline,
+        ..LIMITS
+    };
+    let (host, listener) = start_with(&temp.join("host"), limits);
     let mut silent = TcpStream::connect(listener.local_addr()).unwrap();
-    let closed = closed_within(&mut silent, Duration::from_secs(15)).expect("never closed");
+    let closed = closed_within(&mut silent, deadline * 5).expect("never closed");
     assert!(
-        (Duration::from_secs(9)..=Duration::from_secs(11)).contains(&closed),
+        (deadline * 9 / 10..=deadline * 2).contains(&closed),
         "closed after {closed:?}"
     );
     assert!(host.devices().unwrap().is_empty());
+}
+
+#[test]
+fn a_peer_that_goes_silent_is_dropped() {
+    let temp = TempDir::new("vanished");
+    let limits = Limits {
+        ping_interval: Duration::from_millis(100),
+        silence_limit: Duration::from_millis(500),
+        ..LIMITS
+    };
+    let (host, listener) = start_with(&temp.join("host"), limits);
+    let phone = device(&temp, "phone");
+    // From here on the peer neither reads nor writes, like a phone that
+    // left the network without a FIN or a RST.
+    let (session, served) = authenticated(&host, &listener, &phone);
+    assert_eq!(
+        closes_within(served.incoming(), Duration::from_secs(5)),
+        Some(vec![]),
+        "the host never noticed the silence"
+    );
+    // The host closed its socket: after its keepalives, the peer reads EOF.
+    assert!(read_until_closed(session.socket(), Duration::from_secs(5)).is_some());
+    assert!(served.send(&json!({"type": "late"})).is_err());
+}
+
+#[test]
+fn a_peer_that_stops_reading_is_closed_when_the_queue_is_full() {
+    let temp = TempDir::new("not-reading");
+    let limits = Limits {
+        max_queued: 1024 * 1024,
+        ..LIMITS
+    };
+    let (host, listener) = start_with(&temp.join("host"), limits);
+    let phone = device(&temp, "phone");
+    let (_session, served) = authenticated(&host, &listener, &phone);
+    let filler = json!({"type": "fill", "data": "x".repeat(64 * 1024)});
+    // Never waits: each send either queues or fails at once.
+    let refused = (0..1000).position(|_| served.send(&filler).is_err());
+    assert!(refused.is_some(), "the queue kept growing");
+    assert_eq!(
+        closes_within(served.incoming(), Duration::from_secs(5)),
+        Some(vec![])
+    );
+    assert!(served.send(&json!({"type": "late"})).is_err());
+}
+
+#[test]
+fn messages_nobody_takes_hold_the_peer_back_without_loss() {
+    let temp = TempDir::new("backlog");
+    let (host, listener) = start(&temp.join("host"));
+    let phone = device(&temp, "phone");
+    let client = pair(&link(&host, &listener, SystemTime::now()), "Phone", &phone).unwrap();
+    let served = listener.connections().recv_blocking().unwrap();
+    let total = INCOMING_MESSAGES * 4;
+    for n in 0..total {
+        client.send(&json!({"type": "n", "n": n})).unwrap();
+    }
+    let incoming = served.incoming();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while incoming.len() < INCOMING_MESSAGES && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(incoming.len(), INCOMING_MESSAGES);
+    for n in 0..total {
+        assert_eq!(incoming.recv_blocking().unwrap()["n"], n);
+    }
+}
+
+#[test]
+fn dropping_a_connection_closes_its_socket_even_when_its_writer_is_blocked() {
+    let temp = TempDir::new("drop-blocked");
+    let (host, listener) = start(&temp.join("host"));
+    let phone = device(&temp, "phone");
+    let (session, served) = authenticated(&host, &listener, &phone);
+    // The peer reads nothing, so the writer blocks once the socket's
+    // buffers are full; most of this stays queued in the connection.
+    // 16 MiB is well past the kernel's buffers on loopback (about 1.4 MB
+    // here, a few MB on Linux).
+    let megabyte = json!({"type": "fill", "data": "x".repeat(1024 * 1024)});
+    let queued = 16 * 1024 * 1024;
+    for _ in 0..16 {
+        served.send(&megabyte).unwrap();
+    }
+    drop(served);
+    let received = read_until_closed(session.socket(), Duration::from_secs(10))
+        .expect("the socket stayed open");
+    assert!(
+        received < queued,
+        "the dropped connection still sent everything ({received} bytes)"
+    );
+}
+
+#[test]
+fn revoking_a_device_closes_its_live_connections_and_only_those() {
+    let temp = TempDir::new("revoke-live");
+    let (host, listener) = start(&temp.join("host"));
+    let phone = device(&temp, "phone");
+    let laptop = device(&temp, "laptop");
+    let phone_client = pair(&link(&host, &listener, SystemTime::now()), "Phone", &phone).unwrap();
+    let phone_served = listener.connections().recv_blocking().unwrap();
+    let laptop_client = pair(
+        &link(&host, &listener, SystemTime::now()),
+        "Laptop",
+        &laptop,
+    )
+    .unwrap();
+    let laptop_served = listener.connections().recv_blocking().unwrap();
+
+    assert!(host.revoke(&phone.public_key()).unwrap());
+    let within = Duration::from_secs(5);
+    assert_eq!(closes_within(phone_served.incoming(), within), Some(vec![]));
+    assert_eq!(closes_within(phone_client.incoming(), within), Some(vec![]));
+
+    laptop_client.send(&json!({"type": "up"})).unwrap();
+    laptop_served.send(&json!({"type": "down"})).unwrap();
+    assert_eq!(
+        first_within(laptop_served.incoming(), within),
+        Some(json!({"type": "up"}))
+    );
+    assert_eq!(
+        first_within(laptop_client.incoming(), within),
+        Some(json!({"type": "down"}))
+    );
+}
+
+#[test]
+fn dropping_the_listener_frees_its_port_and_delivers_nothing_more() {
+    let temp = TempDir::new("listener-drop");
+    let (host, listener) = start(&temp.join("host"));
+    let address = listener.local_addr();
+    let phone = device(&temp, "phone");
+    host.add_device("Phone", &phone.public_key(), SystemTime::now())
+        .unwrap();
+    // A device still authenticating when the listener goes.
+    let mut session = raw_session(&host, &listener, &phone);
+    let connections = listener.connections();
+    drop(listener);
+    let again = host.listen(address).unwrap();
+    assert_eq!(again.local_addr(), address);
+
+    session
+        .send(&json!({"type": "hello", "version": PROTOCOL_VERSION}))
+        .unwrap();
+    let _ = session.receive_line();
+    assert!(connections.recv_blocking().is_err());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn one_address_cannot_hold_every_authentication_slot() {
+    let temp = TempDir::new("per-address");
+    let host = Host::open(&temp.join("host")).unwrap();
+    // Dual stack: IPv4 peers arrive as IPv4-mapped addresses.
+    let listener = host.listen("[::]:0".parse().unwrap()).unwrap();
+    let port = listener.local_addr().port();
+    let idle: Vec<TcpStream> = (0..MAX_AUTHENTICATING)
+        .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
+        .collect();
+    let phone = device(&temp, "phone");
+    let code = host.pairing_link("::1", port, SystemTime::now()).unwrap();
+    pair(&code, "Phone", &phone).unwrap();
+    assert_eq!(host.devices().unwrap().len(), 1);
+    drop(idle);
+}
+
+#[test]
+fn the_client_tries_every_address_with_a_share_of_the_time() {
+    let temp = TempDir::new("addresses");
+    let (_host, listener) = start(&temp.join("host"));
+    // TEST-NET-1 (RFC 5737): nothing answers there.
+    let unanswered: SocketAddr = "192.0.2.1:9".parse().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let socket = connect_any(&[unanswered, listener.local_addr()], deadline)
+        .expect("the reachable address was never tried");
+    assert_eq!(socket.peer_addr().unwrap(), listener.local_addr());
+}
+
+#[test]
+fn a_line_over_the_limit_closes_the_connection() {
+    let temp = TempDir::new("long-line");
+    let limits = Limits {
+        line_limit: 1024,
+        ..LIMITS
+    };
+    let (host, listener) = start_with(&temp.join("host"), limits);
+    let phone = device(&temp, "phone");
+    let client = pair(&link(&host, &listener, SystemTime::now()), "Phone", &phone).unwrap();
+    let served = listener.connections().recv_blocking().unwrap();
+    // `{"type":"big","data":""}` is 24 bytes.
+    let at_limit = json!({"type": "big", "data": "x".repeat(1000)});
+    assert_eq!(serde_json::to_vec(&at_limit).unwrap().len(), 1024);
+    let over = json!({"type": "big", "data": "x".repeat(1001)});
+    client.send(&at_limit).unwrap();
+    client.send(&over).unwrap();
+    assert_eq!(
+        closes_within(served.incoming(), Duration::from_secs(5)),
+        Some(vec![at_limit])
+    );
+    assert_eq!(
+        closes_within(client.incoming(), Duration::from_secs(5)),
+        Some(vec![])
+    );
+}
+
+#[test]
+fn bytes_left_from_authentication_are_delivered_at_once() {
+    let temp = TempDir::new("leftover");
+    let (host, listener) = start(&temp.join("host"));
+    let phone = device(&temp, "phone");
+    host.add_device("Phone", &phone.public_key(), SystemTime::now())
+        .unwrap();
+    let mut session = raw_session(&host, &listener, &phone);
+    // `hello` and a message larger than one authentication read, at once.
+    let early = json!({"type": "early", "data": "x".repeat(8 * 1024)});
+    let mut bytes =
+        serde_json::to_vec(&json!({"type": "hello", "version": PROTOCOL_VERSION})).unwrap();
+    bytes.push(b'\n');
+    bytes.extend(serde_json::to_vec(&early).unwrap());
+    bytes.push(b'\n');
+    session.send_bytes(&bytes).unwrap();
+    assert_eq!(session.receive_line().unwrap()["type"], "hello");
+    let served = listener.connections().recv_blocking().unwrap();
+    assert_eq!(
+        first_within(served.incoming(), Duration::from_secs(2)),
+        Some(early)
+    );
+}
+
+#[test]
+fn a_hello_with_another_version_is_refused() {
+    let temp = TempDir::new("host-version");
+    let (host, listener) = start(&temp.join("host"));
+    let phone = device(&temp, "phone");
+    host.add_device("Phone", &phone.public_key(), SystemTime::now())
+        .unwrap();
+    let listed = host.devices().unwrap();
+    let mut session = raw_session(&host, &listener, &phone);
+    session
+        .send(&json!({"type": "hello", "version": PROTOCOL_VERSION + 1}))
+        .unwrap();
+    let reply = session.receive_line().unwrap();
+    assert_eq!(reply["type"], "refused", "{reply}");
+    assert!(
+        reply["reason"]
+            .as_str()
+            .unwrap()
+            .contains("protocol version")
+    );
+    assert_eq!(host.devices().unwrap(), listed);
+}
+
+#[test]
+fn a_paired_device_whose_first_line_is_not_hello_is_refused() {
+    let temp = TempDir::new("not-hello");
+    let (host, listener) = start(&temp.join("host"));
+    let phone = device(&temp, "phone");
+    host.add_device("Phone", &phone.public_key(), SystemTime::now())
+        .unwrap();
+    let listed = host.devices().unwrap();
+    let mut session = raw_session(&host, &listener, &phone);
+    session.send(&json!({"type": "list"})).unwrap();
+    let reply = session.receive_line().unwrap();
+    assert_eq!(reply["type"], "refused", "{reply}");
+    assert!(reply["reason"].as_str().unwrap().contains("expected hello"));
+    assert_eq!(host.devices().unwrap(), listed);
+}
+
+#[test]
+fn the_client_refuses_a_host_with_another_version() {
+    let temp = TempDir::new("client-version");
+    let impostor = device(&temp, "host");
+    let phone = device(&temp, "phone");
+    let (port, host) = fake_host(impostor.certified_key().unwrap(), PROTOCOL_VERSION + 1);
+    let error = error_text(connect("127.0.0.1", port, &impostor.fingerprint(), &phone));
+    assert!(error.contains("protocol version"), "{error}");
+    let _ = host.join().unwrap();
+}
+
+#[test]
+fn a_paired_device_that_pairs_again_keeps_its_entry_and_the_code() {
+    let temp = TempDir::new("pair-again");
+    let (host, listener) = start(&temp.join("host"));
+    let phone = device(&temp, "phone");
+    let laptop = device(&temp, "laptop");
+    pair(&link(&host, &listener, SystemTime::now()), "Phone", &phone).unwrap();
+    let listed = host.devices().unwrap();
+    let code = link(&host, &listener, SystemTime::now());
+    pair(&code, "Renamed", &phone).unwrap();
+    assert_eq!(host.devices().unwrap(), listed);
+    // The code was not spent on the device already paired.
+    pair(&code, "Laptop", &laptop).unwrap();
+    let listed = host.devices().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[1].name, "Laptop");
+}
+
+#[test]
+fn a_line_that_is_not_a_json_object_closes_the_connection() {
+    let temp = TempDir::new("not-object");
+    let (host, listener) = start(&temp.join("host"));
+    let phone = device(&temp, "phone");
+    let (mut session, served) = authenticated(&host, &listener, &phone);
+    session.send_bytes(b"[1]\n").unwrap();
+    assert_eq!(
+        closes_within(served.incoming(), Duration::from_secs(5)),
+        Some(vec![])
+    );
+}
+
+#[test]
+fn a_panic_in_admission_gives_its_slot_back() {
+    let temp = TempDir::new("admit-panic");
+    let (host, listener) = start(&temp.join("host"));
+    let phone = device(&temp, "phone");
+    host.add_device("Phone", &phone.public_key(), SystemTime::now())
+        .unwrap();
+    let stranger = device(&temp, "stranger");
+    let code = link(&host, &listener, SystemTime::now());
+    // Every pairing now panics in its admission thread.
+    host.poison_code();
+    for _ in 0..=MAX_AUTHENTICATING {
+        assert!(pair(&code, "Stranger", &stranger).is_err());
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while listener.authenticating() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(listener.authenticating(), 0);
+    reconnect(&host, &listener, &phone).unwrap();
+}
+
+#[test]
+fn a_peer_that_does_not_hold_a_paired_key_is_not_admitted() {
+    let temp = TempDir::new("stolen-key");
+    let (host, listener) = start(&temp.join("host"));
+    let phone = device(&temp, "phone");
+    let thief = device(&temp, "thief");
+    host.add_device("Phone", &phone.public_key(), SystemTime::now())
+        .unwrap();
+    let listed = host.devices().unwrap();
+    // The phone's public key, signed with another private key.
+    let answer = session_with(&host, &listener, mismatched(&phone, &thief)).and_then(|mut s| {
+        s.send(&json!({"type": "hello", "version": PROTOCOL_VERSION}))?;
+        s.receive_line()
+    });
+    assert!(answer.is_err(), "admitted: {answer:?}");
+    assert!(listener.connections().try_recv().is_err());
+    assert_eq!(host.devices().unwrap(), listed);
+
+    // Control: a coherent key gets past TLS, to a refusal.
+    let mut session = raw_session(&host, &listener, &thief);
+    session
+        .send(&json!({"type": "hello", "version": PROTOCOL_VERSION}))
+        .unwrap();
+    assert_eq!(session.receive_line().unwrap()["type"], "refused");
+    assert_eq!(host.devices().unwrap(), listed);
+}
+
+#[test]
+fn the_client_refuses_a_host_that_does_not_hold_its_key() {
+    let temp = TempDir::new("host-signer");
+    let real = device(&temp, "host");
+    let impostor = device(&temp, "impostor");
+    let phone = device(&temp, "phone");
+    let (port, host) = fake_host(mismatched(&real, &impostor), PROTOCOL_VERSION);
+    assert!(connect("127.0.0.1", port, &real.fingerprint(), &phone).is_err());
+    let _ = host.join().unwrap();
+
+    // Control: the coherent key connects.
+    let (port, host) = fake_host(real.certified_key().unwrap(), PROTOCOL_VERSION);
+    connect("127.0.0.1", port, &real.fingerprint(), &phone).unwrap();
+    let _ = host.join().unwrap();
+}
+
+#[test]
+fn an_unknown_key_is_refused_for_every_malformed_pairing_request() {
+    let temp = TempDir::new("pair-variants");
+    let (host, listener) = start(&temp.join("host"));
+    let stranger = device(&temp, "stranger");
+    let refused = |line: Value| {
+        let mut session = raw_session(&host, &listener, &stranger);
+        session.send(&line).unwrap();
+        let reply = session.receive_line().unwrap();
+        assert_eq!(reply["type"], "refused", "{line} got {reply}");
+        assert!(host.devices().unwrap().is_empty(), "{line} added a device");
+    };
+    // Before any code was issued.
+    refused(json!({"type": "pair", "code": "AAAAAAAAAAAAAAAAAAAAAA", "name": "Phone"}));
+    let link = link(&host, &listener, SystemTime::now());
+    let code = link.code.as_str();
+    for line in [
+        json!({"type": "pair", "name": "Phone"}),
+        json!({"type": "pair", "code": null, "name": "Phone"}),
+        json!({"type": "pair", "code": "", "name": "Phone"}),
+        json!({"type": "pair", "code": &code[..code.len() - 1], "name": "Phone"}),
+        json!({"type": "pair", "code": format!("{code}A"), "name": "Phone"}),
+        json!({"type": "pair", "code": [code], "name": "Phone"}),
+        json!({"type": "PAIR", "code": code, "name": "Phone"}),
+        json!({"type": ["pair"], "code": code, "name": "Phone"}),
+        json!({"type": "pair", "code": code, "name": ""}),
+        json!({"type": "pair", "code": code, "name": "   "}),
+        json!({"type": "pair", "code": code, "name": 7}),
+        json!({"type": "pair", "code": code}),
+        json!({"type": "hello", "version": PROTOCOL_VERSION}),
+    ] {
+        refused(line);
+    }
+    // The code still works, exactly once.
+    pair(&link, "Phone", &stranger).unwrap();
+    let other = device(&temp, "other");
+    assert!(pair(&link, "Other", &other).is_err());
+    assert_eq!(host.devices().unwrap().len(), 1);
+}
+
+#[test]
+fn the_first_line_is_bounded_before_authentication() {
+    let temp = TempDir::new("auth-line");
+    let (host, listener) = start(&temp.join("host"));
+    let phone = device(&temp, "phone");
+    let link = link(&host, &listener, SystemTime::now());
+    // A pairing request exactly `length` bytes long, newline excluded.
+    let request = |length: usize| {
+        let bare = serde_json::to_vec(&json!({"type": "pair", "code": link.code, "name": ""}));
+        let name = "n".repeat(length - bare.unwrap().len());
+        let mut line =
+            serde_json::to_vec(&json!({"type": "pair", "code": link.code, "name": name})).unwrap();
+        assert_eq!(line.len(), length);
+        line.push(b'\n');
+        line
+    };
+    let mut session = raw_session(&host, &listener, &phone);
+    session.send_bytes(&request(4097)).unwrap();
+    assert!(session.receive_line().is_err());
+    assert!(host.devices().unwrap().is_empty());
+
+    let mut session = raw_session(&host, &listener, &phone);
+    session.send_bytes(&request(4096)).unwrap();
+    assert_eq!(session.receive_line().unwrap()["type"], "paired");
+    assert_eq!(host.devices().unwrap().len(), 1);
+}
+
+#[test]
+fn authentication_slots_are_counted_right_after_a_burst() {
+    // The verifier's version filled the 32 global slots from one address;
+    // one address now holds at most MAX_AUTHENTICATING_PER_ADDRESS of them,
+    // so this fills those instead.
+    let temp = TempDir::new("slot-burst");
+    let (host, listener) = start(&temp.join("host"));
+    let phone = device(&temp, "phone");
+    host.add_device("Phone", &phone.public_key(), SystemTime::now())
+        .unwrap();
+    // Authenticated connections hold no slot.
+    let authenticated: Vec<Connection> = (0..40)
+        .map(|_| reconnect(&host, &listener, &phone).unwrap())
+        .collect();
+    let mut idle: Vec<TcpStream> = (0..MAX_AUTHENTICATING_PER_ADDRESS - 1)
+        .map(|_| TcpStream::connect(listener.local_addr()).unwrap())
+        .collect();
+    // The last slot still authenticates a device.
+    reconnect(&host, &listener, &phone).unwrap();
+    // Held by one more idle connection, the next is closed at once.
+    idle.push(TcpStream::connect(listener.local_addr()).unwrap());
+    let mut extra = TcpStream::connect(listener.local_addr()).unwrap();
+    assert!(closed_within(&mut extra, Duration::from_secs(3)).is_some());
+    assert_eq!(listener.authenticating(), MAX_AUTHENTICATING_PER_ADDRESS);
+
+    drop(idle);
+    drop(authenticated);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while listener.authenticating() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    reconnect(&host, &listener, &phone).unwrap();
 }

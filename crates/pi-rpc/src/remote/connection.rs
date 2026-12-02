@@ -9,24 +9,91 @@
 //! say something and a slow peer never blocks the reader. Encrypted records
 //! are queued while that lock is held, so they leave in the order they were
 //! made.
+//!
+//! Every bound is the [`Limits`] the connection started with:
+//!
+//! - Liveness: each end sends a keepalive (an empty line) every
+//!   `ping_interval`, and closes when it has heard nothing for
+//!   `silence_limit` or a write has made no progress for that long. The
+//!   reader is the timer: its socket reads time out at the next keepalive or
+//!   silence deadline.
+//! - Memory: at most `max_queued` encrypted bytes wait for the peer; past
+//!   that the connection closes. At most [`INCOMING_MESSAGES`] received
+//!   messages wait for the caller; past that the reader stops reading, and
+//!   TCP holds the peer back. A line is at most `line_limit` bytes.
 
-use anyhow::{Result, anyhow};
+use super::Limits;
+use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::{Shutdown, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
-/// The longest line accepted after authentication, newline excluded: room
-/// for a large session event, still a bound.
-const LINE_LIMIT: usize = 32 * 1024 * 1024;
+/// How many received messages wait for the caller at most. Past it the
+/// connection stops reading, and TCP holds the peer back.
+pub(super) const INCOMING_MESSAGES: usize = 64;
 
 /// An authenticated connection to a host or from a device. Dropping it
-/// closes the connection.
+/// closes it at once: bytes the kernel already has still go out, messages
+/// still queued in the connection do not.
 pub struct Connection {
     peer_key: String,
-    tls: Arc<Mutex<rustls::Connection>>,
+    wire: Arc<Wire>,
+}
+
+/// What the connection, its two threads and its host share.
+pub(super) struct Wire {
+    tls: Mutex<rustls::Connection>,
+    socket: TcpStream,
     outgoing: async_channel::Sender<Vec<u8>>,
     incoming: async_channel::Receiver<Value>,
+    /// Encrypted bytes queued for the writer and not written yet.
+    queued: AtomicUsize,
+    max_queued: usize,
+    closed: AtomicBool,
+}
+
+impl Wire {
+    /// Encrypt `plain` and queue it for the writer.
+    fn send(&self, plain: &[u8]) -> Result<()> {
+        if self.closed.load(Ordering::SeqCst) {
+            bail!("the connection is closed");
+        }
+        let mut tls = self.tls.lock().unwrap();
+        tls.writer().write_all(plain)?;
+        self.queue(&mut tls)
+    }
+
+    /// Queue every encrypted record `tls` has for the writer, closing the
+    /// connection instead when the queue would pass its bound.
+    fn queue(&self, tls: &mut rustls::Connection) -> Result<()> {
+        let mut bytes = Vec::new();
+        while tls.wants_write() {
+            tls.write_tls(&mut bytes)?;
+        }
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let queued = self.queued.fetch_add(bytes.len(), Ordering::SeqCst) + bytes.len();
+        if queued > self.max_queued {
+            self.close();
+            bail!("the peer is not reading; the connection is closed");
+        }
+        self.outgoing
+            .try_send(bytes)
+            .map_err(|_| anyhow!("the connection is closed"))
+    }
+
+    /// Close the connection now: both channels and the socket, which wakes
+    /// both threads. Messages already received can still be taken.
+    pub(super) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.outgoing.close();
+        self.incoming.close();
+        let _ = self.socket.shutdown(Shutdown::Both);
+    }
 }
 
 impl Connection {
@@ -37,45 +104,47 @@ impl Connection {
         socket: TcpStream,
         received: Vec<u8>,
         peer_key: String,
+        limits: Limits,
     ) -> Result<Self> {
-        socket.set_read_timeout(None)?;
-        socket.set_write_timeout(None)?;
-        // Encrypted bytes go to our own queue right away, so rustls needs no
-        // limit of its own on what is waiting to be written.
+        socket.set_write_timeout(Some(limits.silence_limit))?;
+        // Encrypted bytes go to our own queue right away, so rustls holds at
+        // most one message; the queue has the bound.
         tls.set_buffer_limit(None);
-        let tls = Arc::new(Mutex::new(tls));
         let (outgoing, to_write) = async_channel::unbounded::<Vec<u8>>();
-        let (deliver, incoming) = async_channel::unbounded();
-
-        let mut writer = socket.try_clone()?;
-        std::thread::Builder::new()
-            .name("remote-write".into())
-            .spawn(move || {
-                while let Ok(bytes) = to_write.recv_blocking() {
-                    if writer.write_all(&bytes).is_err() {
-                        break;
-                    }
-                }
-                let _ = writer.shutdown(Shutdown::Both);
-            })?;
-
-        let reader = socket;
-        {
-            let tls = tls.clone();
-            let outgoing = outgoing.clone();
-            std::thread::Builder::new()
-                .name("remote-read".into())
-                .spawn(move || {
-                    read_lines(reader, &tls, &outgoing, received, &deliver);
-                })?;
-        }
-
-        Ok(Self {
-            peer_key,
-            tls,
+        let (deliver, incoming) = async_channel::bounded(INCOMING_MESSAGES);
+        let wire = Arc::new(Wire {
+            tls: Mutex::new(tls),
+            socket: socket.try_clone()?,
             outgoing,
             incoming,
-        })
+            queued: AtomicUsize::new(0),
+            max_queued: limits.max_queued,
+            closed: AtomicBool::new(false),
+        });
+
+        let mut writer = socket.try_clone()?;
+        {
+            let wire = wire.clone();
+            std::thread::Builder::new()
+                .name("remote-write".into())
+                .spawn(move || {
+                    while let Ok(bytes) = to_write.recv_blocking() {
+                        let written = writer.write_all(&bytes);
+                        wire.queued.fetch_sub(bytes.len(), Ordering::SeqCst);
+                        if written.is_err() {
+                            break;
+                        }
+                    }
+                    wire.close();
+                })?;
+        }
+        {
+            let wire = wire.clone();
+            std::thread::Builder::new()
+                .name("remote-read".into())
+                .spawn(move || read_lines(socket, &wire, received, &deliver, limits))?;
+        }
+        Ok(Self { peer_key, wire })
     }
 
     /// The peer's public key, in [`super::Identity::public_key`]'s text form.
@@ -86,100 +155,135 @@ impl Connection {
     /// Every JSON object the peer sends, in order. The channel closes when the
     /// connection ends.
     pub fn incoming(&self) -> async_channel::Receiver<Value> {
-        self.incoming.clone()
+        self.wire.incoming.clone()
     }
 
-    /// Send `message` as one line. Never waits for the peer.
+    /// Send `message` as one line. Never waits for the peer: when the peer
+    /// has left too much unread, the connection closes and this fails.
     pub fn send(&self, message: &Value) -> Result<()> {
         let mut line = serde_json::to_vec(message)?;
         line.push(b'\n');
-        let mut tls = self.tls.lock().unwrap();
-        tls.writer().write_all(&line)?;
-        queue_records(&mut tls, &self.outgoing)
+        self.wire.send(&line)
+    }
+
+    /// A handle that closes this connection, held by its host.
+    pub(super) fn wire(&self) -> Weak<Wire> {
+        Arc::downgrade(&self.wire)
     }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        // Say goodbye after everything already sent; the writer thread sends
-        // what is queued, then shuts the socket, which ends the reader too.
-        if let Ok(mut tls) = self.tls.lock() {
-            tls.send_close_notify();
-            let _ = queue_records(&mut tls, &self.outgoing);
-        }
-        self.outgoing.close();
+        self.wire.close();
     }
-}
-
-/// Queue every encrypted record `tls` has for the writer thread.
-fn queue_records(
-    tls: &mut rustls::Connection,
-    outgoing: &async_channel::Sender<Vec<u8>>,
-) -> Result<()> {
-    let mut bytes = Vec::new();
-    while tls.wants_write() {
-        tls.write_tls(&mut bytes)?;
-    }
-    if !bytes.is_empty() {
-        outgoing
-            .try_send(bytes)
-            .map_err(|_| anyhow!("the connection is closed"))?;
-    }
-    Ok(())
 }
 
 /// Decrypt what the socket brings and deliver each line as a JSON object,
-/// until the peer closes, the socket fails, or the peer breaks the protocol.
+/// sending keepalives on the way, until the peer closes or goes silent, the
+/// socket fails, the peer breaks the protocol, or the connection is closed.
 fn read_lines(
     mut socket: TcpStream,
-    tls: &Mutex<rustls::Connection>,
-    outgoing: &async_channel::Sender<Vec<u8>>,
+    wire: &Wire,
     mut pending: Vec<u8>,
     deliver: &async_channel::Sender<Value>,
+    limits: Limits,
 ) {
     let mut chunk = vec![0u8; 16 * 1024];
-    let mut plain = vec![0u8; 16 * 1024];
-    let mut open = true;
-    // Lines already received (some may be left from authentication) go out
-    // before the next read, and before stopping.
-    while deliver_lines(&mut pending, deliver) && open && pending.len() <= LINE_LIMIT {
-        let read = match socket.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(read) => read,
-        };
-        let mut tls = tls.lock().unwrap();
-        let mut data = &chunk[..read];
-        while open && !data.is_empty() {
-            open = tls.read_tls(&mut data).is_ok() && tls.process_new_packets().is_ok();
-            loop {
-                match tls.reader().read(&mut plain) {
-                    Ok(0) => open = false,
-                    Ok(n) => {
-                        pending.extend_from_slice(&plain[..n]);
-                        continue;
-                    }
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => {}
-                    Err(_) => open = false,
-                }
+    // How much of `pending` is known to hold no newline.
+    let mut scanned = 0;
+    let mut heard = Instant::now();
+    let mut pinged = Instant::now();
+    // Plaintext rustls decrypted during authentication that nobody read.
+    let mut open = drain_plaintext(&mut wire.tls.lock().unwrap(), &mut pending);
+    loop {
+        // Lines already in go out before stopping, and before the next read.
+        if !deliver_lines(&mut pending, &mut scanned, deliver, limits.line_limit) || !open {
+            break;
+        }
+        if pending.len() > limits.line_limit || wire.closed.load(Ordering::SeqCst) {
+            break;
+        }
+        let now = Instant::now();
+        if now >= heard + limits.silence_limit {
+            break;
+        }
+        if now >= pinged + limits.ping_interval {
+            if wire.send(b"\n").is_err() {
                 break;
             }
+            pinged = now;
+        }
+        let wake = (heard + limits.silence_limit).min(pinged + limits.ping_interval);
+        let wait = wake
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(1));
+        if socket.set_read_timeout(Some(wait)).is_err() {
+            break;
+        }
+        let read = match socket.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => break,
+        };
+        heard = Instant::now();
+        let mut tls = wire.tls.lock().unwrap();
+        let mut data = &chunk[..read];
+        while open && !data.is_empty() {
+            open = tls.read_tls(&mut data).is_ok()
+                && tls.process_new_packets().is_ok()
+                && drain_plaintext(&mut tls, &mut pending);
         }
         // Whatever TLS answers on its own (a key update, an alert).
-        open &= queue_records(&mut tls, outgoing).is_ok();
+        open &= wire.queue(&mut tls).is_ok();
     }
-    // Ends the writer thread as well, and makes later sends fail.
-    outgoing.close();
-    let _ = socket.shutdown(Shutdown::Both);
+    wire.close();
 }
 
-/// Deliver every complete line in `pending`; `false` once a line is not a
-/// JSON object, is too long, or nobody listens any more.
-fn deliver_lines(pending: &mut Vec<u8>, deliver: &async_channel::Sender<Value>) -> bool {
-    while let Some(end) = pending.iter().position(|b| *b == b'\n') {
+/// Move what rustls has decrypted into `pending`; `false` once the peer has
+/// closed or TLS has failed.
+fn drain_plaintext(tls: &mut rustls::Connection, pending: &mut Vec<u8>) -> bool {
+    let mut plain = [0u8; 16 * 1024];
+    loop {
+        match tls.reader().read(&mut plain) {
+            Ok(0) => return false,
+            Ok(n) => pending.extend_from_slice(&plain[..n]),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return true,
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Deliver every complete line in `pending`, skipping keepalives (empty
+/// lines). The first `scanned` bytes are known to hold no newline, so each
+/// byte is searched once. `false` once a line is longer than `line_limit` or
+/// not a JSON object, or the connection is closed.
+fn deliver_lines(
+    pending: &mut Vec<u8>,
+    scanned: &mut usize,
+    deliver: &async_channel::Sender<Value>,
+    line_limit: usize,
+) -> bool {
+    while let Some(found) = pending[*scanned..].iter().position(|b| *b == b'\n') {
+        let end = *scanned + found;
+        *scanned = 0;
         let line: Vec<u8> = pending.drain(..=end).collect();
+        if end == 0 {
+            continue;
+        }
+        if end > line_limit {
+            return false;
+        }
         let message = serde_json::from_slice::<Value>(&line[..end])
             .ok()
-            .filter(|message| end <= LINE_LIMIT && message.is_object());
+            .filter(Value::is_object);
         let Some(message) = message else {
             return false;
         };
@@ -187,5 +291,6 @@ fn deliver_lines(pending: &mut Vec<u8>, deliver: &async_channel::Sender<Value>) 
             return false;
         }
     }
+    *scanned = pending.len();
     true
 }

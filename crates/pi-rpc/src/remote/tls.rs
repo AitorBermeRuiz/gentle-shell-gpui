@@ -7,13 +7,14 @@
 //! host's fingerprint here; the host accepts any Ed25519 key at this layer and
 //! decides after the first message (see [`super::host`]).
 
-use super::Connection;
-use super::identity::{Identity, fingerprint, key_from_spki, key_text};
+use super::identity::{fingerprint, key_from_spki, key_text};
+use super::{Connection, Limits};
 use anyhow::{Context as _, Result, anyhow, bail};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls13_signature_with_raw_key};
 use rustls::pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::sign::CertifiedKey;
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, ServerConfig,
     SignatureScheme,
@@ -24,10 +25,6 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// How long a peer has, from the TCP connection, to finish the TLS handshake
-/// and the authentication exchange.
-pub(super) const AUTH_DEADLINE: Duration = Duration::from_secs(10);
-
 /// The longest line accepted before authentication, newline excluded.
 const AUTH_LINE_LIMIT: usize = 4 * 1024;
 
@@ -35,9 +32,9 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-/// The client side: present `identity`, accept only the host key whose
-/// fingerprint is `pinned`.
-pub(super) fn client_config(identity: &Identity, pinned: &str) -> Result<Arc<ClientConfig>> {
+/// The client side: present `key` (an [`super::Identity`]'s), accept only
+/// the host key whose fingerprint is `pinned`.
+pub(super) fn client_config(key: Arc<CertifiedKey>, pinned: &str) -> Result<Arc<ClientConfig>> {
     let provider = provider();
     let verifier = PinnedHost {
         fingerprint: pinned.to_owned(),
@@ -48,15 +45,16 @@ pub(super) fn client_config(identity: &Identity, pinned: &str) -> Result<Arc<Cli
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_client_cert_resolver(Arc::new(
-            rustls::client::AlwaysResolvesClientRawPublicKeys::new(identity.certified_key()?),
+            rustls::client::AlwaysResolvesClientRawPublicKeys::new(key),
         ));
     // A resumed session skips the key checks above.
     config.resumption = rustls::client::Resumption::disabled();
     Ok(Arc::new(config))
 }
 
-/// The host side: present `identity`, require an Ed25519 key from the peer.
-pub(super) fn server_config(identity: &Identity) -> Result<Arc<ServerConfig>> {
+/// The host side: present `key` (an [`super::Identity`]'s), require an
+/// Ed25519 key from the peer.
+pub(super) fn server_config(key: Arc<CertifiedKey>) -> Result<Arc<ServerConfig>> {
     let provider = provider();
     let verifier = DeviceKey {
         algorithms: provider.signature_verification_algorithms,
@@ -65,7 +63,7 @@ pub(super) fn server_config(identity: &Identity) -> Result<Arc<ServerConfig>> {
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(Arc::new(verifier))
         .with_cert_resolver(Arc::new(
-            rustls::server::AlwaysResolvesServerRawPublicKeys::new(identity.certified_key()?),
+            rustls::server::AlwaysResolvesServerRawPublicKeys::new(key),
         ));
     // No resumption tickets: every connection authenticates its key.
     config.send_tls13_tickets = 0;
@@ -187,7 +185,7 @@ impl ClientCertVerifier for DeviceKey {
 }
 
 /// A TLS session in its authentication phase: blocking reads and writes,
-/// each bounded by what is left of [`AUTH_DEADLINE`], and lines bounded by
+/// each bounded by what is left of its deadline, and lines bounded by
 /// [`AUTH_LINE_LIMIT`].
 pub(super) struct Handshake {
     tls: rustls::Connection,
@@ -198,16 +196,17 @@ pub(super) struct Handshake {
 }
 
 impl Handshake {
-    /// Run the TLS handshake on `socket`, accepted or connected at `start`.
+    /// Run the TLS handshake on `socket`; it and the authentication exchange
+    /// must be over by `deadline`.
     pub(super) fn complete(
         tls: rustls::Connection,
         socket: TcpStream,
-        start: Instant,
+        deadline: Instant,
     ) -> Result<Self> {
         let mut session = Self {
             tls,
             socket,
-            deadline: start + AUTH_DEADLINE,
+            deadline,
             buffer: Vec::new(),
         };
         while session.tls.is_handshaking() {
@@ -220,7 +219,7 @@ impl Handshake {
         Ok(session)
     }
 
-    /// The peer's public key, in [`Identity::public_key`]'s text form.
+    /// The peer's public key, in [`super::Identity::public_key`]'s text form.
     pub(super) fn peer_key(&self) -> Result<String> {
         let key = self
             .tls
@@ -271,9 +270,16 @@ impl Handshake {
         }
     }
 
-    /// The authenticated session as a full-duplex [`Connection`].
-    pub(super) fn into_connection(self, peer_key: String) -> Result<Connection> {
-        Connection::start(self.tls, self.socket, self.buffer, peer_key)
+    /// The socket under the session, for tests that watch the raw stream.
+    #[cfg(test)]
+    pub(super) fn socket(&self) -> &TcpStream {
+        &self.socket
+    }
+
+    /// The authenticated session as a full-duplex [`Connection`] with
+    /// `limits`.
+    pub(super) fn into_connection(self, peer_key: String, limits: Limits) -> Result<Connection> {
+        Connection::start(self.tls, self.socket, self.buffer, peer_key, limits)
     }
 
     fn remaining(&self) -> Result<Duration> {
