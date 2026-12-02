@@ -10,7 +10,10 @@ use gpui_kit::*;
 
 use super::SettingsView;
 use super::layout::section;
-use crate::{features::diagnostics, shared::ui};
+use crate::{
+    features::diagnostics,
+    shared::{language, ui},
+};
 
 fn file_name(path: &std::path::Path) -> String {
     path.file_name()
@@ -27,18 +30,25 @@ impl SettingsView {
                 .gap_2()
                 .text_color(ui::warning())
                 .child(ui::pulse(div().size_2().rounded_full().bg(ui::warning())))
-                .child(format!("Recording to {name}")),
-            (None, Some(path)) => h_flex()
-                .text_color(ui::muted())
-                .child(format!("Last recording: {}", file_name(path))),
-            (None, None) => h_flex().text_color(ui::faint()).child("No recordings yet."),
+                .child(format!(
+                    "{} {name}",
+                    language::text(cx, "settings.general.diagnostics.recording_to")
+                )),
+            (None, Some(path)) => h_flex().text_color(ui::muted()).child(format!(
+                "{} {}",
+                language::text(cx, "settings.general.diagnostics.last_recording"),
+                file_name(path)
+            )),
+            (None, None) => h_flex()
+                .text_color(ui::faint())
+                .child(language::text(cx, "settings.general.diagnostics.none")),
         };
         let primary = if running.is_some() {
             Button::new("diagnostics-stop")
                 .primary()
                 .small()
                 .icon(Icon::new(IconName::Square))
-                .label("Stop and show file")
+                .label(language::text(cx, "settings.general.diagnostics.stop"))
                 .on_click(cx.listener(|_, _, _, cx| {
                     diagnostics::stop_recording(cx);
                     if let Some(path) = diagnostics::latest() {
@@ -51,7 +61,7 @@ impl SettingsView {
                 .ghost()
                 .small()
                 .icon(Icon::new(IconName::Play))
-                .label("Start recording")
+                .label(language::text(cx, "settings.general.diagnostics.start"))
                 .on_click(cx.listener(|_, _, window, cx| {
                     if let Err(error) = diagnostics::start_recording(cx) {
                         window.push_notification(Notification::warning(error), cx);
@@ -59,16 +69,18 @@ impl SettingsView {
                     cx.notify();
                 }))
         };
-        section(IconName::Activity, "Diagnostics").child(
+        section(
+            IconName::Activity,
+            language::text(cx, "settings.general.diagnostics.section"),
+        )
+        .child(
             v_flex()
                 .gap_2()
                 .text_xs()
-                .child(div().text_color(ui::faint()).child(
-                    "If the app uses too much CPU or memory, start a recording, do what makes \
-                     it happen for a few minutes, then stop. It saves only numbers and program \
-                     names (never prompts, conversations or paths) and nothing leaves this \
-                     computer: attach the file to your issue on GitHub.",
-                ))
+                .child(div().text_color(ui::faint()).child(language::text(
+                    cx,
+                    "settings.general.diagnostics.description",
+                )))
                 .child(status)
                 .child(h_flex().gap_2().flex_wrap().child(primary).when_some(
                     latest.filter(|_| running.is_none()),
@@ -78,7 +90,7 @@ impl SettingsView {
                                 .ghost()
                                 .small()
                                 .icon(Icon::new(IconName::FolderOpen))
-                                .label("Show last recording")
+                                .label(language::text(cx, "settings.general.diagnostics.show_last"))
                                 .on_click(move |_, _, cx| cx.reveal_path(&path)),
                         )
                     },

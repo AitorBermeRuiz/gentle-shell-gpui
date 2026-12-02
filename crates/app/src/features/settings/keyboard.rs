@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use super::layout::section;
 use super::{SettingsEvent, SettingsView};
-use crate::shared::{keymap, ui, vim_keys};
+use crate::shared::{keymap, language, ui, vim_keys};
 
 /// The shortcuts list: its search, the key capture and the last save's
 /// error.
@@ -38,7 +38,9 @@ struct Capture {
 
 impl KeymapUi {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search shortcuts…"));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(language::text(cx, "settings.keyboard.search"))
+        });
         let weak = cx.entity().downgrade();
         let subscriptions = vec![
             cx.subscribe(&search, |this, input, event: &InputEvent, cx| {
@@ -165,66 +167,67 @@ impl SettingsView {
         let enabled = vim_keys::enabled(cx);
         let path = keymap::path()
             .map(|path| path.display().to_string())
-            .unwrap_or_else(|| "No data folder on this system".into());
-        section(IconName::Keyboard, "Keyboard")
-            .child(
-                h_flex()
-                    .pt_2()
-                    .gap_3()
-                    .items_center()
-                    .child(
-                        div()
-                            .w(rems(120. / 16.))
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(ui::muted())
-                            .child("Vim keys"),
-                    )
-                    .child(ui::segmented(
-                        "vim-keys",
-                        &["Off", "On"],
-                        Some(usize::from(enabled)),
-                        cx.listener(|_, index: &usize, _, cx| {
-                            vim_keys::set_enabled(*index == 1, cx);
-                        }),
-                    )),
-            )
-            .child(div().pt_2().text_xs().text_color(ui::faint()).child(
-                "j/k navigate lists, h/l collapse and expand, gg/G jump to first/last, \
-                         o opens in Files, s/u stage/unstage and d opens the diff in Changes. \
-                         Arrows keep working.",
-            ))
-            .child(
-                div()
-                    .pt_3()
-                    .text_xs()
-                    .text_color(ui::muted())
-                    .child("Keymap file"),
-            )
-            .child(div().text_xs().text_color(ui::faint()).child(path))
-            .child(
-                h_flex()
-                    .pt_2()
-                    .gap_2()
-                    .child(
-                        Button::new("settings-open-keymap")
-                            .ghost()
-                            .small()
-                            .label("Open keymap file")
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenKeymap)),
-                            ),
-                    )
-                    .child(
-                        Button::new("settings-reload-keymap")
-                            .ghost()
-                            .small()
-                            .label("Reload keymap")
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ReloadKeymap)),
-                            ),
-                    ),
-            )
+            .unwrap_or_else(|| language::text(cx, "settings.keyboard.no_data_folder"));
+        section(
+            IconName::Keyboard,
+            language::text(cx, "settings.keyboard.section"),
+        )
+        .child(
+            h_flex()
+                .pt_2()
+                .gap_3()
+                .items_center()
+                .child(
+                    div()
+                        .w(rems(120. / 16.))
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child(language::text(cx, "settings.keyboard.vim_keys")),
+                )
+                .child(ui::segmented(
+                    "vim-keys",
+                    &["Off", "On"],
+                    Some(usize::from(enabled)),
+                    cx.listener(|_, index: &usize, _, cx| {
+                        vim_keys::set_enabled(*index == 1, cx);
+                    }),
+                )),
+        )
+        .child(
+            div()
+                .pt_2()
+                .text_xs()
+                .text_color(ui::faint())
+                .child(language::text(cx, "settings.keyboard.vim_hint")),
+        )
+        .child(
+            div()
+                .pt_3()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(language::text(cx, "settings.keyboard.keymap_file")),
+        )
+        .child(div().text_xs().text_color(ui::faint()).child(path))
+        .child(
+            h_flex()
+                .pt_2()
+                .gap_2()
+                .child(
+                    Button::new("settings-open-keymap")
+                        .ghost()
+                        .small()
+                        .label(language::text(cx, "settings.keyboard.open_keymap"))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenKeymap))),
+                )
+                .child(
+                    Button::new("settings-reload-keymap")
+                        .ghost()
+                        .small()
+                        .label(language::text(cx, "settings.keyboard.reload_keymap"))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ReloadKeymap))),
+                ),
+        )
     }
 
     /// Every action a shortcut can run, with its keys now: the app's
@@ -235,20 +238,23 @@ impl SettingsView {
             .into_iter()
             .filter(|row| row.matches(&self.keymap.query))
             .collect();
-        let mut body = section(IconName::Command, "Shortcuts")
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(ui::faint())
-                    .child("Changes are written to the keymap file and apply at once."),
-            )
-            .child(
-                div().pt_2().child(
-                    ui::field()
-                        .child(Icon::new(IconName::Search).small().text_color(ui::faint()))
-                        .child(Input::new(&self.keymap.search).appearance(false).small()),
-                ),
-            );
+        let mut body = section(
+            IconName::Command,
+            language::text(cx, "settings.keyboard.shortcuts.section"),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(ui::faint())
+                .child(language::text(cx, "settings.keyboard.shortcuts.note")),
+        )
+        .child(
+            div().pt_2().child(
+                ui::field()
+                    .child(Icon::new(IconName::Search).small().text_color(ui::faint()))
+                    .child(Input::new(&self.keymap.search).appearance(false).small()),
+            ),
+        );
         if let Some(error) = &self.keymap.error {
             body = body.child(
                 h_flex()
@@ -273,7 +279,7 @@ impl SettingsView {
                             .ghost()
                             .xsmall()
                             .flex_none()
-                            .label("Open keymap file")
+                            .label(language::text(cx, "settings.keyboard.open_keymap"))
                             .on_click(
                                 cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenKeymap)),
                             ),
@@ -289,7 +295,7 @@ impl SettingsView {
                     .py_4()
                     .text_sm()
                     .text_color(ui::muted())
-                    .child("No action matches the search."),
+                    .child(language::text(cx, "settings.keyboard.no_match")),
             );
         }
         body.child(
@@ -308,19 +314,18 @@ impl SettingsView {
             .gap_2()
             .rounded_lg()
             .bg(ui::well())
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(ui::fg())
-                    .child(format!("Press the new keys for {}", capture.label)),
-            )
+            .child(div().text_sm().text_color(ui::fg()).child(format!(
+                "{} {}",
+                language::text(cx, "settings.keyboard.shortcuts.press_keys"),
+                capture.label
+            )))
             .child(
                 h_flex().gap_2().items_center().child(match &keys {
                     Some(keys) => ui::kbd(display_keys(keys)).into_any_element(),
                     None => div()
                         .text_xs()
                         .text_color(ui::faint())
-                        .child("Waiting for keys…")
+                        .child(language::text(cx, "settings.keyboard.shortcuts.waiting"))
                         .into_any_element(),
                 }),
             )
@@ -356,13 +361,18 @@ impl SettingsView {
                             },
                         )),
                     )
-                    .child(div().text_xs().text_color(ui::muted()).child("cancel"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(ui::muted())
+                            .child(language::text(cx, "settings.keyboard.shortcuts.cancel")),
+                    )
                     .child(div().flex_1())
                     .child(
                         Button::new("shortcut-capture-save")
                             .primary()
                             .small()
-                            .label("Save")
+                            .label(language::text(cx, "settings.keyboard.shortcuts.save"))
                             .disabled(keys.is_none())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(keys) = keys.clone() {
@@ -383,14 +393,17 @@ impl SettingsView {
             .is_some_and(|c| c.action == row.action);
         let mut name = row.action.clone();
         if let Some(context) = &row.context {
-            name.push_str(&format!(" · in {context}"));
+            name.push_str(&format!(
+                " · {} {context}",
+                language::text(cx, "settings.keyboard.shortcuts.in_context")
+            ));
         }
         let keys = if row.keys.is_empty() {
             vec![
                 div()
                     .text_xs()
                     .text_color(ui::faint())
-                    .child("No keys")
+                    .child(language::text(cx, "settings.keyboard.shortcuts.no_keys"))
                     .into_any_element(),
             ]
         } else {
@@ -433,7 +446,13 @@ impl SettingsView {
                                     .child(row.label.clone()),
                             )
                             .when(row.customized, |r| {
-                                r.child(ui::chip("custom", ui::champagne()).flex_none())
+                                r.child(
+                                    ui::chip(
+                                        language::text(cx, "settings.keyboard.shortcuts.custom"),
+                                        ui::champagne(),
+                                    )
+                                    .flex_none(),
+                                )
                             }),
                     )
                     .child(
@@ -455,7 +474,7 @@ impl SettingsView {
                         Button::new(id("change"))
                             .ghost()
                             .xsmall()
-                            .label("Change")
+                            .label(language::text(cx, "settings.keyboard.shortcuts.change"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.start_capture(&row, cx);
                             })),
@@ -464,9 +483,12 @@ impl SettingsView {
                         Button::new(id("reset"))
                             .ghost()
                             .xsmall()
-                            .label("Reset")
+                            .label(language::text(cx, "settings.keyboard.shortcuts.reset"))
                             .disabled(!reset_row.customized)
-                            .tooltip("Back to the default keys")
+                            .tooltip(language::text(
+                                cx,
+                                "settings.keyboard.shortcuts.reset_tooltip",
+                            ))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.save_keymap_edit(&reset_row.action, Edit::Reset, cx);
                             })),
@@ -475,9 +497,12 @@ impl SettingsView {
                         Button::new(id("unbind"))
                             .ghost()
                             .xsmall()
-                            .label("Unbind")
+                            .label(language::text(cx, "settings.keyboard.shortcuts.unbind"))
                             .disabled(unbind_row.keys.is_empty())
-                            .tooltip("No keys run it")
+                            .tooltip(language::text(
+                                cx,
+                                "settings.keyboard.shortcuts.unbind_tooltip",
+                            ))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.save_keymap_edit(&unbind_row.action, Edit::Unbind, cx);
                             })),
