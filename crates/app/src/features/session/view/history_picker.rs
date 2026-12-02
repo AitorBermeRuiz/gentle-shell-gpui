@@ -7,6 +7,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::session::SessionView;
+use crate::shared::language;
 use crate::shared::ui;
 
 impl SessionView {
@@ -14,10 +15,7 @@ impl SessionView {
     /// it: a picked prompt would replace the text and drop their tokens.
     pub(crate) fn open_history_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.pasted.is_empty() || !self.attachments.is_empty() {
-            self.note(
-                "Send or remove the pasted text and images before recalling a prompt.".into(),
-                cx,
-            );
+            self.note(language::text(cx, "session.history.blocked"), cx);
             return;
         }
         self.set_model_picker(false, window, cx);
@@ -100,6 +98,8 @@ impl SessionView {
         let query = self.history_search.read(cx).value().to_string();
         let matches = self.prompt_history.search(&query);
         let empty = matches.is_empty();
+        let section = language::text(cx, "session.history.section");
+        let no_match = language::text(cx, "session.history.empty");
         let rows = matches.into_iter().enumerate().map(|(index, prompt)| {
             let prompt = prompt.to_string();
             let picked = prompt.clone();
@@ -156,7 +156,7 @@ impl SessionView {
                 .child(
                     h_flex()
                         .justify_between()
-                        .child(ui::section_label("Prompt history · this agent"))
+                        .child(ui::section_label(section))
                         .child(
                             Button::new("close-prompt-history")
                                 .ghost()
@@ -183,7 +183,7 @@ impl SessionView {
                         .p_2()
                         .text_size(rems(13. / 16.))
                         .text_color(ui::muted())
-                        .child("No matching prompts.")
+                        .child(no_match)
                 }))
                 .into_any_element(),
         )
