@@ -363,4 +363,36 @@ mod tests {
                 "record": {"type": "response", "id": "a", "success": true}})
         );
     }
+
+    #[test]
+    fn more_spellings_of_refused_commands_and_non_text_messages_are_refused() {
+        let req = |command: Value| json!({"type": "request", "session": "7", "id": "1", "command": command});
+        for lead in [
+            "\u{2028}",
+            "\u{3000}",
+            "\u{85}",
+            "\u{1680}",
+            "\u{202f}",
+            "\u{feff}\u{feff} ",
+            "\r\n",
+        ] {
+            for p in ["/gentle:desktop", "/GENTLE-UI:EVENT", "/gEnTlE-Ui:EvEnT"] {
+                for kind in ["prompt", "steer", "follow_up", "anything"] {
+                    let m = req(json!({"type": kind, "message": format!("{lead}{p}")}));
+                    assert!(DeviceMessage::parse(&m).is_err(), "{m} accepted");
+                }
+            }
+        }
+        for message in [json!({}), json!([]), json!(1.5), json!(false)] {
+            let m = req(json!({"type": "prompt", "message": message}));
+            assert_eq!(
+                DeviceMessage::parse(&m).unwrap_err(),
+                "a command's message must be text"
+            );
+        }
+        let multibyte = req(json!({"type": "prompt", "message": "/gentle:deskto\u{e9}"}));
+        assert!(DeviceMessage::parse(&multibyte).is_ok());
+        let steer = req(json!({"type": "steer", "message": "/gentle:desktop"}));
+        assert!(DeviceMessage::parse(&steer).is_err());
+    }
 }

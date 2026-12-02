@@ -1301,3 +1301,105 @@ fn authentication_slots_are_counted_right_after_a_burst() {
     }
     reconnect(&host, &listener, &phone).unwrap();
 }
+
+/// How long after `start` the wire stays alive, up to `cap`.
+fn gone_after(
+    wire: &std::sync::Weak<super::connection::Wire>,
+    start: Instant,
+    cap: Duration,
+) -> Duration {
+    while wire.strong_count() > 0 && start.elapsed() < cap {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    start.elapsed()
+}
+
+#[test]
+fn finish_ends_a_connection_whose_peer_keeps_sending_and_never_reads() {
+    let temp = TempDir::new("finish-chatty");
+    let (_host, _listener, client, served) = both_with(&temp, short_liveness());
+    let client = Arc::new(client);
+    let talker = {
+        let client = client.clone();
+        std::thread::spawn(move || {
+            let mut n = 0u64;
+            while client.send(&json!({"chat": n})).is_ok() && n < 2000 {
+                n += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+    };
+    for n in 0..(INCOMING_MESSAGES + 6) {
+        served.send(&json!({"n": n})).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let wire = served.wire();
+    let start = Instant::now();
+    served.finish();
+    drop(served);
+    let took = gone_after(&wire, start, Duration::from_secs(5));
+    assert!(took < Duration::from_millis(600 + 400), "{took:?}");
+    drop(client);
+    let _ = talker.join();
+}
+
+#[test]
+fn finish_ends_a_connection_with_a_slow_reader() {
+    let temp = TempDir::new("finish-slow");
+    let (_host, _listener, client, served) = both_with(&temp, short_liveness());
+    let big = json!({"pad": "y".repeat(64 * 1024)});
+    let incoming = client.incoming();
+    let reader = std::thread::spawn(move || {
+        while incoming.recv_blocking().is_ok() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    for _ in 0..300 {
+        served.send(&big).unwrap();
+    }
+    let wire = served.wire();
+    let start = Instant::now();
+    served.finish();
+    drop(served);
+    let took = gone_after(&wire, start, Duration::from_secs(10));
+    assert!(took < Duration::from_millis(600 + 400), "{took:?}");
+    drop(client);
+    reader.join().unwrap();
+}
+
+#[test]
+fn a_reading_peer_that_keeps_talking_gets_every_message_before_finish_closes() {
+    for _ in 0..5 {
+        let temp = TempDir::new("finish-reading");
+        let (_host, _listener, client, served) = both_with(&temp, short_liveness());
+        let client = Arc::new(client);
+        let talker = {
+            let client = client.clone();
+            std::thread::spawn(move || {
+                let mut n = 0u64;
+                while client.send(&json!({"chat": n})).is_ok() && n < 2000 {
+                    n += 1;
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            })
+        };
+        for n in 0..200 {
+            served
+                .send(&json!({"n": n, "pad": "z".repeat(4096)}))
+                .unwrap();
+        }
+        served.send(&json!({"type": "last"})).unwrap();
+        let wire = served.wire();
+        let start = Instant::now();
+        served.finish();
+        drop(served);
+        let received = closes_within(client.incoming(), Duration::from_secs(5))
+            .expect("the client never saw the close");
+        let took = gone_after(&wire, start, Duration::from_secs(5));
+        assert_eq!(received.len(), 201);
+        assert_eq!(received[200], json!({"type": "last"}));
+        assert!(took < Duration::from_millis(600 + 400), "{took:?}");
+        drop(client);
+        let _ = talker.join();
+    }
+}

@@ -95,22 +95,36 @@ impl Taps {
         });
     }
 
-    /// The dialog `id` ended unanswered, and Pi resolved it as it does a
-    /// cancel: forget it, and give the taps the cancel, as `respond_ui`
-    /// would have written it.
-    fn unanswered(&mut self, id: &str) {
+    /// Forget the dialog `id`; whether it was still open. Only the call
+    /// that closes it tells the taps, so each dialog's end reaches them once.
+    fn close(&mut self, id: &str) -> bool {
+        let before = self.open.len();
         self.open.retain(|(open, _, _)| open != id);
-        if !self.sinks.is_empty() {
+        self.open.len() < before
+    }
+
+    /// The dialog `id` ended unanswered, and Pi resolved it as it does a
+    /// cancel: when it was still open, forget it and give the taps the
+    /// cancel, as `respond_ui` would have written it.
+    fn unanswered(&mut self, id: &str) {
+        if self.close(id) && !self.sinks.is_empty() {
             self.publish(&json!({"type": "extension_ui_response", "id": id, "cancelled": true}));
         }
     }
 
-    /// Forget the open dialogs whose timeout has passed: the agent resolved
-    /// them itself. [`PiProcess::expire_ui`] tells the taps.
+    /// End the open dialogs whose timeout has passed: the agent resolved
+    /// them itself.
     fn expire(&mut self) {
         let now = Instant::now();
-        self.open
-            .retain(|(_, expires, _)| expires.is_none_or(|at| at > now));
+        let expired: Vec<String> = self
+            .open
+            .iter()
+            .filter(|(_, expires, _)| expires.is_some_and(|at| at <= now))
+            .map(|(id, _, _)| id.clone())
+            .collect();
+        for id in expired {
+            self.unanswered(&id);
+        }
     }
 }
 
@@ -292,8 +306,10 @@ impl PiProcess {
     /// `extension_ui_response` [`Self::respond_ui`] writes. A dialog that
     /// ends unanswered comes as a cancel too, as Pi resolves it: when its
     /// run is aborted (an `agent_settled` with `aborted`: Pi writes nothing
-    /// for the dialog itself) or [`Self::expire_ui`]. Nothing is ever
-    /// waited for: `sink` is closed when it is full, and when the backend's
+    /// for the dialog itself) or its `timeout` passes ([`Self::expire_ui`],
+    /// or noticed here first). Each dialog ends once for the taps, whichever
+    /// of these comes first; what follows writes nothing to them. Nothing
+    /// is ever waited for: `sink` is closed when it is full, and when the backend's
     /// output ends ([`Self::ended`]). The tab's own stream is not affected.
     pub fn tap(&self, sink: async_channel::Sender<Value>) {
         let mut taps = self.taps.lock().unwrap();
@@ -316,13 +332,14 @@ impl PiProcess {
     }
 
     /// The dialog `id`'s `timeout` passed unanswered: Pi resolved it as a
-    /// cancel. Nothing is written; the taps get the cancel (see
-    /// [`Self::tap`]) and later taps no longer get the dialog.
+    /// cancel. Nothing is written; the taps get the cancel unless it already
+    /// ended (see [`Self::tap`]), and later taps no longer get the dialog.
     pub fn expire_ui(&self, id: &str) {
         self.taps.lock().unwrap().unanswered(id);
     }
 
-    /// Answer an `extension_ui_request` dialog.
+    /// Answer an `extension_ui_request` dialog. The taps get the answer
+    /// unless the dialog already ended (see [`Self::tap`]).
     pub fn respond_ui(&self, id: &str, answer: UiAnswer) -> Result<()> {
         let record = match answer {
             UiAnswer::Value(value) => {
@@ -337,8 +354,7 @@ impl PiProcess {
         };
         self.write(&record)?;
         let mut taps = self.taps.lock().unwrap();
-        taps.open.retain(|(open, _, _)| open != id);
-        if !taps.sinks.is_empty() {
+        if taps.close(id) && !taps.sinks.is_empty() {
             taps.publish(&record);
         }
         Ok(())
@@ -602,9 +618,10 @@ mod tests {
         assert_eq!(lines, ["bad \u{FFFD} byte", "after"]);
     }
 
-    /// A stand-in backend: `ask` raises dialog `q1` and an event, `fail`
-    /// also writes a failed response nobody asked for, `abort` writes the
-    /// aborted run's `agent_settled`; every command but an
+    /// A stand-in backend: `ask` raises dialog `q1` and an event,
+    /// `ask_timed` dialog `q2` with a 50 ms timeout, `fail` also writes a
+    /// failed response nobody asked for, `abort` writes the aborted run's
+    /// `agent_settled`; every command but an
     /// `extension_ui_response` is answered with success.
     #[cfg(unix)]
     fn stand_in() -> (Arc<PiProcess>, async_channel::Receiver<Incoming>) {
@@ -613,6 +630,7 @@ mod tests {
   id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
   case "$line" in
     *'"type":"ask"'*) printf '{"type":"extension_ui_request","id":"q1","method":"confirm","title":"Go?"}\n{"type":"tick"}\n' ;;
+    *'"type":"ask_timed"'*) printf '{"type":"extension_ui_request","id":"q2","method":"confirm","title":"Go?","timeout":50}\n' ;;
     *'"type":"fail"'*) printf '{"type":"response","id":"nobody","command":"fail","success":false,"error":"no"}\n' ;;
     *'"type":"abort"'*) printf '{"type":"agent_settled","aborted":true}\n' ;;
   esac
@@ -690,19 +708,6 @@ done"#;
     #[cfg(unix)]
     #[test]
     fn an_aborted_run_takes_its_open_dialogs_out_of_the_taps() {
-        // The next record within 10 s, or `Null`.
-        let next = |tapped: &async_channel::Receiver<Value>| {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                if let Ok(record) = tapped.try_recv() {
-                    return record;
-                }
-                if Instant::now() > deadline {
-                    return Value::Null;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
         let (process, _rx) = stand_in();
         let (sink, tapped) = async_channel::bounded(16);
         process.tap(sink);
@@ -722,6 +727,61 @@ done"#;
         process.tap(later);
         let id = process.relay(json!({"type": "noop"})).unwrap();
         assert_eq!(next(&late)["id"], id);
+        process.shutdown(Duration::ZERO);
+    }
+
+    /// The next record a tap gets within 10 s, or `Null`.
+    #[cfg(unix)]
+    fn next(tapped: &async_channel::Receiver<Value>) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(record) = tapped.try_recv() {
+                return record;
+            }
+            if Instant::now() > deadline {
+                return Value::Null;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A dialog reaches the taps as resolved once, whichever of answer,
+    /// expiry and abort comes first: what comes after it resolves nothing.
+    #[cfg(unix)]
+    #[test]
+    fn each_dialog_reaches_the_taps_as_resolved_once() {
+        let cancel =
+            |id: &str| json!({"type": "extension_ui_response", "id": id, "cancelled": true});
+        let (process, _rx) = stand_in();
+        let (sink, tapped) = async_channel::bounded(16);
+        process.tap(sink);
+        // Aborted, then expired by the tab and answered from the window.
+        pollster::block_on(process.request(json!({"type": "ask"}))).unwrap();
+        assert_eq!(next(&tapped)["id"], "q1");
+        assert_eq!(next(&tapped)["type"], "tick");
+        pollster::block_on(process.request(json!({"type": "abort"}))).unwrap();
+        assert_eq!(next(&tapped)["type"], "agent_settled");
+        assert_eq!(next(&tapped), cancel("q1"));
+        process.expire_ui("q1");
+        process.respond_ui("q1", UiAnswer::Cancelled).unwrap();
+        // Its timeout passed, noticed when another tap begins, then expired
+        // by the tab.
+        pollster::block_on(process.request(json!({"type": "ask_timed"}))).unwrap();
+        assert_eq!(next(&tapped)["id"], "q2");
+        std::thread::sleep(Duration::from_millis(100));
+        let (later, _late) = async_channel::bounded(16);
+        process.tap(later);
+        assert_eq!(next(&tapped), cancel("q2"));
+        process.expire_ui("q2");
+        // Answered, then expired by the tab.
+        pollster::block_on(process.request(json!({"type": "ask"}))).unwrap();
+        assert_eq!(next(&tapped)["id"], "q1");
+        assert_eq!(next(&tapped)["type"], "tick");
+        process.respond_ui("q1", UiAnswer::Confirmed(true)).unwrap();
+        assert_eq!(next(&tapped)["confirmed"], true);
+        process.expire_ui("q1");
+        let id = process.relay(json!({"type": "noop"})).unwrap();
+        assert_eq!(next(&tapped)["id"], id, "a second resolution came first");
         process.shutdown(Duration::ZERO);
     }
 

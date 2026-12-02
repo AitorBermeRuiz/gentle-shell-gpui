@@ -15,7 +15,8 @@ use crate::features::session::SessionView;
 /// the file its first argument names and answers it with success and the
 /// command's `tag`. `ticks` also writes five numbered events, `flood` 50
 /// of 64 KiB, `ask` a confirm dialog whose id is the tag, `ask_timed` one
-/// that expires after 200 ms, and `name` renames the session to the tag.
+/// that expires after 200 ms, `abort_run` the aborted run's
+/// `agent_settled`, and `name` renames the session to the tag.
 const STAND_IN: &str = r#"pad=$(head -c 65536 /dev/zero | tr '\0' x)
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$1"
@@ -31,6 +32,7 @@ while IFS= read -r line; do
     *'"type":"ask"'*) printf '{"type":"extension_ui_request","id":"%s","method":"confirm","title":"Go?","message":"Sure?"}\n' "$tag" ;;
     *'"type":"ask_timed"'*) printf '{"type":"extension_ui_request","id":"%s","method":"confirm","title":"Go?","message":"Sure?","timeout":200}\n' "$tag" ;;
     *'"type":"name"'*) printf '{"type":"session_info_changed","name":"%s"}\n' "$tag" ;;
+    *'"type":"abort_run"'*) printf '{"type":"agent_settled","aborted":true}\n' ;;
   esac
   printf '{"type":"response","id":"%s","command":"x","success":true,"data":%s}\n' "$id" "$data"
 done"#;
@@ -543,4 +545,191 @@ fn without_devices_the_tab_requests_and_answers_as_before(cx: &mut TestAppContex
         read(&scratch, "agent", "extension_ui_response"),
         [json!({"type": "extension_ui_response", "id": "q1", "cancelled": true})]
     );
+}
+
+/// Every message the host sends `device` during `wait`, running the app.
+fn drain(device: &Connection, cx: &mut VisualTestContext, wait: Duration) -> Vec<Value> {
+    let incoming = device.incoming();
+    let deadline = Instant::now() + wait;
+    let mut got = Vec::new();
+    while Instant::now() < deadline {
+        while let Ok(message) = incoming.try_recv() {
+            got.push(message);
+        }
+        cx.executor().advance_clock(Duration::from_millis(20));
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    while let Ok(message) = incoming.try_recv() {
+        got.push(message);
+    }
+    got
+}
+
+/// How many of `messages` say the question `id` was resolved.
+fn resolved_count(messages: &[Value], id: &str) -> usize {
+    messages
+        .iter()
+        .filter(|m| m["type"] == "resolved" && m["id"] == id)
+        .count()
+}
+
+/// The public key of the device paired under `name`.
+fn key_of(scratch: &Scratch, name: &str) -> String {
+    Identity::load_or_create(&scratch.0.join(name))
+        .unwrap()
+        .public_key()
+}
+
+/// A connection the host authenticated but the app has not taken yet (the
+/// UI thread busy), revoked meanwhile, is never served: nothing it sent
+/// reaches the backend.
+#[gpui_kit::test]
+fn a_connection_revoked_before_the_app_takes_it_is_never_served(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("relay-revoke-race");
+    let (view, cx) = hosting(&scratch, cx);
+    let phone = device(&scratch, "phone", cx);
+    let link = PairingLink::parse(&shown_link(cx)).unwrap();
+    let identity = Identity::load_or_create(&scratch.0.join("phone")).unwrap();
+    // The app is not run from here until after the revoke.
+    let second = pi_rpc::remote::connect(&link.host, link.port, &link.fingerprint, &identity)
+        .expect("the paired device connects again");
+    second
+        .send(&json!({"type": "attach", "session": id(&view)}))
+        .unwrap();
+    second
+        .send(&json!({"type": "request", "session": id(&view), "id": "r",
+            "command": {"type": "echo", "tag": "race"}}))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let before = read(&scratch, "agent", "get_messages").len();
+    cx.update(|_, cx| super::super::revoke(&key_of(&scratch, "phone"), cx));
+    for _ in 0..50 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let echoes = read(&scratch, "agent", "echo");
+    let attaches = read(&scratch, "agent", "get_messages").len() - before;
+    drop(phone);
+    assert!(
+        echoes.is_empty() && attaches == 0,
+        "after revoke: {} echo and {attaches} attach reached the backend: {echoes:?}",
+        echoes.len()
+    );
+}
+
+/// A revoked device's queued answer and request are not acted on; another
+/// device is still served and can still answer.
+#[gpui_kit::test]
+fn a_revoked_device_s_queued_answer_is_dropped_and_another_still_answers(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("relay-revoke-answer");
+    let (view, cx) = hosting(&scratch, cx);
+    let phone = device(&scratch, "phone", cx);
+    let tablet = device(&scratch, "tablet", cx);
+    attach(&phone, &view, cx);
+    attach(&tablet, &view, cx);
+    window_request(&view, json!({"type": "ask", "tag": "q1"}), cx);
+    expect(&phone, "event", cx);
+    expect(&tablet, "event", cx);
+    phone
+        .send(&json!({"type": "answer", "session": id(&view), "id": "q1", "confirmed": true}))
+        .unwrap();
+    phone
+        .send(&json!({"type": "request", "session": id(&view), "id": "r",
+            "command": {"type": "echo", "tag": "late"}}))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while cx.update(|_, cx| get(cx).unwrap().relay.waiting()) < 2 {
+        assert!(Instant::now() < deadline, "never arrived");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    cx.update(|_, cx| super::super::revoke(&key_of(&scratch, "phone"), cx));
+    let rest = drain(&tablet, cx, Duration::from_millis(800));
+    assert!(read(&scratch, "agent", "extension_ui_response").is_empty());
+    assert!(read(&scratch, "agent", "echo").is_empty());
+    assert!(view.read_with(cx, |view, _| view.needs_you()));
+    assert_eq!(resolved_count(&rest, "q1"), 0, "{rest:?}");
+    assert_eq!(cx.update(|_, cx| get(cx).unwrap().connections()), 1);
+    tablet
+        .send(&json!({"type": "answer", "session": id(&view), "id": "q1", "confirmed": false}))
+        .unwrap();
+    assert_eq!(expect(&tablet, "resolved", cx)["id"], "q1");
+}
+
+/// Steers and follow-ups, odd spellings and non-text messages are refused
+/// and reach nothing; a plain prompt that mentions a command does.
+#[gpui_kit::test]
+fn refused_commands_reach_no_backend_and_a_plain_prompt_does(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("relay-refusals");
+    let (view, cx) = hosting(&scratch, cx);
+    let phone = device(&scratch, "phone", cx);
+    attach(&phone, &view, cx);
+    let s = id(&view);
+    for (n, (kind, message)) in [
+        ("steer", json!("/gentle:desktop {}")),
+        ("follow_up", json!("/gentle-ui:event {}")),
+        ("prompt", json!("\u{a0}/GENTLE:DESKTOP {}")),
+        ("prompt", json!("\u{feff}/Gentle-UI:Event {}")),
+        ("prompt", json!("\u{3000}\u{2028}/gentle:desktop:2 {}")),
+        ("follow_up", json!("\n\t/gentle-ui:event")),
+        ("prompt", json!(42)),
+        ("prompt", json!({"text": "hi"})),
+        ("steer", json!(null)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        phone
+            .send(
+                &json!({"type": "request", "session": s, "id": format!("f{n}"),
+                "command": {"type": kind, "message": message}}),
+            )
+            .unwrap();
+        let error = expect(&phone, "error", cx);
+        assert_eq!(error["id"], format!("f{n}"), "{error}");
+    }
+    for kind in ["EXTENSION_UI_RESPONSE", "\u{feff}extension_ui_response"] {
+        phone
+            .send(&json!({"type": "request", "session": s, "id": "x",
+                "command": {"type": kind, "id": "q", "cancelled": true}}))
+            .unwrap();
+        expect(&phone, "error", cx);
+    }
+    let sent = read(&scratch, "agent", "prompt").len()
+        + read(&scratch, "agent", "steer").len()
+        + read(&scratch, "agent", "follow_up").len();
+    assert_eq!(sent, 0);
+    phone
+        .send(&json!({"type": "request", "session": s, "id": "ok",
+            "command": {"type": "prompt", "message": "please run /gentle:desktop later"}}))
+        .unwrap();
+    assert_eq!(expect(&phone, "response", cx)["id"], "ok");
+    assert_eq!(read(&scratch, "agent", "prompt").len(), 1);
+}
+
+/// An expired question is resolved once, never again.
+#[gpui_kit::test]
+fn an_expired_question_is_resolved_exactly_once(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("relay-expire-once");
+    let (view, cx) = hosting(&scratch, cx);
+    let phone = device(&scratch, "phone", cx);
+    attach(&phone, &view, cx);
+    window_request(&view, json!({"type": "ask_timed", "tag": "q1"}), cx);
+    let got = drain(&phone, cx, Duration::from_millis(1500));
+    assert_eq!(resolved_count(&got, "q1"), 1, "{got:?}");
+    assert!(!view.read_with(cx, |view, _| view.needs_you()));
+}
+
+/// A timed question whose run is aborted is resolved once: its timeout
+/// passing afterwards resolves nothing again.
+#[gpui_kit::test]
+fn a_timed_question_whose_run_is_aborted_is_resolved_once(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("relay-abort-expire");
+    let (view, cx) = hosting(&scratch, cx);
+    let phone = device(&scratch, "phone", cx);
+    attach(&phone, &view, cx);
+    window_request(&view, json!({"type": "ask_timed", "tag": "q2"}), cx);
+    window_request(&view, json!({"type": "abort_run"}), cx);
+    let got = drain(&phone, cx, Duration::from_millis(1500));
+    assert_eq!(resolved_count(&got, "q2"), 1, "resolved count: {got:?}");
 }

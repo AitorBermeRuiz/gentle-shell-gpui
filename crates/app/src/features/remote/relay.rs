@@ -16,7 +16,9 @@
 //! dropped. Messages are taken from a connection as they arrive and handled
 //! at once on the UI thread, while the device is still connected: once it
 //! is revoked or the host stops, what it sent and is still waiting is
-//! dropped unread.
+//! dropped unread. A connection is served only if, when the app takes it,
+//! its device is still paired and it is still open, so one revoked before
+//! then is never served.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -210,10 +212,22 @@ fn release(id: &str, cx: &mut App) {
 }
 
 /// Serve `connection` until it closes; a new device may have paired, so
-/// the device list is read again.
+/// the device list is read again. One whose device is no longer paired, or
+/// that already closed (revoked between the host authenticating it and
+/// now), is dropped unserved: nothing it sent is handled.
 pub(super) fn admit(connection: Connection, cx: &mut App) {
     let messages = connection.incoming();
     let remote = cx.global_mut::<Remote>();
+    remote.read_devices();
+    let paired = remote.devices_error.is_none()
+        && remote
+            .devices
+            .iter()
+            .any(|device| device.key == connection.peer_key());
+    if !paired || messages.is_closed() {
+        cx.refresh_windows();
+        return;
+    }
     remote.relay.counter += 1;
     let number = remote.relay.counter;
     remote.relay.peers.push(Peer {
@@ -221,7 +235,6 @@ pub(super) fn admit(connection: Connection, cx: &mut App) {
         connection: Arc::new(connection),
         attached: Vec::new(),
     });
-    remote.read_devices();
     cx.spawn(async move |cx| {
         while let Ok(message) = messages.recv().await {
             if !cx.update(|cx| handle(number, &message, cx)) {
