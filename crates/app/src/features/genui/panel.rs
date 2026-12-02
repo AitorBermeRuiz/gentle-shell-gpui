@@ -44,61 +44,27 @@ pub(super) const CHROME: f32 = 38. + 38.;
 /// scrolls inside, or opens expanded.
 pub(super) const MAX_HEIGHT: f32 = 480.;
 
-/// Wire kind, default title, header icon, and the key the header draws
-/// the title from.
-const KINDS: [(&str, &str, IconName, &str); 10] = [
-    ("table", "Table", IconName::Table, "genui.panel.title.table"),
-    (
-        "form",
-        "Form",
-        IconName::ClipboardList,
-        "genui.panel.title.form",
-    ),
+/// Wire kind, header icon, and the key the title is drawn from.
+const KINDS: [(&str, IconName, &str); 10] = [
+    ("table", IconName::Table, "genui.panel.title.table"),
+    ("form", IconName::ClipboardList, "genui.panel.title.form"),
     (
         "checklist",
-        "Checklist",
         IconName::ListChecks,
         "genui.panel.title.checklist",
     ),
-    (
-        "kanban",
-        "Board",
-        IconName::SquareKanban,
-        "genui.panel.title.kanban",
-    ),
-    (
-        "chart",
-        "Chart",
-        IconName::ChartColumn,
-        "genui.panel.title.chart",
-    ),
-    (
-        "review",
-        "Review",
-        IconName::GitCompare,
-        "genui.panel.title.review",
-    ),
+    ("kanban", IconName::SquareKanban, "genui.panel.title.kanban"),
+    ("chart", IconName::ChartColumn, "genui.panel.title.chart"),
+    ("review", IconName::GitCompare, "genui.panel.title.review"),
     (
         "sequence",
-        "Sequence",
         IconName::ArrowLeftRight,
         "genui.panel.title.sequence",
     ),
-    (
-        "erd",
-        "Data model",
-        IconName::Database,
-        "genui.panel.title.erd",
-    ),
-    (
-        "state",
-        "State machine",
-        IconName::CircleDot,
-        "genui.panel.title.state",
-    ),
+    ("erd", IconName::Database, "genui.panel.title.erd"),
+    ("state", IconName::CircleDot, "genui.panel.title.state"),
     (
         "timeline",
-        "Timeline",
         IconName::ChartGantt,
         "genui.panel.title.timeline",
     ),
@@ -110,11 +76,8 @@ pub(super) fn handles(kind: &str) -> bool {
 }
 
 /// The title a surface of `kind` gets when the agent gives none.
-pub(super) fn default_title(kind: &str) -> &'static str {
-    KINDS
-        .iter()
-        .find(|(k, ..)| *k == kind)
-        .map_or("Diagram", |(_, title, ..)| title)
+pub(super) fn default_title(kind: &str, cx: &App) -> String {
+    language::text(cx, title_key(kind))
 }
 
 /// The key the header draws that title from.
@@ -129,7 +92,7 @@ fn icon(kind: &str) -> IconName {
     KINDS
         .iter()
         .find(|(k, ..)| *k == kind)
-        .map_or(IconName::Workflow, |(_, _, icon, _)| *icon)
+        .map_or(IconName::Workflow, |(_, icon, _)| *icon)
 }
 
 /// The kind's state: what the agent sent, the user's edits and the view's
@@ -234,7 +197,7 @@ macro_rules! edits {
 }
 
 impl Body {
-    fn parse(kind: &str, spec: &Value) -> Result<Body, Vec<String>> {
+    fn parse(kind: &str, spec: &Value, cx: &App) -> Result<Body, Vec<String>> {
         Ok(match kind {
             "table" => Body::Table(TableState::new(Table::parse(spec)?)),
             "form" => Body::Form(FormState::new(Form::parse(spec)?)),
@@ -246,7 +209,12 @@ impl Body {
             "erd" => Body::Erd(ErdState::new(erd::Erd::parse(spec)?)),
             "state" => Body::State(MachineState::new(states::Machine::parse(spec)?)),
             "timeline" => Body::Timeline(TimelineState::new(timeline::Timeline::parse(spec)?)),
-            other => return Err(vec![format!("unknown kind \"{other}\"")]),
+            other => {
+                return Err(vec![format!(
+                    "{} \"{other}\"",
+                    language::text(cx, "genui.panel.unknown_kind")
+                )]);
+            }
         })
     }
 
@@ -379,7 +347,7 @@ impl Body {
     }
 
     /// The header's counts.
-    fn stats(&self) -> String {
+    fn stats(&self, cx: &App) -> String {
         match self {
             Body::Table(s) => {
                 let t = s.edits.working();
@@ -396,10 +364,21 @@ impl Body {
             Body::Form(s) => gentle_core::genui::form::field_count(s.edits.working()),
             Body::Checklist(s) => {
                 let c = s.edits.working();
-                format!("{} of {} done", c.done(), c.count())
+                format!(
+                    "{} {} {} {}",
+                    c.done(),
+                    language::text(cx, "genui.panel.stats.of"),
+                    c.count(),
+                    language::text(cx, "genui.panel.stats.done")
+                )
             }
             Body::Kanban(s) => card_count(s.edits.working()),
-            Body::Chart(s) => format!("{} · {} series", s.chart.kind.name(), s.chart.series.len()),
+            Body::Chart(s) => format!(
+                "{} · {} {}",
+                s.chart.kind.name(),
+                s.chart.series.len(),
+                language::text(cx, "genui.panel.stats.series")
+            ),
             Body::Review(s) => s.edits.working().stats(),
             Body::Sequence(s) => sequence::counts(s.edits.working()),
             Body::Erd(s) => erd::counts(s.edits.working()),
@@ -474,7 +453,7 @@ impl EventEmitter<DiagramEvent> for PanelView {}
 
 impl PanelView {
     pub fn new(snapshot: &Snapshot, cx: &mut Context<Self>) -> Self {
-        let (body, error) = match Body::parse(&snapshot.kind, &snapshot.spec) {
+        let (body, error) = match Body::parse(&snapshot.kind, &snapshot.spec, cx) {
             Ok(body) => (Some(body), None),
             Err(errors) => (None, Some(errors.join("\n"))),
         };
@@ -548,7 +527,7 @@ impl PanelView {
         self.title = snapshot.title.clone();
         let result = match &mut self.body {
             Some(body) => body.rebase(&snapshot.spec),
-            None => Body::parse(&self.kind, &snapshot.spec).map(|body| self.body = Some(body)),
+            None => Body::parse(&self.kind, &snapshot.spec, cx).map(|body| self.body = Some(body)),
         };
         self.error = result.err().map(|errors| errors.join("\n"));
         self.sync_live(cx);
@@ -826,7 +805,7 @@ impl PanelView {
                     .font_family(ui::mono())
                     .text_size(ui::code_rems(12.))
                     .text_color(ui::muted())
-                    .children(self.body.as_ref().map(Body::stats)),
+                    .children(self.body.as_ref().map(|body| body.stats(cx))),
             )
             .children(self.render_live_chip(cx))
             .child(

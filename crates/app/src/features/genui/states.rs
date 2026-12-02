@@ -21,7 +21,7 @@ use super::canvas::{self, Canvas, Drawn, Head, Shape, moved};
 use super::diagram::snap;
 use super::look;
 use super::panel::{Body, PanelView};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// How close (px) a press must be to a transition to pick it.
 const PICK: f32 = 6.;
@@ -604,9 +604,12 @@ impl PanelView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (what, id) = key.split_once(':')?;
+        let rename_label = language::text(cx, "genui.states.rename");
+        let ask_label = language::text(cx, "genui.states.ask");
+        let delete_label = language::text(cx, "genui.states.delete");
         let rename = {
             let key = key.to_string();
-            canvas::action("genui-state-rename", IconName::Pencil, "Rename").on_click(
+            canvas::action("genui-state-rename", IconName::Pencil, rename_label).on_click(
                 cx.listener(move |this, _, window, cx| this.state_rename(&key, window, cx)),
             )
         };
@@ -642,18 +645,21 @@ impl PanelView {
             }));
             rows.push(canvas::actions(vec![
                 rename,
-                canvas::action("genui-state-ask", IconName::MessageSquare, "Ask about this")
-                    .on_click(cx.listener(move |this, _, _, cx| this.ask(&subject, cx))),
-                canvas::action("genui-state-delete", IconName::Trash, "Delete").on_click(
-                    cx.listener(move |this, _, _, cx| {
+                canvas::action(
+                    "genui-state-ask",
+                    IconName::MessageSquare,
+                    ask_label.clone(),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.ask(&subject, cx))),
+                canvas::action("genui-state-delete", IconName::Trash, delete_label.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.state_remove(
                             Change::RemoveState {
                                 state: gone.clone(),
                             },
                             cx,
                         )
-                    }),
-                ),
+                    })),
             ]));
             return Some(canvas::details(
                 st.icon.and_then(look::icon).unwrap_or(IconName::CircleDot),
@@ -688,18 +694,21 @@ impl PanelView {
                     .into_any_element(),
                 canvas::actions(vec![
                     rename,
-                    canvas::action("genui-state-ask", IconName::MessageSquare, "Ask about this")
-                        .on_click(cx.listener(move |this, _, _, cx| this.ask(&subject, cx))),
-                    canvas::action("genui-state-delete", IconName::Trash, "Delete").on_click(
-                        cx.listener(move |this, _, _, cx| {
+                    canvas::action(
+                        "genui-state-ask",
+                        IconName::MessageSquare,
+                        ask_label.clone(),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.ask(&subject, cx))),
+                    canvas::action("genui-state-delete", IconName::Trash, delete_label.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.state_remove(
                                 Change::RemoveTransition {
                                     transition: gone.clone(),
                                 },
                                 cx,
                             )
-                        }),
-                    ),
+                        })),
                 ]),
             ],
             cx,
