@@ -12,7 +12,7 @@ const NAN_QUOTA_URL: &str = "https://cloud-api.nan.builders/api/usage/quota";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn http_agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+    crate::shared::http::config()
         // Never follow a redirect: the bearer token must not reach another origin.
         .max_redirects(0)
         .http_status_as_error(false)
