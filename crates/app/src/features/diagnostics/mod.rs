@@ -9,6 +9,8 @@
 //! (its [`StartupClock`], and the login PATH read). Nothing leaves the
 //! machine; `--diagnostics-report [FILE]` ranks a recording.
 
+pub mod crash;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Write as _;
