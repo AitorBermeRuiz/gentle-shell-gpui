@@ -1092,7 +1092,12 @@ impl Workspace {
             return;
         }
         let pinned = tab.pinned;
-        let to = to.unwrap_or(index + 1).min(space.tabs.len());
+        let to = gentle_core::workspaces::slot_in_pin_group(
+            to.unwrap_or(index + 1),
+            pinned,
+            space.tabs.iter().take_while(|t| t.pinned).count(),
+            space.tabs.len(),
+        );
         if to <= space.active {
             space.active += 1;
         }
@@ -1133,8 +1138,9 @@ impl Workspace {
         }
     }
 
-    /// A pane dropped on workspace `to`'s rail entry: a new tab of its own
+    /// A pane dropped on another workspace's row: a new tab of its own
     /// there, out of its split, or its whole tab when it is the only pane.
+    /// Its own workspace's row leaves it where it is, as for a tab.
     pub(super) fn drop_pane_on_workspace(
         &mut self,
         pane: PaneId,
@@ -1142,6 +1148,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if to == self.current || to >= self.spaces.len() {
+            return;
+        }
         let Some(tab) = self
             .space()
             .and_then(|s| s.tabs.iter().find(|t| t.state.contains(&pane)))
@@ -1798,6 +1807,62 @@ mod tests {
             assert_eq!(ws.space().unwrap().active, 0);
             assert_eq!(ws.focused_pane(), Some(second));
             assert_eq!(views(ws, &[second]), before);
+        });
+    }
+
+    /// A pane of a pinned tab dropped among the unpinned ones stays pinned,
+    /// at the end of the pinned group: pins never fall behind other tabs.
+    #[gpui::test]
+    fn a_pinned_pane_dropped_past_the_pins_stays_with_them(cx: &mut TestAppContext) {
+        let space = Space::new("A".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            let (split, _) = open_terminal_tab(ws, window, cx);
+            ws.split(SplitAxis::Vertical, None, false, window, cx);
+            let second = ws.focused_pane().unwrap();
+            ws.space_mut().unwrap().tabs[0].pinned = true;
+            let (a, _) = open_terminal_tab(ws, window, cx);
+            let (b, _) = open_terminal_tab(ws, window, cx);
+            ws.activate(0, window, cx);
+            ws.drop_pane_on_tab_list(second, 2, window, cx);
+            let tabs = &ws.space().unwrap().tabs;
+            let order: Vec<_> = tabs.iter().map(|t| (t.id == split, t.pinned)).collect();
+            assert_eq!(
+                order,
+                [(true, true), (false, true), (false, false), (false, false)]
+            );
+            assert_eq!(tabs[1].built_tree(), Some(&PaneTree::Leaf(second)));
+            assert_eq!([tabs[2].id, tabs[3].id], [a, b]);
+            assert_eq!(ws.space().unwrap().active, 1);
+        });
+    }
+
+    /// A split pane dropped on another workspace's row moves there in a tab
+    /// of its own, which is shown; on its own workspace's row nothing moves.
+    #[gpui::test]
+    fn a_split_pane_dropped_on_a_workspace_row_moves_there(cx: &mut TestAppContext) {
+        let spaces = vec![
+            Space::new("A".into(), std::env::temp_dir()),
+            Space::new("B".into(), std::env::temp_dir()),
+        ];
+        with_workspace(cx, spaces, 0, |ws, window, cx| {
+            let (split, first) = open_terminal_tab(ws, window, cx);
+            ws.split(SplitAxis::Vertical, None, false, window, cx);
+            let second = ws.focused_pane().unwrap();
+            let before = views(ws, &[second]);
+            ws.drop_pane_on_workspace(second, 0, window, cx);
+            assert_eq!(ws.space().unwrap().tabs.len(), 1);
+            assert_eq!(ws.tab().unwrap().leaves(), vec![first, second]);
+            ws.drop_pane_on_workspace(second, 1, window, cx);
+            assert_eq!(ws.current, 1);
+            assert_eq!(
+                ws.tab().unwrap().built_tree(),
+                Some(&PaneTree::Leaf(second))
+            );
+            assert_eq!(views(ws, &[second]), before);
+            let source = &ws.spaces[0].tabs;
+            assert_eq!(source.len(), 1);
+            assert_eq!(source[0].id, split);
+            assert_eq!(source[0].leaves(), vec![first]);
         });
     }
 
