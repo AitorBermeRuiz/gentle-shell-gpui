@@ -562,7 +562,7 @@ impl SessionView {
     }
 
     /// Whether a remote tab waits for its machine to be reachable again.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn reconnecting(&self) -> bool {
         self.reconnecting
     }

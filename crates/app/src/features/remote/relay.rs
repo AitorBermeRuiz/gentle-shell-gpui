@@ -128,13 +128,13 @@ impl Relay {
     }
 
     /// How many sessions devices are attached to, in all.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn attachments(&self) -> usize {
         self.peers.iter().map(|peer| peer.attached.len()).sum()
     }
 
     /// Messages received from devices and not handled yet.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn waiting(&self) -> usize {
         self.peers
             .iter()

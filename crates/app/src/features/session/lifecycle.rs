@@ -676,7 +676,7 @@ impl SessionView {
 impl SessionView {
     /// Run `spec` as this tab's backend, its records applied as `start`
     /// applies a resolved one's: for tests with a stand-in backend.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn start_stand_in(
         &mut self,
         spec: &pi_rpc::LaunchSpec,
