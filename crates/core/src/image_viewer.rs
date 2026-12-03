@@ -251,25 +251,33 @@ fn svg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     let start = find_svg_open_tag(&head)?;
     let end = find_tag_end(&head[start..])? + start;
     let tag = &head[start..=end];
-    if let (Some(w), Some(h)) = (
-        attr_value(tag, "width").and_then(parse_svg_len),
-        attr_value(tag, "height").and_then(parse_svg_len),
-    ) {
+    let width = attr_value(tag, "width").and_then(parse_svg_len);
+    let height = attr_value(tag, "height").and_then(parse_svg_len);
+    if let (Some(w), Some(h)) = (width, height) {
         return Some((w, h));
     }
-    if let Some(vb) = attr_value(tag, "viewBox").or_else(|| attr_value(tag, "viewbox")) {
-        let nums: Vec<f32> = vb
-            .split(|c: char| c.is_whitespace() || c == ',')
-            .filter(|s| !s.is_empty())
-            .filter_map(|s| s.parse::<f32>().ok())
-            .collect();
-        if nums.len() == 4
-            && let (Some(w), Some(h)) = (finite_pos_u32(nums[2]), finite_pos_u32(nums[3]))
-        {
-            return Some((w, h));
-        }
+    let (vb_w, vb_h) = attr_value(tag, "viewBox")
+        .or_else(|| attr_value(tag, "viewbox"))
+        .and_then(viewbox_size)?;
+    // A single explicit side scales the viewBox, keeping its aspect ratio.
+    match (width, height) {
+        (Some(w), None) => Some((w, finite_pos_u32(w as f32 * vb_h / vb_w)?)),
+        (None, Some(h)) => Some((finite_pos_u32(h as f32 * vb_w / vb_h)?, h)),
+        _ => Some((finite_pos_u32(vb_w)?, finite_pos_u32(vb_h)?)),
     }
-    None
+}
+
+/// Width and height of a `viewBox="min-x min-y width height"` value.
+fn viewbox_size(vb: &str) -> Option<(f32, f32)> {
+    let mut nums = vb
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<f32>().ok());
+    let (_, _, w, h) = (nums.next()??, nums.next()??, nums.next()??, nums.next()??);
+    if nums.next().is_some() || !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return None;
+    }
+    Some((w, h))
 }
 
 fn find_svg_open_tag(head: &str) -> Option<usize> {
@@ -488,6 +496,15 @@ mod tests {
             Some((120, 60))
         );
 
+        let svg_width_only = br#"<svg width="100" viewBox="0 0 50 25"></svg>"#;
+        assert_eq!(dimensions(ImageKind::Svg, svg_width_only), Some((100, 50)));
+
+        let svg_height_only = br#"<svg height="10mm" viewBox="0,0,200,100"></svg>"#;
+        assert_eq!(dimensions(ImageKind::Svg, svg_height_only), Some((76, 38)));
+
+        let svg_pct_width = br#"<svg width="50%" height="30" viewBox="0 0 120 60"></svg>"#;
+        assert_eq!(dimensions(ImageKind::Svg, svg_pct_width), Some((60, 30)));
+
         let mut ico = vec![0u8; 6 + 32];
         ico[0..4].copy_from_slice(&[0, 0, 1, 0]);
         ico[4..6].copy_from_slice(&2u16.to_le_bytes());
@@ -558,5 +575,49 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn every_truncation_of_a_valid_header_is_handled_without_panicking() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend_from_slice(&[0, 0, 0, 4, 0, 0, 0, 2]);
+        let jpeg = [
+            0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xC0, 0, 11, 8, 0, 2, 0, 4, 1, 1, 0x11, 0,
+        ];
+        let mut vp8 = b"RIFF\0\0\0\0WEBPVP8 \0\0\0\0\0\0\0\x9d\x01\x2a".to_vec();
+        vp8.extend_from_slice(&[4, 0, 2, 0]);
+        let mut vp8l = b"RIFF\0\0\0\0WEBPVP8L\0\0\0\0\x2f".to_vec();
+        vp8l.extend_from_slice(&[3, 0x40, 0, 0]);
+        let mut vp8x = b"RIFF\0\0\0\0WEBPVP8X".to_vec();
+        vp8x.extend_from_slice(&[0; 8]);
+        vp8x.extend_from_slice(&[3, 0, 0, 1, 0, 0]);
+        let mut ico = vec![0, 0, 1, 0, 2, 0];
+        ico.extend_from_slice(&[4, 2]);
+        ico.extend_from_slice(&[0; 30]);
+        let svgs: [&[u8]; 4] = [
+            "<!-- é --><svg width=\"4\" viewBox=\"0 0 2 1\"/>".as_bytes(),
+            b"<svg / =x width='4' height=\"2\">",
+            b"<svg viewBox=\"0 0 4 2\" width=\"0\">",
+            b"<svg height=\"2\" viewBox=\"0 0 4 2 9\">",
+        ];
+        let cases = [
+            (ImageKind::Png, png.as_slice(), Some((4, 2))),
+            (ImageKind::Jpeg, jpeg.as_slice(), Some((4, 2))),
+            (ImageKind::Webp, vp8.as_slice(), Some((4, 2))),
+            (ImageKind::Webp, vp8l.as_slice(), Some((4, 2))),
+            (ImageKind::Webp, vp8x.as_slice(), Some((4, 2))),
+            (ImageKind::Ico, &ico, Some((256, 256))),
+            (ImageKind::Svg, svgs[0], Some((4, 2))),
+            (ImageKind::Svg, svgs[1], Some((4, 2))),
+            (ImageKind::Svg, svgs[2], Some((4, 2))),
+            (ImageKind::Svg, svgs[3], None),
+        ];
+        for (kind, bytes, expected) in cases {
+            assert_eq!(dimensions(kind, bytes), expected, "{kind:?} full header");
+            for cut in 0..bytes.len() {
+                // Any outcome is acceptable for a prefix; it just must not panic.
+                let _ = dimensions(kind, &bytes[..cut]);
+            }
+        }
     }
 }
