@@ -59,7 +59,7 @@ impl Workspace {
             .unwrap_or_default();
         let workspaces = self.workspace_rows();
         let input = PaletteInput {
-            tabs: self.palette_tabs(),
+            tabs: self.palette_tabs(cx),
             commands,
             workspaces,
             recent: self.recent_folders_without_workspace(),

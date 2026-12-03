@@ -1983,7 +1983,9 @@ impl SessionView {
                                 cx,
                             );
                         })
-                        .context_menu(move |menu, _, _| paths::menu_for(menu, &found, &menu_view))
+                        .context_menu(move |menu, _, cx| {
+                            paths::menu_for(menu, &found, &menu_view, cx)
+                        })
                         .into_any_element()
                 } else {
                     subject.into_any_element()

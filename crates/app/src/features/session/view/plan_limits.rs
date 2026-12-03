@@ -137,11 +137,11 @@ pub(super) fn plan_chip(
         percent: percent(window.used_percent),
     };
     let status_line = |index: usize| match reported[index].status {
-        UsageStatus::Ok => updated_ago(usages[index].fetched_at, now),
-        UsageStatus::Pending => "updating…".into(),
-        UsageStatus::Stale => "stale".into(),
-        UsageStatus::Failed => "failed".into(),
-        UsageStatus::Unavailable => "unavailable".into(),
+        UsageStatus::Ok => PlanStatus::Updated(updated_ago(usages[index].fetched_at, now)),
+        UsageStatus::Pending => PlanStatus::Updating,
+        UsageStatus::Stale => PlanStatus::Stale,
+        UsageStatus::Failed => PlanStatus::Failed,
+        UsageStatus::Unavailable => PlanStatus::Unavailable,
     };
     match entries.as_slice() {
         [] => {}
@@ -304,16 +304,6 @@ impl SessionView {
         let color = row_color(chip.percent);
         let more = chip.providers.len().saturating_sub(1);
         let title: SharedString = match &chip.plan {
-            Some(plan) => format!("Plan usage limits · {plan}").into(),
-            None if more > 0 => format!("Plan usage limits · {} providers", more + 1).into(),
-            None => "Plan usage limits".into(),
-        };
-        let label = if more > 0 && !compact {
-            format!("{}% +{more}", chip.percent)
-        } else {
-            format!("{}%", chip.percent)
-        };
-        let rows = chip.rows;
             Some(plan) => format!(
                 "{} {plan}",
                 language::text(cx, "session.plan.with_plan.prefix")
@@ -327,11 +317,13 @@ impl SessionView {
             )
             .into(),
             None => language::text(cx, "session.plan.title").into(),
-        let body = move || {
-            let mut items: Vec<AnyElement> = rows
-                .iter()
-                .map(|row| plan_row(row).into_any_element())
-                .collect();
+        };
+        let label = if more > 0 && !compact {
+            format!("{}% +{more}", chip.percent)
+        } else {
+            format!("{}%", chip.percent)
+        };
+        let rows = chip.rows;
         // The card's body is drawn again on every frame, so its text is read
         // here, while the context is still in hand.
         let fallback = chip.fallback_line.map(|key| language::text(cx, key));
@@ -345,6 +337,46 @@ impl SessionView {
             .map(|provider| status_text(&provider.status_line, cx))
             .collect();
         let providers = chip.providers;
+        let body = move || {
+            let mut items: Vec<AnyElement> = rows
+                .iter()
+                .map(|row| plan_row(row).into_any_element())
+                .collect();
+            // A mixed profile: each provider's most-used window under its
+            // name and freshness.
+            items.extend(
+                providers
+                    .iter()
+                    .zip(&provider_status)
+                    .map(|(provider, status)| {
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(ui::fg())
+                                            .child(provider.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .text_color(ui::faint())
+                                            .child(status.clone()),
+                                    ),
+                            )
+                            .child(plan_row(&provider.row))
+                            .into_any_element()
+                    }),
+            );
+            if let Some(line) = fallback.clone() {
                 items.push(
                     div()
                         .text_xs()
@@ -551,19 +583,19 @@ mod tests {
                     p.title.as_str(),
                     p.row.label.as_str(),
                     p.row.percent,
-                    p.status_line.as_str(),
+                    p.status_line.clone(),
                 )
             })
             .collect();
         assert_eq!(
             entries,
             [
-                ("opencode-go", "month", 31, "stale"),
+                ("opencode-go", "month", 31, PlanStatus::Stale),
                 (
                     "Anthropic · Claude · max",
                     "5-hour limit",
                     24,
-                    "updated just now"
+                    PlanStatus::Updated("updated just now".into())
                 ),
             ]
         );
@@ -816,7 +848,7 @@ mod tests {
 
         // A Shell that offers the methods but has not reported windows yet.
         let chip = plan_chip(&[], false, false, &notices, &scope("claude"), 0, NOW).unwrap();
-        assert_eq!(chip.fallback_line, Some("No plan usage reported yet."));
+        assert_eq!(chip.fallback_line, Some(super::NO_DATA_KEY));
 
         // Nothing reports plan usage at all: hidden.
         assert!(

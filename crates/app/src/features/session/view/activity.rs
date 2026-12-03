@@ -1178,7 +1178,10 @@ pub(super) fn chip_popover(
                                 Tooltip::element(|_, cx| {
                                     div()
                                         .debug_selector(|| "context-ring-tooltip".into())
-                                        .child(language::text(cx, "session.activity.context_tooltip"))
+                                        .child(language::text(
+                                            cx,
+                                            "session.activity.context_tooltip",
+                                        ))
                                 })
                                 .build(window, cx)
                             })

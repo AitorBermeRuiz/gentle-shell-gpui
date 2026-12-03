@@ -27,7 +27,7 @@ impl PaletteView {
             rows.extend(self.command_rows(if all { 12 } else { 80 }));
         }
         if self.category == Category::Tabs {
-            rows.extend(self.tab_rows());
+            rows.extend(self.tab_rows(cx));
         }
         if self.category == Category::Files || (all && typed) {
             rows.extend(self.file_rows(if all { 8 } else { 60 }, cx));
@@ -44,7 +44,7 @@ impl PaletteView {
 
     /// Every tab that matches by title or workspace; unsearched, in the
     /// workspaces' order.
-    fn tab_rows(&self) -> Vec<Row> {
+    fn tab_rows(&self, cx: &App) -> Vec<Row> {
         let query = self.needle.lower.as_str();
         // One buffer for every tab's "workspace title".
         let mut both = String::new();
@@ -70,12 +70,17 @@ impl PaletteView {
                 title: tab.title.clone(),
                 meta: String::new(),
                 detail: if tab.current {
-                    format!("{} · current", tab.workspace)
+                    format!(
+                        "{} · {}",
+                        tab.workspace,
+                        language::text(cx, "palette.workspaces.current")
+                    )
                 } else {
                     tab.workspace.clone()
                 },
-                group: "Tabs",
+                group: language::text(cx, "palette.group.tabs"),
                 action: PaletteAction::GoToTab(tab.id),
+                pending: false,
                 workspace: None,
                 current: tab.current,
             })
