@@ -19,12 +19,14 @@ pub struct SpanPath {
 }
 
 /// Where the code span `text` would point, or `None` when it can't be a
-/// path. A candidate has no whitespace and no URL scheme (`https://`,
-/// `git@`), holds a letter or digit, and has a `/` (or `\`), starts with
-/// `~` or `.`, or ends in a file extension (`manifest.json`); a bare word
-/// (`cargo`, a hash, a lone `~`) is not one. `~/…` resolves under `home`, an
-/// absolute path stays as is, anything else joins `cwd`. Lexical: whether
-/// it exists is the caller's to check.
+/// path. A candidate has no URL scheme (`https://`, `git@`), holds a letter
+/// or digit, and has a `/` (or `\`), starts with `~` or `.`, or ends in a
+/// file extension (`manifest.json`); a bare word (`cargo`, a hash, a lone
+/// `~`) is not one. It has no whitespace but inner spaces, and those only
+/// after an explicit start (`/`, a drive, `~/`, `./`, `../`):
+/// `./My Folder/a.txt` is a path, `cargo test foo` is not. `~/…` resolves
+/// under `home`, an absolute path stays as is, anything else joins `cwd`.
+/// Lexical: whether it exists is the caller's to check.
 pub fn resolve(text: &str, cwd: &Path, home: Option<&Path>) -> Option<SpanPath> {
     let has_other_ws = text
         .chars()

@@ -54,7 +54,7 @@ pub(super) use cards::markdown_custom;
 use live::{ConfirmedSkill, Span, TICK, label_stamp, ticker_needed, track};
 pub(super) use live::{Live, RateLimit};
 pub(super) use path_menu::PathMenu;
-pub(super) use paths::PathLookup;
+pub(super) use paths::{PathLookup, ToolPath};
 pub(super) use transcript_list::TranscriptList;
 use transcript_list::{GroupRow, HeaderKey, Prepared, Row, Tail};
 
@@ -241,6 +241,7 @@ impl SessionView {
             self.sync_markdown(from, cx);
             self.track_live(from);
             self.list.prepare(&self.transcript.items, from);
+            self.sync_tool_paths(from, dirty.reset, cx);
             // Items from `from` on were re-weighed as ordinary text: a
             // confirmed skill row stays weighed collapsed (same `original`
             // the first confirmation used), and a confirmation whose item
@@ -1886,10 +1887,12 @@ impl SessionView {
                 this.child(ui::chip(chip, ui::info()).flex_shrink_0())
             })
             .child({
-                let found = spec
-                    .path_subject
-                    .then(|| self.paths.lookup_tool_cached_or_spawn(&spec.subject, cx))
-                    .flatten();
+                // Found when the tool's data changed (`sync_tool_paths`):
+                // drawing only reads it.
+                let found = self
+                    .tool_paths
+                    .get(&id.1)
+                    .and_then(|tool| tool.found.clone());
                 let subject = div()
                     .max_w_full()
                     .truncate()
@@ -1903,6 +1906,7 @@ impl SessionView {
                     let menu_view = view.clone();
                     div()
                         .id(path_id)
+                        .debug_selector(|| format!("tool-path:{}", spec.subject))
                         .max_w_full()
                         .cursor_pointer()
                         .font_family(cx.theme().font_family.clone())
@@ -2783,7 +2787,6 @@ struct CardSpec {
     has_output: bool,
     /// Output is the point of the tool (commands): show it without a click.
     always_output: bool,
-    path_subject: bool,
     status: ToolStatus,
     /// The code well's and the output's lines as drawn.
     input_rows: BodyLines,
@@ -2986,8 +2989,6 @@ fn card_spec(item: &Item) -> Option<CardSpec> {
             // A chip that only repeats the title ("bash" next to "Bash") is
             // noise; one that adds information stays.
             let chip = chip.filter(|chip| !chip.eq_ignore_ascii_case(&title));
-            let path_subject =
-                matches!(name.as_str(), "read" | "edit" | "write" | "ls") && arg("path").is_some();
             Some(CardSpec {
                 icon: tool_icon(name),
                 title: title.into(),
@@ -2999,7 +3000,6 @@ fn card_spec(item: &Item) -> Option<CardSpec> {
                 output_lines,
                 has_output,
                 always_output: command_like,
-                path_subject,
                 status: *status,
                 input_rows: BodyLines::default(),
                 output_rows: BodyLines::default(),
@@ -3021,7 +3021,6 @@ fn card_spec(item: &Item) -> Option<CardSpec> {
             output_lines,
             has_output,
             always_output: true,
-            path_subject: false,
             status: match (running, exit_code) {
                 (true, _) => ToolStatus::Running,
                 (false, Some(0)) => ToolStatus::Done,
