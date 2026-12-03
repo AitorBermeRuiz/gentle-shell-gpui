@@ -4599,7 +4599,7 @@ mod tests {
             click(cx);
             assert!(cx.debug_bounds("jobs-card").is_none(), "closes at {width}");
         }
-        // Every other chip's card keeps hanging off its chip, 360 wide.
+        // Back at a typical width.
         root.update(cx, |root, cx| {
             root.width = 900.;
             root.session.update(cx, |view, cx| {
@@ -4619,6 +4619,7 @@ mod tests {
             "reopens after a row"
         );
         click(cx);
+        // Every other chip's card keeps hanging off its chip, 360 wide.
         click_on(cx, "widget-lint-chip");
         let chip = cx.debug_bounds("widget-lint-chip").expect("widget chip");
         let card = cx
