@@ -23,15 +23,16 @@ use crate::features::session::SessionView;
 use crate::features::usage::{
     local_offset_secs, now_ms, rpc_provider_title, rpc_provider_to_core, updated_ago,
 };
+use crate::shared::language;
 use crate::shared::ui;
 
 /// An older Shell keeps its windows out of Desktop RPC: the popover says so
 /// instead of inventing rows.
-const LEGACY_LINE: &str = "Plan limits need Gentle Shell 4.8.0 or newer";
+const LEGACY_KEY: &str = "session.plan.legacy";
 /// How often a hidden plan-limits chip asks for the usage again.
 const PLAN_SEED_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 /// A Shell that offers the methods but has not reported windows yet.
-const NO_DATA_LINE: &str = "No plan usage reported yet.";
+const NO_DATA_KEY: &str = "session.plan.no_data";
 
 /// One window row of the plan-limits card.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,8 +57,9 @@ pub(super) struct PlanChip {
     /// notices exist.
     pub(super) rows: Vec<PlanRow>,
     /// Freshness of the structured data ("updated 3m ago", "stale", …).
-    pub(super) status_line: Option<String>,
-    /// When there are no structured windows, the one line the popover shows.
+    pub(super) status_line: Option<PlanStatus>,
+    /// When there are no structured windows, the key of the one line the
+    /// popover shows.
     pub(super) fallback_line: Option<&'static str>,
     /// A profile routed to several providers: one entry each, most pressing
     /// first. Empty for a single provider, whose windows are `rows`.
@@ -70,7 +72,30 @@ pub(super) struct PlanProvider {
     /// "Claude Code · bridge · max".
     pub(super) title: String,
     pub(super) row: PlanRow,
-    pub(super) status_line: String,
+    pub(super) status_line: PlanStatus,
+}
+
+/// The freshness line under the rows: the shared helper's own text while the
+/// data is good, or the state the app names itself.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum PlanStatus {
+    /// [`updated_ago`]'s text ("updated 2m ago"), which reads the clock.
+    Updated(String),
+    Updating,
+    Stale,
+    Failed,
+    Unavailable,
+}
+
+/// The freshness line as the interface language draws it.
+fn status_text(status: &PlanStatus, cx: &App) -> String {
+    match status {
+        PlanStatus::Updated(ago) => ago.clone(),
+        PlanStatus::Updating => language::text(cx, "session.plan.updating"),
+        PlanStatus::Stale => language::text(cx, "session.plan.stale"),
+        PlanStatus::Failed => language::text(cx, "session.plan.failed"),
+        PlanStatus::Unavailable => language::text(cx, "session.plan.unavailable"),
+    }
 }
 
 /// What the composer's plan-limits chip shows for this session, from the
@@ -112,11 +137,11 @@ pub(super) fn plan_chip(
         percent: percent(window.used_percent),
     };
     let status_line = |index: usize| match reported[index].status {
-        UsageStatus::Ok => updated_ago(usages[index].fetched_at, now),
-        UsageStatus::Pending => "updating…".into(),
-        UsageStatus::Stale => "stale".into(),
-        UsageStatus::Failed => "failed".into(),
-        UsageStatus::Unavailable => "unavailable".into(),
+        UsageStatus::Ok => PlanStatus::Updated(updated_ago(usages[index].fetched_at, now)),
+        UsageStatus::Pending => PlanStatus::Updating,
+        UsageStatus::Stale => PlanStatus::Stale,
+        UsageStatus::Failed => PlanStatus::Failed,
+        UsageStatus::Unavailable => PlanStatus::Unavailable,
     };
     match entries.as_slice() {
         [] => {}
@@ -169,9 +194,9 @@ pub(super) fn plan_chip(
         rows: Vec::new(),
         status_line: None,
         fallback_line: Some(if legacy_snapshot {
-            LEGACY_LINE
+            LEGACY_KEY
         } else {
-            NO_DATA_LINE
+            NO_DATA_KEY
         }),
         providers: Vec::new(),
     })
@@ -256,7 +281,7 @@ impl SessionView {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> Option<Popover> {
-        let snapshot = self.subscription_snapshot();
+        let snapshot = self.subscription_snapshot(cx);
         let chip = plan_chip(
             &snapshot.providers,
             snapshot.legacy,
@@ -279,9 +304,19 @@ impl SessionView {
         let color = row_color(chip.percent);
         let more = chip.providers.len().saturating_sub(1);
         let title: SharedString = match &chip.plan {
-            Some(plan) => format!("Plan usage limits · {plan}").into(),
-            None if more > 0 => format!("Plan usage limits · {} providers", more + 1).into(),
-            None => "Plan usage limits".into(),
+            Some(plan) => format!(
+                "{} {plan}",
+                language::text(cx, "session.plan.with_plan.prefix")
+            )
+            .into(),
+            None if more > 0 => format!(
+                "{} {} {}",
+                language::text(cx, "session.plan.with_plan.prefix"),
+                more + 1,
+                language::text(cx, "session.plan.providers_suffix")
+            )
+            .into(),
+            None => language::text(cx, "session.plan.title").into(),
         };
         let label = if more > 0 && !compact {
             format!("{}% +{more}", chip.percent)
@@ -289,8 +324,18 @@ impl SessionView {
             format!("{}%", chip.percent)
         };
         let rows = chip.rows;
-        let fallback = chip.fallback_line;
-        let status_line = chip.status_line;
+        // The card's body is drawn again on every frame, so its text is read
+        // here, while the context is still in hand.
+        let fallback = chip.fallback_line.map(|key| language::text(cx, key));
+        let status_line = chip
+            .status_line
+            .as_ref()
+            .map(|status| status_text(status, cx));
+        let provider_status: Vec<String> = chip
+            .providers
+            .iter()
+            .map(|provider| status_text(&provider.status_line, cx))
+            .collect();
         let providers = chip.providers;
         let body = move || {
             let mut items: Vec<AnyElement> = rows
@@ -299,34 +344,39 @@ impl SessionView {
                 .collect();
             // A mixed profile: each provider's most-used window under its
             // name and freshness.
-            items.extend(providers.iter().map(|provider| {
-                v_flex()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .min_w_0()
+            items.extend(
+                providers
+                    .iter()
+                    .zip(&provider_status)
+                    .map(|(provider, status)| {
+                        v_flex()
+                            .gap_1()
                             .child(
-                                div()
-                                    .flex_1()
+                                h_flex()
+                                    .gap_2()
                                     .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(ui::fg())
-                                    .child(provider.title.clone()),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(ui::fg())
+                                            .child(provider.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .text_color(ui::faint())
+                                            .child(status.clone()),
+                                    ),
                             )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_xs()
-                                    .text_color(ui::faint())
-                                    .child(provider.status_line.clone()),
-                            ),
-                    )
-                    .child(plan_row(&provider.row))
-                    .into_any_element()
-            }));
-            if let Some(line) = fallback {
+                            .child(plan_row(&provider.row))
+                            .into_any_element()
+                    }),
+            );
+            if let Some(line) = fallback.clone() {
                 items.push(
                     div()
                         .text_xs()
@@ -348,6 +398,7 @@ impl SessionView {
         };
         let weak_open = weak.clone();
         let weak_see_all = weak.clone();
+        let see_all_label = language::text(cx, "session.plan.see_all");
         let see_all: ChipHeaderAction = Box::new(
             move |_window: &mut Window, cx: &mut Context<PopoverState>| {
                 // Header, right side: "See all →" opens Usage & stats and
@@ -356,7 +407,7 @@ impl SessionView {
                 Button::new("plan-see-all")
                     .ghost()
                     .xsmall()
-                    .label("See all →")
+                    .label(see_all_label.clone())
                     .on_click(cx.listener(move |state, _, window, cx| {
                         state.dismiss(window, cx);
                         let _ = weak.update(cx, |_, cx| {
@@ -409,7 +460,7 @@ mod tests {
     use pi_rpc::desktop_rpc::UsageWindow as RpcUsageWindow;
     use pi_rpc::desktop_rpc::{UsageLimit as RpcUsageLimit, UsageResetAt, UsageStatus};
 
-    use super::{RpcProviderUsage, plan_chip};
+    use super::{PlanStatus, RpcProviderUsage, plan_chip};
     use crate::features::session::view::live::RateLimit;
 
     const NOW: i64 = 1_762_400_000_000;
@@ -532,19 +583,19 @@ mod tests {
                     p.title.as_str(),
                     p.row.label.as_str(),
                     p.row.percent,
-                    p.status_line.as_str(),
+                    p.status_line.clone(),
                 )
             })
             .collect();
         assert_eq!(
             entries,
             [
-                ("OpenCode Go", "month", 31, "stale"),
+                ("OpenCode Go", "month", 31, PlanStatus::Stale),
                 (
                     "Anthropic · Claude · max",
                     "5-hour limit",
                     24,
-                    "updated just now"
+                    PlanStatus::Updated("updated just now".into())
                 ),
             ]
         );
@@ -604,7 +655,10 @@ mod tests {
             chip.rows[1].reset, "resets Sun 6:00 a.m.",
             "1_762_668_000_000 is Sunday 06:00 UTC"
         );
-        assert_eq!(chip.status_line.as_deref(), Some("updated 2m ago"));
+        assert_eq!(
+            chip.status_line,
+            Some(PlanStatus::Updated("updated 2m ago".into()))
+        );
         assert_eq!(chip.fallback_line, None);
     }
 
@@ -698,7 +752,7 @@ mod tests {
             NOW,
         )
         .unwrap();
-        assert_eq!(chip.status_line.as_deref(), Some("stale"));
+        assert_eq!(chip.status_line, Some(PlanStatus::Stale));
         assert_eq!(chip.rows.len(), 1, "last good windows still show");
 
         let pending = provider("claude", UsageStatus::Pending, None, None, windows.clone());
@@ -712,7 +766,7 @@ mod tests {
             NOW,
         )
         .unwrap();
-        assert_eq!(chip.status_line.as_deref(), Some("updating…"));
+        assert_eq!(chip.status_line, Some(PlanStatus::Updating));
 
         let failed = provider("claude", UsageStatus::Failed, None, None, windows.clone());
         let chip = plan_chip(
@@ -725,7 +779,7 @@ mod tests {
             NOW,
         )
         .unwrap();
-        assert_eq!(chip.status_line.as_deref(), Some("failed"));
+        assert_eq!(chip.status_line, Some(PlanStatus::Failed));
 
         // No windows reported at all: no chip, the notices decide.
         let empty = provider("claude", UsageStatus::Ok, None, None, Vec::new());
@@ -790,14 +844,11 @@ mod tests {
         assert_eq!(chip.percent, 57, "the highest notice drives the label");
         assert!(chip.rows.is_empty(), "notices never become popover rows");
         assert_eq!(chip.status_line, None);
-        assert_eq!(
-            chip.fallback_line,
-            Some("Plan limits need Gentle Shell 4.8.0 or newer")
-        );
+        assert_eq!(chip.fallback_line, Some(super::LEGACY_KEY));
 
         // A Shell that offers the methods but has not reported windows yet.
         let chip = plan_chip(&[], false, false, &notices, &scope("claude"), 0, NOW).unwrap();
-        assert_eq!(chip.fallback_line, Some("No plan usage reported yet."));
+        assert_eq!(chip.fallback_line, Some(super::NO_DATA_KEY));
 
         // Nothing reports plan usage at all: hidden.
         assert!(

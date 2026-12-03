@@ -12,6 +12,7 @@
 
 use super::super::menu::WorkspaceMenuSource;
 use super::*;
+use crate::shared::language;
 
 // Tiles are smaller than the rail and centered in it, so the column keeps
 // a margin on each side and a badge on a tile's corner stays inside it.
@@ -59,15 +60,15 @@ impl Workspace {
         for space in self.sidebar_spaces() {
             let index = space.index;
             let color = space.mark.hue();
-            let tabs = self.sidebar_tabs(index);
+            let tabs = self.sidebar_tabs(index, cx);
             let open = self.sidebar_space_open(index);
             // A collapsed workspace names its tabs on hover and carries
             // their state on its tile.
             let tip: SharedString = if open {
-                space.tooltip()
+                space.tooltip(cx)
             } else {
-                std::iter::once(space.tooltip().to_string())
-                    .chain(tabs.iter().map(|tab| format!("· {}", tab.tooltip())))
+                std::iter::once(space.tooltip(cx).to_string())
+                    .chain(tabs.iter().map(|tab| format!("· {}", tab.tooltip(cx))))
                     .collect::<Vec<_>>()
                     .join("\n")
                     .into()
@@ -174,7 +175,7 @@ impl Workspace {
                             .layout
                             .leaves()
                             .iter()
-                            .map(|pane| (None, saved_title(pane), pane.kind, false, false))
+                            .map(|pane| (None, saved_title(pane, cx), pane.kind, false, false))
                             .collect(),
                     };
                     let tab_id = tab.id;
@@ -250,7 +251,7 @@ impl Workspace {
 
                 number += 1;
                 let tip: SharedString =
-                    format!("{} · {} · {}", space.name, number, tab.tooltip()).into();
+                    format!("{} · {} · {}", space.name, number, tab.tooltip(cx)).into();
                 let row = h_flex()
                     .id(("compact-tab", tab.id))
                     .relative()
@@ -313,7 +314,11 @@ impl Workspace {
                     .hover(|d| d.bg(ui::surface_hover()))
                     .when(!self.popups_open(), |d| {
                         d.tooltip(|window, cx| {
-                            Tooltip::new("New agent or terminal").build(window, cx)
+                            Tooltip::new(language::text(
+                                cx,
+                                "workspace.sidebar.new_agent_or_terminal_short",
+                            ))
+                            .build(window, cx)
                         })
                     })
                     .on_mouse_down(

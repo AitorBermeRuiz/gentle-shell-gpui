@@ -631,15 +631,26 @@ pub fn scrollbar(handle: &gpui_kit::ScrollHandle) -> gpui_kit::component::scroll
         })
 }
 
-/// "Press ⌃C again to close" (`Ctrl+C` off macOS) for a double Ctrl+C's
-/// window: [`press_again_hint`].
-pub fn close_hint(id: u64, font: SharedString) -> impl IntoElement {
-    let chord = if cfg!(target_os = "macos") {
-        "⌃C"
-    } else {
-        "Ctrl+C"
-    };
-    press_again_hint(id, format!("Press {chord} again to close").into(), font)
+/// A double Ctrl+C's window ("Press ⌃C again to close"): [`press_again_hint`].
+///
+/// Its sentence is the interface's, not this helper's: [`close_hint_text`]
+/// spells it for this platform and its two callers (`session`, `terminal`)
+/// pass it in, the way they already do for [`press_again_hint`].
+pub fn close_hint(id: u64, text: SharedString, font: SharedString) -> impl IntoElement {
+    press_again_hint(id, text, font)
+}
+
+/// The close hint's sentence, spelled for this platform: `⌃C` on macOS,
+/// `Ctrl+C` where the keyboard prints Ctrl.
+pub fn close_hint_text(cx: &App) -> String {
+    crate::shared::language::text(
+        cx,
+        if cfg!(target_os = "macos") {
+            "ui.close_hint.mac"
+        } else {
+            "ui.close_hint.other"
+        },
+    )
 }
 
 /// A double press's `text` ("Press ⌃C again to close", "Press Esc again to
@@ -816,8 +827,14 @@ pub fn key_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> St
 }
 
 /// A footer legend entry: its key caps ([`kbd`] or [`key_button`]) and what
-/// they do, in `text_xs` `muted`.
-pub fn hint(keys: impl IntoIterator<Item = impl IntoElement>, label: &'static str) -> Div {
+/// they do, in `text_xs` `muted`. `label` is drawn as given, so a translated
+/// text fits: a static one passes as it is (`"close"`), a `String` from the
+/// catalog as itself.
+pub fn hint(
+    keys: impl IntoIterator<Item = impl IntoElement>,
+    label: impl Into<SharedString>,
+) -> Div {
+    let label: SharedString = label.into();
     h_flex()
         .flex_none()
         .gap_1()
@@ -1139,10 +1156,13 @@ impl PopoverKeys {
 }
 
 /// Segmented toggle (tabs inside a well): one shared look for every
-/// "This project / All", "Agents / Activity", "Pro / Max" switch.
+/// "This project / All", "Agents / Activity", "Pro / Max" switch. `labels`
+/// are drawn as given, so a translated text fits: static ones pass as they
+/// are (`&["Off", "On"]`), owned ones as a slice of the texts (`&[String]`,
+/// `&Vec<String>`).
 pub fn segmented(
     id: &'static str,
-    labels: &[&'static str],
+    labels: &[impl Into<SharedString> + Clone],
     selected: Option<usize>,
     on_select: impl Fn(&usize, &mut gpui_kit::Window, &mut App) + 'static,
 ) -> Div {
@@ -1159,6 +1179,7 @@ pub fn segmented(
         .border_1()
         .border_color(border())
         .children(labels.iter().enumerate().map(|(i, label)| {
+            let label: SharedString = label.clone().into();
             let active = Some(i) == selected;
             let on_select = on_select.clone();
             div()
@@ -1174,7 +1195,7 @@ pub fn segmented(
                     d.text_color(muted()).hover(|d| d.text_color(fg()))
                 })
                 .on_click(move |_, window, cx| on_select(&i, window, cx))
-                .child(*label)
+                .child(label)
         }))
 }
 
@@ -1600,12 +1621,13 @@ pub fn orbit(color: Hsla, radius: Rems) -> Div {
 /// A sidebar section tab: inactive sections are icons, the active one has a label.
 pub(crate) fn sidebar_section_tab(
     icon: IconName,
-    label: &'static str,
+    label: impl Into<SharedString>,
     count: usize,
     active: bool,
 ) -> Stateful<Div> {
+    let label: SharedString = label.into();
     h_flex()
-        .id(label)
+        .id(label.clone())
         .h(rems(26. / 16.))
         .min_w(rems(32. / 16.))
         .px_2()
@@ -1627,7 +1649,7 @@ pub(crate) fn sidebar_section_tab(
                     .text_size(rems(12.5 / 16.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg())
-                    .child(label),
+                    .child(label.clone()),
             )
         })
         .when(count > 0, |d| {
@@ -1639,7 +1661,7 @@ pub(crate) fn sidebar_section_tab(
                     .child(count.to_string()),
             )
         })
-        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
 }
 
 /// The running tab's loading streak. Its absolute overlay never changes row
