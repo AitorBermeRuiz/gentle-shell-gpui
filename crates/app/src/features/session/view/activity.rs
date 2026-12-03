@@ -1077,59 +1077,59 @@ pub(super) fn chip_popover(
     let ring_session = ring
         .as_ref()
         .map(|(_, _, session, open, _, compacting)| (session.downgrade(), *open && !compacting));
-    let trigger = if let Some((percent, style, session, open, hovered, compacting)) = ring {
-        let hover_session = session.downgrade();
-        Button::new("context-ring-trigger")
-            .custom(style)
-            .xsmall()
-            .size(rems(25. / 16.))
-            .p_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .cursor(CursorStyle::Arrow)
-            .disabled(compacting)
-            .on_hover(move |hovered, _, cx| {
-                let _ = hover_session.update(cx, |session, cx| {
-                    let hovered = *hovered && !session.usage.compacting;
-                    if session.usage.context_ring_hovered != hovered {
-                        session.usage.context_ring_hovered = hovered;
-                        cx.notify();
-                    }
-                });
-            })
-            .child(
-                div()
-                    .id("context-ring")
-                    .when(!open && !compacting, |ring| {
-                        ring.tooltip(|window, cx| {
-                            Tooltip::element(|_, _| {
-                                div()
-                                    .debug_selector(|| "context-ring-tooltip".into())
-                                    .child("Context usage and compaction")
-                            })
-                            .build(window, cx)
-                        })
-                    })
-                    .child(ui::progress_ring(
-                        percent / 100.,
-                        color,
-                        hovered && !compacting,
-                        rems(25. / 16.),
-                    )),
-            )
-    } else {
-        chip_button(&id, icon, color, label, mono)
-    };
     let popover =
         Popover::new(SharedString::from(format!("{id}-popover"))).anchor(Anchor::BottomRight);
+    // A spanning card's chip is drawn apart: it builds no trigger here.
     let popover = if spanning {
         popover
             .trigger(CardAnchor { open: false })
             .trigger_style(StyleRefinement::default().w_full())
+    } else if let Some((percent, style, session, open, hovered, compacting)) = ring {
+        let hover_session = session.downgrade();
+        popover.trigger(
+            Button::new("context-ring-trigger")
+                .custom(style)
+                .xsmall()
+                .size(rems(25. / 16.))
+                .p_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor(CursorStyle::Arrow)
+                .disabled(compacting)
+                .on_hover(move |hovered, _, cx| {
+                    let _ = hover_session.update(cx, |session, cx| {
+                        let hovered = *hovered && !session.usage.compacting;
+                        if session.usage.context_ring_hovered != hovered {
+                            session.usage.context_ring_hovered = hovered;
+                            cx.notify();
+                        }
+                    });
+                })
+                .child(
+                    div()
+                        .id("context-ring")
+                        .when(!open && !compacting, |ring| {
+                            ring.tooltip(|window, cx| {
+                                Tooltip::element(|_, _| {
+                                    div()
+                                        .debug_selector(|| "context-ring-tooltip".into())
+                                        .child("Context usage and compaction")
+                                })
+                                .build(window, cx)
+                            })
+                        })
+                        .child(ui::progress_ring(
+                            percent / 100.,
+                            color,
+                            hovered && !compacting,
+                            rems(25. / 16.),
+                        )),
+                ),
+        )
     } else {
-        popover.trigger(trigger)
+        popover.trigger(chip_button(&id, icon, color, label, mono))
     };
     popover
         .w(width)
