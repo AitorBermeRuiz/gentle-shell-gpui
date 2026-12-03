@@ -476,7 +476,8 @@ pub fn engram_version() -> Option<String> {
 }
 
 /// Ask `engram version` again next time: Engram was installed or updated,
-/// or Configuration was refreshed. A check in flight now isn't kept.
+/// or Configuration was opened or refreshed. A check in flight now isn't
+/// kept.
 pub fn forget_engram_version() {
     ENGRAM_VERSIONS
         .lock()

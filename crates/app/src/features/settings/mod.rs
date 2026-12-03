@@ -244,6 +244,8 @@ impl SettingsView {
             sign_ins: sign_ins::SignIns::default(),
             runs_on: runs_on::RunsOn::new(window, cx),
         };
+        // Engram updated in a terminal since the last look shows its version.
+        crate::features::setup::forget_engram_version();
         this.reload(cx);
         // The page the dialog opens on runs its checks like any page opened
         // later (Models / Updates would otherwise wait forever).

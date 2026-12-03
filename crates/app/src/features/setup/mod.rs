@@ -326,7 +326,7 @@ pub fn engram_version() -> Option<String> {
     extras::engram_version()
 }
 
-/// Ask Engram's version again next time (Configuration's refresh).
+/// Ask Engram's version again next time (Configuration opened or refreshed).
 pub fn forget_engram_version() {
     extras::forget_engram_version();
 }
