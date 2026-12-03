@@ -2813,7 +2813,7 @@ fn user_bubble_inline_code_selection_omits_matched_delimiters(cx: &mut TestAppCo
             view.sync_view(cx);
             view
         });
-        Selectable(session)
+        gpui_kit::base::Root::new(cx.new(|_| Selectable(session)), window, cx)
     });
     cx.run_until_parked();
     let bounds = cx.debug_bounds("user-text-0").expect("sent prompt");
@@ -2866,7 +2866,7 @@ fn user_bubble_authored_newlines_and_clipboard(cx: &mut TestAppContext) {
             view.sync_view(cx);
             view
         });
-        Selectable(session)
+        gpui_kit::base::Root::new(cx.new(|_| Selectable(session)), window, cx)
     });
     cx.run_until_parked();
     let bounds = cx.debug_bounds("user-text-0").expect("sent prompt");
@@ -2936,7 +2936,7 @@ fn user_bubble_list_and_fenced_code_preserved(cx: &mut TestAppContext) {
                 view.sync_view(cx);
                 view
             });
-            Selectable(session)
+            gpui_kit::base::Root::new(cx.new(|_| Selectable(session)), window, cx)
         });
         cx.run_until_parked();
         let bounds = cx.debug_bounds("user-text-0").expect("sent prompt");
@@ -2990,7 +2990,7 @@ fn assert_user_bubble_copy(
             view.sync_view(cx);
             view
         });
-        Selectable(session)
+        gpui_kit::base::Root::new(cx.new(|_| Selectable(session)), window, cx)
     });
     cx.run_until_parked();
     let bounds = cx.debug_bounds("user-text-0").expect("sent prompt");
@@ -3170,7 +3170,7 @@ fn prompts<'a>(messages: &[&str], cx: &'a mut TestAppContext) -> &'a mut VisualT
             view.sync_view(cx);
             view
         });
-        Selectable(session)
+        gpui_kit::base::Root::new(cx.new(|_| Selectable(session)), window, cx)
     });
     cx.run_until_parked();
     cx
@@ -3241,7 +3241,7 @@ fn a_sent_strip_is_one_row_of_equal_tiles(cx: &mut TestAppContext) {
             view.sync_view(cx);
             view
         });
-        Selectable(session)
+        gpui_kit::base::Root::new(cx.new(|_| Selectable(session)), window, cx)
     });
     cx.run_until_parked();
 
@@ -6265,4 +6265,68 @@ fn a_path_the_agent_just_wrote_shows_in_its_answer(cx: &mut TestAppContext) {
         "the finished write's card links its file"
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Text selected in an answer copies with the shortcut, even with the
+/// composer focused, and with Copy from its right-click menu; either way a
+/// toast says it reached the clipboard.
+#[gpui::test]
+fn copying_an_answer_selection_says_so(cx: &mut TestAppContext) {
+    use gentle_core::transcript::{Block, Item};
+    use gpui_kit::base::TextSelection;
+
+    let (view, cx) = rooted_tab(cx);
+    view.update_in(cx, |view, window, cx| {
+        view.transcript.items.push(Item::Assistant {
+            blocks: vec![Block::Text("the parser is fixed".into())],
+            streaming: false,
+            error: None,
+        });
+        view.sync_view(cx);
+        view.focus_composer(window, cx);
+    });
+    cx.run_until_parked();
+    let clipboard = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+    };
+    let bounds = cx.debug_bounds("answer-0-0").expect("the answer is drawn");
+    let (start, end) = (
+        point(bounds.left() + px(1.), bounds.top() + px(8.)),
+        point(bounds.right() - px(1.), bounds.top() + px(8.)),
+    );
+    let select = |cx: &mut VisualTestContext| {
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            assert_eq!(
+                TextSelection::selected_text(window, cx).trim(),
+                "the parser is fixed"
+            );
+        });
+    };
+    select(cx);
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    });
+    cx.run_until_parked();
+    assert_eq!(clipboard(cx).as_deref(), Some("the parser is fixed"));
+    assert_eq!(warnings(cx), 1);
+
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("before".into()));
+    select(cx);
+    cx.simulate_mouse_down(start, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(start, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(clipboard(cx).as_deref(), Some("the parser is fixed"));
+    assert_eq!(warnings(cx), 2);
 }

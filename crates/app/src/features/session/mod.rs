@@ -1008,13 +1008,40 @@ impl SessionView {
     /// Text selected in the composer, a dialog's field, the prompt history or
     /// model search field, or the conversation: what Ctrl+C copies off macOS.
     fn has_selected_text(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.field_has_selection(cx)
+            || !gpui_kit::base::TextSelection::selected_text(window, cx)
+                .trim()
+                .is_empty()
+    }
+
+    /// Text selected in the composer, a dialog's field, the prompt history or
+    /// model search field: the field copies it.
+    fn field_has_selection(&self, cx: &App) -> bool {
         self.composer.read(cx).is_copyable()
             || self.dialog_input.read(cx).is_copyable()
             || self.history_search.read(cx).is_copyable()
             || self.model_search.read(cx).is_copyable()
-            || !gpui_kit::base::TextSelection::selected_text(window, cx)
-                .trim()
-                .is_empty()
+    }
+
+    /// Copy (⌘C / Ctrl+C) ahead of the focused field and the window's own
+    /// handler: text selected in the conversation goes to the clipboard with
+    /// a toast saying so. A field's selection, or none, is left to them.
+    fn copy_selection(
+        &mut self,
+        _: &gpui_kit::base::input::Copy,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.field_has_selection(cx) {
+            return;
+        }
+        let text = gpui_kit::base::TextSelection::selected_text(window, cx);
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        cx.stop_propagation();
+        self.copy_text(text.to_string(), cx);
     }
 
     /// A key came up: a Ctrl+C or Esc after it is a new press, not a key

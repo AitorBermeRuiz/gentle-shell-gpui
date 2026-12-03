@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::ContextMenuExt as _;
+use gpui_kit::component::menu::{ContextMenu, ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -415,7 +415,7 @@ impl SessionView {
     /// A Markdown block of the conversation: its drawn Mermaid diagrams as
     /// images, code spans naming a file as paths ([`paths`]), and under it
     /// the renderer's banner while diagrams can't be drawn (`id` names its
-    /// button).
+    /// button). Right-clicking it while text is selected offers Copy.
     pub(super) fn markdown_view(
         &self,
         state: &Entity<TextViewState>,
@@ -423,7 +423,7 @@ impl SessionView {
         id: impl Into<ElementId>,
         segment_key: (usize, usize),
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> ContextMenu<Stateful<Div>> {
         let diagrams = self.diagrams.clone();
         let blocks = if has_mermaid(text) {
             gentle_core::markdown::mermaid_blocks(text).len()
@@ -652,7 +652,28 @@ impl SessionView {
                 );
             }
         }
-        column.children(crate::features::files::mermaid_banner(blocks, id, cx))
+        let view = cx.entity().downgrade();
+        let selector = format!("answer-{}-{}", segment_key.0, segment_key.1);
+        column
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .children(crate::features::files::mermaid_banner(blocks, id, cx))
+            .context_menu(move |menu, window, cx| {
+                let text = gpui_kit::base::TextSelection::selected_text(window, cx);
+                let text = text.trim();
+                if text.is_empty() {
+                    // An empty menu doesn't open.
+                    return menu;
+                }
+                let (text, view) = (text.to_string(), view.clone());
+                menu.item(
+                    PopupMenuItem::new("Copy")
+                        .icon(Icon::new(IconName::Copy))
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |this, cx| this.copy_text(text.clone(), cx));
+                        }),
+                )
+            })
     }
 
     /// Record start/end instants of live items `from..`.
@@ -2672,6 +2693,7 @@ impl Render for SessionView {
             .on_action(cx.listener(Self::abort))
             .on_action(cx.listener(Self::on_stop))
             .on_action(cx.listener(Self::toggle_agents))
+            .capture_action(cx.listener(Self::copy_selection))
             .capture_key_down(cx.listener(Self::on_dialog_key))
             .capture_key_up(cx.listener(Self::on_key_up))
             .relative()
