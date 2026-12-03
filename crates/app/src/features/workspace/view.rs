@@ -423,12 +423,13 @@ impl Workspace {
     pub(super) fn render_layout_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.entity().downgrade();
         let split = self.tab().is_some_and(|tab| tab.state.len() > 1);
-        let target = self
+        let target: SharedString = self
             .focused_pane()
             .map(|id| self.pane_title(id))
             .unwrap_or_default()
             .trim_end_matches(" •")
-            .to_string();
+            .to_string()
+            .into();
         div()
             .debug_selector(|| "title-layout-trigger".into())
             // Clicks here are not title-bar drags.
@@ -462,13 +463,27 @@ impl Workspace {
                                     .py_0p5()
                                     .w_full()
                                     .child(Icon::new(IconName::X).small().text_color(ui::danger()))
+                                    // The title alone truncates, between quotes that
+                                    // stay, so a long one (a terminal's
+                                    // `user@host:/path`) can't widen the menu; the
+                                    // tooltip has it whole. Zero width: only the
+                                    // other rows size the menu.
                                     .child(
-                                        div()
+                                        h_flex()
+                                            .id("layout-close-label")
                                             .flex_1()
-                                            .min_w_0()
-                                            .truncate()
+                                            .w_0()
+                                            .whitespace_nowrap()
                                             .text_sm()
-                                            .child(format!("Close \u{201c}{target}\u{201d}")),
+                                            .child("Close \u{201c}")
+                                            .child(div().min_w_0().truncate().child(target.clone()))
+                                            .child("\u{201d}")
+                                            .tooltip({
+                                                let target = target.clone();
+                                                move |window, cx| {
+                                                    Tooltip::new(target.clone()).build(window, cx)
+                                                }
+                                            }),
                                     )
                                     .when_some(keys.clone(), |d, keys| d.child(ui::kbd(keys)))
                             })
@@ -507,7 +522,7 @@ impl Workspace {
                                 IconName::Bot,
                                 "Split with agent",
                                 "New agent pane",
-                                None,
+                                ui::action_keys(&NewAgentPane, None, cx),
                                 |this, window, cx| {
                                     this.on_new_agent_pane(&NewAgentPane, window, cx)
                                 },
@@ -516,7 +531,7 @@ impl Workspace {
                                 IconName::SquareTerminal,
                                 "Split with terminal",
                                 "New terminal pane",
-                                None,
+                                ui::action_keys(&NewTerminalPane, None, cx),
                                 |this, window, cx| {
                                     this.on_new_terminal_pane(&NewTerminalPane, window, cx)
                                 },
