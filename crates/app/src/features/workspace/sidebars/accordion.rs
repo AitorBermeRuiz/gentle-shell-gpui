@@ -5,6 +5,7 @@
 
 use super::parts::INDENT;
 use super::*;
+use crate::shared::language;
 
 impl Workspace {
     pub(in super::super) fn render_accordion_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -42,7 +43,10 @@ impl Workspace {
                 .border_color(ui::border().opacity(0.6))
                 .gap_px();
             if tabs.is_empty() {
-                guide = guide.child(Self::quiet_row("No sessions yet", INDENT - 14.));
+                guide = guide.child(Self::quiet_row(
+                    language::text(cx, "workspace.sidebar.no_sessions"),
+                    INDENT - 14.,
+                ));
             }
             for tab in &tabs {
                 guide = guide.child(self.tab_row(tab, INDENT - 14., cx));
@@ -53,14 +57,17 @@ impl Workspace {
             list = list.child(guide);
         }
         if searching && matches == 0 {
-            list = list.child(Self::quiet_row("No matching workspaces or sessions", 0.));
+            list = list.child(Self::quiet_row(
+                language::text(cx, "workspace.sidebar.no_match"),
+                0.,
+            ));
         }
         v_flex()
             .size_full()
             .pt_2()
             .child(self.sidebar_search(cx))
             .child(list)
-            .child(self.global_activity_row())
+            .child(self.global_activity_row(cx))
             .child(self.new_tab_tiles(("sidebar-add-agent", "sidebar-add-terminal"), cx))
             .into_any_element()
     }

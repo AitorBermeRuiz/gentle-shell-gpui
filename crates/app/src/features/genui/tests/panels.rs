@@ -965,7 +965,10 @@ fn review_accept_all_then_undo(cx: &mut TestAppContext) {
     click(cx, "genui-review-accept-all");
     assert_eq!(pending(&host, cx), 3);
     let progress = cx.update(|_, cx| match &host.read(cx).view.read(cx).body {
-        Some(super::super::panel::Body::Review(s)) => s.edits.working().progress(),
+        Some(super::super::panel::Body::Review(s)) => s
+            .edits
+            .working()
+            .progress(&|key| crate::shared::language::text(cx, key)),
         _ => String::new(),
     });
     assert_eq!(progress, "3 of 3 hunks decided");

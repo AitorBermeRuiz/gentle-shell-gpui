@@ -33,6 +33,7 @@ pub mod input_style;
 pub mod interface_size;
 pub mod keymap;
 pub mod list_nav;
+pub mod locale;
 pub mod login_options;
 pub mod markdown;
 pub mod music;

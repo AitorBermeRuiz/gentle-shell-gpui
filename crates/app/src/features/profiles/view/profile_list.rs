@@ -10,6 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::profiles::{Leave, NameMode, ProfilesView};
+use crate::shared::language;
 use crate::shared::ui;
 
 impl ProfilesView {
@@ -34,7 +35,7 @@ impl ProfilesView {
                     .pt_3()
                     .pb_1()
                     .gap_2()
-                    .child(ui::section_label("Profiles"))
+                    .child(ui::section_label(language::text(cx, "profiles.list.title")))
                     .child(
                         div()
                             .flex_1()
@@ -47,7 +48,7 @@ impl ProfilesView {
                             .xsmall()
                             .ghost()
                             .icon(Icon::new(IconName::Download))
-                            .tooltip("Import a profile…")
+                            .tooltip(language::text(cx, "profiles.list.import"))
                             .disabled(self.busy)
                             .on_click(cx.listener(|this, _, _, cx| this.import_profile(cx))),
                     )
@@ -56,7 +57,7 @@ impl ProfilesView {
                             .xsmall()
                             .ghost()
                             .icon(Icon::new(IconName::Upload))
-                            .tooltip("Export this profile…")
+                            .tooltip(language::text(cx, "profiles.list.export"))
                             .disabled(self.busy || !has_selection)
                             .on_click(cx.listener(|this, _, _, cx| this.export_profile(cx))),
                     ),
@@ -140,24 +141,51 @@ impl ProfilesView {
                                                         format!(
                                                             "{roles} {}",
                                                             if roles == 1 {
-                                                                "role"
+                                                                language::text(
+                                                                    cx,
+                                                                    "profiles.list.role",
+                                                                )
                                                             } else {
-                                                                "roles"
+                                                                language::text(
+                                                                    cx,
+                                                                    "profiles.list.roles",
+                                                                )
                                                             }
                                                         ),
                                                     ),
                                                 )
                                                 .when(in_session, |d| {
-                                                    d.child(ui::chip("this session", ui::success()))
+                                                    d.child(ui::chip(
+                                                        language::text(
+                                                            cx,
+                                                            "profiles.chip.this_session",
+                                                        ),
+                                                        ui::success(),
+                                                    ))
                                                 })
                                                 .when(active, |d| {
-                                                    d.child(ui::chip("default", ui::accent()))
+                                                    d.child(ui::chip(
+                                                        language::text(cx, "profiles.chip.default"),
+                                                        ui::accent(),
+                                                    ))
                                                 })
                                                 .when(pinned, |d| {
-                                                    d.child(ui::chip("this repo", ui::warning()))
+                                                    d.child(ui::chip(
+                                                        language::text(
+                                                            cx,
+                                                            "profiles.chip.this_repo",
+                                                        ),
+                                                        ui::warning(),
+                                                    ))
                                                 })
                                                 .when(is_declared && !pinned, |d| {
-                                                    d.child(ui::chip("declared", ui::info()))
+                                                    d.child(ui::chip(
+                                                        language::text(
+                                                            cx,
+                                                            "profiles.chip.declared",
+                                                        ),
+                                                        ui::info(),
+                                                    ))
                                                 }),
                                         );
                                     ui::appear(("profile-in", ix), div().child(row))
@@ -173,14 +201,18 @@ impl ProfilesView {
                     .border_color(ui::border())
                     .when_some(self.name_mode, |d, mode| {
                         let title = match mode {
-                            NameMode::New => "New empty profile".to_string(),
+                            NameMode::New => language::text(cx, "profiles.name.new"),
                             NameMode::Duplicate => format!(
-                                "Duplicate as (empty = {}-copy)",
-                                self.selected.as_deref().unwrap_or_default()
+                                "{}{}{}",
+                                language::text(cx, "profiles.name.duplicate_prefix"),
+                                self.selected.as_deref().unwrap_or_default(),
+                                language::text(cx, "profiles.name.duplicate_suffix")
                             ),
                             NameMode::Rename => format!(
-                                "Rename \"{}\" to",
-                                self.selected.as_deref().unwrap_or_default()
+                                "{}{}{}",
+                                language::text(cx, "profiles.name.rename_prefix"),
+                                self.selected.as_deref().unwrap_or_default(),
+                                language::text(cx, "profiles.name.rename_suffix")
                             ),
                         };
                         d.child(
@@ -200,7 +232,7 @@ impl ProfilesView {
                                                 .small()
                                                 .outline()
                                                 .icon(Icon::new(IconName::Check))
-                                                .label("OK")
+                                                .label(language::text(cx, "profiles.name.ok"))
                                                 .disabled(self.busy)
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.submit_name(window, cx)
@@ -210,7 +242,7 @@ impl ProfilesView {
                                             Button::new("name-cancel")
                                                 .small()
                                                 .ghost()
-                                                .label("Cancel")
+                                                .label(language::text(cx, "profiles.cancel"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.name_mode = None;
                                                     cx.notify();
@@ -228,7 +260,7 @@ impl ProfilesView {
                                     .small()
                                     .ghost()
                                     .icon(Icon::new(IconName::Plus))
-                                    .label("New")
+                                    .label(language::text(cx, "profiles.list.new"))
                                     .disabled(self.busy)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.leave(Leave::New, window, cx)
@@ -240,7 +272,7 @@ impl ProfilesView {
                                     .small()
                                     .ghost()
                                     .icon(Icon::new(IconName::Copy))
-                                    .tooltip("Duplicate")
+                                    .tooltip(language::text(cx, "profiles.list.duplicate"))
                                     .disabled(self.busy || !has_selection)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.leave(Leave::Duplicate, window, cx)
@@ -251,7 +283,7 @@ impl ProfilesView {
                                     .small()
                                     .ghost()
                                     .icon(Icon::new(IconName::Replace))
-                                    .tooltip("Rename")
+                                    .tooltip(language::text(cx, "profiles.list.rename"))
                                     .disabled(self.busy || !has_selection)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_name(NameMode::Rename, window, cx)
@@ -262,7 +294,7 @@ impl ProfilesView {
                                     .small()
                                     .ghost()
                                     .icon(Icon::new(IconName::Trash))
-                                    .tooltip("Delete")
+                                    .tooltip(language::text(cx, "profiles.list.delete"))
                                     .disabled(self.busy || !has_selection)
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.request_delete(cx)),

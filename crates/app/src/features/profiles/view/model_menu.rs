@@ -11,6 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::profiles::ProfilesView;
+use crate::shared::language;
 use crate::shared::ui;
 
 /// What a row of the picker sets.
@@ -180,7 +181,7 @@ impl ProfilesView {
         &self,
         key: &str,
         trigger: Button,
-        inherit: &'static str,
+        inherit: String,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let weak = cx.entity().downgrade();
@@ -247,7 +248,9 @@ impl ProfilesView {
                     index += 1;
                     let (title, detail, icon, chosen): (SharedString, Option<SharedString>, _, _) =
                         match pick {
-                            Pick::Inherit => (inherit.into(), None, None, current.is_none()),
+                            Pick::Inherit => {
+                                (inherit.clone().into(), None, None, current.is_none())
+                            }
                             Pick::Model(i) => {
                                 let model = &models[i];
                                 (
@@ -259,10 +262,11 @@ impl ProfilesView {
                             }
                             Pick::Custom => (
                                 if matched {
-                                    "Custom model id…".into()
+                                    language::text(cx, "profiles.menu.custom_id")
                                 } else {
-                                    "No model matches. Type a custom id…".into()
-                                },
+                                    language::text(cx, "profiles.menu.no_match_custom")
+                                }
+                                .into(),
                                 None,
                                 Some(IconName::Plus),
                                 false,

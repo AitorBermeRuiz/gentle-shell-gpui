@@ -52,7 +52,9 @@ pub(in crate::features::settings) fn probe_launcher(cwd: &Path) -> Probed {
 }
 
 /// Claude Code's sign-in, only for an installed Claude bridge.
-pub(in crate::features::settings) fn claude_code(has_bridge: bool) -> Option<String> {
+pub(in crate::features::settings) fn claude_code(
+    has_bridge: bool,
+) -> Option<super::super::claude::ClaudeAuth> {
     has_bridge
         .then(super::super::claude::claude_auth_status)
         .flatten()

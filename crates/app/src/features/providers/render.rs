@@ -9,6 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{Mode, ProvidersEvent, ProvidersView};
+use crate::shared::language;
 use crate::shared::ui;
 
 /// Rounded initial badge for a provider.
@@ -76,15 +77,24 @@ impl Render for ProvidersView {
             };
             let message = if self.mode == Mode::Manage {
                 format!(
-                    "Agents here run on {label}, so they sign in there: open Gentle Shell \
-                     in a terminal on {label} and run /login. Credentials go to its auth.json."
+                    "{} {label}{} {label}{}",
+                    language::text(cx, "providers.remote.agents_run_on"),
+                    language::text(cx, "providers.remote.agents_sign_in_there"),
+                    language::text(cx, "providers.remote.login_suffix"),
                 )
             } else {
                 format!(
-                    "This agent runs on {label}. Open Gentle Shell in a terminal on \
-                     {label} and run {command}. No local credentials will be changed."
+                    "{} {label}{} {label}{} {command}{}",
+                    language::text(cx, "providers.remote.this_agent_runs_on"),
+                    language::text(cx, "providers.remote.open_shell_on"),
+                    language::text(cx, "providers.remote.and_run"),
+                    language::text(cx, "providers.remote.logout_suffix"),
                 )
             };
+            let open_terminal = format!(
+                "{} {label}",
+                language::text(cx, "providers.remote.open_terminal_prefix")
+            );
             v_flex()
                 .gap_3()
                 .child(notice(IconName::SquareTerminal, ui::accent(), message))
@@ -97,7 +107,7 @@ impl Render for ProvidersView {
                                 .primary()
                                 .small()
                                 .icon(Icon::new(IconName::SquareTerminal))
-                                .label(format!("Open a terminal on {label}"))
+                                .label(open_terminal)
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(ProvidersEvent::Terminal(
                                         cwd.clone(),
@@ -119,8 +129,10 @@ impl Render for ProvidersView {
                     IconName::LogOut,
                     ui::danger(),
                     format!(
-                        "Sign out of {}? This removes its stored credentials on this computer and may affect other agents.",
-                        provider.name
+                        "{} {}?{}",
+                        language::text(cx, "providers.logout.title_prefix"),
+                        provider.name,
+                        language::text(cx, "providers.logout.why"),
                     ),
                 ))
                 .child(
@@ -131,7 +143,7 @@ impl Render for ProvidersView {
                             Button::new("cancel-provider-logout")
                                 .ghost()
                                 .small()
-                                .label("Cancel")
+                                .label(language::text(cx, "providers.cancel"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.pending_logout = None;
                                     cx.notify();
@@ -141,7 +153,7 @@ impl Render for ProvidersView {
                             Button::new("confirm-provider-logout")
                                 .primary()
                                 .small()
-                                .label("Sign out")
+                                .label(language::text(cx, "providers.sign_out"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.confirm_logout(cx);
                                 })),
@@ -158,7 +170,7 @@ impl Render for ProvidersView {
                 .text_sm()
                 .text_color(ui::muted())
                 .child(Spinner::new().small().color(ui::accent()))
-                .child("Loading providers…")
+                .child(language::text(cx, "providers.loading"))
                 .into_any_element()
         } else {
             self.render_list(cx).into_any_element()
@@ -189,9 +201,9 @@ impl Render for ProvidersView {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ui::fg())
                                 .child(match self.mode {
-                                    Mode::Manage => "Providers",
-                                    Mode::Login => "Sign in",
-                                    Mode::Logout => "Sign out",
+                                    Mode::Manage => language::text(cx, "providers.title"),
+                                    Mode::Login => language::text(cx, "providers.sign_in"),
+                                    Mode::Logout => language::text(cx, "providers.sign_out"),
                                 }),
                         )
                         .child(
@@ -202,8 +214,10 @@ impl Render for ProvidersView {
                                 .text_xs()
                                 .text_color(ui::muted())
                                 .child(match self.mode {
-                                    Mode::Logout => "Choose a provider to sign out of.",
-                                    _ => "Credentials go to Gentle Shell's auth.json, like /login.",
+                                    Mode::Logout => {
+                                        language::text(cx, "providers.header.logout_hint")
+                                    }
+                                    _ => language::text(cx, "providers.header.hint"),
                                 }),
                         )
                         .child(
@@ -252,7 +266,11 @@ impl Render for ProvidersView {
                                     } else {
                                         IconName::X
                                     }))
-                                    .label(if finished { "Back" } else { "Cancel" })
+                                    .label(if finished {
+                                        language::text(cx, "providers.back")
+                                    } else {
+                                        language::text(cx, "providers.cancel")
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| this.cancel_flow(cx))),
                             ),
                     )

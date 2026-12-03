@@ -8,6 +8,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use pi_rpc::{AuthPrompt, LoginHelper, ProviderInfo};
 
+use crate::shared::language;
+
 mod flow_view;
 mod list;
 mod login;
@@ -89,7 +91,10 @@ impl ProvidersView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search providers"));
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "providers.search.placeholder"))
+        });
         let answer = cx.new(|cx| InputState::new(window, cx));
         let secret = cx.new(|cx| InputState::new(window, cx).masked(true));
         let submit_on_enter = |this: &mut Self,
