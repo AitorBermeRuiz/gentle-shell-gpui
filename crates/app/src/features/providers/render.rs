@@ -177,99 +177,108 @@ impl Render for ProvidersView {
         };
         let flow_finished = self.flow.as_ref().map(|f| f.finished.is_some());
         let (backdrop, panel) = ui::workspace_screen(Some(640.));
-        backdrop.occlude().child(ui::pop_in(
-            "providers-screen",
-            panel
-                .w_full()
-                .max_w(rems(640. / 16.))
-                .child(
-                    ui::screen_header()
-                        .child(
-                            Icon::new(IconName::KeyRound)
-                                .small()
-                                .text_color(ui::muted()),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ui::fg())
-                                .child(match self.mode {
-                                    Mode::Manage => language::text(cx, "providers.title"),
-                                    Mode::Login => language::text(cx, "providers.sign_in"),
-                                    Mode::Logout => language::text(cx, "providers.sign_out"),
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(ui::muted())
-                                .child(match self.mode {
-                                    Mode::Logout => {
-                                        language::text(cx, "providers.header.logout_hint")
-                                    }
-                                    _ => language::text(cx, "providers.header.hint"),
-                                }),
-                        )
-                        .child(
-                            Button::new("providers-close")
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(IconName::X))
-                                .on_click(
-                                    cx.listener(|_, _, _, cx| cx.emit(ProvidersEvent::Close)),
-                                ),
-                        ),
-                )
-                .when(listing && !self.providers.is_empty(), |d| {
-                    d.child(
-                        div().px_4().pt_4().pb_1().child(
-                            ui::field()
-                                .child(Icon::new(IconName::Search).small().text_color(ui::faint()))
-                                .child(Input::new(&self.filter).appearance(false).small()),
-                        ),
-                    )
-                })
-                .child(
-                    div()
-                        .id("providers-body")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .p_4()
-                        .child(body),
-                )
-                .when_some(flow_finished, |d, finished| {
-                    d.child(
-                        h_flex()
-                            .px_4()
-                            .py_3()
-                            .gap_2()
-                            .border_t_1()
-                            .border_color(ui::border())
-                            .child(div().flex_1())
+        backdrop
+            .occlude()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_option_key))
+            .on_action(cx.listener(Self::on_close_overlay))
+            .child(ui::pop_in(
+                "providers-screen",
+                panel
+                    .w_full()
+                    .max_w(rems(640. / 16.))
+                    .child(
+                        ui::screen_header()
                             .child(
-                                Button::new("flow-back")
+                                Icon::new(IconName::KeyRound)
                                     .small()
+                                    .text_color(ui::muted()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ui::fg())
+                                    .child(match self.mode {
+                                        Mode::Manage => language::text(cx, "providers.title"),
+                                        Mode::Login => language::text(cx, "providers.sign_in"),
+                                        Mode::Logout => language::text(cx, "providers.sign_out"),
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(ui::muted())
+                                    .child(match self.mode {
+                                        Mode::Logout => {
+                                            language::text(cx, "providers.header.logout_hint")
+                                        }
+                                        _ => language::text(cx, "providers.header.hint"),
+                                    }),
+                            )
+                            .child(
+                                Button::new("providers-close")
                                     .ghost()
-                                    .icon(Icon::new(if finished {
-                                        IconName::ArrowLeft
-                                    } else {
-                                        IconName::X
-                                    }))
-                                    .label(if finished {
-                                        language::text(cx, "providers.back")
-                                    } else {
-                                        language::text(cx, "providers.cancel")
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_flow(cx))),
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::X))
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| cx.emit(ProvidersEvent::Close)),
+                                    ),
                             ),
                     )
-                }),
-        ))
+                    .when(listing && !self.providers.is_empty(), |d| {
+                        d.child(
+                            div().px_4().pt_4().pb_1().child(
+                                ui::field()
+                                    .child(
+                                        Icon::new(IconName::Search).small().text_color(ui::faint()),
+                                    )
+                                    .child(Input::new(&self.filter).appearance(false).small()),
+                            ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("providers-body")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p_4()
+                            .child(body),
+                    )
+                    .when_some(flow_finished, |d, finished| {
+                        d.child(
+                            h_flex()
+                                .px_4()
+                                .py_3()
+                                .gap_2()
+                                .border_t_1()
+                                .border_color(ui::border())
+                                .child(div().flex_1())
+                                .child(
+                                    Button::new("flow-back")
+                                        .small()
+                                        .ghost()
+                                        .icon(Icon::new(if finished {
+                                            IconName::ArrowLeft
+                                        } else {
+                                            IconName::X
+                                        }))
+                                        .label(if finished {
+                                            language::text(cx, "providers.back")
+                                        } else {
+                                            language::text(cx, "providers.cancel")
+                                        })
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.cancel_flow(cx)),
+                                        ),
+                                ),
+                        )
+                    }),
+            ))
     }
 }

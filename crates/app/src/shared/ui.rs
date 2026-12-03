@@ -1016,6 +1016,40 @@ pub fn picker_row(
         })
 }
 
+/// The selected-row marker of lists and pickers.
+pub fn accent_bar() -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top(rems(6. / 16.))
+        .bottom(rems(6. / 16.))
+        .w(rems(3. / 16.))
+        .rounded_full()
+        .bg(accent())
+}
+
+/// A full-width choice row of a dialog list (an extension's select, a
+/// sign-in method): a hover surface, and the [`accent_bar`] on the keyboard
+/// cursor. The caller adds the content and the click handler.
+pub fn option_row(id: impl Into<ElementId>, selected: bool) -> Stateful<Div> {
+    use gpui_kit::InteractiveElement as _;
+    h_flex()
+        .id(id)
+        .relative()
+        .w_full()
+        .gap_3()
+        .px_3()
+        .py_2()
+        .rounded_lg()
+        .cursor_pointer()
+        .text_size(rems(13. / 16.))
+        .text_color(fg())
+        .hover(|s| s.bg(surface_hover()))
+        .when(selected, |this| {
+            this.bg(surface_hover()).child(accent_bar())
+        })
+}
+
 /// What a key means inside a hand-made popover ([`PopoverKeys`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PopoverKey {

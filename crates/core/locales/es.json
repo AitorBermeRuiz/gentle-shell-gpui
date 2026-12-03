@@ -2366,6 +2366,7 @@
   "providers.empty.try_other": "Prueba con otro nombre o id.",
   "providers.error.helper_stopped": "El asistente de inicio de sesión se detuvo.",
   "providers.flow.continue": "Continuar",
+  "providers.flow.default_option": "predeterminado",
   "providers.flow.device_note": "Ingresa este código en la página de verificación (copiado al portapapeles):",
   "providers.flow.open_again": "Abrir la página de inicio de sesión de nuevo",
   "providers.flow.open_verification": "Abrir la página de verificación",
