@@ -280,7 +280,7 @@ mod tests {
         );
         assert_eq!(
             catalog.text("es", DESCRIPTION),
-            "Idioma del texto propio de la app. El idioma que usás con los agentes no cambia."
+            "Idioma del texto propio de la app. El idioma que usas con los agentes no cambia."
         );
     }
 }
