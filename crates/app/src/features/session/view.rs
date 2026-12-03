@@ -415,8 +415,9 @@ impl SessionView {
 
     /// A Markdown block of the conversation: its drawn Mermaid diagrams as
     /// images, code spans naming a file as paths ([`paths`]), and under it
-    /// the renderer's banner while diagrams can't be drawn (`id` names its
-    /// button). Right-clicking it while text is selected offers Copy.
+    /// the renderer's banner while diagrams can't be drawn (`id` names the
+    /// block and its button). Right-clicking it while text is selected
+    /// offers Copy.
     pub(super) fn markdown_view(
         &self,
         state: &Entity<TextViewState>,
@@ -665,10 +666,10 @@ impl SessionView {
             }
         }
         let view = cx.entity().downgrade();
-        let selector = format!("answer-{}-{}", segment_key.0, segment_key.1);
+        let id = id.into();
         column
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
+            .id(id.clone())
+            .debug_selector(|| format!("answer-{}-{}", segment_key.0, segment_key.1))
             .children(crate::features::files::mermaid_banner(blocks, id, cx))
             .context_menu(move |menu, window, cx| {
                 let text = gpui_kit::base::TextSelection::selected_text(window, cx);
@@ -679,7 +680,7 @@ impl SessionView {
                 }
                 let (text, view) = (text.to_string(), view.clone());
                 menu.item(
-                    PopupMenuItem::new("Copy")
+                    PopupMenuItem::new(language::text(cx, "session.view.copy"))
                         .icon(Icon::new(IconName::Copy))
                         .on_click(move |_, _, cx| {
                             let _ = view.update(cx, |this, cx| this.copy_text(text.clone(), cx));
