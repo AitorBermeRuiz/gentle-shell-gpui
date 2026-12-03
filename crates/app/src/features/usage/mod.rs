@@ -15,7 +15,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_kit::*;
 
 use gentle_core::usage::stats::{StatsRange, StatsSummary, aggregate_stats};
-use gentle_core::usage::subscription::{ProviderUsage, UsageLimit, UsageWindow, same_subscription};
+use gentle_core::usage::subscription::{
+    ProviderUsage, UsageLimit, UsageWindow, humanize_provider_id, same_subscription,
+};
 use pi_rpc::desktop_rpc::{
     DesktopMethod, ProviderUsage as RpcProviderUsage, StatsScope, UsageLimit as RpcUsageLimit,
     UsageResetAt, UsageStats, UsageStatus, UsageWindow as RpcUsageWindow,
@@ -139,8 +141,10 @@ enum UsageMode {
 }
 
 /// The provider ids the subscription RPC wire speaks, mapped to the same
-/// titles the legacy cards use; any other provider shows its own id. The
-/// plan-limits chip names a mixed profile's providers with it too.
+/// titles the legacy cards use; any other provider (a third-party usage
+/// source such as `opencode-go`) reads as its humanized id, since the wire
+/// carries no title. The plan-limits chip names a mixed profile's providers
+/// with it too.
 pub(crate) fn rpc_provider_title(id: &str) -> SharedString {
     match id {
         "codex" | "openai-codex" => "ChatGPT · Codex".into(),
@@ -148,7 +152,7 @@ pub(crate) fn rpc_provider_title(id: &str) -> SharedString {
         "claude" | "anthropic" => "Anthropic · Claude".into(),
         "claude-bridge" => "Claude Code · bridge".into(),
         "nan" => "NaN Cloud".into(),
-        _ => id.to_string().into(),
+        _ => humanize_provider_id(id).into(),
     }
 }
 
@@ -787,9 +791,11 @@ mod tests {
         // the same Claude plan, but the card says which path served them.
         assert_eq!(rpc_provider_title("claude-bridge"), "Claude Code · bridge");
         assert_eq!(rpc_provider_title("nan"), "NaN Cloud");
-        // A provider the app has no title for shows its own id, not a blank
-        // "Provider" (DeepSeek, Copilot, …).
-        assert_eq!(rpc_provider_title("deepseek"), "deepseek");
+        // A provider the app has no title for (a third-party usage source,
+        // DeepSeek, Copilot, …) reads as its humanized id, not a blank
+        // "Provider" nor the raw id.
+        assert_eq!(rpc_provider_title("deepseek"), "DeepSeek");
+        assert_eq!(rpc_provider_title("opencode-go"), "OpenCode Go");
     }
 
     #[test]

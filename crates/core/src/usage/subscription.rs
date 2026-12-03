@@ -116,6 +116,55 @@ pub fn provider_alias(provider: &str) -> Option<&'static str> {
     }
 }
 
+/// Words a provider id spells in lower case that read with their own
+/// casing: acronyms and the camel-cased names providers write themselves.
+const PROVIDER_WORDS: &[&str] = &[
+    "AI",
+    "API",
+    "AWS",
+    "GCP",
+    "GLM",
+    "GPT",
+    "LLM",
+    "xAI",
+    "DeepSeek",
+    "GitHub",
+    "OpenAI",
+    "OpenCode",
+    "OpenRouter",
+];
+
+/// A readable title for a provider id the app has no title of its own for
+/// (a third-party usage source such as `opencode-go` → "OpenCode Go"): the
+/// id split on `-`/`_`, each word title-cased unless [`PROVIDER_WORDS`]
+/// knows its casing. An id with no words stays as it is.
+pub fn humanize_provider_id(id: &str) -> String {
+    let mut title = String::with_capacity(id.len());
+    for word in id.split(['-', '_']).filter(|word| !word.is_empty()) {
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        match PROVIDER_WORDS
+            .iter()
+            .find(|known| known.eq_ignore_ascii_case(word))
+        {
+            Some(known) => title.push_str(known),
+            None => {
+                let mut chars = word.chars();
+                if let Some(first) = chars.next() {
+                    title.extend(first.to_uppercase());
+                    title.push_str(chars.as_str());
+                }
+            }
+        }
+    }
+    if title.is_empty() {
+        id.to_string()
+    } else {
+        title
+    }
+}
+
 /// A provider's windows flattened across its limits, most used first (the
 /// payload order stands on ties), so a compact view leads with the window
 /// that is about to bite.
@@ -559,9 +608,10 @@ pub fn account_id_from_token(token: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        LimitTone, ProviderUsage, UsageLimit, UsageWindow, group_usage_limits, limit_tone,
-        parse_codex_usage, parse_nan_quota, provider_alias, reset_clock_label, same_subscription,
-        scope_usage, usage_scope, window_display_label, windows_by_length, windows_most_used,
+        LimitTone, ProviderUsage, UsageLimit, UsageWindow, group_usage_limits,
+        humanize_provider_id, limit_tone, parse_codex_usage, parse_nan_quota, provider_alias,
+        reset_clock_label, same_subscription, scope_usage, usage_scope, window_display_label,
+        windows_by_length, windows_most_used,
     };
     use crate::usage::time::{DAY, HOUR, MINUTE, WEEK, days_from_civil, parse_iso_ms};
     use serde_json::Value;
@@ -610,6 +660,33 @@ mod tests {
         assert_eq!(provider_alias("nan"), Some("nan"));
         assert_eq!(provider_alias("deepseek"), None);
         assert_eq!(provider_alias(""), None);
+    }
+
+    #[test]
+    fn provider_ids_without_a_title_read_as_words() {
+        assert_eq!(humanize_provider_id("opencode-go"), "OpenCode Go");
+        assert_eq!(humanize_provider_id("github_copilot"), "GitHub Copilot");
+        assert_eq!(humanize_provider_id("zai-glm-api"), "Zai GLM API");
+        assert_eq!(humanize_provider_id("deepseek"), "DeepSeek");
+        assert_eq!(humanize_provider_id("acme--quota"), "Acme Quota");
+        assert_eq!(humanize_provider_id("-"), "-");
+    }
+
+    #[test]
+    fn a_provider_without_an_alias_reports_under_its_own_id() {
+        let usages = [
+            usage("codex", vec![window("5h", 90.0)]),
+            usage(
+                "opencode-go",
+                vec![window("5h", 4.0), window("month", 61.0)],
+            ),
+        ];
+        let entries = scope_usage(&["opencode-go".to_string()], &usages);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(usages[entries[0].index].provider, "opencode-go");
+        assert_eq!(entries[0].most_used.label, "month");
+        // A neighbouring id is another plan, not a prefix match.
+        assert!(scope_usage(&["opencode".to_string()], &usages).is_empty());
     }
 
     #[test]
