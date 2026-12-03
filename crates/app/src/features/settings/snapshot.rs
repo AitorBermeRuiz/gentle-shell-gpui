@@ -140,14 +140,8 @@ pub fn read_snapshot(agent: &Path, config: &Path, cwd: &Path) -> Snapshot {
         config: config.to_path_buf(),
         launcher: None,
         versions: Vec::new(),
-        default_model: match (
-            str_of(&settings["defaultProvider"]),
-            str_of(&settings["defaultModel"]),
-        ) {
-            (Some(p), Some(m)) => Some(format!("{p}/{m}")),
-            (None, Some(m)) => Some(m),
-            _ => None,
-        },
+        default_model: gentle_core::agent_settings::default_model(&settings)
+            .map(|model| model.to_string()),
         default_thinking: str_of(&settings["defaultThinkingLevel"]),
         enabled_models: settings["enabledModels"]
             .as_array()
