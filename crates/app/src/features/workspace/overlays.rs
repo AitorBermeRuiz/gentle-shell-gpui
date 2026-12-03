@@ -3,6 +3,7 @@
 //! device cards live in `stages.rs`.
 
 use super::*;
+use crate::shared::language;
 
 /// The keymap pop-up: a new one replaces the previous one.
 struct KeymapToast;
@@ -58,7 +59,7 @@ impl Workspace {
             .unwrap_or_default();
         let workspaces = self.workspace_rows();
         let input = PaletteInput {
-            tabs: self.palette_tabs(),
+            tabs: self.palette_tabs(cx),
             commands,
             workspaces,
             recent: self.recent_folders_without_workspace(),
@@ -136,7 +137,7 @@ impl Workspace {
                 store.push(
                     level,
                     message.clone(),
-                    "Keymap".into(),
+                    language::text(cx, "workspace.keymap.title").into(),
                     None,
                     std::time::Instant::now(),
                 );
@@ -149,7 +150,11 @@ impl Workspace {
             NoticeLevel::Warning => Notification::warning(text).autohide(false),
             NoticeLevel::Error => Notification::error(text).autohide(false),
         };
-        window.push_notification(note.title("Keymap").id::<KeymapToast>(), cx);
+        window.push_notification(
+            note.title(language::text(cx, "workspace.keymap.title"))
+                .id::<KeymapToast>(),
+            cx,
+        );
         cx.notify();
     }
 
@@ -174,7 +179,12 @@ impl Workspace {
         use gentle_core::transcript::NoticeLevel;
         let messages = crate::app::bind_keys(cx);
         if messages.is_empty() {
-            self.keymap_notice(NoticeLevel::Info, &["Keymap reloaded".into()], window, cx);
+            self.keymap_notice(
+                NoticeLevel::Info,
+                &[language::text(cx, "workspace.keymap.reloaded")],
+                window,
+                cx,
+            );
         } else {
             self.keymap_notice(NoticeLevel::Warning, &messages, window, cx);
         }
@@ -303,7 +313,10 @@ impl Workspace {
                     cx.notify();
                 } else {
                     window.push_notification(
-                        Notification::info("Open an agent tab first to view its agents and jobs."),
+                        Notification::info(language::text(
+                            cx,
+                            "workspace.overlay.need_agent_tab_agents",
+                        )),
                         cx,
                     );
                 }
@@ -493,7 +506,7 @@ impl Workspace {
                     }
                     if self.active_session().as_ref() != Some(&session) {
                         session.update(cx, |s, cx| {
-                            s.note("Open this agent in a workspace pane first.".into(), cx);
+                            s.note(language::text(cx, "workspace.overlay.need_agent_pane"), cx);
                         });
                         return;
                     }
@@ -555,7 +568,7 @@ impl Workspace {
                     } else {
                         // Fork completion needs a workspace pane to restore the original session.
                         session.update(cx, |s, cx| {
-                            s.note("Open this agent in a workspace pane first.".into(), cx);
+                            s.note(language::text(cx, "workspace.overlay.need_agent_pane"), cx);
                         });
                     }
                 }
@@ -787,7 +800,11 @@ impl Workspace {
                 ProfilesEvent::UseInSession { profile, model, thinking } => {
                     if let Some(tab) = tab {
                         let (profile, model, thinking) = (profile.clone(), model.clone(), thinking.clone());
-                        let note = format!("Profile \u{201c}{profile}\u{201d} applied to this session's orchestrator; helpers keep the routing this session started with.");
+                        let note = format!(
+                            "{} \u{201c}{profile}\u{201d} {}",
+                            language::text(cx, "workspace.overlay.profile_applied.prefix"),
+                            language::text(cx, "workspace.overlay.profile_applied.suffix")
+                        );
                         tab.update(cx, |s, cx| {
                             s.note(note, cx);
                             s.set_session_profile(Some(profile), cx);
@@ -889,10 +906,10 @@ impl Workspace {
                             session.run_extension_command(text.clone(), cx, report)
                         }),
                         None => report(
-                            Err(
-                                "Open an agent tab first: Gentle Shell applies this setting."
-                                    .into(),
-                            ),
+                            Err(language::text(
+                                cx,
+                                "workspace.overlay.need_agent_tab_setting",
+                            )),
                             cx,
                         ),
                     }
@@ -1117,7 +1134,7 @@ impl Workspace {
         let Some(pane) = self.new_pane(PaneKind::Terminal, cwd, None, None, window, cx) else {
             cx.write_to_clipboard(ClipboardItem::new_string(command));
             window.push_notification(
-                Notification::info("The setup command is on your clipboard: run it in a terminal."),
+                Notification::info(language::text(cx, "workspace.setup.clipboard_run")),
                 cx,
             );
             return;
@@ -1133,11 +1150,11 @@ impl Workspace {
         let note = match terminal {
             Some(terminal) => {
                 terminal.update(cx, |terminal, cx| terminal.type_when_ready(command, cx));
-                "The command is typed in this terminal: press Enter to run it. Reopen Setup & requirements from the command palette when it's done."
+                language::text(cx, "workspace.setup.typed")
             }
             None => {
                 cx.write_to_clipboard(ClipboardItem::new_string(command));
-                "The setup command is on your clipboard: paste it here and press Enter. Reopen Setup & requirements from the command palette when it's done."
+                language::text(cx, "workspace.setup.clipboard_paste")
             }
         };
         window.push_notification(Notification::info(note), cx);

@@ -636,6 +636,26 @@ pub fn action_label(action: &str) -> String {
         .join(" ")
 }
 
+/// The interface-text key of an action's name on the Keyboard page
+/// (`keymap.action.gentle::ActivateTab1`). The id stays the technical name;
+/// only the title is translated, and an action without a text keeps
+/// [`action_label`].
+pub fn action_text_key(action: &str) -> String {
+    format!("keymap.action.{action}")
+}
+
+/// The interface-text key of a shortcut reference row's title
+/// (`shortcut.go_to_tab_1` for "Go to tab 1"): the English title in lowercase
+/// words joined by `_`.
+pub fn shortcut_text_key(title: &str) -> String {
+    let words: Vec<String> = title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    format!("shortcut.{}", words.join("_"))
+}
+
 /// Where a key shown on the Keyboard page comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -1759,6 +1779,23 @@ mod tests {
         ] {
             assert_eq!(action_label(name), label, "{name}");
         }
+    }
+
+    #[test]
+    fn titles_are_translated_by_a_stable_key() {
+        assert_eq!(
+            action_text_key("gentle::ActivateTab1"),
+            "keymap.action.gentle::ActivateTab1"
+        );
+        assert_eq!(shortcut_text_key("Go to tab 1"), "shortcut.go_to_tab_1");
+        assert_eq!(
+            shortcut_text_key("Dismiss, or press twice to stop the response"),
+            "shortcut.dismiss_or_press_twice_to_stop_the_response"
+        );
+        assert_eq!(
+            shortcut_text_key("Redo (alternative)"),
+            "shortcut.redo_alternative"
+        );
     }
 
     fn page_defaults() -> Vec<DefaultKey> {

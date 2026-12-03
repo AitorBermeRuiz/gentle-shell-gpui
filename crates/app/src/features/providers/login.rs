@@ -8,6 +8,7 @@ use gpui_kit::*;
 use pi_rpc::{AuthEvent, AuthPrompt, LoginHelper, LoginMessage, ProviderInfo};
 
 use super::{Flow, ProvidersEvent, ProvidersView};
+use crate::shared::language;
 
 impl ProvidersView {
     /// Resolving the launcher can wait on the login-shell PATH probe, and
@@ -106,7 +107,7 @@ impl ProvidersView {
             LoginMessage::Exited => {
                 self.helper = None;
                 if self.error.is_none() {
-                    self.error = Some("The sign-in helper stopped.".into());
+                    self.error = Some(language::text(cx, "providers.error.helper_stopped"));
                 }
             }
         }

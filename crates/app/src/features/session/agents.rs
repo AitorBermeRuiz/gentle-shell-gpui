@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::App;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::text::TextViewState;
@@ -20,6 +21,7 @@ use super::state::desktop::output::{Failure, JobWatch, ThreadWatch};
 use super::view::{
     DiagramEnv, ensure_markdown_block, shown_markdown, sync_markdown_block, thought_text,
 };
+use crate::shared::language;
 use crate::shared::ui;
 use gentle_core::activity::{
     AgentTally, AgentTask, Progress, ProjectedProgress, Thread, ThreadItem, format_cost,
@@ -60,12 +62,15 @@ impl AgentsFilter {
             Self::Finished => Self::All,
         }
     }
-    fn label(self) -> &'static str {
-        match self {
-            Self::All => "Filter: all",
-            Self::Active => "Filter: active",
-            Self::Finished => "Filter: finished",
-        }
+    fn label(self, cx: &App) -> String {
+        language::text(
+            cx,
+            match self {
+                Self::All => "session.agents.filter.all",
+                Self::Active => "session.agents.filter.active",
+                Self::Finished => "session.agents.filter.finished",
+            },
+        )
     }
     fn keeps(self, helper: &Helper) -> bool {
         match self {
@@ -209,18 +214,40 @@ impl<'a> Helper<'a> {
 
 /// Token breakdown lines for one typed subagent, with an honest "unavailable"
 /// marker where a breakdown field is not recorded (an in-flight task, or a
-/// restored run that never recorded one). Pure so it can be tested without GPUI.
-/// Model and cost are shown separately by the detail pane.
-pub fn agent_usage_lines(agent: &DesktopAgent) -> Vec<(&'static str, String)> {
+/// restored run that never recorded one). Its labels are the interface's text,
+/// so it takes the app; model and cost are shown separately by the detail pane.
+pub fn agent_usage_lines(agent: &DesktopAgent, cx: &App) -> Vec<(String, String)> {
     let usage = &agent.usage;
-    let token = |value: Option<u64>| value.map_or_else(|| "unavailable".to_string(), format_tokens);
+    let unavailable = language::text(cx, "session.agents.unavailable");
+    let token = |value: Option<u64>| value.map_or_else(|| unavailable.clone(), format_tokens);
     vec![
-        ("Tokens", format_tokens(usage.total)),
-        ("Input", token(usage.input)),
-        ("Output", token(usage.output)),
-        ("Cache read", token(usage.cache)),
-        ("Reasoning", token(usage.reasoning)),
+        (
+            language::text(cx, "session.agents.usage.tokens"),
+            format_tokens(usage.total),
+        ),
+        (
+            language::text(cx, "session.usage.input"),
+            token(usage.input),
+        ),
+        (
+            language::text(cx, "session.usage.output"),
+            token(usage.output),
+        ),
+        (
+            language::text(cx, "session.usage.cache_read"),
+            token(usage.cache),
+        ),
+        (
+            language::text(cx, "session.agents.usage.reasoning"),
+            token(usage.reasoning),
+        ),
     ]
+}
+
+/// The word for `count` of something, as the interface says it: the singular
+/// key for one, the plural key otherwise.
+fn plural(cx: &App, count: u64, one: &'static str, other: &'static str) -> String {
+    language::text(cx, if count == 1 { one } else { other })
 }
 
 /// A count (turns, tools) neither source carries for this helper.
@@ -352,7 +379,7 @@ impl JobRow {
             .map(ui::format_duration)
     }
 
-    /// Its state as the peer names it ("running", "exit 0", …).
+    /// Its state: `exit 0`, `no exit code`, or the word the peer sends.
     pub(super) fn state(&self) -> &str {
         &self.state
     }
@@ -373,24 +400,37 @@ impl JobRow {
         }
     }
 
-    fn from_desktop(job: &DesktopJob) -> Self {
-        let outcome = if desktop::output::is_running(job) {
+    /// Whether the job runs, finished or failed. The tally reads it alone, so
+    /// counting jobs never builds the words a row shows.
+    fn desktop_outcome(job: &DesktopJob) -> JobOutcome {
+        if desktop::output::is_running(job) {
             JobOutcome::Running
         } else if matches!(job.exit_code, Some(JobExitCode::Code(0))) && job.status != "failed" {
             JobOutcome::Succeeded
         } else {
             JobOutcome::Failed
+        }
+    }
+
+    /// The words come from the catalog: a row is built where the reader is
+    /// (`SessionView::job_rows`), for the tabs that have one.
+    fn from_desktop(job: &DesktopJob, cx: &App) -> Self {
+        let outcome = Self::desktop_outcome(job);
+        let label = if job.label.is_empty() {
+            let job_word = language::text(cx, "session.agents.job.prefix");
+            format!("{job_word} {}", job.id)
+        } else {
+            job.label.clone()
         };
         Self {
             id: job.id.clone(),
-            label: if job.label.is_empty() {
-                format!("job {}", job.id)
-            } else {
-                job.label.clone()
-            },
+            label,
             state: match &job.exit_code {
-                Some(JobExitCode::Code(code)) => format!("exit {code}"),
-                Some(JobExitCode::Null) => "no exit code".to_string(),
+                Some(JobExitCode::Code(code)) => {
+                    let exit = language::text(cx, "session.cards.exit_code");
+                    format!("{exit} {code}")
+                }
+                Some(JobExitCode::Null) => language::text(cx, "session.agents.job.no_exit_code"),
                 None => job.status.clone(),
             },
             outcome,
@@ -430,12 +470,12 @@ impl SessionView {
     /// Every background job, newest first: the structured list once the
     /// channel seeded it, the legacy records (already newest first, with no
     /// start time) otherwise.
-    pub(super) fn job_rows(&self) -> Vec<JobRow> {
+    pub(super) fn job_rows(&self, cx: &App) -> Vec<JobRow> {
         let mut rows: Vec<JobRow> = if self.desktop.jobs_ready() {
             self.desktop
                 .jobs()
                 .iter()
-                .map(JobRow::from_desktop)
+                .map(|job| JobRow::from_desktop(job, cx))
                 .collect()
         } else {
             self.activity.jobs.iter().map(JobRow::from_legacy).collect()
@@ -454,9 +494,14 @@ impl SessionView {
         }
     }
 
-    /// How many jobs run, of how many: the composer's Jobs chip.
+    /// How many jobs run, of how many: the composer's Jobs chip. Counting
+    /// reads the outcomes alone, so it needs no words and no reader.
     pub(super) fn job_tally(&self) -> JobTally {
-        JobTally::of(self.job_rows().iter().map(JobRow::outcome))
+        if self.desktop.jobs_ready() {
+            JobTally::of(self.desktop.jobs().iter().map(JobRow::desktop_outcome))
+        } else {
+            JobTally::of(self.activity.jobs.iter().map(Job::outcome))
+        }
     }
 
     /// What job `id`'s row shows of its output.
@@ -583,7 +628,7 @@ impl SessionView {
                     .map(|read| (job.id.clone(), read.output.clone()))
             });
             let jobs = self
-                .job_rows()
+                .job_rows(cx)
                 .iter()
                 .map(|row| {
                     let status = row.outcome.word();
@@ -641,6 +686,7 @@ pub(super) fn job_row(
     cancel: bool,
     tail: JobTail,
     view: &WeakEntity<SessionView>,
+    cx: &App,
 ) -> AnyElement {
     // The running marker is an icon, not a text glyph: `⧗` is missing from
     // the fonts of minimal Linux installs (WSLg) and drew as an empty box.
@@ -708,7 +754,7 @@ pub(super) fn job_row(
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::OctagonX))
-                    .tooltip("Cancel this job")
+                    .tooltip(language::text(cx, "session.agents.job.cancel"))
                     .on_click(move |_, _, cx| {
                         // Not a click on the row it sits in.
                         cx.stop_propagation();
@@ -726,7 +772,7 @@ pub(super) fn job_row(
             v_flex()
                 .gap_1()
                 .child(line)
-                .child(job_output_well(output, failure))
+                .child(job_output_well(output, failure, cx))
                 .into_any_element()
         }
         JobTail::Unavailable | JobTail::Folded => line.into_any_element(),
@@ -735,7 +781,11 @@ pub(super) fn job_row(
 
 /// A job's output tail: plain text (Gentle Shell strips terminal control
 /// sequences), oldest line first, with a marker when earlier output was cut.
-fn job_output_well(output: Option<(String, bool)>, failure: Option<Failure>) -> AnyElement {
+fn job_output_well(
+    output: Option<(String, bool)>,
+    failure: Option<Failure>,
+    cx: &App,
+) -> AnyElement {
     let well = v_flex()
         .debug_selector(|| "job-output".into())
         .ml(rems(18. / 16.))
@@ -749,17 +799,30 @@ fn job_output_well(output: Option<(String, bool)>, failure: Option<Failure>) -> 
         .font_family(ui::mono())
         .text_size(ui::code_rems(12.))
         .text_color(ui::muted());
-    let note = |text: &'static str| div().text_color(ui::faint()).child(text);
+    let note = |text: String| div().text_color(ui::faint()).child(text);
     match (output, failure) {
-        (_, Some(failure)) => well.child(note(match failure {
-            Failure::Gone => "This job's output is no longer available.",
-            Failure::Unavailable => "Gentle Shell can't read job output right now.",
-            Failure::Failed => "The output could not be read.",
-        })),
-        (None, None) => well.child(note("Reading the output…")),
-        (Some((text, _)), None) if text.trim().is_empty() => well.child(note("No output yet.")),
+        (_, Some(failure)) => well.child(note(language::text(
+            cx,
+            match failure {
+                Failure::Gone => "session.agents.job_output.gone",
+                Failure::Unavailable => "session.agents.job_output.unavailable",
+                Failure::Failed => "session.agents.job_output.failed",
+            },
+        ))),
+        (None, None) => well.child(note(language::text(
+            cx,
+            "session.agents.job_output.reading",
+        ))),
+        (Some((text, _)), None) if text.trim().is_empty() => {
+            well.child(note(language::text(cx, "session.agents.job_output.empty")))
+        }
         (Some((text, truncated)), None) => well
-            .when(truncated, |d| d.child(note("… earlier output not shown")))
+            .when(truncated, |d| {
+                d.child(note(language::text(
+                    cx,
+                    "session.agents.job_output.earlier_not_shown",
+                )))
+            })
             .children(
                 text.lines()
                     .map(|line| div().whitespace_nowrap().child(line.to_string())),
@@ -769,7 +832,8 @@ fn job_output_well(output: Option<(String, bool)>, failure: Option<Failure>) -> 
 }
 
 /// What a tab shows while it has nothing to list.
-pub(super) fn empty_state(icon: IconName, text: &'static str) -> AnyElement {
+pub(super) fn empty_state(icon: IconName, text: impl Into<SharedString>) -> AnyElement {
+    let text: SharedString = text.into();
     v_flex()
         .pt_10()
         .items_center()
@@ -1038,24 +1102,71 @@ impl SessionView {
         let selected_id = selected.map(|h| h.id().to_string());
         let tab = self.agents_panel.tab;
         let on_jobs = tab == AgentsTab::Jobs;
-        let jobs = self.job_rows();
+        let jobs = self.job_rows(cx);
         let (summary_line, running_now, count) = if on_jobs {
-            let running = jobs.iter().filter(|j| j.is_running()).count();
+            let running = jobs.iter().filter(|j| j.is_running()).count() as u64;
+            let finished = jobs.len() as u64 - running;
             (
-                format!("{running} running · {} finished", jobs.len() - running),
+                format!(
+                    "{running} {} · {finished} {}",
+                    plural(
+                        cx,
+                        running,
+                        "session.agents.count.running.one",
+                        "session.agents.count.running.other"
+                    ),
+                    plural(
+                        cx,
+                        finished,
+                        "session.agents.count.finished.one",
+                        "session.agents.count.finished.other"
+                    ),
+                ),
                 running > 0,
                 jobs.len(),
             )
         } else {
-            let running = helpers.iter().filter(|h| h.status() == "running").count();
-            let waiting = helpers.iter().filter(|h| h.status() == "waiting").count();
-            let queued = helpers.iter().filter(|h| h.status() == "queued").count();
-            let finished = helpers.iter().filter(|h| !h.is_active()).count();
+            let running = helpers.iter().filter(|h| h.status() == "running").count() as u64;
+            let waiting = helpers.iter().filter(|h| h.status() == "waiting").count() as u64;
+            let queued = helpers.iter().filter(|h| h.status() == "queued").count() as u64;
+            let finished = helpers.iter().filter(|h| !h.is_active()).count() as u64;
             let mut bits = vec![
-                format!("{running} running"),
-                format!("{waiting} waiting"),
-                format!("{queued} queued"),
-                format!("{finished} finished"),
+                format!(
+                    "{running} {}",
+                    plural(
+                        cx,
+                        running,
+                        "session.agents.count.running.one",
+                        "session.agents.count.running.other"
+                    )
+                ),
+                format!(
+                    "{waiting} {}",
+                    plural(
+                        cx,
+                        waiting,
+                        "session.agents.count.waiting.one",
+                        "session.agents.count.waiting.other"
+                    )
+                ),
+                format!(
+                    "{queued} {}",
+                    plural(
+                        cx,
+                        queued,
+                        "session.agents.count.queued.one",
+                        "session.agents.count.queued.other"
+                    )
+                ),
+                format!(
+                    "{finished} {}",
+                    plural(
+                        cx,
+                        finished,
+                        "session.agents.count.finished.one",
+                        "session.agents.count.finished.other"
+                    )
+                ),
             ];
             // Counts from the widget, or from a projection that carries them
             // (Gentle Shell 5.0.0); an older projection alone has none.
@@ -1066,11 +1177,34 @@ impl SessionView {
             if counted {
                 let turns: u64 = helpers.iter().filter_map(|h| h.turns()).sum();
                 let tools: u64 = helpers.iter().filter_map(|h| h.tool_calls()).sum();
-                bits.push(format!("{turns} turns"));
-                bits.push(format!("{tools} tools"));
+                bits.push(format!(
+                    "{turns} {}",
+                    plural(
+                        cx,
+                        turns,
+                        "session.agents.count.turns.one",
+                        "session.agents.count.turns.other"
+                    )
+                ));
+                bits.push(format!(
+                    "{tools} {}",
+                    plural(
+                        cx,
+                        tools,
+                        "session.agents.count.tools.one",
+                        "session.agents.count.tools.other"
+                    )
+                ));
             }
             (bits.join(" · "), running > 0, helpers.len())
         };
+
+        let title = language::text(cx, "session.agents.title");
+        let tab_agents = language::text(cx, "session.agents.tab.agents");
+        let tab_activity = language::text(cx, "session.agents.tab.activity");
+        let tab_jobs = language::text(cx, "session.agents.tab.jobs");
+        let no_subagents_text = language::text(cx, "session.agents.empty.subagents");
+        let no_jobs_text = language::text(cx, "session.agents.empty.jobs");
 
         let header = ui::screen_header()
             .child(Icon::new(IconName::Users).small().text_color(ui::muted()))
@@ -1080,7 +1214,7 @@ impl SessionView {
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ui::fg())
-                    .child("Agents"),
+                    .child(title),
             )
             .child(
                 div()
@@ -1116,7 +1250,7 @@ impl SessionView {
                     .on_click(cx.listener(|this, _, _, cx| this.close_agents(cx))),
             );
 
-        let tab_button = |id: &'static str, label: &'static str, tab: AgentsTab| {
+        let tab_button = |id: &'static str, label: String, tab: AgentsTab| {
             let active = self.agents_panel.tab == tab;
             div()
                 .id(id)
@@ -1144,16 +1278,15 @@ impl SessionView {
             .bg(ui::well())
             .border_1()
             .border_color(ui::border())
-            .child(tab_button("agents-tab", "Agents", AgentsTab::Agents))
-            .child(tab_button("activity-tab", "Activity", AgentsTab::Activity))
-            .child(tab_button("jobs-tab", "Jobs", AgentsTab::Jobs));
+            .child(tab_button("agents-tab", tab_agents, AgentsTab::Agents))
+            .child(tab_button(
+                "activity-tab",
+                tab_activity,
+                AgentsTab::Activity,
+            ))
+            .child(tab_button("jobs-tab", tab_jobs, AgentsTab::Jobs));
 
-        let no_subagents = || {
-            empty_state(
-                IconName::Bot,
-                "No subagents yet. When el Gentleman delegates work, helpers appear here live.",
-            )
-        };
+        let no_subagents = || empty_state(IconName::Bot, no_subagents_text.clone());
         let left_body = match tab {
             AgentsTab::Agents if helpers.is_empty() => no_subagents(),
             AgentsTab::Agents => {
@@ -1163,10 +1296,7 @@ impl SessionView {
                 Some(helper) => self.render_helper_activity(helper, cx),
                 None => no_subagents(),
             },
-            AgentsTab::Jobs if jobs.is_empty() => empty_state(
-                IconName::Activity,
-                "No background jobs yet. Commands the agent runs in the background show up here.",
-            ),
+            AgentsTab::Jobs if jobs.is_empty() => empty_state(IconName::Activity, no_jobs_text),
             AgentsTab::Jobs => {
                 let (cancel, view) = (self.desktop.cancel_job_supported(), cx.entity().downgrade());
                 v_flex()
@@ -1176,7 +1306,7 @@ impl SessionView {
                         div()
                             .px_3()
                             .py_1p5()
-                            .child(job_row(job, cancel, tail, &view))
+                            .child(job_row(job, cancel, tail, &view, cx))
                     }))
                     .into_any_element()
             }
@@ -1210,7 +1340,19 @@ impl SessionView {
             .border_l_1()
             .border_color(ui::border())
             .overflow_y_scroll()
-            .children(selected.map(|helper| self.render_agent_detail(&helper, now)));
+            .children(selected.map(|helper| self.render_agent_detail(&helper, now, cx)));
+
+        let stop_text = language::text(cx, "session.agents.stop");
+        let stop_tip = language::text(cx, "session.agents.stop.tooltip");
+        let ask_stop_text = language::text(cx, "session.agents.ask_to_stop");
+        let ask_stop_tip = language::text(cx, "session.agents.ask_to_stop.tooltip");
+        let filter_text = filter.label(cx);
+        let close_text = language::text(cx, "session.agents.close");
+        let transcript_text = if tab == AgentsTab::Activity {
+            language::text(cx, "session.agents.back_to_agents")
+        } else {
+            language::text(cx, "session.agents.open_transcript")
+        };
 
         let footer = h_flex()
             .px_4()
@@ -1234,9 +1376,11 @@ impl SessionView {
                                 .outline()
                                 .small()
                                 .icon(Icon::new(IconName::OctagonX))
-                                .label("Stop")
-                                .tooltip("Ask Gentle Shell to cancel this helper over the Desktop channel")
-                                .on_click(cx.listener(move |this, _, _, cx| this.stop_agent(&id, cx))),
+                                .label(stop_text.clone())
+                                .tooltip(stop_tip.clone())
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.stop_agent(&id, cx)),
+                                ),
                         )
                     } else {
                         d.child(
@@ -1245,9 +1389,11 @@ impl SessionView {
                                 .outline()
                                 .small()
                                 .icon(Icon::new(IconName::OctagonX))
-                                .label("Ask to stop")
-                                .tooltip("Gentle Shell stops helpers from its agent: this asks it to run subagent_cancel")
-                                .on_click(cx.listener(move |this, _, _, cx| this.ask_to_stop_agent(&id, cx))),
+                                .label(ask_stop_text.clone())
+                                .tooltip(ask_stop_tip.clone())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ask_to_stop_agent(&id, cx)
+                                })),
                         )
                     }
                 },
@@ -1258,7 +1404,7 @@ impl SessionView {
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::Funnel))
-                        .label(filter.label())
+                        .label(filter_text)
                         .selected(filter != AgentsFilter::All)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.agents_panel.filter = this.agents_panel.filter.next();
@@ -1271,7 +1417,7 @@ impl SessionView {
                 Button::new("agents-footer-close")
                     .ghost()
                     .small()
-                    .label("Close")
+                    .label(close_text)
                     .on_click(cx.listener(|this, _, _, cx| this.close_agents(cx))),
             )
             .when(!on_jobs, |d| {
@@ -1284,7 +1430,7 @@ impl SessionView {
                         } else {
                             IconName::MessageSquare
                         }))
-                        .label(if tab == AgentsTab::Activity { "Back to agents" } else { "Open transcript" })
+                        .label(transcript_text)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.agents_panel.tab = match this.agents_panel.tab {
                                 AgentsTab::Agents => AgentsTab::Activity,
@@ -1338,9 +1484,10 @@ impl SessionView {
                     Some(ThreadWatch {
                         thread: Some(thread),
                         ..
-                    }) if thread.items.is_empty() => {
-                        empty_state(IconName::MessageSquare, "This helper has no activity yet.")
-                    }
+                    }) if thread.items.is_empty() => empty_state(
+                        IconName::MessageSquare,
+                        language::text(cx, "session.agents.activity.empty"),
+                    ),
                     Some(ThreadWatch {
                         thread: Some(thread),
                         truncated,
@@ -1351,20 +1498,22 @@ impl SessionView {
                         ..
                     }) => empty_state(
                         IconName::MessageSquare,
-                        match failure {
-                            Failure::Gone => "Gentle Shell no longer keeps this helper's activity.",
-                            Failure::Unavailable => {
-                                "Gentle Shell can't read helper activity right now."
-                            }
-                            Failure::Failed => "This helper's activity could not be read.",
-                        },
+                        language::text(
+                            cx,
+                            match failure {
+                                Failure::Gone => "session.agents.activity.gone",
+                                Failure::Unavailable => "session.agents.activity.unavailable",
+                                Failure::Failed => "session.agents.activity.failed",
+                            },
+                        ),
                     ),
-                    Some(_) => {
-                        empty_state(IconName::MessageSquare, "Reading this helper's activity…")
-                    }
+                    Some(_) => empty_state(
+                        IconName::MessageSquare,
+                        language::text(cx, "session.agents.activity.reading"),
+                    ),
                     None => empty_state(
                         IconName::MessageSquare,
-                        "Gentle Shell has not published an activity thread for this helper.",
+                        language::text(cx, "session.agents.activity.none"),
                     ),
                 }
             }
@@ -1385,6 +1534,7 @@ impl SessionView {
                 .text_right()
                 .child(text)
         };
+        let agent_head = language::text(cx, "session.agents.column.agent");
         let head = h_flex()
             .px_3()
             .pb_1()
@@ -1392,11 +1542,23 @@ impl SessionView {
             .text_xs()
             .text_color(ui::faint())
             .child(div().w(rems(10. / 16.)).flex_shrink_0())
-            .child(div().flex_1().min_w_0().truncate().child("Agent"))
-            .child(column(72., "Status".into()))
-            .child(column(56., "Time".into()))
-            .child(column(40., "Turns".into()))
-            .child(column(40., "Tools".into()));
+            .child(div().flex_1().min_w_0().truncate().child(agent_head))
+            .child(column(
+                72.,
+                language::text(cx, "session.agents.column.status"),
+            ))
+            .child(column(
+                56.,
+                language::text(cx, "session.agents.column.time"),
+            ))
+            .child(column(
+                40.,
+                language::text(cx, "session.agents.column.turns"),
+            ))
+            .child(column(
+                40.,
+                language::text(cx, "session.agents.column.tools"),
+            ));
         let rows = helpers.iter().enumerate().map(|(ix, helper)| {
             let id = helper.id().to_string();
             let is_selected = selected == Some(helper.id());
@@ -1518,8 +1680,8 @@ impl SessionView {
             .into_any_element()
     }
 
-    fn render_agent_detail(&self, helper: &Helper, now: u64) -> AnyElement {
-        let field = |label: &'static str, value: String, mono: bool| {
+    fn render_agent_detail(&self, helper: &Helper, now: u64, cx: &App) -> AnyElement {
+        let field = |label: String, value: String, mono: bool| {
             v_flex().gap_1().child(ui::section_label(label)).child(
                 div()
                     .text_sm()
@@ -1530,7 +1692,7 @@ impl SessionView {
                     .child(value),
             )
         };
-        let stat = |label: &'static str, value: String| {
+        let stat = |label: String, value: String| {
             ui::card()
                 .flex_1()
                 .min_w_0()
@@ -1573,36 +1735,64 @@ impl SessionView {
                         h_flex()
                             .gap_2()
                             .child(stat(
-                                "Model",
-                                agent.model.clone().unwrap_or_else(|| "unavailable".into()),
+                                language::text(cx, "session.agents.detail.model"),
+                                agent.model.clone().unwrap_or_else(|| {
+                                    language::text(cx, "session.agents.unavailable")
+                                }),
                             ))
-                            .child(stat("Cost", format_cost(agent.usage.cost))),
+                            .child(stat(
+                                language::text(cx, "session.agents.detail.cost"),
+                                format_cost(agent.usage.cost),
+                            )),
                     )
                     .when(helper.live().is_some() || agent.turns.is_some(), |d| {
                         d.child(
                             h_flex()
                                 .gap_2()
-                                .child(stat("Time", duration(helper.elapsed_ms(now))))
-                                .child(stat("Turns", count(helper.turns())))
-                                .child(stat("Tools", count(helper.tool_calls()))),
+                                .child(stat(
+                                    language::text(cx, "session.agents.column.time"),
+                                    duration(helper.elapsed_ms(now)),
+                                ))
+                                .child(stat(
+                                    language::text(cx, "session.agents.column.turns"),
+                                    count(helper.turns()),
+                                ))
+                                .child(stat(
+                                    language::text(cx, "session.agents.column.tools"),
+                                    count(helper.tool_calls()),
+                                )),
                         )
                     })
                     .child(
-                        v_flex().gap_1().child(ui::section_label("Usage")).children(
-                            agent_usage_lines(agent)
-                                .into_iter()
-                                .map(|(label, value)| field(label, value, true)),
-                        ),
+                        v_flex()
+                            .gap_1()
+                            .child(ui::section_label(language::text(
+                                cx,
+                                "session.agents.detail.usage",
+                            )))
+                            .children(
+                                agent_usage_lines(agent, cx)
+                                    .into_iter()
+                                    .map(|(label, value)| field(label, value, true)),
+                            ),
                     )
                     .when_some(agent.thinking.clone(), |d, thinking| {
-                        d.child(field("Thinking", thinking, false))
+                        d.child(field(
+                            language::text(cx, "session.agents.detail.thinking"),
+                            thinking,
+                            false,
+                        ))
                     })
                     .child(field(
-                        "Last step",
+                        language::text(cx, "session.agents.detail.last_step"),
                         helper.last_step().unwrap_or_default(),
                         true,
                     ))
-                    .child(field("Id", agent.id.clone(), true))
+                    .child(field(
+                        language::text(cx, "session.agents.detail.id"),
+                        agent.id.clone(),
+                        true,
+                    ))
             }
             Helper::Legacy(task) => {
                 let s = &task.summary;
@@ -1634,9 +1824,18 @@ impl SessionView {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(stat("Time", duration(s.elapsed_ms(now))))
-                            .child(stat("Turns", s.turns.to_string()))
-                            .child(stat("Tools", s.tool_calls.to_string())),
+                            .child(stat(
+                                language::text(cx, "session.agents.column.time"),
+                                duration(s.elapsed_ms(now)),
+                            ))
+                            .child(stat(
+                                language::text(cx, "session.agents.column.turns"),
+                                s.turns.to_string(),
+                            ))
+                            .child(stat(
+                                language::text(cx, "session.agents.column.tools"),
+                                s.tool_calls.to_string(),
+                            )),
                     )
                     .when_some(s.error.clone(), |d, error| {
                         d.child(
@@ -1653,7 +1852,7 @@ impl SessionView {
                                         .text_size(rems(10. / 16.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(ui::danger())
-                                        .child("ERROR"),
+                                        .child(language::text(cx, "session.agents.detail.error")),
                                 )
                                 .child(
                                     div()
@@ -1665,21 +1864,35 @@ impl SessionView {
                         )
                     })
                     .when_some(s.last_step.clone(), |d, step| {
-                        d.child(field("Last step", step, true))
+                        d.child(field(
+                            language::text(cx, "session.agents.detail.last_step"),
+                            step,
+                            true,
+                        ))
                     })
                     .when_some(s.prompt.clone(), |d, prompt| {
                         d.child(
-                            v_flex().gap_1().child(ui::section_label("Task")).child(
-                                ui::well_box()
-                                    .px_3()
-                                    .py_2()
-                                    .text_color(ui::fg())
-                                    .whitespace_normal()
-                                    .child(prompt),
-                            ),
+                            v_flex()
+                                .gap_1()
+                                .child(ui::section_label(language::text(
+                                    cx,
+                                    "session.agents.detail.task",
+                                )))
+                                .child(
+                                    ui::well_box()
+                                        .px_3()
+                                        .py_2()
+                                        .text_color(ui::fg())
+                                        .whitespace_normal()
+                                        .child(prompt),
+                                ),
                         )
                     })
-                    .child(field("Id", s.id.clone(), true))
+                    .child(field(
+                        language::text(cx, "session.agents.detail.id"),
+                        s.id.clone(),
+                        true,
+                    ))
             }
         }
         .into_any_element()
@@ -1727,143 +1940,150 @@ impl SessionView {
             .px_1();
         if thread.dropped > 0 || truncated {
             let text = if thread.dropped > 0 {
-                format!("… {} earlier items dropped", thread.dropped)
+                format!(
+                    "… {} {}",
+                    thread.dropped,
+                    language::text(cx, "session.agents.thread.dropped")
+                )
             } else {
-                "… earlier items not shown".to_string()
+                format!(
+                    "… {}",
+                    language::text(cx, "session.agents.thread.not_shown")
+                )
             };
             column = column.child(div().text_xs().text_color(ui::faint()).child(text));
         }
         for (ix, item) in thread.items.iter().enumerate() {
-            column =
-                column.child(match item {
-                    ThreadItem::Text { text } => {
-                        let key = (first + ix, 0);
-                        let (shown, drawn) = shown_markdown(&self.diagrams, &env, text, &mut jobs);
-                        let state = {
-                            let mut cache = self.agents_panel.thread_markdown.borrow_mut();
-                            ensure_markdown_block(&mut cache.blocks, key, (&shown, drawn), cx);
-                            sync_markdown_block(&mut cache.blocks, key, (&shown, drawn), cx);
-                            cache.blocks[&key].0.clone()
-                        };
-                        div()
-                            .text_size(rems(14. / 16.))
-                            .text_color(ui::fg())
-                            .child(self.markdown_view(
-                                &state,
-                                text,
-                                ("thread-mermaid-install", key.0),
-                                (key.0, THREAD_BLOCK),
-                                cx,
-                            ))
+            column = column.child(match item {
+                ThreadItem::Text { text } => {
+                    let key = (first + ix, 0);
+                    let (shown, drawn) = shown_markdown(&self.diagrams, &env, text, &mut jobs);
+                    let state = {
+                        let mut cache = self.agents_panel.thread_markdown.borrow_mut();
+                        ensure_markdown_block(&mut cache.blocks, key, (&shown, drawn), cx);
+                        sync_markdown_block(&mut cache.blocks, key, (&shown, drawn), cx);
+                        cache.blocks[&key].0.clone()
+                    };
+                    div()
+                        .text_size(rems(14. / 16.))
+                        .text_color(ui::fg())
+                        .child(self.markdown_view(
+                            &state,
+                            text,
+                            ("thread-mermaid-install", key.0),
+                            (key.0, THREAD_BLOCK),
+                            cx,
+                        ))
+                        .into_any_element()
+                }
+                ThreadItem::Thinking { text } => {
+                    thought_text(text.trim().to_string().into()).into_any_element()
+                }
+                ThreadItem::Note { text } => div()
+                    .text_xs()
+                    .text_color(ui::muted())
+                    .child(text.clone())
+                    .into_any_element(),
+                ThreadItem::Tool {
+                    name,
+                    args,
+                    running,
+                    is_error,
+                    output,
+                } => {
+                    let key = (id.clone(), ix);
+                    let open = self.agents_panel.expanded_tools.contains(&key);
+                    let status: AnyElement = if *running {
+                        ui::spinner(Size::XSmall, ui::accent()).into_any_element()
+                    } else if *is_error {
+                        Icon::new(IconName::X)
+                            .xsmall()
+                            .text_color(ui::danger())
                             .into_any_element()
-                    }
-                    ThreadItem::Thinking { text } => {
-                        thought_text(text.trim().to_string().into()).into_any_element()
-                    }
-                    ThreadItem::Note { text } => div()
-                        .text_xs()
-                        .text_color(ui::muted())
-                        .child(text.clone())
-                        .into_any_element(),
-                    ThreadItem::Tool {
-                        name,
-                        args,
-                        running,
-                        is_error,
-                        output,
-                    } => {
-                        let key = (id.clone(), ix);
-                        let open = self.agents_panel.expanded_tools.contains(&key);
-                        let status: AnyElement = if *running {
-                            ui::spinner(Size::XSmall, ui::accent()).into_any_element()
-                        } else if *is_error {
-                            Icon::new(IconName::X)
-                                .xsmall()
-                                .text_color(ui::danger())
-                                .into_any_element()
-                        } else {
-                            Icon::new(IconName::Check)
-                                .xsmall()
-                                .text_color(ui::success())
-                                .into_any_element()
-                        };
-                        let body = output.clone().unwrap_or_default();
-                        let (shown, hidden) = ui::tail(&body, if open { 40 } else { 3 });
-                        ui::card()
-                            .overflow_hidden()
-                            .child(
-                                h_flex()
-                                    .id(SharedString::from(format!("thread-{id}-{ix}")))
-                                    .px_3()
-                                    .py_1p5()
-                                    .gap_2()
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .hover(|d| d.bg(ui::surface_hover()))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if !this.agents_panel.expanded_tools.remove(&key) {
-                                            this.agents_panel.expanded_tools.insert(key.clone());
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        Icon::new(if open {
-                                            IconName::ChevronDown
-                                        } else {
-                                            IconName::ChevronRight
-                                        })
-                                        .xsmall()
-                                        .text_color(ui::faint()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(ui::champagne())
-                                            .child(name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .whitespace_nowrap()
-                                            .font_family(ui::mono())
-                                            .text_size(ui::code_rems(12.))
-                                            .text_color(ui::muted())
-                                            .child(ThreadItem::tool_subject(args)),
-                                    )
-                                    .child(status),
-                            )
-                            .when(!shown.trim().is_empty(), |d| {
-                                d.child(
-                                    v_flex()
-                                        .px_3()
-                                        .py_1p5()
-                                        .border_t_1()
-                                        .border_color(ui::border())
-                                        .bg(ui::well())
+                    } else {
+                        Icon::new(IconName::Check)
+                            .xsmall()
+                            .text_color(ui::success())
+                            .into_any_element()
+                    };
+                    let body = output.clone().unwrap_or_default();
+                    let (shown, hidden) = ui::tail(&body, if open { 40 } else { 3 });
+                    ui::card()
+                        .overflow_hidden()
+                        .child(
+                            h_flex()
+                                .id(SharedString::from(format!("thread-{id}-{ix}")))
+                                .px_3()
+                                .py_1p5()
+                                .gap_2()
+                                .text_xs()
+                                .cursor_pointer()
+                                .hover(|d| d.bg(ui::surface_hover()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.agents_panel.expanded_tools.remove(&key) {
+                                        this.agents_panel.expanded_tools.insert(key.clone());
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    Icon::new(if open {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .xsmall()
+                                    .text_color(ui::faint()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(ui::champagne())
+                                        .child(name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
                                         .font_family(ui::mono())
                                         .text_size(ui::code_rems(12.))
                                         .text_color(ui::muted())
-                                        .when(hidden > 0, |d| {
-                                            d.child(
-                                                div()
-                                                    .text_color(ui::faint())
-                                                    .child(format!("… {hidden} more lines")),
-                                            )
-                                        })
-                                        .children(shown.lines().map(|l| {
-                                            div().whitespace_nowrap().child(l.to_string())
-                                        })),
+                                        .child(ThreadItem::tool_subject(args)),
                                 )
-                            })
-                            .into_any_element()
-                    }
-                    ThreadItem::Other => div().into_any_element(),
-                });
+                                .child(status),
+                        )
+                        .when(!shown.trim().is_empty(), |d| {
+                            d.child(
+                                v_flex()
+                                    .px_3()
+                                    .py_1p5()
+                                    .border_t_1()
+                                    .border_color(ui::border())
+                                    .bg(ui::well())
+                                    .overflow_hidden()
+                                    .font_family(ui::mono())
+                                    .text_size(ui::code_rems(12.))
+                                    .text_color(ui::muted())
+                                    .when(hidden > 0, |d| {
+                                        d.child(div().text_color(ui::faint()).child(format!(
+                                            "… {hidden} {}",
+                                            language::text(cx, "session.agents.thread.more_lines")
+                                        )))
+                                    })
+                                    .children(
+                                        shown.lines().map(|l| {
+                                            div().whitespace_nowrap().child(l.to_string())
+                                        }),
+                                    ),
+                            )
+                        })
+                        .into_any_element()
+                }
+                ThreadItem::Other => div().into_any_element(),
+            });
         }
         self.draw_diagrams(jobs, cx);
         column.into_any_element()
@@ -1897,6 +2117,7 @@ fn kind_chip(text: String) -> Div {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::TestAppContext;
     use pi_rpc::desktop_rpc::{DesktopAgent, DesktopAgentStep, DesktopAgentUsage};
 
     use super::agent_usage_lines;
@@ -1918,8 +2139,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn usage_lines_report_tokens_and_honest_unavailable_breakdown() {
+    #[gpui::test]
+    fn usage_lines_report_tokens_and_honest_unavailable_breakdown(cx: &mut TestAppContext) {
         let full = agent(
             Some("anthropic/claude-sonnet-4"),
             DesktopAgentUsage {
@@ -1931,12 +2152,17 @@ mod tests {
                 reasoning: Some(4000),
             },
         );
-        let lines = agent_usage_lines(&full);
-        assert_eq!(lines[0], ("Tokens", "15.2k".to_string()));
-        assert_eq!(lines[1], ("Input", "12k".to_string()));
-        assert_eq!(lines[2], ("Output", "3.2k".to_string()));
-        assert_eq!(lines[3], ("Cache read", "5k".to_string()));
-        assert_eq!(lines[4], ("Reasoning", "4k".to_string()));
+        let lines = cx.read(|cx| agent_usage_lines(&full, cx));
+        assert_eq!(lines[0].0, "Tokens");
+        assert_eq!(lines[0].1, "15.2k");
+        assert_eq!(lines[1].0, "Input");
+        assert_eq!(lines[1].1, "12k");
+        assert_eq!(lines[2].0, "Output");
+        assert_eq!(lines[2].1, "3.2k");
+        assert_eq!(lines[3].0, "Cache read");
+        assert_eq!(lines[3].1, "5k");
+        assert_eq!(lines[4].0, "Reasoning");
+        assert_eq!(lines[4].1, "4k");
 
         // Breakdown absent: honest "unavailable", never invented zeroes.
         let partial = agent(
@@ -1950,8 +2176,8 @@ mod tests {
                 reasoning: None,
             },
         );
-        let lines = agent_usage_lines(&partial);
-        assert_eq!(lines[0], ("Tokens", "0".to_string()));
+        let lines = cx.read(|cx| agent_usage_lines(&partial, cx));
+        assert_eq!(lines[0].1, "0");
         assert_eq!(lines[1].1, "unavailable");
         assert_eq!(lines[2].1, "unavailable");
         assert_eq!(lines[3].1, "unavailable");

@@ -21,6 +21,7 @@
 
 use std::collections::VecDeque;
 
+use gpui_kit::App;
 use pi_rpc::desktop_rpc::{
     AgentDefinitions, AuthStatus, BackgroundPolicy, BackgroundSubagents, Capabilities,
     DesktopErrorCode, DesktopMethod, DesktopRecord, DesktopResponse, DesktopRpcError,
@@ -30,6 +31,7 @@ use pi_rpc::desktop_rpc::{
 };
 
 use super::Send;
+use crate::shared::language;
 
 /// Identifies one queued read; never rewound, so a ticket from before a reset
 /// never matches.
@@ -157,17 +159,42 @@ pub(crate) enum ReadFailure {
     Failure(String),
 }
 
+/// The text a read's failure is said in: the interface language is read where
+/// there is an `&App`, so [`ReadFailure`] stays pure data.
+pub(crate) struct Words {
+    not_offered: String,
+    timeout: String,
+    dropped: String,
+    failed_prefix: String,
+}
+
+impl Words {
+    pub(crate) fn read(cx: &App) -> Self {
+        Self {
+            not_offered: language::text(cx, "session.state.reads.not_offered"),
+            timeout: language::text(cx, "session.state.reads.timeout"),
+            dropped: language::text(cx, "session.state.reads.dropped"),
+            failed_prefix: language::text(cx, "session.state.reads.failed_prefix"),
+        }
+    }
+}
+
 impl ReadFailure {
+    /// The words a failure's message is made of. A screen outside this feature
+    /// holds a [`ReadFailure`] but cannot name this type, so it asks for the
+    /// words here.
+    pub(crate) fn words(cx: &App) -> Words {
+        Words::read(cx)
+    }
+
     /// What a screen says about it.
-    pub(crate) fn message(&self) -> String {
+    pub(crate) fn message(&self, words: &Words) -> String {
         match self {
-            Self::NotOffered | Self::Unsupported => {
-                "This Gentle Shell does not offer that over Desktop.".to_string()
-            }
+            Self::NotOffered | Self::Unsupported => words.not_offered.clone(),
             Self::Refused { message, .. } => message.clone(),
-            Self::Timeout => "Gentle Shell did not answer in time.".to_string(),
-            Self::Dropped => "Gentle Shell restarted before it answered.".to_string(),
-            Self::Failure(error) => format!("The request failed ({error})."),
+            Self::Timeout => words.timeout.clone(),
+            Self::Dropped => words.dropped.clone(),
+            Self::Failure(error) => format!("{} ({error}).", words.failed_prefix),
         }
     }
 
