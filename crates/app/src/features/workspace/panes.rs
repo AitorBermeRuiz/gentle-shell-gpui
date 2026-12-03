@@ -1,6 +1,7 @@
 //! Pane creation, preview placement, focus, splits, closing and swapping.
 
 use super::*;
+use crate::shared::language;
 
 impl Workspace {
     /// Puts a freshly built file, diff or history pane in the current tab: it
@@ -390,14 +391,9 @@ impl Workspace {
         let Some(factory) = factory else {
             window.push_notification(
                 Notification::info(format!(
-                    "{} panes are not available in this build.",
-                    match kind {
-                        PaneKind::File => "File",
-                        PaneKind::History => "Git",
-                        PaneKind::Canvas => "Canvas",
-                        PaneKind::Tower => "Tower",
-                        _ => "Terminal",
-                    }
+                    "{} {}",
+                    super::sidebars::pane_kind_name(kind, cx),
+                    language::text(cx, "workspace.pane_kind.unavailable")
                 )),
                 cx,
             );
@@ -569,14 +565,20 @@ impl Workspace {
             };
             window.push_notification(
                 Notification::warning(format!(
-                    "Folder not found: {}. The {} opened in {} instead.",
+                    "{} {}. {} {} {} {}",
+                    language::text(cx, "workspace.restore.missing.prefix"),
                     saved.cwd.display(),
-                    match saved.kind {
-                        PaneKind::History => "Git pane",
-                        PaneKind::Tower => "Tower pane",
-                        _ => "terminal",
-                    },
-                    instead.display()
+                    language::text(
+                        cx,
+                        match saved.kind {
+                            PaneKind::History => "workspace.restore.missing.git",
+                            PaneKind::Tower => "workspace.restore.missing.tower",
+                            _ => "workspace.restore.missing.terminal",
+                        }
+                    ),
+                    language::text(cx, "workspace.restore.missing.opened_in"),
+                    instead.display(),
+                    language::text(cx, "workspace.restore.missing.instead")
                 )),
                 cx,
             );
@@ -1194,35 +1196,73 @@ impl Workspace {
                 .join(", ")
         };
         let title = match (unsaved.len(), busy.len()) {
-            (0, 1) => format!("Stop {} and close it?", names(&busy)),
-            (0, n) => format!("Stop {n} agents and close them?"),
-            (1, 0) => format!("Close {} without saving?", names(&unsaved)),
-            (n, 0) => format!("Close {n} files without saving?"),
-            _ => "Close unsaved files and working agents?".to_string(),
+            (0, 1) => format!(
+                "{} {} {}",
+                language::text(cx, "workspace.close.stop_one.prefix"),
+                names(&busy),
+                language::text(cx, "workspace.close.stop_one.suffix")
+            ),
+            (0, n) => format!(
+                "{} {n} {}",
+                language::text(cx, "workspace.close.stop_many.prefix"),
+                language::text(cx, "workspace.close.stop_many.suffix")
+            ),
+            (1, 0) => format!(
+                "{} {} {}",
+                language::text(cx, "workspace.close.unsaved_one.prefix"),
+                names(&unsaved),
+                language::text(cx, "workspace.close.unsaved_one.suffix")
+            ),
+            (n, 0) => format!(
+                "{} {n} {}",
+                language::text(cx, "workspace.close.unsaved_many.prefix"),
+                language::text(cx, "workspace.close.unsaved_many.suffix")
+            ),
+            _ => language::text(cx, "workspace.close.mixed"),
         };
+        // The alert's build closure is `Fn`: the title and buttons are cloned.
         let mut lines = Vec::new();
         if !unsaved.is_empty() {
             lines.push(format!(
-                "Unsaved edits in {} are lost. {} saves first.",
+                "{} {} {} {} {}",
+                language::text(cx, "workspace.close.unsaved.prefix"),
                 names(&unsaved),
-                ui::shortcut("S")
+                language::text(cx, "workspace.close.unsaved.lost"),
+                ui::shortcut("S"),
+                language::text(cx, "workspace.close.unsaved.saves")
             ));
         }
         if !busy.is_empty() {
             lines.push(format!(
-                "{} {} working or waiting for your answer; closing stops {}. The \
-                 conversation is kept: {} reopens it.",
+                "{} {} {} {}. {}: {} {}",
                 names(&busy),
-                if busy.len() == 1 { "is" } else { "are" },
-                if busy.len() == 1 { "it" } else { "them" },
+                language::text(
+                    cx,
+                    if busy.len() == 1 {
+                        "workspace.close.busy.is"
+                    } else {
+                        "workspace.close.busy.are"
+                    }
+                ),
+                language::text(cx, "workspace.close.busy.working"),
+                language::text(
+                    cx,
+                    if busy.len() == 1 {
+                        "workspace.close.busy.it"
+                    } else {
+                        "workspace.close.busy.them"
+                    }
+                ),
+                language::text(cx, "workspace.close.kept"),
                 closed::reopen_keys(cx),
+                language::text(cx, "workspace.close.reopens")
             ));
         }
         let description = lines.join(" ");
         let ok = if busy.is_empty() {
-            "Close without saving"
+            language::text(cx, "workspace.close.ok_unsaved")
         } else {
-            "Stop and close"
+            language::text(cx, "workspace.close.ok_busy")
         };
         let this = cx.entity().downgrade();
         let then = Rc::new(then);
@@ -1231,7 +1271,7 @@ impl Workspace {
             alert
                 .title(title.clone())
                 .description(description.clone())
-                .ok_text(ok)
+                .ok_text(ok.clone())
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
@@ -1357,7 +1397,7 @@ impl Workspace {
                     .focused
                     .min(saved.layout.leaves().len().saturating_sub(1)),
             )
-            .map(super::sidebars::saved_title)
+            .map(|pane| super::sidebars::saved_title(pane, cx))
             .unwrap_or_default();
         if let Some(closed) = closed::Closed::unbuilt(space, tab_id, index, pinned, saved, title) {
             if self.closed.len() == closed::KEEP {

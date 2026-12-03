@@ -1,6 +1,7 @@
 //! `Render` for the workspace window.
 
 use super::*;
+use crate::shared::language;
 
 /// The title bar's height; overlay screens open below it.
 pub(super) const TITLE_BAR_HEIGHT: f32 = 36.;
@@ -95,7 +96,7 @@ impl Workspace {
             }
         }))
         .tooltip(|window, cx| {
-            Tooltip::new("Drag to resize · double-click to reset").build(window, cx)
+            Tooltip::new(language::text(cx, "workspace.sidebar.resize")).build(window, cx)
         })
     }
 
@@ -533,7 +534,10 @@ impl Render for Workspace {
                                         d.child(
                                             h_flex()
                                                 .gap_1()
-                                                .child(ui::chip("PANE", ui::petal()))
+                                                .child(ui::chip(
+                                                    language::text(cx, "workspace.pane_mode"),
+                                                    ui::petal(),
+                                                ))
                                                 .child(ui::kbd("esc")),
                                         )
                                         .child(
@@ -615,7 +619,7 @@ impl Render for Workspace {
                                             .xsmall()
                                             .icon(Icon::new(IconName::Command))
                                             .tooltip(ui::with_action_keys(
-                                                "Commands",
+                                                &language::text(cx, "workspace.palette.commands"),
                                                 &OpenPalette,
                                                 None,
                                                 cx,
@@ -644,13 +648,16 @@ impl Render for Workspace {
                                                     },
                                                 ))
                                                 .tooltip(ui::with_action_keys(
-                                                    if self.sidebar_visible
-                                                        && !self.files_sidebar_motion.suspended
-                                                    {
-                                                        "Hide Files sidebar"
-                                                    } else {
-                                                        "Show Files sidebar"
-                                                    },
+                                                    &language::text(
+                                                        cx,
+                                                        if self.sidebar_visible
+                                                            && !self.files_sidebar_motion.suspended
+                                                        {
+                                                            "workspace.sidebar.files_hide"
+                                                        } else {
+                                                            "workspace.sidebar.files_show"
+                                                        },
+                                                    ),
                                                     &ToggleSidebar,
                                                     None,
                                                     cx,
@@ -821,7 +828,10 @@ impl Render for Workspace {
                                             .ghost()
                                             .xsmall()
                                             .icon(Icon::new(IconName::X))
-                                            .tooltip("Hide tool")
+                                            .tooltip(language::text(
+                                                cx,
+                                                "workspace.sidebar.hide_tool",
+                                            ))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.toggle_sidebar(window, cx);
                                             })),
@@ -968,7 +978,7 @@ impl Workspace {
                         .xsmall()
                         .icon(Icon::new(IconName::Smartphone))
                         .when(open, |b| b.text_color(ui::petal()))
-                        .tooltip("Devices: simulators and emulators")
+                        .tooltip(language::text(cx, "workspace.devices.tooltip"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.devices.update(cx, |panel, cx| panel.toggle(cx))
                         })),

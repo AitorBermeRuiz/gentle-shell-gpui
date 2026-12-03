@@ -11,6 +11,7 @@ use crate::features::browser::{
 };
 use crate::features::palette::{BrowserCard, CardCommand};
 use crate::shared::floating;
+use crate::shared::language;
 use gentle_core::browser::CardLayout;
 use gentle_core::web::same_page;
 use gpui_kit::component::popover::{Popover, PopoverState};
@@ -186,7 +187,7 @@ impl Workspace {
             .iter()
             .find_map(|stage| design(stage, cx))
             .or_else(|| self.stage_for(&url, cx).map(|(_, panel)| panel));
-        let label = Some("Design canvas".to_string());
+        let label = Some(language::text(cx, "workspace.browser.design_canvas"));
         match (card, canvas) {
             (Some(entity), CanvasNotice::Open { .. }) => {
                 entity.update(cx, |panel, cx| panel.navigate(url, label, cx))
@@ -853,7 +854,10 @@ impl Workspace {
                 let (title, mut status) = stage.summary.clone();
                 let suspended = stage.panel.read(cx).responsive_suspended();
                 if suspended {
-                    status.push_str(" · Suspended by layout");
+                    status.push_str(&format!(
+                        " · {}",
+                        language::text(cx, "workspace.browser.suspended")
+                    ));
                 }
                 TrayRow {
                     id: stage.id,
@@ -935,7 +939,7 @@ fn tray_panel(
                 .text_size(rems(13. / 16.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ui::fg())
-                .child("Pages"),
+                .child(language::text(cx, "workspace.browser.pages")),
         )
         .child(div().flex_1())
         .when(any_shown, |d| {
@@ -952,7 +956,7 @@ fn tray_panel(
                     .text_color(ui::muted())
                     .cursor_pointer()
                     .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
-                    .child("Hide all")
+                    .child(language::text(cx, "workspace.browser.hide_all"))
                     .on_click(move |_, _, cx| {
                         let _ = workspace.update(cx, |this, cx| this.hide_all_stages(cx));
                     }),
@@ -1038,7 +1042,11 @@ fn tray_panel(
                             } else {
                                 IconName::Eye
                             }))
-                            .tooltip(if shown { "Hide" } else { "Show" })
+                            .tooltip(if shown {
+                                language::text(cx, "workspace.browser.hide")
+                            } else {
+                                language::text(cx, "workspace.browser.show")
+                            })
                             .on_click(move |_, window, cx| {
                                 let _ = toggle.update(cx, |this, cx| {
                                     this.set_stage_shown(id, !shown, window, cx)
@@ -1050,7 +1058,7 @@ fn tray_panel(
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
-                            .tooltip("Close")
+                            .tooltip(language::text(cx, "workspace.browser.close"))
                             .on_click(move |_, window, cx| {
                                 let _ =
                                     close.update(cx, |this, cx| this.remove_stage(id, window, cx));
@@ -1113,7 +1121,10 @@ impl RenderOnce for TrayTrigger {
             .hover(|s| s.bg(ui::surface_hover()))
             .when(self.open, |d| d.bg(ui::surface_hover()))
             .when(!self.open, |d| {
-                d.tooltip(|window, cx| Tooltip::new("Pages agents opened").build(window, cx))
+                d.tooltip(|window, cx| {
+                    Tooltip::new(language::text(cx, "workspace.browser.pages_opened"))
+                        .build(window, cx)
+                })
             })
             .child(Icon::new(IconName::Globe).small())
             .child(

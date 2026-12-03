@@ -16,6 +16,7 @@ use super::{Pending, Scope, SessionsEvent, SessionsView, Source};
 use crate::features::session::{
     READ_DECIDE_WAIT, ReadFailure, ReadOutcome, ReadRequest, ReadSupport, SessionView,
 };
+use crate::shared::language;
 
 fn same_file(a: &Path, b: &Path) -> bool {
     a == b || matches!((dunce::canonicalize(a), dunce::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
@@ -127,9 +128,8 @@ impl SessionsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search by name, first message or path")
-        });
+        let placeholder = language::text(cx, "sessions.filter.placeholder");
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let mut subscriptions = vec![cx.subscribe_in(
             &filter,
             window,
@@ -309,9 +309,7 @@ impl SessionsView {
             (Some(Pending::List { .. }), _) => self.use_files(cx),
             (Some(Pending::Switch { .. }), ReadOutcome::Switched(result)) => {
                 if result.cancelled {
-                    self.error = Some(
-                        "An extension cancelled the switch; this tab keeps its session.".into(),
-                    );
+                    self.error = Some(language::text(cx, "sessions.error.switch_cancelled"));
                 } else {
                     // The tab replaced its session (or already ran it).
                     cx.emit(SessionsEvent::Close);
@@ -321,7 +319,7 @@ impl SessionsView {
                 if opens_elsewhere(&failure, scope) {
                     self.open_from_file(entry, cx);
                 } else {
-                    self.error = Some(failure.message());
+                    self.error = Some(failure.message(&ReadFailure::words(cx)));
                 }
             }
             _ => {}
@@ -470,10 +468,7 @@ impl SessionsView {
             let _ = this.update(cx, |this, cx| match found {
                 Some(session) => this.open(&session, cx),
                 None => {
-                    this.error = Some(
-                        "That session belongs to another project, and its file was not found to open it in a new tab."
-                            .into(),
-                    );
+                    this.error = Some(language::text(cx, "sessions.error.file_not_found"));
                     cx.notify();
                 }
             });

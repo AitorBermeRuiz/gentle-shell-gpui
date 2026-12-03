@@ -41,6 +41,7 @@ use crate::features::workspaces::{
     self, Badge, LayoutPreset, LayoutProfiles, LayoutTool, SavedPane, SavedState, SavedTab,
     SavedWorkspace, TabLayout, ToolPlacement,
 };
+use crate::shared::language;
 use crate::shared::pane::{
     AskAgent, CloseViewer, OpenCommitDiff, OpenTerminalAt, PaneDirection, PaneFactories, PaneId,
     PaneItem, PaneKind, PaneTree, ShowInPane, SplitAxis,
@@ -220,7 +221,7 @@ impl Pane {
         let title = (self.item.title)(cx);
         let (running, needs_you, todo) = self.session.as_ref().map_or((false, false, None), |s| {
             let s = s.read(cx);
-            (s.is_running(), s.needs_you(), s.todo_brief())
+            (s.is_running(), s.needs_you(), s.todo_brief(cx))
         });
         let changed = title != self.title
             || running != self.running
@@ -653,7 +654,10 @@ impl Workspace {
                 }
             })
             .collect();
-        let tab_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search tabs"));
+        let tab_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "workspace.tabs.search_placeholder"))
+        });
         let music = cx.new(|cx| Music::new(window, cx));
         let devices = cx.new(DevicePanel::new);
         let mut lifecycle = vec![
@@ -680,6 +684,14 @@ impl Workspace {
             cx.observe_global::<crate::features::app_update::AppUpdate>(|_, cx| cx.notify()),
             // The water reminder paints over the window while it shows.
             cx.observe_global::<crate::features::hydration::Hydration>(|_, cx| cx.notify()),
+            // A language chosen later is read again where the tab bar kept what
+            // it last read (a title, a brief, the tab search's prompt): the
+            // title poll would get to the titles a second later, and the
+            // prompt it never reaches. The window is here for the prompt,
+            // which is only replaced through one.
+            cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
+                this.refresh_language(window, cx)
+            }),
             // Keep a multi-stage grid filling the window as it resizes. A
             // lone card keeps whatever size the user gave it.
             cx.observe_window_bounds(window, |this, window, cx| {
@@ -816,6 +828,7 @@ impl Workspace {
         if crate::features::setup::first_run() {
             this.open_welcome(None, window, cx);
         } else {
+            let words = crate::features::setup::Words::read(cx);
             cx.spawn_in(window, async move |this, cx| {
                 // Not while the first agent's backend boots: on a cold disk the
                 // checks (`gentle-shell --version` is another Node start) slow
@@ -845,7 +858,10 @@ impl Workspace {
                     }
                     cx.background_executor().timer(POLL).await;
                 }
-                let probe = cx.background_executor().spawn(async { Probe::run() }).await;
+                let probe = cx
+                    .background_executor()
+                    .spawn(async move { Probe::run(&words) })
+                    .await;
                 if !probe.needs_onboarding() {
                     return;
                 }
