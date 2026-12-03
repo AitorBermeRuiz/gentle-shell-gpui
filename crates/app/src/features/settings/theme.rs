@@ -312,7 +312,7 @@ impl SettingsView {
                     .collect();
                 let motion_tooltip =
                     language::text(cx, "settings.appearance.theme.scene_motion_tooltip");
-                // One line, like the other rows: what the choice does, or why
+                // What the choice does, or why
                 // the power state overrides it; the rules sit in the tooltip.
                 let note = language::text(
                     cx,
@@ -345,11 +345,11 @@ impl SettingsView {
                             h_flex()
                                 .flex_1()
                                 .min_w_0()
+                                .items_start()
                                 .gap_1()
                                 .child(
                                     div()
                                         .min_w_0()
-                                        .truncate()
                                         .text_xs()
                                         .text_color(ui::faint())
                                         .child(note),
@@ -382,6 +382,7 @@ impl SettingsView {
             h_flex()
                 .pb_2()
                 .gap_3()
+                .items_start()
                 .child(
                     div()
                         .w(rems(120. / 16.))
@@ -405,7 +406,6 @@ impl SettingsView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
                         .text_xs()
                         .text_color(ui::faint())
                         .child(language::text(cx, kisses_summary_key(choice))),
@@ -420,6 +420,7 @@ impl SettingsView {
             h_flex()
                 .pb_2()
                 .gap_3()
+                .items_start()
                 .child(
                     div()
                         .w(rems(120. / 16.))
@@ -453,7 +454,6 @@ impl SettingsView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
                         .text_xs()
                         .text_color(ui::faint())
                         .child(language::text(cx, borders_summary_key(choice))),
