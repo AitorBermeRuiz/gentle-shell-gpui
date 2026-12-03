@@ -112,18 +112,26 @@ impl Catalog {
     /// A key is a stable dotted name (`settings.language.title`), not the
     /// English sentence, so rewording English does not invalidate translations.
     pub fn text<'a>(&'a self, locale: &str, key: &'a str) -> &'a str {
+        self.lookup(locale, key).unwrap_or_else(|| {
+            // Only a key missing from the English file gets here, which a test
+            // rules out for every key the app ships.
+            debug_assert!(false, "no text for `{key}` in its default language");
+            key
+        })
+    }
+
+    /// [`Catalog::text`] for a key that may not exist: the text in `locale`,
+    /// else in English, else `None`. For keys built from an id at run time
+    /// (an action's name), where a missing one means "show the plain name".
+    pub fn lookup(&self, locale: &str, key: &str) -> Option<&str> {
         let locale = normalize(locale);
-        for code in [locale.as_str(), DEFAULT] {
-            if let Some(text) = self.texts.get(code).and_then(|texts| texts.get(key))
-                && !text.is_empty()
-            {
-                return text;
-            }
-        }
-        // Only a key missing from the English file gets here, which a test
-        // rules out for every key the app ships.
-        debug_assert!(false, "no text for `{key}` in its default language");
-        key
+        [locale.as_str(), DEFAULT].into_iter().find_map(|code| {
+            self.texts
+                .get(code)
+                .and_then(|texts| texts.get(key))
+                .map(String::as_str)
+                .filter(|text| !text.is_empty())
+        })
     }
 }
 
@@ -207,6 +215,26 @@ mod tests {
             },
         ]);
         assert_eq!(catalog.text("es", TITLE), "Interface language");
+    }
+
+    #[test]
+    fn a_key_built_at_run_time_is_found_or_reported_missing() {
+        let catalog = Catalog::new(&[
+            Language {
+                code: "en",
+                name: "English",
+                texts: r#"{"a": "A", "b": "B"}"#,
+            },
+            Language {
+                code: "es",
+                name: "Español",
+                texts: r#"{"a": "Á", "b": ""}"#,
+            },
+        ]);
+        assert_eq!(catalog.lookup("es", "a"), Some("Á"));
+        assert_eq!(catalog.lookup("es", "b"), Some("B"));
+        assert_eq!(catalog.lookup("fr", "a"), Some("A"));
+        assert_eq!(catalog.lookup("es", "missing"), None);
     }
 
     #[test]

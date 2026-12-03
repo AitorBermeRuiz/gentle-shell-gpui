@@ -42,6 +42,15 @@ pub fn text(cx: &App, key: &'static str) -> String {
     catalog().text(&code(cx), key).to_string()
 }
 
+/// The text for a key built at run time (from an id), or `fallback` when no
+/// language has it: an item without a translation keeps its plain name.
+pub fn text_or(cx: &App, key: &str, fallback: &str) -> String {
+    catalog()
+        .lookup(&code(cx), key)
+        .unwrap_or(fallback)
+        .to_string()
+}
+
 /// Choose and save the language. Written at once (a click, a small file), so
 /// writes can't land out of order.
 pub fn set_language(language: &str, cx: &mut App) {

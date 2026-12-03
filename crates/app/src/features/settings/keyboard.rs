@@ -106,6 +106,11 @@ fn display_keys(keys: &str) -> String {
         .join(" ")
 }
 
+/// An action's name in the interface language; the id stays as it is.
+fn action_title(row: &ActionRow, cx: &App) -> String {
+    language::text_or(cx, &core_keymap::action_text_key(&row.action), &row.label)
+}
+
 impl SettingsView {
     /// One keystroke while "Change" waits: Esc cancels, a modifier alone
     /// waits for its key, anything else becomes the new keys. Returns
@@ -146,7 +151,7 @@ impl SettingsView {
         self.keymap.error = None;
         self.keymap.capture = Some(Capture {
             action: row.action.clone(),
-            label: row.label.clone(),
+            label: action_title(row, cx),
             context: row.context.clone(),
             keys: None,
             conflict: None,
@@ -252,7 +257,15 @@ impl SettingsView {
         let live = crate::app::live_keymap(cx);
         let rows: Vec<ActionRow> = core_keymap::rows(&live.actions, &live.defaults, &live.user)
             .into_iter()
-            .filter(|row| row.matches(&self.keymap.query))
+            .filter(|row| {
+                // The English name matches too, in any interface language.
+                row.matches(&self.keymap.query)
+                    || ActionRow {
+                        label: action_title(row, cx),
+                        ..row.clone()
+                    }
+                    .matches(&self.keymap.query)
+            })
             .collect();
         let mut body = section(
             IconName::Command,
@@ -459,7 +472,7 @@ impl SettingsView {
                                     .truncate()
                                     .text_sm()
                                     .text_color(ui::fg())
-                                    .child(row.label.clone()),
+                                    .child(action_title(&row, cx)),
                             )
                             .when(row.customized, |r| {
                                 r.child(

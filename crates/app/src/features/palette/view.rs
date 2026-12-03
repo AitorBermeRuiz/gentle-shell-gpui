@@ -366,17 +366,26 @@ impl Render for PaletteView {
                     .border_color(ui::border())
                     .child(
                         ui::hint_row([
-                            ui::hint(["↑", "↓"].map(ui::kbd), "navigate"),
+                            ui::hint(
+                                ["↑", "↓"].map(ui::kbd),
+                                language::text(cx, "palette.footer.navigate"),
+                            ),
                             ui::hint(
                                 [ui::key_button("palette-run", "↵")
                                     .debug_selector(|| "palette-run".into())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.press_enter(window, cx)
                                     }))],
-                                "run",
+                                language::text(cx, "palette.footer.run"),
                             ),
-                            ui::hint(["←", "→"].map(ui::kbd), "category"),
-                            ui::hint(switch_keys.iter().map(|k| ui::kbd(*k)), "switch workspaces"),
+                            ui::hint(
+                                ["←", "→"].map(ui::kbd),
+                                language::text(cx, "palette.footer.category"),
+                            ),
+                            ui::hint(
+                                switch_keys.iter().map(|k| ui::kbd(*k)),
+                                language::text(cx, "palette.footer.switch_workspaces"),
+                            ),
                         ])
                         .debug_selector(|| "palette-hints".into()),
                     )
@@ -386,7 +395,7 @@ impl Render for PaletteView {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.press_escape(window, cx)),
                             )],
-                        "close",
+                        language::text(cx, "palette.footer.close"),
                     )),
             );
 

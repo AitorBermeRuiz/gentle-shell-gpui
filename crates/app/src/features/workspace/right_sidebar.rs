@@ -559,16 +559,17 @@ impl Workspace {
             .iter()
             .find(|s| s.tool == tool)
             .map(|s| s.placement);
+        let names = ToolPlacement::ALL.map(|placement| language::text(cx, placement.label_key()));
         self.open_owned_menu(
             "layout-tool-menu",
             position,
             move |mut menu, _, _| {
-                for placement in ToolPlacement::ALL {
+                for (placement, name) in ToolPlacement::ALL.into_iter().zip(&names) {
                     let weak = weak.clone();
                     let label = if current == Some(placement) {
-                        format!("✓ {}", placement.label())
+                        format!("✓ {name}")
                     } else {
-                        placement.label().to_string()
+                        name.clone()
                     };
                     menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
                         let _ = weak.update(cx, |this, cx| {
@@ -609,7 +610,9 @@ impl Workspace {
                 d.text_color(ui::muted())
                     .hover(|d| d.bg(ui::surface_hover()))
             })
-            .tooltip(move |window, cx| Tooltip::new(tool.label()).build(window, cx))
+            .tooltip(move |window, cx| {
+                Tooltip::new(language::text(cx, tool.label_key())).build(window, cx)
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -621,7 +624,8 @@ impl Workspace {
                 cx.listener(move |this, _, window, cx| this.activate_shortcut(tool, window, cx)),
             )
             .on_drag(ShortcutDrag(tool), |drag, _, _, cx| {
-                cx.new(|_| DragChip(drag.0.label().into()))
+                let label = language::text(cx, drag.0.label_key());
+                cx.new(|_| DragChip(label.into()))
             })
             .drag_over::<ShortcutDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
             .on_drop(cx.listener(move |this, drag: &ShortcutDrag, _, cx| {

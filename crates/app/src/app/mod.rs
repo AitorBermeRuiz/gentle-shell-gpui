@@ -846,6 +846,46 @@ mod tests {
     /// the keys the app binds (without the user's entries) and the user's
     /// entries, so it can tell a default key from a user one; a reload
     /// replaces both.
+    /// The Keyboard page names the app's own actions in the interface
+    /// language: each has a text key, in English as the generated name and
+    /// in Spanish as a real translation. The technical id never changes.
+    #[gpui::test]
+    fn every_app_action_has_a_title_in_both_languages(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| bind_keys_from(keymap::Keymap::default(), cx));
+        let live = cx.update(|cx| live_keymap(cx));
+        let catalog = gentle_core::locale::Catalog::builtin();
+        let mut checked = 0;
+        for action in live.actions.iter().filter(|a| {
+            [
+                "gentle::",
+                "session::",
+                "canvas::",
+                "file_tree::",
+                "file_view::",
+                "terminal::",
+                "browser::",
+            ]
+            .iter()
+            .any(|prefix| a.starts_with(prefix))
+        }) {
+            let key = keymap::action_text_key(action);
+            assert_eq!(
+                catalog.lookup("en", &key),
+                Some(keymap::action_label(action).as_str()),
+                "{action}"
+            );
+            let spanish = catalog.lookup("es", &key).unwrap_or_default();
+            assert!(!spanish.is_empty(), "{action} has no Spanish title");
+            checked += 1;
+        }
+        assert!(checked > 90, "{checked}");
+        assert_eq!(
+            catalog.lookup("es", &keymap::action_text_key("gentle::ActivateTab1")),
+            Some("Ir a la pestaña 1")
+        );
+    }
+
     #[gpui::test]
     fn the_live_keymap_tells_default_keys_from_user_entries(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);

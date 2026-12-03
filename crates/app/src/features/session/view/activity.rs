@@ -198,7 +198,14 @@ impl SessionView {
             .iter()
             .filter(|(k, _)| !matches!(k.as_str(), "gentle:mode" | "gentle:yolo" | "gentle-jobs"))
             .filter(|(k, _)| memory.is_none() || k.as_str() != "engram")
-            .map(|(k, s)| (k.clone(), s.clone()))
+            .map(|(k, s)| {
+                let text = if k == "engram" {
+                    memory_status_text(s, cx)
+                } else {
+                    s.clone()
+                };
+                (k.clone(), text)
+            })
             .collect();
         let limit_color = |percent: u32| {
             use gentle_core::usage::subscription::LimitTone;
@@ -867,6 +874,19 @@ impl SessionView {
     }
 }
 
+/// gentle-engram's `🧠 <project> · <state>` with the state in the interface
+/// language; a status of another shape, or a state this does not know, is
+/// shown as sent.
+fn memory_status_text(status: &str, cx: &App) -> String {
+    let Some((head, state)) = status.split_once(" · ") else {
+        return status.to_string();
+    };
+    match gentle_core::engram::state_text(state) {
+        Some((key, part)) => format!("{head} · {}", language::text(cx, key).replace("{}", part)),
+        None => status.to_string(),
+    }
+}
+
 /// gentle-engram's status as a button in the changes button's look: the
 /// brain, `#id` once the status names a memory (saved, updated, read,
 /// reviewed); the status itself and what opens in the tooltip.
@@ -886,7 +906,7 @@ fn render_memory_button(
         ),
         (None, None) => language::text(cx, "session.activity.open_memory_plain"),
     };
-    let tip = format!("{status}\n{opens}");
+    let tip = format!("{}\n{opens}", memory_status_text(&status, cx));
     h_flex()
         .id("engram-memory")
         .flex_none()

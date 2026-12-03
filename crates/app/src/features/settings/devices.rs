@@ -218,7 +218,7 @@ impl SettingsView {
         };
         let ios = match &status.ios {
             Ok(()) => language::text(cx, "settings.devices.ios_ready"),
-            Err(why) => why.clone(),
+            Err(why) => language::text(cx, why.text_key()),
         };
         let android = match &status.android_sdk {
             Some(sdk) => sdk.display().to_string(),

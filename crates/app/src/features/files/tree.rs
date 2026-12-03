@@ -1691,12 +1691,12 @@ impl FileTreeView {
         &self,
         tab: Tab,
         icon: IconName,
-        label: &'static str,
+        label_key: &'static str,
         count: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = self.tab == tab;
-        ui::sidebar_section_tab(icon, label, count, active)
+        ui::sidebar_section_tab(icon, language::text(cx, label_key), count, active)
             .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)))
     }
 }
@@ -1785,22 +1785,38 @@ impl Render for FileTreeView {
             .pb_1p5()
             .gap_1()
             .when(self.original_tabs, |d| {
-                d.child(self.tab_button(Tab::Files, IconName::Files, "Files", 0, cx))
+                d.child(self.tab_button(Tab::Files, IconName::Files, "files.tree.tab.files", 0, cx))
             })
-            .child(self.tab_button(Tab::Changes, IconName::Diff, "Changes", change_count, cx))
-            .child(self.tab_button(Tab::Branches, IconName::GitBranch, "Branches", 0, cx))
+            .child(self.tab_button(
+                Tab::Changes,
+                IconName::Diff,
+                "files.tree.tab.changes",
+                change_count,
+                cx,
+            ))
+            .child(self.tab_button(
+                Tab::Branches,
+                IconName::GitBranch,
+                "files.tree.tab.branches",
+                0,
+                cx,
+            ))
             .when(self.integrated_history || !self.original_tabs, |d| {
                 d.child(
-                    ui::sidebar_section_tab(IconName::GitGraph, "History", 0, false).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            let repo = this
-                                .git
-                                .as_ref()
-                                .and_then(|git| git.as_ref())
-                                .map_or_else(|| this.root.clone(), |state| state.toplevel.clone());
-                            cx.emit(FileTreeEvent::OpenHistory(repo));
-                        }),
-                    ),
+                    ui::sidebar_section_tab(
+                        IconName::GitGraph,
+                        language::text(cx, "files.tree.tab.history"),
+                        0,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let repo = this
+                            .git
+                            .as_ref()
+                            .and_then(|git| git.as_ref())
+                            .map_or_else(|| this.root.clone(), |state| state.toplevel.clone());
+                        cx.emit(FileTreeEvent::OpenHistory(repo));
+                    })),
                 )
             });
         // Finding a file, under the tabs while the tree shows.

@@ -1621,12 +1621,13 @@ pub fn orbit(color: Hsla, radius: Rems) -> Div {
 /// A sidebar section tab: inactive sections are icons, the active one has a label.
 pub(crate) fn sidebar_section_tab(
     icon: IconName,
-    label: &'static str,
+    label: impl Into<SharedString>,
     count: usize,
     active: bool,
 ) -> Stateful<Div> {
+    let label: SharedString = label.into();
     h_flex()
-        .id(label)
+        .id(label.clone())
         .h(rems(26. / 16.))
         .min_w(rems(32. / 16.))
         .px_2()
@@ -1648,7 +1649,7 @@ pub(crate) fn sidebar_section_tab(
                     .text_size(rems(12.5 / 16.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg())
-                    .child(label),
+                    .child(label.clone()),
             )
         })
         .when(count > 0, |d| {
@@ -1660,7 +1661,7 @@ pub(crate) fn sidebar_section_tab(
                     .child(count.to_string()),
             )
         })
-        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
 }
 
 /// The running tab's loading streak. Its absolute overlay never changes row

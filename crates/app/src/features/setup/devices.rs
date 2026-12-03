@@ -116,11 +116,30 @@ pub struct DevicesStatus {
     pub hub: Option<PathBuf>,
     pub agent: Option<PathBuf>,
     /// iOS simulators can stream: Apple silicon with Xcode's simctl.
-    pub ios: Result<(), String>,
+    pub ios: Result<(), IosBlocker>,
     /// The Android SDK's folder, when one is installed.
     pub android_sdk: Option<PathBuf>,
     /// Emulator video is encoded with ffmpeg (libx264).
     pub ffmpeg: Option<PathBuf>,
+}
+
+/// What keeps iOS simulators from streaming here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IosBlocker {
+    WrongSystem,
+    WrongChip,
+    NoXcode,
+}
+
+impl IosBlocker {
+    /// Its text key, in the interface language (`language::text`).
+    pub fn text_key(self) -> &'static str {
+        match self {
+            Self::WrongSystem => "settings.devices.ios_needs_mac",
+            Self::WrongChip => "settings.devices.ios_needs_apple_silicon",
+            Self::NoXcode => "settings.devices.ios_needs_xcode",
+        }
+    }
 }
 
 impl DevicesStatus {
@@ -132,11 +151,11 @@ impl DevicesStatus {
 /// Blocking: looks at the machine.
 pub fn status() -> DevicesStatus {
     let ios = if !cfg!(target_os = "macos") {
-        Err("iOS simulators need a Mac.".to_string())
+        Err(IosBlocker::WrongSystem)
     } else if std::env::consts::ARCH != "aarch64" {
-        Err("Streaming iOS simulators needs Apple silicon.".to_string())
+        Err(IosBlocker::WrongChip)
     } else if crate::features::devices::simctl_path().is_none() {
-        Err("Install Xcode for iOS simulators.".to_string())
+        Err(IosBlocker::NoXcode)
     } else {
         Ok(())
     };
@@ -239,4 +258,31 @@ pub fn agent_command() -> Option<(PathBuf, PathBuf)> {
 /// The node binary and script that run the hub.
 pub fn hub_command() -> Option<(PathBuf, PathBuf)> {
     Some((node()?, HUB.entry()?))
+}
+
+#[cfg(test)]
+mod ios_tests {
+    use super::IosBlocker;
+
+    /// What blocks iOS simulators is told in the interface language, and
+    /// English keeps the sentences it always showed.
+    #[test]
+    fn each_ios_blocker_has_its_text_in_both_languages() {
+        let catalog = gentle_core::locale::Catalog::builtin();
+        for (blocker, english) in [
+            (IosBlocker::WrongSystem, "iOS simulators need a Mac."),
+            (
+                IosBlocker::WrongChip,
+                "Streaming iOS simulators needs Apple silicon.",
+            ),
+            (IosBlocker::NoXcode, "Install Xcode for iOS simulators."),
+        ] {
+            assert_eq!(catalog.lookup("en", blocker.text_key()), Some(english));
+            assert_ne!(catalog.lookup("es", blocker.text_key()), Some(english));
+        }
+        assert_eq!(
+            catalog.lookup("es", IosBlocker::WrongSystem.text_key()),
+            Some("Los simuladores de iOS necesitan una Mac.")
+        );
+    }
 }

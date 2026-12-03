@@ -308,16 +308,26 @@ impl HistoryView {
             .pb_1p5()
             .gap_1()
             .child(
-                ui::sidebar_section_tab(IconName::Diff, "Changes", 0, false)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(GitSection::Changes))),
+                ui::sidebar_section_tab(
+                    IconName::Diff,
+                    language::text(cx, "files.tree.tab.changes"),
+                    0,
+                    false,
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(GitSection::Changes))),
             )
             .child(
-                ui::sidebar_section_tab(IconName::GitBranch, "Branches", 0, false)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(GitSection::Branches))),
+                ui::sidebar_section_tab(
+                    IconName::GitBranch,
+                    language::text(cx, "files.tree.tab.branches"),
+                    0,
+                    false,
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(GitSection::Branches))),
             )
             .child(ui::sidebar_section_tab(
                 IconName::GitGraph,
-                "History",
+                language::text(cx, "files.tree.tab.history"),
                 0,
                 true,
             ))
