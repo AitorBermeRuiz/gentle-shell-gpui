@@ -134,15 +134,15 @@ pub(super) fn screen_rows(tab_layout: TabLayout, cx: &App) -> Vec<Row> {
         #[cfg(target_os = "linux")]
         row(
             IconName::Terminal,
-            "Install desktop entry",
-            "Add Gentle Shell to your application launcher",
+            t("palette.commands.desktop_entry_install"),
+            t("palette.commands.desktop_entry_install_why"),
             PaletteAction::DesktopEntry { install: true },
         ),
         #[cfg(target_os = "linux")]
         row(
             IconName::Terminal,
-            "Remove desktop entry",
-            "Remove Gentle Shell from your application launcher",
+            t("palette.commands.desktop_entry_remove"),
+            t("palette.commands.desktop_entry_remove_why"),
             PaletteAction::DesktopEntry { install: false },
         ),
         row(
