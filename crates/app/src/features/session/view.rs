@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -53,7 +54,7 @@ pub(super) use cards::markdown_custom;
 use live::{ConfirmedSkill, Span, TICK, label_stamp, ticker_needed, track};
 pub(super) use live::{Live, RateLimit};
 pub(super) use path_menu::PathMenu;
-pub(super) use paths::PathLookup;
+pub(super) use paths::{PathLookup, ToolPath};
 pub(super) use transcript_list::TranscriptList;
 use transcript_list::{GroupRow, HeaderKey, Prepared, Row, Tail};
 
@@ -257,6 +258,7 @@ impl SessionView {
             self.sync_markdown(from, cx);
             self.track_live(from);
             self.list.prepare(&self.transcript.items, from);
+            self.sync_tool_paths(from, dirty.reset, cx);
             // Items from `from` on were re-weighed as ordinary text: a
             // confirmed skill row stays weighed collapsed (same `original`
             // the first confirmation used), and a confirmation whose item
@@ -1851,7 +1853,7 @@ impl SessionView {
     #[allow(clippy::too_many_arguments)]
     fn step_row(
         &self,
-        id: impl Into<ElementId>,
+        id: (&'static str, usize),
         spec: &CardSpec,
         icon: AnyElement,
         style: StepRowStyle,
@@ -1859,6 +1861,14 @@ impl SessionView {
         fold: Option<(usize, bool)>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let path_id = (
+            if id.0 == "step" {
+                "step-path"
+            } else {
+                "tool-path"
+            },
+            id.1,
+        );
         let (title_color, title_weight, subject_color) = match style {
             StepRowStyle::Quiet => (ui::muted(), FontWeight::NORMAL, ui::faint()),
             StepRowStyle::Card => (ui::champagne(), FontWeight::SEMIBOLD, ui::muted()),
@@ -1893,18 +1903,48 @@ impl SessionView {
             .when_some(spec.chip.clone(), |this, chip| {
                 this.child(ui::chip(chip, ui::info()).flex_shrink_0())
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
+            .child({
+                // Found when the tool's data changed (`sync_tool_paths`):
+                // drawing only reads it.
+                let found = self
+                    .tool_paths
+                    .get(&id.1)
+                    .and_then(|tool| tool.found.clone());
+                let subject = div()
+                    .max_w_full()
+                    .truncate()
                     .font_family(ui::mono())
                     .text_size(ui::code_rems(12.))
                     .text_color(subject_color)
-                    .child(spec.subject.clone()),
-            )
+                    .child(spec.subject.clone());
+                let inner = if let Some(found) = found {
+                    let open = found.clone();
+                    let view = cx.entity().downgrade();
+                    let menu_view = view.clone();
+                    div()
+                        .id(path_id)
+                        .debug_selector(|| format!("tool-path:{}", spec.subject))
+                        .max_w_full()
+                        .cursor_pointer()
+                        .font_family(cx.theme().font_family.clone())
+                        .child(subject.hover(|s| s.text_decoration_1()))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |event, _, cx| {
+                            cx.stop_propagation();
+                            paths::open_path(
+                                &open,
+                                paths::system_open_modifier(event.modifiers()),
+                                &view,
+                                cx,
+                            );
+                        })
+                        .context_menu(move |menu, _, _| paths::menu_for(menu, &found, &menu_view))
+                        .into_any_element()
+                } else {
+                    subject.into_any_element()
+                };
+                h_flex().flex_1().min_w_0().child(inner)
+            })
             .when_some(spec.added, |this, n| {
                 this.child(
                     div()

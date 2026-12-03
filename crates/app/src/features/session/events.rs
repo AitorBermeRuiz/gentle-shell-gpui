@@ -139,6 +139,8 @@ impl SessionView {
                 }
             }
             Some("tool_execution_end") => {
+                // The tool may have made a place an answer names next.
+                self.paths.forget_missing();
                 let details = &event["result"]["details"];
                 // The session feed's todo section, when it reports one, is
                 // the list's source; the tool result is the older Shells'.

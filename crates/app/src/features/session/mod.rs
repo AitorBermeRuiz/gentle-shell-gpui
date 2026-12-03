@@ -162,6 +162,9 @@ pub struct SessionView {
     /// Which code spans in the answers name a file under `cwd` (see
     /// `view::paths`); remade with `cwd`.
     paths: std::sync::Arc<view::PathLookup>,
+    /// What each file tool's card (by item) links, found off the main
+    /// thread when the tool's path or status changes (`view::paths`).
+    tool_paths: HashMap<usize, view::ToolPath>,
     /// The conversation's Mermaid diagrams, drawn by the diagram renderer.
     diagrams: std::sync::Arc<crate::features::files::MermaidDiagrams>,
     /// The `data:` images messages you sent show, decoded once.
@@ -446,6 +449,7 @@ impl SessionView {
             markdown: HashMap::new(),
             segment_plans: Default::default(),
             paths,
+            tool_paths: HashMap::new(),
             diagrams: Default::default(),
             bubble_images: Default::default(),
             expanded: HashSet::new(),

@@ -48,11 +48,18 @@ fn response(request_id: &str, data: Value) -> UiRequest {
 /// A tab in a headless window that never starts a backend (drawing a tab
 /// starts one otherwise).
 fn tab(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
+    tab_in(cx, std::env::temp_dir())
+}
+
+/// [`tab`] in the folder `cwd`.
+fn tab_in(
+    cx: &mut TestAppContext,
+    cwd: std::path::PathBuf,
+) -> (Entity<SessionView>, &mut VisualTestContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
     });
-    let cwd = std::env::temp_dir();
     cx.add_window_view(|window, cx| {
         let mut view = SessionView::new(cwd, None, window, cx, false);
         view.backend.started = true;
@@ -6200,4 +6207,62 @@ fn the_task_panel_opens_a_helpers_activity_and_a_jobs_output(cx: &mut TestAppCon
         assert!(view.agents_panel.open);
         assert!(view.agents_panel.tab == AgentsTab::Jobs);
     });
+}
+
+/// A file the agent writes and then names in its answer shows as a path:
+/// neither the write's card nor an earlier message, both seen while the
+/// file wasn't there yet, keep the answer from finding it.
+#[gpui::test]
+fn a_path_the_agent_just_wrote_shows_in_its_answer(cx: &mut TestAppContext) {
+    use pi_rpc::Incoming;
+
+    let dir = std::env::temp_dir().join(format!("gs-just-wrote-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (view, cx) = tab_in(cx, dir.clone());
+    let send = |view: &Entity<SessionView>, cx: &mut VisualTestContext, events: Vec<Value>| {
+        view.update_in(cx, |view, window, cx| {
+            view.handle_batch(
+                events.into_iter().map(Incoming::Event).collect(),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+    };
+    let path = "./My Folder/upper.txt";
+    let plan = format!("Next: `{path}`.");
+    send(
+        &view,
+        cx,
+        vec![
+            json!({"type": "message_start", "message": {"role": "assistant", "content": [{"type": "text", "text": plan}]}}),
+            json!({"type": "message_end", "message": {"role": "assistant", "stopReason": "toolUse", "content": [{"type": "text", "text": plan}]}}),
+            json!({"type": "tool_execution_start", "toolCallId": "w1", "toolName": "write",
+                    "args": {"path": path, "content": "HELLO"}}),
+        ],
+    );
+    assert!(!drawn(cx, "answer-path-6"), "not written yet");
+    assert!(drawn(cx, "step-row:Write:./My Folder/upper.txt"));
+    assert!(!drawn(cx, "tool-path:./My Folder/upper.txt"));
+
+    std::fs::create_dir_all(dir.join("My Folder")).unwrap();
+    std::fs::write(dir.join("My Folder/upper.txt"), "HELLO").unwrap();
+    let answer = format!("Created `{path}`.");
+    send(
+        &view,
+        cx,
+        vec![
+            json!({"type": "tool_execution_end", "toolCallId": "w1", "toolName": "write",
+                   "result": {"content": [{"type": "text", "text": "Wrote 5 bytes"}]}}),
+            json!({"type": "message_start", "message": {"role": "assistant", "content": [{"type": "text", "text": answer}]}}),
+            json!({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": answer}]}}),
+        ],
+    );
+    assert!(drawn(cx, "answer-path-8"), "the answer names the new file");
+    assert!(
+        drawn(cx, "tool-path:./My Folder/upper.txt"),
+        "the finished write's card links its file"
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
