@@ -124,7 +124,8 @@ impl ProvidersView {
         if let Some((_, prompt)) = &flow.prompt {
             column = column.child(match prompt {
                 AuthPrompt::Select { message, options } => {
-                    let default = default_option(options.iter().map(|o| o.label.as_str()));
+                    let default = default_option(options.iter().map(|o| o.label.as_str()))
+                        .map(|i| (i, language::text(cx, "providers.flow.default_option")));
                     let cursor = self.option_cursor.min(options.len().saturating_sub(1));
                     v_flex()
                         .gap_2()
@@ -140,15 +141,18 @@ impl ProvidersView {
                                 let id = option.id.clone();
                                 ui::option_row(("auth-option", i), i == cursor)
                                     .child(div().flex_1().min_w_0().child(option.label.clone()))
-                                    .when(default == Some(i), |row| {
-                                        row.child(
-                                            div()
-                                                .flex_none()
-                                                .text_xs()
-                                                .text_color(ui::muted())
-                                                .child("default"),
-                                        )
-                                    })
+                                    .when_some(
+                                        default.as_ref().filter(|(d, _)| *d == i),
+                                        |row, (_, hint)| {
+                                            row.child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_xs()
+                                                    .text_color(ui::muted())
+                                                    .child(hint.clone()),
+                                            )
+                                        },
+                                    )
                                     .when(i < 9, |row| {
                                         row.child(ui::kbd(format!("{}", i + 1)).flex_none())
                                     })

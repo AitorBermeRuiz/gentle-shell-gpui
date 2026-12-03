@@ -2366,6 +2366,7 @@
   "providers.empty.try_other": "Try another name or id.",
   "providers.error.helper_stopped": "The sign-in helper stopped.",
   "providers.flow.continue": "Continue",
+  "providers.flow.default_option": "default",
   "providers.flow.device_note": "Enter this code on the verification page (copied to the clipboard):",
   "providers.flow.open_again": "Open the sign-in page again",
   "providers.flow.open_verification": "Open verification page",
