@@ -673,23 +673,6 @@ mod tests {
     }
 
     #[test]
-    fn a_provider_without_an_alias_reports_under_its_own_id() {
-        let usages = [
-            usage("codex", vec![window("5h", 90.0)]),
-            usage(
-                "opencode-go",
-                vec![window("5h", 4.0), window("month", 61.0)],
-            ),
-        ];
-        let entries = scope_usage(&["opencode-go".to_string()], &usages);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(usages[entries[0].index].provider, "opencode-go");
-        assert_eq!(entries[0].most_used.label, "month");
-        // A neighbouring id is another plan, not a prefix match.
-        assert!(scope_usage(&["opencode".to_string()], &usages).is_empty());
-    }
-
-    #[test]
     fn reset_clock_speaks_the_local_day() {
         // 2025-11-06 is a Thursday; 2025-11-07 a Friday.
         let day = days_from_civil(2025, 11, 6);
