@@ -584,7 +584,13 @@ impl Workspace {
         };
         let id = match saved.kind {
             PaneKind::Agent => {
-                let resume = saved.session.clone().filter(|p| p.exists());
+                let resume = saved.session.clone().filter(|path| {
+                    // WSL reports a distro path, not a path Windows can check.
+                    matches!(
+                        crate::features::backend::for_tab(&saved.cwd),
+                        gentle_core::backend::Backend::Wsl { .. }
+                    ) || path.exists()
+                });
                 // Started once its tab is shown (see `start_shown`).
                 let id = self.new_agent_pane(saved.cwd.clone(), None, resume, false, window, cx);
                 if let Some(session) = self.panes.get(&id).and_then(|p| p.session.clone()) {
@@ -1436,6 +1442,8 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{Context, EntityId, TestAppContext, Window};
 
@@ -1691,6 +1699,29 @@ mod tests {
                 assert_eq!(holders, 1, "pane {pane}");
             }
             assert!(tabs[0].state.contains(&kept));
+        });
+    }
+
+    #[gpui::test]
+    fn a_restored_wsl_agent_keeps_a_session_path_missing_on_the_host(cx: &mut TestAppContext) {
+        let conversation = PathBuf::from(format!(
+            "/gs-restore-wsl-{}/conversation.jsonl",
+            std::process::id()
+        ));
+        assert!(!conversation.exists());
+        let saved = SavedPane {
+            kind: PaneKind::Agent,
+            cwd: PathBuf::from(r"\\wsl.localhost\Ubuntu\home\shop"),
+            path: None,
+            session: Some(conversation),
+            title: Some("Saved conversation".into()),
+        };
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, move |workspace, window, cx| {
+            let id = workspace
+                .restore_pane_in_space(0, &saved, window, cx)
+                .unwrap();
+            assert_eq!(workspace.saved_pane(id, cx).as_ref(), Some(&saved));
         });
     }
 
