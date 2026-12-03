@@ -111,7 +111,7 @@ impl SettingsView {
         self.theme_share.busy = true;
         cx.notify();
         let download = cx.background_executor().spawn(async move {
-            let agent: ureq::Agent = ureq::Agent::config_builder()
+            let agent: ureq::Agent = crate::shared::http::config()
                 .http_status_as_error(false)
                 .timeout_global(Some(Duration::from_secs(30)))
                 .build()
