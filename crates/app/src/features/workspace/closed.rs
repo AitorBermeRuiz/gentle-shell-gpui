@@ -1187,7 +1187,7 @@ mod tests {
 
             // 1 then leaves the tab for one of its own, without a close
             // record: no neighbour left to split from, only the focus (3).
-            ws.move_pane_to_new_tab(1, window, cx);
+            ws.move_pane_to_new_tab(1, None, window, cx);
             let original = ws.spaces[0].tabs.iter().find(|t| t.id == 1).unwrap();
             assert_eq!(original.state.leaves(), vec![3]);
             assert!(!original.state.contains(&placement.neighbour));

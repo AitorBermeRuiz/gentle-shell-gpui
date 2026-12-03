@@ -264,6 +264,10 @@ impl Workspace {
                     .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
                         this.move_tab(drag.tab, i, cx)
                     }))
+                    .drag_over::<PaneDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
+                    .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| {
+                        this.drop_pane_on_tab_list(drag.pane, i, window, cx)
+                    }))
                     .child(
                         div()
                             .size(rems(14. / 16.))
@@ -546,7 +550,7 @@ impl Workspace {
                                     None,
                                     |this, window, cx| {
                                         if let Some(pane) = this.focused_pane() {
-                                            this.move_pane_to_new_tab(pane, window, cx)
+                                            this.move_pane_to_new_tab(pane, None, window, cx)
                                         }
                                     },
                                 ))

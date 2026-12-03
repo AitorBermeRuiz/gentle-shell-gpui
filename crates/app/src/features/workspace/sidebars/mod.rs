@@ -325,6 +325,10 @@ impl Workspace {
                 .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
                     this.move_tab(drag.tab, index, cx);
                 }))
+                .drag_over::<PaneDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
+                .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| {
+                    this.drop_pane_on_tab_list(drag.pane, index, window, cx);
+                }))
                 .into_any_element()
         } else {
             row.into_any_element()

@@ -1069,11 +1069,12 @@ impl Workspace {
         self.schedule_save(cx);
     }
 
-    /// Pane `pane` of the shown tab leaves it for a new tab right after it,
-    /// which is shown. A tab's only pane stays where it is.
+    /// Pane `pane` leaves its split for a new tab at `to` (right after its
+    /// tab when `None`), which is shown. A tab's only pane stays where it is.
     pub(super) fn move_pane_to_new_tab(
         &mut self,
         pane: PaneId,
+        to: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1081,16 +1082,20 @@ impl Workspace {
         let Some(space) = self.space_mut() else {
             return;
         };
-        let index = space.active;
-        let Some(tab) = space.tabs.get_mut(index) else {
+        let Some(index) = space.tabs.iter().position(|t| t.state.contains(&pane)) else {
             return;
         };
+        let tab = &mut space.tabs[index];
         if !tab.state.remove_pane(&pane) {
             return;
         }
         let pinned = tab.pinned;
+        let to = to.unwrap_or(index + 1).min(space.tabs.len());
+        if to <= space.active {
+            space.active += 1;
+        }
         space.tabs.insert(
-            index + 1,
+            to,
             Tab {
                 id,
                 pinned,
@@ -1100,7 +1105,57 @@ impl Workspace {
                 },
             },
         );
-        self.activate(index + 1, window, cx);
+        self.activate(to, window, cx);
+    }
+
+    /// A pane dropped on the tab list at `to`: out of its split into a new
+    /// tab there, or, alone in its tab, that tab moves there.
+    pub(super) fn drop_pane_on_tab_list(
+        &mut self,
+        pane: PaneId,
+        to: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self
+            .space()
+            .and_then(|s| s.tabs.iter().find(|t| t.state.contains(&pane)))
+        else {
+            return;
+        };
+        if tab.state.len() > 1 {
+            self.move_pane_to_new_tab(pane, Some(to), window, cx);
+        } else {
+            let id = tab.id;
+            self.move_tab(id, to, cx);
+        }
+    }
+
+    /// A pane dropped on workspace `to`'s rail entry: a new tab of its own
+    /// there, out of its split, or its whole tab when it is the only pane.
+    pub(super) fn drop_pane_on_workspace(
+        &mut self,
+        pane: PaneId,
+        to: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self
+            .space()
+            .and_then(|s| s.tabs.iter().find(|t| t.state.contains(&pane)))
+        else {
+            return;
+        };
+        let id = if tab.state.len() > 1 {
+            self.move_pane_to_new_tab(pane, None, window, cx);
+            match self.tab() {
+                Some(tab) => tab.id,
+                None => return,
+            }
+        } else {
+            tab.id
+        };
+        self.move_tab_to_workspace(id, to, window, cx);
     }
 
     /// Every pane of the shown tab in a tab of its own, in reading order
@@ -1629,7 +1684,7 @@ mod tests {
             let (after, _) = open_terminal_tab(ws, window, cx);
             ws.activate(0, window, cx);
             let before = views(ws, &[second]);
-            ws.move_pane_to_new_tab(second, window, cx);
+            ws.move_pane_to_new_tab(second, None, window, cx);
             let tabs = &ws.space().unwrap().tabs;
             assert_eq!(tabs.len(), 3);
             assert_eq!([tabs[0].id, tabs[2].id], [split, after]);
@@ -1639,7 +1694,7 @@ mod tests {
             assert_eq!(ws.space().unwrap().active, 1);
             assert_eq!(ws.focused_pane(), Some(second));
             assert_eq!(views(ws, &[second]), before);
-            ws.move_pane_to_new_tab(second, window, cx);
+            ws.move_pane_to_new_tab(second, None, window, cx);
             assert_eq!(ws.space().unwrap().tabs.len(), 3);
         });
     }
@@ -1675,6 +1730,34 @@ mod tests {
                 [first, second, third].map(|p| Some(PaneTree::Leaf(p)))
             );
             assert_eq!(ws.focused_pane(), Some(second));
+        });
+    }
+
+    /// A split pane dropped on the tab list becomes its own tab at the drop
+    /// position, shown, and the tab it left keeps its other panes' layout.
+    #[gpui::test]
+    fn a_split_pane_dropped_on_the_tab_list_gets_its_own_tab_there(cx: &mut TestAppContext) {
+        let space = Space::new("A".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            let (other, _) = open_terminal_tab(ws, window, cx);
+            let (split, first) = open_terminal_tab(ws, window, cx);
+            ws.split(SplitAxis::Vertical, None, false, window, cx);
+            let second = ws.focused_pane().unwrap();
+            ws.split(SplitAxis::Horizontal, None, false, window, cx);
+            let third = ws.focused_pane().unwrap();
+            let before = views(ws, &[second]);
+            ws.drop_pane_on_tab_list(second, 0, window, cx);
+            let tabs = &ws.space().unwrap().tabs;
+            assert_eq!(tabs.len(), 3);
+            assert_eq!(tabs[0].built_tree(), Some(&PaneTree::Leaf(second)));
+            assert_eq!([tabs[1].id, tabs[2].id], [other, split]);
+            assert_eq!(
+                tabs[2].built_tree(),
+                Some(&leaf_split(SplitAxis::Vertical, first, third))
+            );
+            assert_eq!(ws.space().unwrap().active, 0);
+            assert_eq!(ws.focused_pane(), Some(second));
+            assert_eq!(views(ws, &[second]), before);
         });
     }
 
