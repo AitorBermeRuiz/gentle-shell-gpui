@@ -30,6 +30,9 @@ pub struct Snapshot {
     pub background_subagents: BackgroundPolicy,
     pub banner: Option<String>,
     pub bridge_plan: Option<String>,
+    /// Gentle Shell's Claude accounts and the profiles bound to each, from
+    /// `claude-profile-accounts.json` (names only); `None` without the file.
+    pub claude_accounts: Option<Result<gentle_core::profiles::ClaudeAccounts, String>>,
     pub claude_code: Option<String>,
     /// A newer Gentle Shell release, checked as the launcher's startup does
     /// (only when the active tab's Shell does not report its update status).
@@ -169,6 +172,7 @@ pub fn read_snapshot(agent: &Path, config: &Path, cwd: &Path) -> Snapshot {
         banner,
         bridge_plan: read_json(&agent.join("claude-bridge.json"))
             .and_then(|v| str_of(&v["provider"]["plan"])),
+        claude_accounts: crate::features::profiles::read_claude_accounts(agent),
         claude_code: None,
         update: None,
         managed: false,

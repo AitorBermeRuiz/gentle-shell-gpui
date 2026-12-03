@@ -1,5 +1,6 @@
-//! The Claude bridge: Claude Code's sign-in (probed, briefly reused) and the
-//! bridge's plan in `claude-bridge.json`.
+//! The Claude bridge: Claude Code's sign-in (probed, briefly reused), the
+//! bridge's plan in `claude-bridge.json` and, read only, Gentle Shell's
+//! accounts per profile in `claude-profile-accounts.json`.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -7,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::h_flex;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pi_rpc::file_cache::Stamp;
 use serde_json::Value;
@@ -145,6 +147,15 @@ impl SettingsView {
                     row("Claude Code", or_dash(&s.claude_code, "checking…")).into_any_element()
                 } else {
                     pending_row("Claude Code", "checking…").into_any_element()
+                })
+                .when_some(s.claude_accounts.as_ref(), |d, accounts| {
+                    d.child(row(
+                        "Accounts",
+                        match accounts {
+                            Ok(accounts) => accounts.summary(),
+                            Err(problem) => problem.clone(),
+                        },
+                    ))
                 })
                 .child(row(
                     "Plan",

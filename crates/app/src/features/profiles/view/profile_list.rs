@@ -1,5 +1,6 @@
-//! The profile list: one row per profile with its default and pin marks,
-//! the name entry and the New, Duplicate, Rename and Delete buttons.
+//! The profile list: one row per profile with its default and pin marks and
+//! the Claude account Gentle Shell binds it to, the name entry and the New,
+//! Duplicate, Rename and Delete buttons.
 
 use gentle_core::profiles::PinRead;
 use gpui_kit::assets::IconName;
@@ -81,6 +82,11 @@ impl ProfilesView {
                                     let pinned = pin_winner.as_deref() == Some(name.as_str());
                                     let is_declared = declared.as_deref() == Some(name.as_str());
                                     let roles = config.roles().count();
+                                    let account = self.claude_accounts.as_ref().and_then(|a| {
+                                        a.account_for(name).map(|account| {
+                                            (account.to_string(), a.is_configured(account))
+                                        })
+                                    });
                                     let target = name.clone();
                                     let row = v_flex()
                                         .id(("profile", ix))
@@ -159,7 +165,31 @@ impl ProfilesView {
                                                 .when(is_declared && !pinned, |d| {
                                                     d.child(ui::chip("declared", ui::info()))
                                                 }),
-                                        );
+                                        )
+                                        .when_some(account, |d, (account, configured)| {
+                                            d.child(
+                                                h_flex()
+                                                    .min_w_0()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_xs()
+                                                            .text_color(ui::muted())
+                                                            .child(format!("Claude: {account}")),
+                                                    )
+                                                    .when(!configured, |d| {
+                                                        d.child(
+                                                            ui::chip(
+                                                                "not configured",
+                                                                ui::warning(),
+                                                            )
+                                                            .flex_none(),
+                                                        )
+                                                    }),
+                                            )
+                                        });
                                     ui::appear(("profile-in", ix), div().child(row))
                                 },
                             )),
