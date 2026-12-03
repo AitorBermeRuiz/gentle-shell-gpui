@@ -997,11 +997,13 @@ impl SessionView {
         true
     }
 
-    /// Text selected in the composer, a dialog's field or the conversation:
-    /// what Ctrl+C copies off macOS.
+    /// Text selected in the composer, a dialog's field, the prompt history or
+    /// model search field, or the conversation: what Ctrl+C copies off macOS.
     fn has_selected_text(&self, window: &mut Window, cx: &mut App) -> bool {
         self.composer.read(cx).is_copyable()
             || self.dialog_input.read(cx).is_copyable()
+            || self.history_search.read(cx).is_copyable()
+            || self.model_search.read(cx).is_copyable()
             || !gpui_kit::base::TextSelection::selected_text(window, cx)
                 .trim()
                 .is_empty()
