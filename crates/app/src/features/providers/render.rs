@@ -165,7 +165,12 @@ impl Render for ProvidersView {
         };
         let flow_finished = self.flow.as_ref().map(|f| f.finished.is_some());
         let (backdrop, panel) = ui::workspace_screen(Some(640.));
-        backdrop.occlude().child(ui::pop_in(
+        backdrop
+            .occlude()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_option_key))
+            .on_action(cx.listener(Self::on_close_overlay))
+            .child(ui::pop_in(
             "providers-screen",
             panel
                 .w_full()

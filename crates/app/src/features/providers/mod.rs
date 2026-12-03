@@ -48,6 +48,12 @@ pub struct ProvidersView {
     answer: Entity<InputState>,
     secret: Entity<InputState>,
     flow: Option<Flow>,
+    /// The keyboard cursor in a sign-in choice (`Select` prompt); it starts
+    /// on the provider's default option.
+    option_cursor: usize,
+    /// Takes the keyboard while a sign-in choice is shown, so its arrows,
+    /// Enter, 1–9 and Esc land here.
+    focus: FocusHandle,
     /// Where the folder's agents run, when not on this computer: they sign in
     /// there (`/login` in a terminal), not with this computer's helper.
     remote: Option<(PathBuf, String)>,
@@ -110,12 +116,14 @@ impl ProvidersView {
             answer,
             secret,
             flow: None,
+            option_cursor: 0,
+            focus: cx.focus_handle(),
             remote: None,
             _io: Task::ready(()),
             _subscriptions: subscriptions,
         };
         match backend {
-            Backend::Local => this.start(cwd, cx),
+            Backend::Local => this.start(cwd, window, cx),
             choice => this.remote = Some((cwd, choice.label())),
         }
         this

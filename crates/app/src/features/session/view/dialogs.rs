@@ -178,21 +178,7 @@ impl SessionView {
                         .to_string();
                     let is_current = current.is_some_and(|c| option_matches(option, c));
                     rows = rows.child(
-                        h_flex()
-                            .id(("option", i))
-                            .relative()
-                            .w_full()
-                            .gap_3()
-                            .px_3()
-                            .py_2()
-                            .rounded_lg()
-                            .cursor_pointer()
-                            .text_size(rems(13. / 16.))
-                            .text_color(ui::fg())
-                            .hover(|s| s.bg(ui::surface_hover()))
-                            .when(selected, |this| {
-                                this.bg(ui::surface_hover()).child(accent_bar())
-                            })
+                        ui::option_row(("option", i), selected)
                             .when_some(checkbox, |this, (checked, _)| {
                                 this.child(checkbox_box(checked))
                             })
@@ -462,18 +448,6 @@ impl SessionView {
                 ),
         )
     }
-}
-
-/// The selected-row marker of lists and pickers.
-fn accent_bar() -> Div {
-    div()
-        .absolute()
-        .left_0()
-        .top(rems(6. / 16.))
-        .bottom(rems(6. / 16.))
-        .w(rems(3. / 16.))
-        .rounded_full()
-        .bg(ui::accent())
 }
 
 pub(super) fn checkbox_box(checked: bool) -> Div {
