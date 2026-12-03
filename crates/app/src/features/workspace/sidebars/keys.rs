@@ -125,15 +125,20 @@ impl Workspace {
         }
     }
 
+    /// Every listed tab can be highlighted, so `step` gets the highlighted
+    /// position and the last one, and clamps at the ends.
     fn move_highlight(
         &mut self,
-        step: impl Fn(Option<usize>, &[bool]) -> Option<usize>,
+        step: impl Fn(Option<usize>, usize) -> usize,
         cx: &mut Context<Self>,
     ) {
         let tabs = self.listed_tabs(cx);
         let at = self.tab_list.highlighted();
         let at = tabs.iter().position(|tab| Some(tab.id) == at);
-        let next = step(at, &vec![true; tabs.len()]).map(|ix| tabs[ix].id);
+        let next = tabs
+            .len()
+            .checked_sub(1)
+            .map(|last| tabs[step(at, last)].id);
         self.highlight_tab(next, cx);
     }
 
@@ -233,17 +238,17 @@ impl Workspace {
                 "GentleTabList"
             })
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
-                this.move_highlight(gentle_core::list_nav::next, cx)
+                this.move_highlight(|at, last| at.map_or(0, |ix| (ix + 1).min(last)), cx)
             }))
             .on_action(cx.listener(|this, _: &SelectPrev, _, cx| {
-                this.move_highlight(gentle_core::list_nav::prev, cx)
+                this.move_highlight(|at, last| at.map_or(last, |ix| ix.saturating_sub(1)), cx)
             }))
-            .on_action(cx.listener(|this, _: &SelectFirst, _, cx| {
-                this.move_highlight(|_, rows| gentle_core::list_nav::first(rows), cx)
-            }))
-            .on_action(cx.listener(|this, _: &SelectLast, _, cx| {
-                this.move_highlight(|_, rows| gentle_core::list_nav::last(rows), cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &SelectFirst, _, cx| this.move_highlight(|_, _| 0, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectLast, _, cx| this.move_highlight(|_, last| last, cx)),
+            )
             .on_action(cx.listener(Self::open_highlighted))
             .on_action(cx.listener(Self::cancel_browsing))
     }
