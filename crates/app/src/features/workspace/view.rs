@@ -1137,7 +1137,7 @@ pub(super) fn tab_todo_ring(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::HashMap;
     use std::rc::Rc;
 
@@ -1149,7 +1149,7 @@ mod tests {
         Space, Tab, TabLayout, TabState, Workspace,
     };
 
-    fn workspace_window(
+    pub(in crate::features::workspace) fn workspace_window(
         cx: &mut TestAppContext,
     ) -> (gpui_kit::Entity<Workspace>, gpui_kit::VisualTestContext) {
         cx.update(gpui_kit::init);
@@ -1223,6 +1223,7 @@ mod tests {
                         pane_mode: false,
                         pane_mode_focus: cx.focus_handle(),
                         leader: None,
+                        tab_list: crate::features::workspace::sidebars::TabList::new(cx),
                         closed: Vec::new(),
                         recent_folders: Vec::new(),
                         music: cx.new(|cx| Music::new(window, cx)),
@@ -1575,6 +1576,7 @@ mod tests {
                             pane_mode: false,
                             pane_mode_focus: cx.focus_handle(),
                             leader: None,
+                            tab_list: crate::features::workspace::sidebars::TabList::new(cx),
                             recent_folders: Vec::new(),
                         };
                         ws.panes.insert(

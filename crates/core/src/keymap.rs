@@ -464,7 +464,7 @@ pub fn template(leader: Option<&str>, actions: &[String], defaults: &[DefaultKey
          //   for the leader key, so the entry follows it when you change it.\n\
          // \"context\" (optional; everywhere when omitted): GentleWorkspace (with pane_mode\n\
          //   while pane mode is on), GentleSession (an agent pane), Terminal, FileTree,\n\
-         //   GentleChanges (both with Input while typing, vim with Vim keys on),\n\
+         //   GentleChanges, GentleTabList (with Input while typing, vim with Vim keys on),\n\
          //   GentleFileView, GentleCanvas. Combine them with &&, || and !.\n\
          //\n\
          // Every action you can bind, with its default keys [and context]:\n\

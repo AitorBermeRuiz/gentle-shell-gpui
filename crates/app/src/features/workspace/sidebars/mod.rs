@@ -8,7 +8,11 @@ use super::*;
 
 mod accordion;
 mod compact;
+mod keys;
 mod parts;
+
+pub(super) use keys::TabList;
+pub use keys::bind_keys;
 
 /// One tab as the sidebar draws it.
 #[derive(Clone)]

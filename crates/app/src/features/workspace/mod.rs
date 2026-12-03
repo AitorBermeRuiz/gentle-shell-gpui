@@ -65,7 +65,7 @@ mod responsive;
 mod right_sidebar;
 mod shell_watch;
 mod sidebar_motion;
-mod sidebars;
+pub mod sidebars;
 mod spaces;
 mod stages;
 mod tab_panel;
@@ -101,6 +101,7 @@ actions!(
         FocusPrevPane,
         ToggleSidebar,
         ToggleCompactSidebar,
+        BrowseTabs,
         OpenProviders,
         OpenSessions,
         OpenPalette,
@@ -587,6 +588,8 @@ pub struct Workspace {
     pane_mode_focus: FocusHandle,
     /// The leader guide, pending until a choice, from whatever focus opened it.
     leader: Option<(Option<FocusHandle>, LeaderSelection)>,
+    /// The tab sidebar while it is browsed from the keyboard.
+    tab_list: sidebars::TabList,
     /// Panes and tabs closed, most recent last, to reopen.
     closed: Vec<closed::Closed>,
     /// Folders last opened or closed as workspaces (canonical), most recent
@@ -752,6 +755,7 @@ impl Workspace {
             pane_mode: false,
             pane_mode_focus: cx.focus_handle(),
             leader: None,
+            tab_list: sidebars::TabList::new(cx),
             closed: Vec::new(),
             recent_folders: saved.recent_folders,
             music,
