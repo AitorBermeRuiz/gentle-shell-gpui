@@ -27,6 +27,7 @@ impl Shortcut {
             "escape" => "Esc".into(),
             "backspace" => "Backspace".into(),
             "delete" => "Delete".into(),
+            "insert" => "Insert".into(),
             "enter" => "Enter".into(),
             "tab" => "Tab".into(),
             "up" => "↑".into(),
@@ -96,6 +97,7 @@ pub(crate) fn catalog() -> Vec<Shortcut> {
     rows.extend(crate::features::files::tree_shortcuts());
     rows.extend(crate::features::files::FileView::shortcut_catalog());
     rows.extend(crate::features::canvas::shortcut_catalog());
+    rows.extend(crate::features::terminal::shortcut_catalog());
     rows
 }
 

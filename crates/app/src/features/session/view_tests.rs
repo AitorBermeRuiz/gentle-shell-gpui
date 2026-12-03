@@ -4449,6 +4449,96 @@ fn ctrl_c_with_text_selected_copies_off_macos(cx: &mut TestAppContext) {
     }
 }
 
+/// The prompt history's search field is the agent's too: off macOS Ctrl+C
+/// with its query selected copies it instead of counting as a press.
+#[gpui::test]
+fn ctrl_c_copies_a_selected_history_search_off_macos(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    view.update_in(cx, |view, window, cx| {
+        view.prompt_history.record("Fix old tests");
+        view.open_history_picker(window, cx);
+        view.history_search
+            .update(cx, |state, cx| state.set_value("fix", window, cx));
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into()))
+    });
+
+    cx.simulate_keystrokes("ctrl-c");
+    let armed = view.read_with(cx, |view, _| view.live.double_interrupt.armed().is_some());
+    let clipboard = cx.update(|_, cx| {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default()
+    });
+    if cfg!(target_os = "macos") {
+        assert!(armed);
+        assert_eq!(clipboard, "sentinel");
+    } else {
+        assert!(!armed, "copying isn't a press");
+        assert_eq!(clipboard, "fix");
+    }
+}
+
+/// Off macOS Ctrl+Insert copies what Ctrl+C would (text selected in the
+/// conversation, the composer's selection) and Shift+Insert pastes into a
+/// text field; neither is a Ctrl+C press.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_insert_copies_and_shift_insert_pastes_off_macos(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_tab(cx);
+    cx.update(|_, cx| crate::app::bind_app_shortcuts(cx));
+    view.update(cx, |view, cx| {
+        view.transcript
+            .items
+            .push(gentle_core::transcript::Item::User {
+                text: "fix the parser".into(),
+                images: Vec::new(),
+            });
+        view.sync_view(cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let clipboard = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap_or_default()
+        })
+    };
+
+    let bounds = cx.debug_bounds("user-text-0").expect("the sent prompt");
+    let start = point(bounds.left() + px(1.), bounds.center().y);
+    let end = point(bounds.right() - px(1.), bounds.center().y);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    cx.simulate_keystrokes("ctrl-insert");
+    cx.run_until_parked();
+    assert_eq!(clipboard(cx), "fix the parser");
+
+    type_in_composer(&view, cx, "exit");
+    cx.simulate_keystrokes("ctrl-a ctrl-insert");
+    assert_eq!(clipboard(cx), "exit");
+    view.update_in(cx, |view, window, cx| {
+        view.prompt_history.record("Fix old tests");
+        view.open_history_picker(window, cx);
+    });
+    cx.simulate_keystrokes("shift-insert");
+    cx.run_until_parked();
+    let query = view.read_with(cx, |view, cx| {
+        view.history_search.read(cx).value().to_string()
+    });
+    assert_eq!(query, "exit");
+    assert!(view.read_with(cx, |view, _| view.live.double_interrupt.armed().is_none()));
+}
+
 /// Moving an agent to another folder asks first only when that would lose
 /// something: what was said, a running turn or a conversation about to resume.
 #[gpui::test]
