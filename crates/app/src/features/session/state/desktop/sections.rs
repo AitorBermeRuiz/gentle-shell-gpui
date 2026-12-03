@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use gentle_core::commands::SlashCommand;
 use gentle_core::tools::TodoTask;
 use pi_rpc::desktop_rpc::{
-    Capabilities, CommandSource, DesktopEvent, SessionContext, SessionPendingQuestion,
-    SessionSection, SessionSections,
+    Capabilities, CommandSource, DesktopEvent, PendingQuestionKind, SessionContext,
+    SessionPendingQuestion, SessionSection, SessionSections,
 };
 
 /// The event that carries the sections that changed.
@@ -165,6 +165,17 @@ impl Sections {
         let question = self.current.as_ref()?.pending_question.as_ref()?.as_ref()?;
         let (_, seen) = self.question_seen.as_ref()?;
         (now.saturating_duration_since(*seen) >= QUESTION_GRACE).then_some(question)
+    }
+
+    /// The `ask_user_question` questionnaire the session waits on, right
+    /// away: its dialogs are already open, so no grace applies.
+    pub(in crate::features::session) fn questionnaire(&self) -> Option<&SessionPendingQuestion> {
+        self.current
+            .as_ref()?
+            .pending_question
+            .as_ref()?
+            .as_ref()
+            .filter(|question| question.kind == PendingQuestionKind::Questionnaire)
     }
 
     /// Whether a question waits that is not shown yet.
