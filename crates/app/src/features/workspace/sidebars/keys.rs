@@ -179,9 +179,9 @@ impl Workspace {
     }
 
     /// Every workspace's tabs, for the palette.
-    pub(in super::super) fn palette_tabs(&self) -> Vec<TabRow> {
+    pub(in super::super) fn palette_tabs(&self, cx: &App) -> Vec<TabRow> {
         (0..self.spaces.len())
-            .flat_map(|space| self.sidebar_tabs(space))
+            .flat_map(|space| self.sidebar_tabs(space, cx))
             .map(|tab| TabRow {
                 id: tab.id,
                 title: tab.title.to_string(),

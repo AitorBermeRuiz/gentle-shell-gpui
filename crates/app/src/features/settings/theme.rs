@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gentle_core::interface_size;
+use gentle_core::panel_borders::PanelBorders;
+use gentle_core::typing_kisses::TypingKisses;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
@@ -22,6 +24,42 @@ use crate::shared::{language, themes, ui};
 
 /// A shared theme bigger than this isn't downloaded.
 const MAX_DOWNLOAD: u64 = 32 << 20;
+
+/// What each kiss choice is called, as the catalog key of its label.
+fn kisses_key(choice: TypingKisses) -> &'static str {
+    match choice {
+        TypingKisses::Auto => "settings.appearance.theme.typing_kisses_auto",
+        TypingKisses::Off => "settings.toggle.off",
+    }
+}
+
+/// One line next to the kiss choice, as the catalog key of its summary.
+fn kisses_summary_key(choice: TypingKisses) -> &'static str {
+    match choice {
+        TypingKisses::Auto => "settings.appearance.theme.typing_kisses_summary_auto",
+        TypingKisses::Off => "settings.appearance.theme.typing_kisses_summary_off",
+    }
+}
+
+/// What each border choice is called, as the catalog key of its label.
+fn borders_key(choice: PanelBorders) -> &'static str {
+    match choice {
+        PanelBorders::Off => "settings.toggle.off",
+        PanelBorders::Theme => "settings.appearance.theme.panel_borders_theme",
+        PanelBorders::Neutral => "settings.appearance.theme.panel_borders_neutral",
+        PanelBorders::Custom => "settings.appearance.theme.panel_borders_custom",
+    }
+}
+
+/// One line next to the border choice, as the catalog key of its summary.
+fn borders_summary_key(choice: PanelBorders) -> &'static str {
+    match choice {
+        PanelBorders::Off => "settings.appearance.theme.panel_borders_summary_off",
+        PanelBorders::Theme => "settings.appearance.theme.panel_borders_summary_theme",
+        PanelBorders::Neutral => "settings.appearance.theme.panel_borders_summary_neutral",
+        PanelBorders::Custom => "settings.appearance.theme.panel_borders_summary_custom",
+    }
+}
 
 /// Sharing themes: the link field and how the last import or export went.
 pub(super) struct ThemeShare {
@@ -268,12 +306,18 @@ impl SettingsView {
                 .is_some_and(backdrop::Backdrop::moves),
             |d| {
                 let motion = backdrop::motion(cx);
-                let labels = backdrop::Motion::ALL.map(backdrop::Motion::label);
+                let labels: Vec<String> = backdrop::Motion::ALL
+                    .iter()
+                    .map(|m| language::text(cx, m.label_key()))
+                    .collect();
                 let motion_tooltip =
                     language::text(cx, "settings.appearance.theme.scene_motion_tooltip");
-                // One line, like the other rows: what the choice does, or why
+                // What the choice does, or why
                 // the power state overrides it; the rules sit in the tooltip.
-                let note = backdrop::power_note(cx).unwrap_or(motion.summary());
+                let note = language::text(
+                    cx,
+                    backdrop::power_note_key(cx).unwrap_or_else(|| motion.summary_key()),
+                );
                 d.child(
                     h_flex()
                         .pb_2()
@@ -301,11 +345,11 @@ impl SettingsView {
                             h_flex()
                                 .flex_1()
                                 .min_w_0()
+                                .items_start()
                                 .gap_1()
                                 .child(
                                     div()
                                         .min_w_0()
-                                        .truncate()
                                         .text_xs()
                                         .text_color(ui::faint())
                                         .child(note),
@@ -330,12 +374,15 @@ impl SettingsView {
             },
         )
         .child({
-            use gentle_core::typing_kisses::TypingKisses;
             let choice = crate::shared::kisses::typing(cx);
-            let labels = TypingKisses::ALL.map(TypingKisses::label);
+            let labels: Vec<String> = TypingKisses::ALL
+                .iter()
+                .map(|choice| language::text(cx, kisses_key(*choice)))
+                .collect();
             h_flex()
                 .pb_2()
                 .gap_3()
+                .items_start()
                 .child(
                     div()
                         .w(rems(120. / 16.))
@@ -359,19 +406,21 @@ impl SettingsView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
                         .text_xs()
                         .text_color(ui::faint())
-                        .child(choice.summary()),
+                        .child(language::text(cx, kisses_summary_key(choice))),
                 )
         })
         .child({
-            use gentle_core::panel_borders::PanelBorders;
             let choice = crate::shared::panel_borders::choice(cx);
-            let labels = PanelBorders::ALL.map(PanelBorders::label);
+            let labels: Vec<String> = PanelBorders::ALL
+                .iter()
+                .map(|choice| language::text(cx, borders_key(*choice)))
+                .collect();
             h_flex()
                 .pb_2()
                 .gap_3()
+                .items_start()
                 .child(
                     div()
                         .w(rems(120. / 16.))
@@ -405,10 +454,9 @@ impl SettingsView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
                         .text_xs()
                         .text_color(ui::faint())
-                        .child(choice.summary()),
+                        .child(language::text(cx, borders_summary_key(choice))),
                 )
         })
         .when(active.oled, |d| {

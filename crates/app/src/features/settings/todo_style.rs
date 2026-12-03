@@ -12,10 +12,43 @@ use super::layout::section;
 use crate::features::session::todo_style;
 use crate::shared::{language, ui};
 
+/// What each task list is called, as the catalog key of its label.
+fn label_key(style: TodoStyle) -> &'static str {
+    match style {
+        TodoStyle::Island => "settings.appearance.task_list.choice_island",
+        TodoStyle::Chip => "settings.appearance.task_list.choice_chip",
+        TodoStyle::Line => "settings.appearance.task_list.choice_line",
+        TodoStyle::Panel => "settings.appearance.task_list.choice_panel",
+        TodoStyle::Card => "settings.appearance.task_list.choice_card",
+        TodoStyle::Corner => "settings.appearance.task_list.choice_corner",
+        TodoStyle::Drawer => "settings.appearance.task_list.choice_drawer",
+    }
+}
+
+/// One line under the choice, as the catalog key of its summary.
+fn summary_key(style: TodoStyle) -> &'static str {
+    match style {
+        TodoStyle::Island => "settings.appearance.task_list.summary_island",
+        TodoStyle::Chip => "settings.appearance.task_list.summary_chip",
+        TodoStyle::Line => "settings.appearance.task_list.summary_line",
+        TodoStyle::Panel => "settings.appearance.task_list.summary_panel",
+        TodoStyle::Card => "settings.appearance.task_list.summary_card",
+        TodoStyle::Corner => "settings.appearance.task_list.summary_corner",
+        TodoStyle::Drawer => "settings.appearance.task_list.summary_drawer",
+    }
+}
+
 impl SettingsView {
     pub(super) fn todo_style_section(&self, cx: &mut Context<Self>) -> Div {
         let current = todo_style::style(cx);
-        let labels = TodoStyle::ALL.map(TodoStyle::label);
+        let labels: Vec<String> = TodoStyle::ALL
+            .iter()
+            .map(|style| language::text(cx, label_key(*style)))
+            .collect();
+        let toggle = vec![
+            language::text(cx, "settings.toggle.off"),
+            language::text(cx, "settings.toggle.on"),
+        ];
         let label = |text: SharedString| {
             div()
                 .w(rems(120. / 16.))
@@ -27,7 +60,7 @@ impl SettingsView {
         let switch = |id: &'static str, on: bool, set: fn(bool, &mut App)| {
             ui::segmented(
                 id,
-                &["Off", "On"],
+                &toggle,
                 Some(usize::from(on)),
                 cx.listener(move |_, index: &usize, _, cx| {
                     set(*index == 1, cx);
@@ -80,7 +113,7 @@ impl SettingsView {
                 .pt_2()
                 .text_xs()
                 .text_color(ui::faint())
-                .child(current.summary()),
+                .child(language::text(cx, summary_key(current))),
         )
         .child(
             h_flex()

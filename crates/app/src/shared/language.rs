@@ -10,7 +10,9 @@ use gentle_core::locale::{self, Catalog};
 use gpui_kit::{App, Global};
 use std::{path::Path, sync::OnceLock};
 
-struct InterfaceLanguage(String);
+/// The language in use. Public within the crate so a change can be observed
+/// (`cx.observe_global`) by whoever has to draw its text again.
+pub(crate) struct InterfaceLanguage(String);
 
 impl Global for InterfaceLanguage {}
 
@@ -40,11 +42,25 @@ pub fn text(cx: &App, key: &'static str) -> String {
     catalog().text(&code(cx), key).to_string()
 }
 
+/// The text for a key built at run time (from an id), or `fallback` when no
+/// language has it: an item without a translation keeps its plain name.
+pub fn text_or(cx: &App, key: &str, fallback: &str) -> String {
+    catalog()
+        .lookup(&code(cx), key)
+        .unwrap_or(fallback)
+        .to_string()
+}
+
 /// Choose and save the language. Written at once (a click, a small file), so
 /// writes can't land out of order.
 pub fn set_language(language: &str, cx: &mut App) {
     let language = locale::normalize(language);
     cx.set_global(InterfaceLanguage(language.clone()));
+    // Every view reads its text while drawing, and a view keeps what it drew
+    // until it is asked to draw again (panes, which are cached, included): a
+    // redraw of every window is what puts the chosen language on screen. What
+    // is not drawn per frame is re-read by its own observer.
+    cx.refresh_windows();
     save(crate::shared::themes::store_path().as_deref(), &language);
 }
 

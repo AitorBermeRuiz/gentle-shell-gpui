@@ -424,6 +424,7 @@ pub(super) struct GitStatus {
 /// snapshot, and the recovery paths. It is pure state on purpose: the tab only
 /// sends what these calls return and feeds back what arrives.
 pub(in crate::features::session) mod desktop {
+    use gpui_kit::App;
     use pi_rpc::UiMethod;
     use pi_rpc::UiRequest;
     use pi_rpc::desktop_rpc::{
@@ -435,6 +436,7 @@ pub(in crate::features::session) mod desktop {
     use crate::features::profiles::{
         ConfigChange, ConfigFailure, ConfigOutcome, ConfigSupport, ConfigTicket, ProfileApply,
     };
+    use crate::shared::language;
 
     #[cfg(test)]
     mod live;
@@ -476,21 +478,84 @@ pub(in crate::features::session) mod desktop {
         Snapshot(DesktopRpcError),
     }
 
+    /// The text the channel's reports are made of: the interface language is
+    /// read where there is an `&App`, so the report stays pure state.
+    pub(in crate::features::session) struct Words {
+        missing_extension: String,
+        not_handled_prefix: String,
+        not_handled_suffix: String,
+        capabilities_unread_prefix: String,
+        snapshot_unread_prefix: String,
+        channel_stays_off_suffix: String,
+    }
+
+    impl Words {
+        pub(in crate::features::session) fn read(cx: &App) -> Self {
+            Self {
+                missing_extension: language::text(cx, "session.state.desktop.missing_extension"),
+                not_handled_prefix: language::text(cx, "session.state.desktop.not_handled_prefix"),
+                not_handled_suffix: language::text(cx, "session.state.desktop.not_handled_suffix"),
+                capabilities_unread_prefix: language::text(
+                    cx,
+                    "session.state.desktop.capabilities_unread_prefix",
+                ),
+                snapshot_unread_prefix: language::text(
+                    cx,
+                    "session.state.desktop.snapshot_unread_prefix",
+                ),
+                channel_stays_off_suffix: language::text(
+                    cx,
+                    "session.state.desktop.channel_stays_off_suffix",
+                ),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    impl Words {
+        /// The words in English, as the catalog ships them: a report is
+        /// exercised without an `&App` to read the interface language from.
+        pub(in crate::features::session) fn english() -> Self {
+            let catalog = gentle_core::locale::Catalog::builtin();
+            Self {
+                missing_extension: catalog
+                    .text("en", "session.state.desktop.missing_extension")
+                    .to_string(),
+                not_handled_prefix: catalog
+                    .text("en", "session.state.desktop.not_handled_prefix")
+                    .to_string(),
+                not_handled_suffix: catalog
+                    .text("en", "session.state.desktop.not_handled_suffix")
+                    .to_string(),
+                capabilities_unread_prefix: catalog
+                    .text("en", "session.state.desktop.capabilities_unread_prefix")
+                    .to_string(),
+                snapshot_unread_prefix: catalog
+                    .text("en", "session.state.desktop.snapshot_unread_prefix")
+                    .to_string(),
+                channel_stays_off_suffix: catalog
+                    .text("en", "session.state.desktop.channel_stays_off_suffix")
+                    .to_string(),
+            }
+        }
+    }
+
     impl Report {
         /// What the conversation says about it.
-        pub(in crate::features::session) fn message(&self) -> String {
+        pub(in crate::features::session) fn message(&self, words: &Words) -> String {
             match self {
-                Self::MissingExtension => {
-                    "This Gentle Shell does not provide Gentle Desktop. Update gentle-pi, then reload the tab.".to_string()
-                }
-                Self::NotHandled => {
-                    format!("Gentle Shell did not run {PROMPT_COMMAND}. Is gentle-pi up to date?")
-                }
+                Self::MissingExtension => words.missing_extension.clone(),
+                Self::NotHandled => format!(
+                    "{} {PROMPT_COMMAND}. {}",
+                    words.not_handled_prefix, words.not_handled_suffix
+                ),
                 Self::Capabilities(error) => format!(
-                    "Gentle Desktop's capabilities could not be read ({error}); its channel stays off in this tab."
+                    "{} ({error}){}",
+                    words.capabilities_unread_prefix, words.channel_stays_off_suffix
                 ),
                 Self::Snapshot(error) => format!(
-                    "Gentle Desktop's snapshot could not be read ({error}); its channel stays off in this tab."
+                    "{} ({error}){}",
+                    words.snapshot_unread_prefix, words.channel_stays_off_suffix
                 ),
             }
         }
@@ -954,8 +1019,12 @@ pub(in crate::features::session) mod desktop {
         }
 
         /// The subscription slice's snapshot, as the Usage screen reads it.
-        pub(in crate::features::session) fn subscription_snapshot(&self) -> subscription::Snapshot {
-            self.subscription.snapshot()
+        pub(in crate::features::session) fn subscription_snapshot(
+            &self,
+            cx: &App,
+        ) -> subscription::Snapshot {
+            self.subscription
+                .snapshot_with(&subscription::Words::read(cx))
         }
 
         /// Ask the server for the whole-account subscription usage once.
@@ -1569,12 +1638,14 @@ pub(in crate::features::session) mod desktop {
     /// the picker later, so none of them is live yet.
     #[allow(dead_code)]
     pub(in crate::features::session) mod permission {
+        use gpui_kit::App;
         use pi_rpc::desktop_rpc::{
             Capabilities, DesktopErrorInfo, DesktopEvent, DesktopMethod, DesktopRecord,
             DesktopResponse, DesktopRpcError, DesktopSession, PermissionMode,
         };
 
         use super::Send;
+        use crate::shared::language;
 
         /// The wire name of the only event this slice applies.
         pub(in crate::features::session) const PERMISSION_MODE_CHANGED: &str =
@@ -1632,31 +1703,72 @@ pub(in crate::features::session) mod desktop {
             OutOfOrderSequence,
         }
 
+        /// The text this slice's reports are made of: the interface language is
+        /// read where there is an `&App`, so the report stays pure state.
+        pub(in crate::features::session) struct Words {
+            unsupported: String,
+            not_ready: String,
+            timeout: String,
+            persist_prefix: String,
+            failed_prefix: String,
+            resync: String,
+        }
+
+        impl Words {
+            pub(in crate::features::session) fn read(cx: &App) -> Self {
+                Self {
+                    unsupported: language::text(cx, "session.state.permission.unsupported"),
+                    not_ready: language::text(cx, "session.state.permission.not_ready"),
+                    timeout: language::text(cx, "session.state.permission.timeout"),
+                    persist_prefix: language::text(cx, "session.state.permission.persist_prefix"),
+                    failed_prefix: language::text(cx, "session.state.permission.failed_prefix"),
+                    resync: language::text(cx, "session.state.permission.resync"),
+                }
+            }
+        }
+
+        #[cfg(test)]
+        impl Words {
+            /// The words in English, as the catalog ships them: a report is
+            /// exercised without an `&App` to read the interface language from.
+            pub(in crate::features::session) fn english() -> Self {
+                let catalog = gentle_core::locale::Catalog::builtin();
+                Self {
+                    unsupported: catalog
+                        .text("en", "session.state.permission.unsupported")
+                        .to_string(),
+                    not_ready: catalog
+                        .text("en", "session.state.permission.not_ready")
+                        .to_string(),
+                    timeout: catalog
+                        .text("en", "session.state.permission.timeout")
+                        .to_string(),
+                    persist_prefix: catalog
+                        .text("en", "session.state.permission.persist_prefix")
+                        .to_string(),
+                    failed_prefix: catalog
+                        .text("en", "session.state.permission.failed_prefix")
+                        .to_string(),
+                    resync: catalog
+                        .text("en", "session.state.permission.resync")
+                        .to_string(),
+                }
+            }
+        }
+
         impl Report {
             /// What the conversation says about it.
-            pub(in crate::features::session) fn message(&self) -> String {
+            pub(in crate::features::session) fn message(&self, words: &Words) -> String {
                 match self {
-                    Self::Unsupported | Self::UnsupportedMethod => {
-                        "This Gentle Shell does not support changing the permission mode from Desktop."
-                            .to_string()
-                    }
-                    Self::NotReady => {
-                        "Gentle Desktop is still loading; try the permission change again in a moment."
-                            .to_string()
-                    }
-                    Self::Timeout => {
-                        "The permission request timed out; it was not applied.".to_string()
-                    }
+                    Self::Unsupported | Self::UnsupportedMethod => words.unsupported.clone(),
+                    Self::NotReady => words.not_ready.clone(),
+                    Self::Timeout => words.timeout.clone(),
                     Self::PersistError(error) => format!(
-                        "The permission mode changed, but the new default was not saved ({}: {}).",
-                        error.code, error.message
+                        "{} ({}: {}).",
+                        words.persist_prefix, error.code, error.message
                     ),
-                    Self::Failure(error) => {
-                        format!("The permission mode change failed ({error}).")
-                    }
-                    Self::OutOfOrderSequence => {
-                        "Gentle Desktop events were lost; resyncing the channel.".to_string()
-                    }
+                    Self::Failure(error) => format!("{} ({error}).", words.failed_prefix),
+                    Self::OutOfOrderSequence => words.resync.clone(),
                 }
             }
         }
@@ -2065,12 +2177,14 @@ pub(in crate::features::session) mod desktop {
     /// lists are the primary source once seeded; the legacy `gentle-agents`
     /// widget and `details.gentleJobs` stay as the fallback for older Shells.
     pub(in crate::features::session) mod supervision {
+        use gpui_kit::App;
         use pi_rpc::desktop_rpc::{
             Capabilities, DesktopAgent, DesktopEvent, DesktopJob, DesktopMethod, DesktopRecord,
             DesktopResponse, DesktopRpcError, DesktopSession,
         };
 
         use super::Send;
+        use crate::shared::language;
 
         /// The wire name of the only subagent event this slice applies.
         pub(in crate::features::session) const AGENTS_UPDATE: &str = "agents_update";
@@ -2110,25 +2224,40 @@ pub(in crate::features::session) mod desktop {
             OutOfOrderSequence,
         }
 
+        /// The text this slice's reports are made of: the interface language is
+        /// read where there is an `&App`, so the report stays pure state.
+        pub(in crate::features::session) struct Words {
+            unsupported: String,
+            not_ready: String,
+            not_found: String,
+            timeout: String,
+            failed_prefix: String,
+            resync: String,
+        }
+
+        impl Words {
+            pub(in crate::features::session) fn read(cx: &App) -> Self {
+                Self {
+                    unsupported: language::text(cx, "session.state.supervision.unsupported"),
+                    not_ready: language::text(cx, "session.state.still_loading"),
+                    not_found: language::text(cx, "session.state.supervision.not_found"),
+                    timeout: language::text(cx, "session.state.supervision.timeout"),
+                    failed_prefix: language::text(cx, "session.state.supervision.failed_prefix"),
+                    resync: language::text(cx, "session.state.supervision.resync"),
+                }
+            }
+        }
+
         impl Report {
             /// What the conversation says about it.
-            pub(in crate::features::session) fn message(&self) -> String {
+            pub(in crate::features::session) fn message(&self, words: &Words) -> String {
                 match self {
-                    Self::Unsupported | Self::UnsupportedMethod => {
-                        "This Gentle Shell does not support stopping helpers and jobs from Desktop."
-                            .to_string()
-                    }
-                    Self::NotReady => {
-                        "Gentle Desktop is still loading; try again in a moment.".to_string()
-                    }
-                    Self::NotFound => "That helper or job is no longer running.".to_string(),
-                    Self::Timeout => {
-                        "The cancel request timed out; it was not applied.".to_string()
-                    }
-                    Self::Failure(error) => format!("The cancel request failed ({error})."),
-                    Self::OutOfOrderSequence => {
-                        "Gentle Desktop events were lost; resyncing helpers and jobs.".to_string()
-                    }
+                    Self::Unsupported | Self::UnsupportedMethod => words.unsupported.clone(),
+                    Self::NotReady => words.not_ready.clone(),
+                    Self::NotFound => words.not_found.clone(),
+                    Self::Timeout => words.timeout.clone(),
+                    Self::Failure(error) => format!("{} ({error}).", words.failed_prefix),
+                    Self::OutOfOrderSequence => words.resync.clone(),
                 }
             }
         }
@@ -2686,12 +2815,14 @@ pub(in crate::features::session) mod desktop {
     /// When the peer does not offer the methods, the Usage screen keeps the
     /// legacy `auth.json` path; any other failure here never falls back to it.
     pub(in crate::features::session) mod subscription {
+        use gpui_kit::App;
         use pi_rpc::desktop_rpc::{
             Capabilities, DesktopEvent, DesktopMethod, DesktopRecord, DesktopResponse,
             DesktopRpcError, DesktopSession, ProviderUsage, UsageStatus,
         };
 
         use super::Send;
+        use crate::shared::language;
 
         /// The wire name of the only event this slice applies.
         pub(in crate::features::session) const RATE_LIMIT: &str = "rate_limit";
@@ -2728,24 +2859,55 @@ pub(in crate::features::session) mod desktop {
             OutOfOrderSequence,
         }
 
+        /// The text this slice's reports are made of: the interface language is
+        /// read where there is an `&App`, so the report stays pure state.
+        pub(in crate::features::session) struct Words {
+            unsupported: String,
+            not_ready: String,
+            timeout: String,
+            failed_prefix: String,
+            resync: String,
+        }
+
+        impl Words {
+            pub(in crate::features::session) fn read(cx: &App) -> Self {
+                Self {
+                    unsupported: language::text(cx, "session.state.subscription.unsupported"),
+                    not_ready: language::text(cx, "session.state.still_loading"),
+                    timeout: language::text(cx, "session.state.subscription.timeout"),
+                    failed_prefix: language::text(cx, "session.state.subscription.failed_prefix"),
+                    resync: language::text(cx, "session.state.subscription.resync"),
+                }
+            }
+        }
+
+        #[cfg(test)]
+        impl Words {
+            /// The words in English, as the catalog ships them: the snapshot is
+            /// exercised from state alone, with no `&App` to read the
+            /// interface language from.
+            fn english() -> Self {
+                let catalog = gentle_core::locale::Catalog::builtin();
+                let text = |key: &'static str| catalog.text("en", key).to_string();
+                Self {
+                    unsupported: text("session.state.subscription.unsupported"),
+                    not_ready: text("session.state.still_loading"),
+                    timeout: text("session.state.subscription.timeout"),
+                    failed_prefix: text("session.state.subscription.failed_prefix"),
+                    resync: text("session.state.subscription.resync"),
+                }
+            }
+        }
+
         impl Report {
             /// What the conversation says about it.
-            pub(in crate::features::session) fn message(&self) -> String {
+            pub(in crate::features::session) fn message(&self, words: &Words) -> String {
                 match self {
-                    Self::Unsupported | Self::UnsupportedMethod => {
-                        "This Gentle Shell does not support reading subscription usage from Desktop."
-                            .to_string()
-                    }
-                    Self::NotReady => {
-                        "Gentle Desktop is still loading; try again in a moment.".to_string()
-                    }
-                    Self::Timeout => "The subscription usage request timed out.".to_string(),
-                    Self::Failure(error) => {
-                        format!("The subscription usage request failed ({error}).")
-                    }
-                    Self::OutOfOrderSequence => {
-                        "Gentle Desktop events were lost; resyncing subscription usage.".to_string()
-                    }
+                    Self::Unsupported | Self::UnsupportedMethod => words.unsupported.clone(),
+                    Self::NotReady => words.not_ready.clone(),
+                    Self::Timeout => words.timeout.clone(),
+                    Self::Failure(error) => format!("{} ({error}).", words.failed_prefix),
+                    Self::OutOfOrderSequence => words.resync.clone(),
                 }
             }
 
@@ -2813,8 +2975,9 @@ pub(in crate::features::session) mod desktop {
                 self.capabilities.as_ref()
             }
 
-            /// The state the Usage screen renders from.
-            pub(in crate::features::session) fn snapshot(&self) -> Snapshot {
+            /// The state the Usage screen renders from, its report worded by
+            /// `words`: the caller has the `&App` the language is read from.
+            pub(in crate::features::session) fn snapshot_with(&self, words: &Words) -> Snapshot {
                 Snapshot {
                     providers: self.providers.clone(),
                     legacy: self.legacy(),
@@ -2824,8 +2987,15 @@ pub(in crate::features::session) mod desktop {
                         .report
                         .as_ref()
                         .filter(|report| !report.is_legacy() && !matches!(report, Report::NotReady))
-                        .map(Report::message),
+                        .map(|report| report.message(words)),
                 }
+            }
+
+            /// The same snapshot with the report in English: read from state,
+            /// with no `&App` to read the interface language from.
+            #[cfg(test)]
+            pub(in crate::features::session) fn snapshot(&self) -> Snapshot {
+                self.snapshot_with(&Words::english())
             }
 
             /// Whether the peer is known to lack the methods, or refused one it
@@ -3169,6 +3339,7 @@ pub(in crate::features::session) mod desktop {
     /// The canvas URL carries a token. It only ever reaches the browser notice
     /// for a loopback URL; reports never carry it and this slice keeps no copy.
     pub(in crate::features::session) mod design {
+        use gpui_kit::App;
         use pi_rpc::desktop_rpc::{
             Capabilities, DesignCanvas, DesignTransition, DesktopEvent, DesktopMethod,
             DesktopRecord, DesktopResponse, DesktopRpcError, DesktopSession,
@@ -3176,6 +3347,7 @@ pub(in crate::features::session) mod desktop {
 
         use super::Send;
         use crate::features::browser::CanvasNotice;
+        use crate::shared::language;
 
         /// The wire name of the only event this slice applies.
         pub(in crate::features::session) const DESIGN_CANVAS: &str = "design_canvas";
@@ -3210,28 +3382,69 @@ pub(in crate::features::session) mod desktop {
             NotLoopback,
         }
 
+        /// The text this slice's reports are made of: the interface language is
+        /// read where there is an `&App`, so the report stays pure state.
+        pub(in crate::features::session) struct Words {
+            unsupported: String,
+            not_ready: String,
+            timeout: String,
+            failed_prefix: String,
+            resync: String,
+            not_loopback: String,
+        }
+
+        impl Words {
+            pub(in crate::features::session) fn read(cx: &App) -> Self {
+                Self {
+                    unsupported: language::text(cx, "session.state.design.unsupported"),
+                    not_ready: language::text(cx, "session.state.still_loading"),
+                    timeout: language::text(cx, "session.state.design.timeout"),
+                    failed_prefix: language::text(cx, "session.state.design.failed_prefix"),
+                    resync: language::text(cx, "session.state.design.resync"),
+                    not_loopback: language::text(cx, "session.state.design.not_loopback"),
+                }
+            }
+        }
+
+        #[cfg(test)]
+        impl Words {
+            /// The words in English, as the catalog ships them: a report is
+            /// exercised without an `&App` to read the interface language from.
+            pub(in crate::features::session) fn english() -> Self {
+                let catalog = gentle_core::locale::Catalog::builtin();
+                Self {
+                    unsupported: catalog
+                        .text("en", "session.state.design.unsupported")
+                        .to_string(),
+                    not_ready: catalog
+                        .text("en", "session.state.still_loading")
+                        .to_string(),
+                    timeout: catalog
+                        .text("en", "session.state.design.timeout")
+                        .to_string(),
+                    failed_prefix: catalog
+                        .text("en", "session.state.design.failed_prefix")
+                        .to_string(),
+                    resync: catalog
+                        .text("en", "session.state.design.resync")
+                        .to_string(),
+                    not_loopback: catalog
+                        .text("en", "session.state.design.not_loopback")
+                        .to_string(),
+                }
+            }
+        }
+
         impl Report {
             /// What the conversation says about it. Never the canvas URL.
-            pub(in crate::features::session) fn message(&self) -> String {
+            pub(in crate::features::session) fn message(&self, words: &Words) -> String {
                 match self {
-                    Self::Unsupported | Self::UnsupportedMethod => {
-                        "This Gentle Shell does not report its design canvas to Desktop."
-                            .to_string()
-                    }
-                    Self::NotReady => {
-                        "Gentle Desktop is still loading; try again in a moment.".to_string()
-                    }
-                    Self::Timeout => "The design canvas request timed out.".to_string(),
-                    Self::Failure(error) => {
-                        format!("The design canvas could not be read ({error}).")
-                    }
-                    Self::OutOfOrderSequence => {
-                        "Gentle Desktop events were lost; resyncing the design canvas.".to_string()
-                    }
-                    Self::NotLoopback => {
-                        "Gentle Desktop did not open a design canvas outside this machine."
-                            .to_string()
-                    }
+                    Self::Unsupported | Self::UnsupportedMethod => words.unsupported.clone(),
+                    Self::NotReady => words.not_ready.clone(),
+                    Self::Timeout => words.timeout.clone(),
+                    Self::Failure(error) => format!("{} ({error}).", words.failed_prefix),
+                    Self::OutOfOrderSequence => words.resync.clone(),
+                    Self::NotLoopback => words.not_loopback.clone(),
                 }
             }
 
@@ -3542,6 +3755,7 @@ pub(in crate::features::session) mod desktop {
     pub(in crate::features::session) mod config {
         use std::collections::VecDeque;
 
+        use gpui_kit::App;
         use pi_rpc::desktop_rpc::{
             ApplyProfileOutcome, Capabilities, ConfigStore, ConfigWrite, DesktopEvent,
             DesktopMethod, DesktopRecord, DesktopResponse, DesktopRpcError, DesktopSession,
@@ -3552,6 +3766,7 @@ pub(in crate::features::session) mod desktop {
         use crate::features::profiles::{
             ConfigChange, ConfigFailure, ConfigOutcome, ConfigTicket, ProfileApply,
         };
+        use crate::shared::language;
 
         /// The wire name of the store change event this slice applies.
         pub(in crate::features::session) const CONFIG_CHANGED: &str = "config_changed";
@@ -3607,20 +3822,34 @@ pub(in crate::features::session) mod desktop {
             OutOfOrderSequence,
         }
 
+        /// The text this slice's reports are made of: the interface language is
+        /// read where there is an `&App`, so the report stays pure state.
+        pub(in crate::features::session) struct Words {
+            unsupported: String,
+            timeout: String,
+            failed_prefix: String,
+            resync: String,
+        }
+
+        impl Words {
+            pub(in crate::features::session) fn read(cx: &App) -> Self {
+                Self {
+                    unsupported: language::text(cx, "session.state.config.unsupported"),
+                    timeout: language::text(cx, "session.state.config.timeout"),
+                    failed_prefix: language::text(cx, "session.state.config.failed_prefix"),
+                    resync: language::text(cx, "session.state.config.resync"),
+                }
+            }
+        }
+
         impl Report {
             /// What the conversation says about it.
-            pub(in crate::features::session) fn message(&self) -> String {
+            pub(in crate::features::session) fn message(&self, words: &Words) -> String {
                 match self {
-                    Self::UnsupportedMethod => {
-                        "This Gentle Shell does not serve its configuration to Desktop.".to_string()
-                    }
-                    Self::Timeout => "The configuration request timed out.".to_string(),
-                    Self::Failure(error) => {
-                        format!("The configuration request failed ({error}).")
-                    }
-                    Self::OutOfOrderSequence => {
-                        "Gentle Desktop events were lost; re-reading the configuration.".to_string()
-                    }
+                    Self::UnsupportedMethod => words.unsupported.clone(),
+                    Self::Timeout => words.timeout.clone(),
+                    Self::Failure(error) => format!("{} ({error}).", words.failed_prefix),
+                    Self::OutOfOrderSequence => words.resync.clone(),
                 }
             }
 
@@ -4609,7 +4838,13 @@ mod tests {
         let applied = desktop.ui(&desktop_widget(unreadable_capabilities_lines("desktop-1")));
         assert!(applied.sends.is_empty(), "nothing is probed on broken data");
         assert!(matches!(applied.report, Some(Report::Capabilities(_))));
-        assert!(!applied.report.unwrap().message().is_empty());
+        assert!(
+            !applied
+                .report
+                .unwrap()
+                .message(&desktop::Words::english())
+                .is_empty()
+        );
         assert_eq!(desktop.step(), Step::Unavailable);
         assert!(desktop.capabilities().is_none());
 
@@ -4945,7 +5180,7 @@ mod tests {
                 .report
                 .as_ref()
                 .unwrap()
-                .message()
+                .message(&permission::Words::english())
                 .contains("not saved")
         );
     }
@@ -5066,7 +5301,14 @@ mod tests {
         let applied = permission.expire(&mut session, generation);
         assert!(applied.sends.is_empty());
         assert_eq!(applied.report, Some(PermissionReport::Timeout));
-        assert!(!applied.report.as_ref().unwrap().message().is_empty());
+        assert!(
+            !applied
+                .report
+                .as_ref()
+                .unwrap()
+                .message(&permission::Words::english())
+                .is_empty()
+        );
         assert_eq!(permission.requested(), None);
         assert_eq!(permission.confirmed(), permission::Confirmed::default());
     }
@@ -6687,8 +6929,9 @@ mod tests {
             DesignReport::OutOfOrderSequence,
             DesignReport::NotLoopback,
         ];
+        let words = super::desktop::design::Words::english();
         for report in &reports {
-            let message = report.message();
+            let message = report.message(&words);
             assert!(!message.is_empty(), "{report:?}");
             assert!(!message.contains("tok-s3cret"), "{message}");
             assert!(!format!("{report:?}").contains("tok-s3cret"));
@@ -6710,7 +6953,7 @@ mod tests {
         );
         for applied in [refused, malformed] {
             let report = applied.report.expect("a report");
-            assert!(!report.message().contains("tok-s3cret"));
+            assert!(!report.message(&words).contains("tok-s3cret"));
             assert!(!format!("{report:?}").contains("tok-s3cret"));
         }
     }

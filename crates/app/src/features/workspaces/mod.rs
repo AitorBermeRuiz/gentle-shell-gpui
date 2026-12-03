@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_kit::assets::IconName;
 use serde::{Deserialize, Serialize};
 
+use crate::shared::language;
 use crate::shared::pane::{PaneKind, PaneTree};
 
 mod presentation;
@@ -231,17 +232,18 @@ impl BadgeColor {
         Self::Purple,
     ];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Accent => "Accent",
-            Self::Info => "Blue",
-            Self::Teal => "Teal",
-            Self::Success => "Green",
-            Self::Champagne => "Gold",
-            Self::Warning => "Amber",
-            Self::Danger => "Red",
-            Self::Purple => "Purple",
-        }
+    pub fn label(self, cx: &gpui_kit::App) -> String {
+        let key = match self {
+            Self::Accent => "workspace.badge.color.accent",
+            Self::Info => "workspace.badge.color.info",
+            Self::Teal => "workspace.badge.color.teal",
+            Self::Success => "workspace.badge.color.success",
+            Self::Champagne => "workspace.badge.color.champagne",
+            Self::Warning => "workspace.badge.color.warning",
+            Self::Danger => "workspace.badge.color.danger",
+            Self::Purple => "workspace.badge.color.purple",
+        };
+        language::text(cx, key)
     }
 
     /// The color a workspace's name picks while none is chosen: stable for

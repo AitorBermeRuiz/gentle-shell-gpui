@@ -13,6 +13,7 @@ use gentle_core::commands::Screen;
 use gentle_core::fuzzy::{FileEntry, Needle};
 
 use crate::features::workspaces::{LayoutPreset, TabLayout};
+use crate::shared::language;
 
 mod commands;
 mod keyboard;
@@ -178,25 +179,44 @@ pub enum Category {
     Branches,
 }
 
-const CATEGORIES: [(Category, &str); 6] = [
-    (Category::All, "All"),
-    (Category::Commands, "Commands"),
-    (Category::Workspaces, "Workspaces"),
-    (Category::Tabs, "Tabs"),
-    (Category::Files, "Files"),
-    (Category::Branches, "Branches"),
+const CATEGORIES: [Category; 6] = [
+    Category::All,
+    Category::Commands,
+    Category::Workspaces,
+    Category::Tabs,
+    Category::Files,
+    Category::Branches,
 ];
 
 impl Category {
-    fn placeholder(self) -> &'static str {
-        match self {
-            Category::All => "Search commands, workspaces, files…",
-            Category::Commands => "Type a command or screen…",
-            Category::Workspaces => "Find or create a workspace…",
-            Category::Tabs => "Find a tab by title or workspace…",
-            Category::Files => "Find a file…",
-            Category::Branches => "Find a branch…",
-        }
+    /// Its chip in the category row.
+    fn label(self, cx: &App) -> String {
+        language::text(
+            cx,
+            match self {
+                Category::All => "palette.category.all",
+                Category::Commands => "palette.category.commands",
+                Category::Workspaces => "palette.category.workspaces",
+                Category::Tabs => "palette.category.tabs",
+                Category::Files => "palette.category.files",
+                Category::Branches => "palette.category.branches",
+            },
+        )
+    }
+
+    /// The search field's prompt while this category is shown.
+    fn placeholder(self, cx: &App) -> String {
+        language::text(
+            cx,
+            match self {
+                Category::All => "palette.placeholder.all",
+                Category::Commands => "palette.placeholder.commands",
+                Category::Workspaces => "palette.placeholder.workspaces",
+                Category::Tabs => "palette.placeholder.tabs",
+                Category::Files => "palette.placeholder.files",
+                Category::Branches => "palette.placeholder.branches",
+            },
+        )
     }
 }
 
@@ -254,15 +274,17 @@ struct Row {
     title: String,
     meta: String,
     detail: String,
-    group: &'static str,
+    group: String,
     action: PaletteAction,
+    /// A command the backend lists but can't run yet: shown, never run.
+    pending: bool,
     /// Workspace rows get rename/delete buttons.
     workspace: Option<usize>,
     current: bool,
 }
 
 enum Line {
-    Header(&'static str),
+    Header(String),
     Row(usize),
 }
 
@@ -296,7 +318,7 @@ impl EventEmitter<PaletteEvent> for PaletteView {}
 impl PaletteView {
     pub fn new(input: PaletteInput, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query =
-            cx.new(|cx| InputState::new(window, cx).placeholder(input.category.placeholder()));
+            cx.new(|cx| InputState::new(window, cx).placeholder(input.category.placeholder(cx)));
         query.update(cx, |state, cx| state.focus(window, cx));
         let subscription = cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
@@ -306,9 +328,17 @@ impl PaletteView {
                 cx.notify();
             }
         });
-        let mut commands = input.browser_card.map(card_rows).unwrap_or_default();
+        let mut commands = input
+            .browser_card
+            .map(|card| card_rows(card, cx))
+            .unwrap_or_default();
         commands.extend(screen_rows(input.tab_layout, cx));
-        commands.extend(input.commands.into_iter().filter_map(command_row));
+        commands.extend(
+            input
+                .commands
+                .into_iter()
+                .filter_map(|command| command_row(command, cx)),
+        );
 
         let root = input.root.clone();
         let files = cx.spawn(async move |this, cx| {
@@ -391,8 +421,9 @@ impl PaletteView {
         self.selected = 0;
         self.renaming = None;
         self.scroll.scroll_to_item(0);
+        let placeholder = category.placeholder(cx);
         self.query.update(cx, |state, cx| {
-            state.set_placeholder(category.placeholder(), window, cx);
+            state.set_placeholder(placeholder, window, cx);
             state.focus(window, cx);
         });
         self.refresh_rows(cx);

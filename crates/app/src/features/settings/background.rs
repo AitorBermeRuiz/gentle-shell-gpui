@@ -22,7 +22,7 @@ use serde_json::Value;
 use super::layout::{or_dash, row, section};
 use super::snapshot::Snapshot;
 use super::{SettingsEvent, SettingsView};
-use crate::features::session::{ReadOutcome, ReadRequest, ReadSupport, ReadTicket};
+use crate::features::session::{ReadFailure, ReadOutcome, ReadRequest, ReadSupport, ReadTicket};
 use crate::shared::{language, ui};
 
 /// Which source decided the background-subagents policy, in Gentle Shell's
@@ -211,7 +211,7 @@ impl SettingsView {
             Err(failure) => {
                 self.background.pending = false;
                 if matches!(asked, Asked::Set(_)) {
-                    self.background.note = Some((failure.message(), true));
+                    self.background.note = Some((failure.message(&ReadFailure::words(cx)), true));
                 }
             }
         }
@@ -268,7 +268,7 @@ impl SettingsView {
                     format!(
                         "{} {}",
                         language::text(cx, "settings.agents.background.not_changed"),
-                        failure.message()
+                        failure.message(&ReadFailure::words(cx))
                     ),
                     true,
                 ));
@@ -425,12 +425,16 @@ impl SettingsView {
             "neutral" => Some(1),
             _ => None,
         };
+        let persona = vec![
+            language::text(cx, "settings.agents.persona.choice_gentleman"),
+            language::text(cx, "settings.agents.persona.choice_neutral"),
+        ];
         v_flex()
             .gap_1p5()
             .when(writable && !pending, |d| {
                 d.child(ui::segmented(
                     "persona-mode",
-                    &["Gentleman", "Neutral"],
+                    &persona,
                     selected,
                     cx.listener(|this, index: &usize, _, cx| {
                         this.set_persona(
@@ -470,6 +474,10 @@ impl SettingsView {
     /// Gentle Shell's agent behavior: permissions, persona and background
     /// subagents (with their existing shell-command switch).
     pub(super) fn gentle_ai_section(&self, s: &Snapshot, cx: &mut Context<Self>) -> Div {
+        let toggle = vec![
+            language::text(cx, "settings.toggle.off"),
+            language::text(cx, "settings.toggle.on"),
+        ];
         section(IconName::ShieldCheck, "Gentle AI")
             .child(row(
                 language::text(cx, "settings.agents.gentle_ai.permissions"),
@@ -503,7 +511,7 @@ impl SettingsView {
                             )
                             .child(ui::segmented(
                                 "background-subagents",
-                                &["Off", "On"],
+                                &toggle,
                                 Some(usize::from(s.background_subagents.on)),
                                 cx.listener(|this, index: &usize, _, cx| {
                                     this.set_background(*index == 1, cx)

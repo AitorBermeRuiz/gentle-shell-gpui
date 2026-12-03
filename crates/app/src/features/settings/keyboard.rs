@@ -69,6 +69,18 @@ impl KeymapUi {
         }
     }
 
+    /// A language chosen later: the shortcuts search keeps the prompt it was
+    /// made with until it is given the new one.
+    pub(super) fn refresh_placeholder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) {
+        let search = language::text(cx, "settings.keyboard.search");
+        self.search
+            .update(cx, |state, cx| state.set_placeholder(search, window, cx));
+    }
+
     /// Leaving the page stops waiting for keys.
     pub(super) fn cancel_capture(&mut self) {
         self.capture = None;
@@ -92,6 +104,11 @@ fn display_keys(keys: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// An action's name in the interface language; the id stays as it is.
+fn action_title(row: &ActionRow, cx: &App) -> String {
+    language::text_or(cx, &core_keymap::action_text_key(&row.action), &row.label)
 }
 
 impl SettingsView {
@@ -134,7 +151,7 @@ impl SettingsView {
         self.keymap.error = None;
         self.keymap.capture = Some(Capture {
             action: row.action.clone(),
-            label: row.label.clone(),
+            label: action_title(row, cx),
             context: row.context.clone(),
             keys: None,
             conflict: None,
@@ -168,6 +185,10 @@ impl SettingsView {
         let path = keymap::path()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| language::text(cx, "settings.keyboard.no_data_folder"));
+        let toggle = vec![
+            language::text(cx, "settings.toggle.off"),
+            language::text(cx, "settings.toggle.on"),
+        ];
         section(
             IconName::Keyboard,
             language::text(cx, "settings.keyboard.section"),
@@ -187,7 +208,7 @@ impl SettingsView {
                 )
                 .child(ui::segmented(
                     "vim-keys",
-                    &["Off", "On"],
+                    &toggle,
                     Some(usize::from(enabled)),
                     cx.listener(|_, index: &usize, _, cx| {
                         vim_keys::set_enabled(*index == 1, cx);
@@ -236,7 +257,15 @@ impl SettingsView {
         let live = crate::app::live_keymap(cx);
         let rows: Vec<ActionRow> = core_keymap::rows(&live.actions, &live.defaults, &live.user)
             .into_iter()
-            .filter(|row| row.matches(&self.keymap.query))
+            .filter(|row| {
+                // The English name matches too, in any interface language.
+                row.matches(&self.keymap.query)
+                    || ActionRow {
+                        label: action_title(row, cx),
+                        ..row.clone()
+                    }
+                    .matches(&self.keymap.query)
+            })
             .collect();
         let mut body = section(
             IconName::Command,
@@ -443,7 +472,7 @@ impl SettingsView {
                                     .truncate()
                                     .text_sm()
                                     .text_color(ui::fg())
-                                    .child(row.label.clone()),
+                                    .child(action_title(&row, cx)),
                             )
                             .when(row.customized, |r| {
                                 r.child(

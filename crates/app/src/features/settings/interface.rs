@@ -17,7 +17,7 @@ use crate::shared::{language, ui};
 #[derive(Clone, Copy)]
 struct LayoutDrag(LayoutTool);
 
-struct DragLabel(&'static str);
+struct DragLabel(SharedString);
 
 impl Render for DragLabel {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -27,7 +27,7 @@ impl Render for DragLabel {
             .rounded_md()
             .bg(ui::raised())
             .text_sm()
-            .child(self.0)
+            .child(self.0.clone())
     }
 }
 
@@ -299,7 +299,7 @@ fn layout_preview(profile: &LayoutProfile, cx: &App) -> Div {
                                             .truncate()
                                             .text_size(rems(8. / 16.))
                                             .text_color(ui::muted())
-                                            .child(profile.dock.label()),
+                                            .child(language::text(cx, profile.dock.label_key())),
                                     ),
                             )
                             .when(
@@ -404,6 +404,10 @@ fn visibility_row(
 ) -> Div {
     let label = label.into();
     let hint = hint.into();
+    let toggle = vec![
+        language::text(cx, "settings.toggle.hide"),
+        language::text(cx, "settings.toggle.show"),
+    ];
     h_flex()
         .gap_2()
         .py_2()
@@ -419,7 +423,7 @@ fn visibility_row(
         )
         .child(ui::segmented(
             id,
-            &["Hide", "Show"],
+            &toggle,
             Some(usize::from(visible)),
             cx.listener(move |this, index: &usize, _, cx| {
                 this.edit_presentation(|p| set(p.current_mut(), *index == 1), cx);
@@ -450,6 +454,14 @@ impl SettingsView {
         let profile = self.layout_profiles.current();
         let active = self.layout_profiles.active;
         let tab_index = usize::from(profile.vertical_tabs());
+        let tabs = vec![
+            language::text(cx, "settings.appearance.layout.choice_horizontal"),
+            language::text(cx, "settings.appearance.layout.choice_vertical"),
+        ];
+        let navigator = vec![
+            language::text(cx, "settings.appearance.layout.choice_expanded"),
+            language::text(cx, "settings.appearance.layout.choice_icon_rail"),
+        ];
 
         let mut settings = section(
             IconName::PanelLeft,
@@ -535,7 +547,7 @@ impl SettingsView {
                 )
                 .child(ui::segmented(
                     "layout-tabs",
-                    &["Horizontal", "Vertical"],
+                    &tabs,
                     Some(tab_index),
                     cx.listener(|this, index: &usize, _, cx| {
                         this.edit_presentation(
@@ -564,7 +576,7 @@ impl SettingsView {
                 false,
                 ui::segmented(
                     "layout-navigator-style",
-                    &["Expanded", "Icon rail"],
+                    &navigator,
                     Some(usize::from(profile.navigation_compact())),
                     cx.listener(|this, index: &usize, _, cx| {
                         this.edit_presentation(
@@ -650,7 +662,7 @@ impl SettingsView {
                             .truncate()
                             .text_center()
                             .text_xs()
-                            .child(placement.label()),
+                            .child(language::text(cx, placement.label_key())),
                     )
                     .child(
                         div()
@@ -679,7 +691,8 @@ impl SettingsView {
                     .border_b_1()
                     .border_color(ui::border().opacity(0.5))
                     .on_drag(LayoutDrag(tool), |drag, _, _, cx| {
-                        cx.new(|_| DragLabel(drag.0.label()))
+                        let label = language::text(cx, drag.0.label_key());
+                        cx.new(|_| DragLabel(label.into()))
                     })
                     .drag_over::<LayoutDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
                     .on_drop(cx.listener(move |this, drag: &LayoutDrag, _, cx| {
@@ -696,13 +709,18 @@ impl SettingsView {
                             .flex_1()
                             .min_w_0()
                             .gap_0p5()
-                            .child(div().text_sm().truncate().child(tool.label()))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .truncate()
+                                    .child(language::text(cx, tool.label_key())),
+                            )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(ui::muted())
                                     .truncate()
-                                    .child(selected.label()),
+                                    .child(language::text(cx, selected.label_key())),
                             ),
                     )
                     .child(
@@ -721,7 +739,7 @@ impl SettingsView {
                                 .xsmall()
                                 .selected(selected == placement)
                                 .icon(Icon::new(placement_icon(placement)))
-                                .tooltip(placement.label())
+                                .tooltip(language::text(cx, placement.label_key()))
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         this.edit_presentation(

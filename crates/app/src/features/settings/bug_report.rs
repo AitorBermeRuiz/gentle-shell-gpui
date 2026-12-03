@@ -20,6 +20,14 @@ pub(super) struct BugReport {
 }
 
 impl BugReport {
+    /// Read the prompt again after a language change (the field keeps the one
+    /// it was made with).
+    pub(super) fn refresh_placeholder(&self, window: &mut Window, cx: &mut Context<SettingsView>) {
+        let prompt = language::text(cx, "settings.general.bug_report.placeholder");
+        self.description
+            .update(cx, |state, cx| state.set_placeholder(prompt, window, cx));
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let description = cx.new(|cx| {
             TextareaState::new(window, cx)

@@ -14,7 +14,10 @@ use super::super::{SettingsView, layout::section};
 pub(super) fn render(view: &SettingsView, cx: &App) -> Div {
     let query = view.shortcut_search.read(cx).value().to_string();
     let rows = shortcuts::catalog();
-    let matches: Vec<_> = rows.into_iter().filter(|row| row.matches(&query)).collect();
+    let matches: Vec<_> = rows
+        .into_iter()
+        .filter(|row| row.matches_titled(&row.title(cx), &query))
+        .collect();
     let platform = if cfg!(target_os = "macos") {
         "macOS"
     } else if cfg!(target_os = "windows") {
@@ -103,7 +106,7 @@ pub(super) fn render(view: &SettingsView, cx: &App) -> Div {
         if !group_rows.is_empty() {
             body = body.child(
                 section(icon, language::text(cx, title))
-                    .children(group_rows.into_iter().map(shortcut_row)),
+                    .children(group_rows.into_iter().map(|row| shortcut_row(row, cx))),
             );
         }
     }
@@ -116,7 +119,7 @@ pub(super) fn render(view: &SettingsView, cx: &App) -> Div {
     )
 }
 
-fn shortcut_row(shortcut: Shortcut) -> Div {
+fn shortcut_row(shortcut: Shortcut, cx: &App) -> Div {
     h_flex()
         .min_w_0()
         .gap_2()
@@ -130,7 +133,7 @@ fn shortcut_row(shortcut: Shortcut) -> Div {
                 .text_sm()
                 .text_color(ui::fg())
                 .whitespace_normal()
-                .child(shortcut.label),
+                .child(shortcut.title(cx)),
         )
         .child(
             div()

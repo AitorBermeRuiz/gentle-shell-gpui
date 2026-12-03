@@ -282,6 +282,18 @@ impl FontsUi {
         }
     }
 
+    /// A language chosen later: the picker's search keeps the prompt it was
+    /// made with until it is given the new one.
+    pub(super) fn refresh_placeholder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) {
+        let search = language::text(cx, "settings.appearance.fonts.search");
+        self.search
+            .update(cx, |state, cx| state.set_placeholder(search, window, cx));
+    }
+
     fn rebuild_entries(&mut self) {
         let monospace = match self.open {
             Some(FontSlot::Code | FontSlot::Terminal) => font_metadata::cached_monospace(),

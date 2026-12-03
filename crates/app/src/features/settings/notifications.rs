@@ -34,6 +34,10 @@ fn alert_switch(
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let label: SharedString = label.into();
+    let toggle = vec![
+        language::text(cx, "settings.toggle.off"),
+        language::text(cx, "settings.toggle.on"),
+    ];
     v_flex()
         .pt_2()
         .gap_0p5()
@@ -50,7 +54,7 @@ fn alert_switch(
                 )
                 .child(ui::segmented(
                     id,
-                    &["Off", "On"],
+                    &toggle,
                     Some(usize::from(on)),
                     cx.listener(move |this, index: &usize, _, cx| {
                         this.set_notification(change(*index == 1), cx)
@@ -109,7 +113,7 @@ impl SettingsView {
             };
             card = card.child(alert_switch(
                 id,
-                alert.label(),
+                language::text(cx, alert.label_key()),
                 policy.sound(alert).is_some(),
                 alert_hint_key(alert),
                 !enabled,

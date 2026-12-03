@@ -26,7 +26,7 @@ use crate::features::workspace::{
 };
 use crate::{
     features::app_update, features::files, features::session, features::workspace,
-    platform::instance, shared::assets, shared::themes,
+    platform::instance, shared::assets, shared::language, shared::themes,
 };
 
 actions!(gentle, [ZoomIn, ZoomOut, ActualSize]);
@@ -150,6 +150,10 @@ pub fn run(
         cx.on_action(|_: &ZoomOut, cx| step_interface_size(interface_size::smaller, cx));
         cx.on_action(|_: &ActualSize, cx| themes::set_interface_size(interface_size::DEFAULT, cx));
         set_menus(cx);
+        // The menu bar is the one surface that keeps its labels: `set_menus`
+        // fixes them, so it runs again whenever the language changes.
+        cx.observe_global::<language::InterfaceLanguage>(set_menus)
+            .detach();
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -599,31 +603,40 @@ const TERMINAL_KEEPS: [&str; 26] = [
     "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
 ];
 
+/// The application's menu bar, in the interface language.
+///
+/// Called at startup ([`language::init`](crate::shared::language::init) runs
+/// before it) and again on every change of the language (the observer `run`
+/// registers): the labels are fixed when `cx.set_menus` receives them.
 fn set_menus(cx: &mut App) {
-    cx.set_menus(vec![Menu {
+    let menu = Menu {
         name: "Gentle Shell".into(),
         items: vec![
-            MenuItem::action("New Tab", NewTab),
-            MenuItem::action("New Terminal Tab", NewTerminalTab),
-            MenuItem::action("New Canvas Tab", NewCanvasTab),
-            MenuItem::action("New Pane (Tiled)", TilePane),
-            MenuItem::action("Split Right", SplitRight),
-            MenuItem::action("Split Down", SplitDown),
-            MenuItem::action("Close Pane", ClosePane),
-            MenuItem::action("Close Tab", CloseTab),
-            MenuItem::action("Reopen Closed Pane", ReopenClosed),
+            MenuItem::action(language::text(cx, "menu.new_tab"), NewTab),
+            MenuItem::action(language::text(cx, "menu.new_terminal_tab"), NewTerminalTab),
+            MenuItem::action(language::text(cx, "menu.new_canvas_tab"), NewCanvasTab),
+            MenuItem::action(language::text(cx, "menu.new_pane_tiled"), TilePane),
+            MenuItem::action(language::text(cx, "menu.split_right"), SplitRight),
+            MenuItem::action(language::text(cx, "menu.split_down"), SplitDown),
+            MenuItem::action(language::text(cx, "menu.close_pane"), ClosePane),
+            MenuItem::action(language::text(cx, "menu.close_tab"), CloseTab),
+            MenuItem::action(language::text(cx, "menu.reopen_closed_pane"), ReopenClosed),
             MenuItem::separator(),
-            MenuItem::action("Toggle Sidebar", ToggleSidebar),
-            MenuItem::action("Configuration…", workspace::OpenSettings),
+            MenuItem::action(language::text(cx, "menu.toggle_sidebar"), ToggleSidebar),
+            MenuItem::action(
+                language::text(cx, "menu.configuration"),
+                workspace::OpenSettings,
+            ),
             MenuItem::separator(),
-            MenuItem::action("Zoom In", ZoomIn),
-            MenuItem::action("Zoom Out", ZoomOut),
-            MenuItem::action("Actual Size", ActualSize),
+            MenuItem::action(language::text(cx, "menu.zoom_in"), ZoomIn),
+            MenuItem::action(language::text(cx, "menu.zoom_out"), ZoomOut),
+            MenuItem::action(language::text(cx, "menu.actual_size"), ActualSize),
             MenuItem::separator(),
-            MenuItem::action("Quit Gentle Shell", Quit),
+            MenuItem::action(language::text(cx, "menu.quit"), Quit),
         ],
         disabled: false,
-    }]);
+    };
+    cx.set_menus(vec![menu]);
 }
 
 #[cfg(test)]
@@ -833,6 +846,46 @@ mod tests {
     /// the keys the app binds (without the user's entries) and the user's
     /// entries, so it can tell a default key from a user one; a reload
     /// replaces both.
+    /// The Keyboard page names the app's own actions in the interface
+    /// language: each has a text key, in English as the generated name and
+    /// in Spanish as a real translation. The technical id never changes.
+    #[gpui::test]
+    fn every_app_action_has_a_title_in_both_languages(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| bind_keys_from(keymap::Keymap::default(), cx));
+        let live = cx.update(|cx| live_keymap(cx));
+        let catalog = gentle_core::locale::Catalog::builtin();
+        let mut checked = 0;
+        for action in live.actions.iter().filter(|a| {
+            [
+                "gentle::",
+                "session::",
+                "canvas::",
+                "file_tree::",
+                "file_view::",
+                "terminal::",
+                "browser::",
+            ]
+            .iter()
+            .any(|prefix| a.starts_with(prefix))
+        }) {
+            let key = keymap::action_text_key(action);
+            assert_eq!(
+                catalog.lookup("en", &key),
+                Some(keymap::action_label(action).as_str()),
+                "{action}"
+            );
+            let spanish = catalog.lookup("es", &key).unwrap_or_default();
+            assert!(!spanish.is_empty(), "{action} has no Spanish title");
+            checked += 1;
+        }
+        assert!(checked > 90, "{checked}");
+        assert_eq!(
+            catalog.lookup("es", &keymap::action_text_key("gentle::ActivateTab1")),
+            Some("Ir a la pestaña 1")
+        );
+    }
+
     #[gpui::test]
     fn the_live_keymap_tells_default_keys_from_user_entries(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);

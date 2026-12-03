@@ -12,6 +12,15 @@ use crate::{
     shared::{language, ui},
 };
 
+/// The option's text, as the catalog key of its label.
+fn label_key(choice: LastTabClose) -> &'static str {
+    match choice {
+        LastTabClose::Ask => "settings.general.workspaces.choice_ask",
+        LastTabClose::CloseWorkspace => "settings.general.workspaces.choice_close_workspace",
+        LastTabClose::KeepOpen => "settings.general.workspaces.choice_keep_open",
+    }
+}
+
 fn hint_key(choice: LastTabClose) -> &'static str {
     match choice {
         LastTabClose::Ask => "settings.general.workspaces.hint_ask",
@@ -23,6 +32,10 @@ fn hint_key(choice: LastTabClose) -> &'static str {
 impl SettingsView {
     pub(super) fn workspaces_section(&self, cx: &mut Context<Self>) -> Div {
         let choice = last_tab::choice(cx);
+        let labels: Vec<String> = LastTabClose::ALL
+            .iter()
+            .map(|choice| language::text(cx, label_key(*choice)))
+            .collect();
         section(
             IconName::LayoutDashboard,
             language::text(cx, "settings.general.workspaces.section"),
@@ -32,7 +45,7 @@ impl SettingsView {
             false,
             ui::segmented(
                 "workspaces-last-tab",
-                &LastTabClose::ALL.map(LastTabClose::label),
+                &labels,
                 LastTabClose::ALL.iter().position(|c| *c == choice),
                 cx.listener(|_, index: &usize, _, cx| {
                     last_tab::set_choice(LastTabClose::ALL[*index], cx);

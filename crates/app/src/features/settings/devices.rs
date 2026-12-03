@@ -13,6 +13,7 @@ use gpui_kit::*;
 use super::layout::{row, section};
 use super::{SettingsEvent, SettingsView};
 use crate::features::onboarding::OnboardingEvent;
+use crate::features::setup::Words;
 use crate::features::setup::devices::{self as setup, DevicesStatus, Prefs};
 use crate::shared::{language, ui};
 
@@ -30,7 +31,7 @@ pub(super) struct Devices {
 }
 
 /// An install, run on the background executor.
-type Work = fn(&(dyn Fn(String) + Send + Sync)) -> Result<(), String>;
+type Work = fn(&(dyn Fn(String) + Send + Sync), &Words) -> Result<(), String>;
 
 /// Which switch a change is for.
 #[derive(Clone, Copy)]
@@ -83,12 +84,13 @@ impl SettingsView {
         self.devices.log.clear();
         self.devices.note = None;
         let (tx, rx) = async_channel::unbounded::<String>();
+        let words = Words::read(cx);
         self.devices.task = Some(cx.spawn(async move |this, cx| {
             let done = cx.background_executor().spawn(async move {
                 let log = move |line: String| {
                     let _ = tx.send_blocking(line);
                 };
-                work(&log)
+                work(&log, &words)
             });
             while let Ok(line) = rx.recv().await {
                 let alive = this.update(cx, |this, cx| {
@@ -145,6 +147,10 @@ impl SettingsView {
         on: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        let toggle = vec![
+            language::text(cx, "settings.toggle.off"),
+            language::text(cx, "settings.toggle.on"),
+        ];
         v_flex()
             .pt_2()
             .gap_0p5()
@@ -161,7 +167,7 @@ impl SettingsView {
                     )
                     .child(ui::segmented(
                         id,
-                        &["Off", "On"],
+                        &toggle,
                         Some(usize::from(on)),
                         cx.listener(move |this, index: &usize, _, cx| {
                             this.set_device_switch(switch, *index == 1, cx)
@@ -212,7 +218,7 @@ impl SettingsView {
         };
         let ios = match &status.ios {
             Ok(()) => language::text(cx, "settings.devices.ios_ready"),
-            Err(why) => why.clone(),
+            Err(why) => language::text(cx, why.text_key()),
         };
         let android = match &status.android_sdk {
             Some(sdk) => sdk.display().to_string(),

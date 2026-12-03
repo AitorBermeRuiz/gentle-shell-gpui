@@ -81,6 +81,11 @@ pub struct SettingsView {
     _settings_search: Subscription,
     shortcut_search: Entity<InputState>,
     _shortcut_search: Subscription,
+    /// Re-set the prompts this screen keeps between frames (its two
+    /// searches', the font picker's, the shortcuts list's) when the
+    /// interface language changes: the selector is on this screen, so
+    /// without it the prompts stay in the language it was opened in.
+    _language: Subscription,
     changelog: changelog::Changelog,
     bug_report: bug_report::BugReport,
     compact_categories_open: bool,
@@ -215,6 +220,10 @@ impl SettingsView {
             _settings_search: settings_search_subscription,
             shortcut_search,
             _shortcut_search: shortcut_search_subscription,
+            _language: cx.observe_global_in::<crate::shared::language::InterfaceLanguage>(
+                window,
+                |this, window, cx| this.refresh_placeholders(window, cx),
+            ),
             changelog: changelog::Changelog::default(),
             bug_report: bug_report::BugReport::new(window, cx),
             _workspace_sub: cx.observe(&workspace, |this, workspace, cx| {
@@ -265,6 +274,22 @@ impl SettingsView {
         this.refresh_browsers(cx);
         this.refresh_runs_on(cx);
         this
+    }
+
+    /// A language chosen later reaches the prompts this screen keeps between
+    /// frames: the navigator's search, the shortcuts search, the font
+    /// picker's search.
+    fn refresh_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let find = crate::shared::language::text(cx, "settings.nav.find");
+        self.settings_search
+            .update(cx, |state, cx| state.set_placeholder(find, window, cx));
+        let shortcuts = crate::shared::language::text(cx, "settings.keyboard.search");
+        self.shortcut_search
+            .update(cx, |state, cx| state.set_placeholder(shortcuts, window, cx));
+        self.fonts.refresh_placeholder(window, cx);
+        self.keymap.refresh_placeholder(window, cx);
+        self.bug_report.refresh_placeholder(window, cx);
+        cx.notify();
     }
 
     /// The workspace changed underneath this screen (title-bar toggles, a
