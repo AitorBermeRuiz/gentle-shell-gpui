@@ -27,6 +27,7 @@ mod hydration;
 mod input_style;
 mod interface;
 mod keyboard;
+mod language;
 mod layout;
 mod loading;
 mod maestro;
@@ -161,18 +162,21 @@ impl SettingsView {
         );
         let layout_profiles = initial.presentation_snapshot(cx);
         let package = packages::PackageUiState::new(window, cx);
-        let settings_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Find a setting…"));
+        let settings_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::shared::language::text(cx, "settings.nav.find"))
+        });
         let settings_search_subscription = cx.subscribe(
             &settings_search,
             |this, input, event: &InputEvent, cx| match event {
                 InputEvent::Change => cx.notify(),
                 InputEvent::PressEnter { .. } => {
                     let query = input.read(cx).value().to_string();
+                    let text = |key: &'static str| crate::shared::language::text(cx, key);
                     if !query.trim().is_empty()
                         && let Some(page) = SettingsPage::ALL
                             .into_iter()
-                            .find(|page| page.matches_query(&query))
+                            .find(|page| page.matches_query(&query, &text))
                     {
                         this.navigate_to(page, cx);
                     }
@@ -180,8 +184,12 @@ impl SettingsView {
                 _ => {}
             },
         );
-        let shortcut_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search shortcuts…"));
+        let shortcut_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::shared::language::text(
+                cx,
+                "settings.keyboard.search",
+            ))
+        });
         let shortcut_search_subscription = cx.subscribe(
             &shortcut_search,
             |_: &mut Self, _, event: &InputEvent, cx| {
@@ -385,7 +393,7 @@ impl SettingsView {
                 .shell_config
                 .state(pi_rpc::desktop_rpc::ConfigStore::Banner)
             {
-                snapshot.banner = state.value.as_ref().map(snapshot::describe_banner);
+                snapshot.banner = state.value.clone();
             }
             if let Some(state) = &self.background.shell {
                 let project_file = snapshot.background_subagents.project_file.clone();

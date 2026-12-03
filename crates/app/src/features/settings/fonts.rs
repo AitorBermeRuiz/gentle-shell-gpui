@@ -19,7 +19,7 @@ use gpui_kit::*;
 use super::SettingsView;
 use crate::platform::font_metadata;
 use crate::shared::themes::{self, FontSlot, Fonts};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// `None` is the Default row, shown only with a blank search.
 fn picker_entries(
@@ -208,7 +208,10 @@ pub(super) struct FontsUi {
 
 impl FontsUi {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search fonts…"));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "settings.appearance.fonts.search"))
+        });
         let weak = cx.entity().downgrade();
         let applied = cx.global::<themes::Themes>().fonts.clone();
         let texts = FontSlot::ALL.map(|slot| format_size(applied.size(slot)));
@@ -314,10 +317,10 @@ fn slot_label(slot: FontSlot) -> &'static str {
 }
 
 /// What the Default entry says for `slot`.
-fn default_label(slot: FontSlot) -> &'static str {
+fn default_label(slot: FontSlot, cx: &App) -> String {
     match slot {
-        FontSlot::Terminal => "Same as code font",
-        _ => "Default",
+        FontSlot::Terminal => language::text(cx, "settings.appearance.fonts.same_as_code"),
+        _ => language::text(cx, "settings.appearance.fonts.default"),
     }
 }
 
@@ -561,6 +564,14 @@ impl SettingsView {
         FontSlot::ALL
             .into_iter()
             .map(|slot| {
+                let name = language::text(
+                    cx,
+                    match slot {
+                        FontSlot::Interface => "settings.appearance.fonts.interface",
+                        FontSlot::Code => "settings.appearance.fonts.code",
+                        FontSlot::Terminal => "settings.appearance.fonts.terminal",
+                    },
+                );
                 h_flex()
                     .pb_2()
                     .gap_3()
@@ -569,7 +580,7 @@ impl SettingsView {
                             .w(rems(120. / 16.))
                             .text_sm()
                             .text_color(ui::muted())
-                            .child(slot_label(slot)),
+                            .child(name),
                     )
                     .child(div().flex_1().min_w_0().child(self.font_picker(slot, cx)))
                     .child(self.size_field(slot))
@@ -610,9 +621,7 @@ impl SettingsView {
             .fonts
             .get(slot)
             .map(|f| f.to_string());
-        let label = current
-            .clone()
-            .unwrap_or_else(|| default_label(slot).to_string());
+        let label = current.clone().unwrap_or_else(|| default_label(slot, cx));
         let trigger = Button::new(SharedString::from(format!("font-{}", slot.key())))
             .small()
             .ghost()
@@ -648,6 +657,7 @@ impl SettingsView {
             .content(move |_, _, cx| {
                 let entries_for_list = entries.clone();
                 let current_for_list = current.clone();
+                let default_title: SharedString = default_label(slot, cx).into();
                 let weak_for_list = weak.clone();
                 let cursor_for_list = cursor;
                 let slot_for_list = slot;
@@ -665,7 +675,7 @@ impl SettingsView {
                                 let chosen = entry == current_for_list;
                                 let title: SharedString = match &entry {
                                     Some(name) => name.clone().into(),
-                                    None => default_label(slot_for_list).into(),
+                                    None => default_title.clone(),
                                 };
                                 let family = entry.clone();
                                 let hover_weak = weak_for_list.clone();
@@ -730,7 +740,7 @@ impl SettingsView {
                                 .py_1p5()
                                 .text_xs()
                                 .text_color(ui::faint())
-                                .child("No installed font matches."),
+                                .child(language::text(cx, "settings.appearance.fonts.no_match")),
                         )
                         .into_any_element()
                 } else {
