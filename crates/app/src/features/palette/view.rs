@@ -18,6 +18,9 @@ impl PaletteView {
             .px_4()
             .py_2()
             .gap_1()
+            // At 150% or in a narrow window the last chips take a second line.
+            .flex_wrap()
+            .flex_none()
             .border_b_1()
             .border_color(ui::border())
             .children(CATEGORIES.iter().map(|(category, label)| {
@@ -25,6 +28,8 @@ impl PaletteView {
                 let active = category == self.category;
                 div()
                     .id(SharedString::from(format!("palette-cat-{label}")))
+                    .debug_selector(move || format!("palette-cat-{label}"))
+                    .flex_none()
                     .h(rems(28. / 16.))
                     .px_3()
                     .flex()

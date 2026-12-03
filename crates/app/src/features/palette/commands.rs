@@ -479,6 +479,15 @@ pub(super) fn screen_rows(tab_layout: TabLayout, cx: &App) -> Vec<Row> {
             PaletteAction::ActivateTab(n),
         ));
     }
+    rows.push(row(
+        IconName::PanelLeft,
+        "Browse tabs",
+        &keyed(
+            "Move through the tab sidebar with the arrows; Enter opens a tab",
+            &ws::BrowseTabs,
+        ),
+        PaletteAction::BrowseTabs,
+    ));
     if tab_layout == TabLayout::Vertical {
         rows.push(row(
             IconName::PanelLeft,

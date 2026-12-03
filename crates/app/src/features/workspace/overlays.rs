@@ -58,6 +58,7 @@ impl Workspace {
             .unwrap_or_default();
         let workspaces = self.workspace_rows();
         let input = PaletteInput {
+            tabs: self.palette_tabs(),
             commands,
             workspaces,
             recent: self.recent_folders_without_workspace(),
@@ -253,6 +254,7 @@ impl Workspace {
             PaletteAction::ClosePane => self.on_close_pane(&ClosePane, window, cx),
             PaletteAction::ReopenClosed => self.reopen_closed(window, cx),
             PaletteAction::ToggleSidebar => self.request_sidebar(window, cx),
+            PaletteAction::BrowseTabs => self.on_browse_tabs(&BrowseTabs, window, cx),
             PaletteAction::ToggleCompactSidebar => self.toggle_sidebar_compact(cx),
             PaletteAction::OpenFiles => self.select_right_tool(LayoutTool::Files, window, cx),
             PaletteAction::OpenGit => self.select_right_tool(LayoutTool::Git, window, cx),
@@ -312,6 +314,7 @@ impl Workspace {
                 }
             }
             PaletteAction::Screen(screen) => self.open_screen(screen, tab, window, cx),
+            PaletteAction::GoToTab(id) => self.go_to_tab(id, window, cx),
             PaletteAction::SwitchWorkspace(index) => self.switch_workspace(index, window, cx),
             PaletteAction::RenameWorkspace { index, name } => {
                 self.rename_workspace(index, name, cx)

@@ -16,7 +16,9 @@ impl Workspace {
             .overflow_y_scroll()
             .px_2()
             .pb_2()
-            .gap_px()
+            .gap_px();
+        list = self
+            .tab_list_keys(list, cx)
             .child(self.workspace_section(cx));
         let query = self.tab_search.read(cx).value().trim().to_lowercase();
         let mut matches = 0;
@@ -26,7 +28,7 @@ impl Workspace {
                 continue;
             }
             matches += 1;
-            let open = searching || self.sidebar_space_open(space.index);
+            let open = searching || self.sidebar_space_listed(space.index);
             list = list.child(self.space_row(&space, Some(open), "accordion-space", cx));
             if !open {
                 continue;

@@ -70,6 +70,7 @@ fn leader_bindings(prefix: &str) -> Vec<(String, Box<dyn Action>)> {
         entry(p, "g", FocusChanges),
         entry(p, "b", ToggleSidebar),
         entry(p, "shift-b", ToggleCompactSidebar),
+        entry(p, "w", workspace::BrowseTabs),
         // `:` is shift-; on most layouts; platforms report it either way.
         entry(p, ":", workspace::OpenPalette),
         entry(p, "shift-;", workspace::OpenPalette),
@@ -361,6 +362,7 @@ fn bind_keys_from(user: keymap::Keymap, cx: &mut App) -> Vec<String> {
     cx.set_global(ActiveLeader(user.leader.clone()));
     cx.bind_keys(pane_mode_bindings());
     files::bind_keys(cx);
+    workspace::sidebars::bind_keys(cx);
     crate::features::canvas::bind_keys(cx);
     crate::features::terminal::bind_keys(cx);
     // Defaults with no context: a user entry in a context never beats these.
@@ -1022,8 +1024,8 @@ mod tests {
             .collect();
         let expected: Vec<String> = [
             "h", "j", "k", "l", "v", "s", "x", "u", "c", "t", "shift-c", "n", "p", "1", "2", "3",
-            "4", "5", "6", "7", "8", "9", "i", "f", "g", "b", "shift-b", ":", "shift-;", "shift-w",
-            "]", "[", "}", "shift-]", "{", "shift-[", "space",
+            "4", "5", "6", "7", "8", "9", "i", "f", "g", "b", "shift-b", "w", ":", "shift-;",
+            "shift-w", "]", "[", "}", "shift-]", "{", "shift-[", "space",
         ]
         .into_iter()
         .map(|key| format!("{DEFAULT_LEADER} {key}"))
