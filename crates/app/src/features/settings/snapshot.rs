@@ -256,7 +256,9 @@ mod tests {
             launcher: Some(PathBuf::from("/bin/gentle-shell")),
             versions: vec!["gentle-shell 1.0.0".into()],
             managed: true,
-            claude_code: Some("signed in".into()),
+            claude_code: Some(super::super::claude::ClaudeAuth::SignedIn(
+                "claude.ai".into(),
+            )),
             update: Some(offer.clone()),
             engram_update: Some(offer.clone()),
             ..Snapshot::default()

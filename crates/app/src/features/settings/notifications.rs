@@ -33,7 +33,7 @@ fn alert_switch(
     change: impl Fn(bool) -> notifications::Change + 'static,
     cx: &mut Context<SettingsView>,
 ) -> Div {
-    let label = label.into();
+    let label: SharedString = label.into();
     v_flex()
         .pt_2()
         .gap_0p5()
@@ -46,7 +46,7 @@ fn alert_switch(
                         .flex_shrink_0()
                         .text_xs()
                         .text_color(if dim { ui::faint() } else { ui::muted() })
-                        .child(label.into()),
+                        .child(label),
                 )
                 .child(ui::segmented(
                     id,
