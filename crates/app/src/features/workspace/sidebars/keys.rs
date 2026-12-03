@@ -79,7 +79,11 @@ impl Workspace {
         let layout = self
             .responsive_plan(width, scale, std::time::Instant::now(), cx)
             .layout;
-        let listed = self.tab_layout == TabLayout::Vertical
+        // Whatever covers the window ends browsing on the next render
+        // (`sync_tab_list`), so the palette lists the tabs then too.
+        let agents_session = self.overlay.is_none() && self.agents_overlay_session(cx).is_some();
+        let listed = !self.covered(agents_session, window, cx)
+            && self.tab_layout == TabLayout::Vertical
             && self.navigation_visible()
             && !layout.compact
             && layout.tabs.0 > 0.;
@@ -477,6 +481,28 @@ mod tests {
         draw(cx);
         picker(&ws, cx);
         ws.read_with(cx, |ws, _| assert!(ws.tab_layout == TabLayout::Horizontal));
+    }
+
+    /// Over a screen the list cannot take the keyboard (the next render
+    /// would end browsing): the palette lists the tabs instead.
+    #[::gpui::test]
+    fn a_covered_window_lists_the_tabs_in_the_palette(cx: &mut TestAppContext) {
+        let (ws, mut cx) = fixture(cx);
+        let cx = &mut cx;
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| ws.open_palette(Category::Commands, window, cx))
+        });
+        draw(cx);
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.on_browse_tabs(&BrowseTabs, window, cx)));
+        draw(cx);
+        ws.read_with(cx, |ws, cx| {
+            assert!(!ws.tab_list.browsing());
+            let Some((Overlay::Palette(view), _)) = &ws.overlay else {
+                panic!("the palette stays open");
+            };
+            let view: &PaletteView = view.read(cx);
+            assert!(view.category() == Category::Tabs);
+        });
     }
 
     /// The panel going away while browsing gives the keyboard back.

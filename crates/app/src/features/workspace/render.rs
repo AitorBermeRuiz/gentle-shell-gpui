@@ -41,6 +41,18 @@ fn drag_saved_width(
 }
 
 impl Workspace {
+    /// Something over the window holds the keyboard and the pointer: a
+    /// screen, the agents panel, a dialog or sheet, a drag or a browser
+    /// popover. `agents_session` is whether the agents panel is open.
+    pub(super) fn covered(&self, agents_session: bool, window: &mut Window, cx: &mut App) -> bool {
+        self.overlay.is_some()
+            || agents_session
+            || window.has_active_dialog(cx)
+            || window.has_active_sheet(cx)
+            || cx.has_active_drag()
+            || crate::features::browser::popovers_open(cx)
+    }
+
     fn sidebar_handle(&self, side: Side, cx: &mut Context<Self>) -> impl IntoElement {
         let (id, revision) = match side {
             Side::Tabs => ("tabs-resize-handle", self.tabs_sidebar_motion.revision),
@@ -260,12 +272,7 @@ impl Render for Workspace {
         // Native web views would cover a screen or a dialog opened over
         // them, and swallow the pointer while a pane is dragged over them;
         // device cards stop capturing while covered.
-        let covered = self.overlay.is_some()
-            || agents_session.is_some()
-            || window.has_active_dialog(cx)
-            || window.has_active_sheet(cx)
-            || cx.has_active_drag()
-            || crate::features::browser::popovers_open(cx);
+        let covered = self.covered(agents_session.is_some(), window, cx);
         // A sidebar floating over the panes covers them too, so pane mode
         // ends when one opens.
         let away = covered || active_overlay.is_some() || !window.is_window_active();
