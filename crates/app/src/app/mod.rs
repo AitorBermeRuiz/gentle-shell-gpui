@@ -561,6 +561,14 @@ crate::app::shortcuts::define_shortcuts! {
     ("Interface", "", if cfg!(target_os = "macos") { "cmd-shift-=" } else { "ctrl-shift-=" }, ZoomIn, None),
     ("Interface", "Zoom out", if cfg!(target_os = "macos") { "cmd--" } else { "ctrl--" }, ZoomOut, None),
     ("Interface", "Reset zoom", if cfg!(target_os = "macos") { "cmd-0" } else { "ctrl-0" }, ActualSize, None),
+    // Ctrl+Insert / Shift+Insert, the Windows and Linux alternatives to
+    // Ctrl+C / Ctrl+V in text: Copy copies what Ctrl+C would (the focused
+    // text field's selection, or text selected in the conversation), Paste
+    // pastes into a text field. A terminal binds its own.
+    #[cfg(not(target_os = "macos"))]
+    ("Text", "Copy selected text (alternative)", "ctrl-insert", gpui_kit::base::input::Copy, Some("Root")),
+    #[cfg(not(target_os = "macos"))]
+    ("Text", "Paste into a text field (alternative)", "shift-insert", gpui_kit::base::input::Paste, Some("Input")),
 }
 
 fn bind_defaults(cx: &mut App) {

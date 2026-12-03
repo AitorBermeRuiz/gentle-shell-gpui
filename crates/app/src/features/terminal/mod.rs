@@ -4,7 +4,7 @@
 mod colors;
 mod keys;
 
-pub(crate) use keys::{CONTEXT as KEY_CONTEXT, SendKeystroke};
+pub(crate) use keys::{CONTEXT as KEY_CONTEXT, SendKeystroke, shortcut_catalog};
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -477,7 +477,10 @@ impl TerminalView {
         }
     }
 
-    fn copy_selection(&self, cx: &mut Context<Self>) {
+    /// Copy (⌘C; Ctrl+Shift+C or Ctrl+Insert off macOS): the terminal's
+    /// selection to the clipboard.
+    fn copy(&mut self, _: &keys::Copy, _: &mut Window, cx: &mut Context<Self>) {
+        self.drop_first_interrupt(cx);
         if let Some(text) = self
             .term
             .lock()
@@ -488,10 +491,18 @@ impl TerminalView {
         }
     }
 
-    fn paste(&mut self, text: &str, cx: &mut Context<Self>) {
-        if text.is_empty() {
+    /// Paste (⌘V; Ctrl+Shift+V or Shift+Insert off macOS, Ctrl+V too on
+    /// Windows): the clipboard's text to the shell, bracketed when the
+    /// program asked for it.
+    fn paste(&mut self, _: &keys::Paste, _: &mut Window, cx: &mut Context<Self>) {
+        self.drop_first_interrupt(cx);
+        let Some(text) = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .filter(|t| !t.is_empty())
+        else {
             return;
-        }
+        };
         let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         let bytes = if bracketed {
             // Strip ESC so pasted text cannot end the bracket early.
@@ -501,6 +512,13 @@ impl TerminalView {
             text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
         };
         self.input(bytes, cx);
+    }
+
+    /// Any key but Ctrl+C drops a first Ctrl+C waiting for its second.
+    fn drop_first_interrupt(&mut self, cx: &mut Context<Self>) {
+        if self.double_interrupt.reset() {
+            cx.notify();
+        }
     }
 
     /// Plain Tab is the shell's completion. The window's Root binds Tab to
@@ -542,35 +560,9 @@ impl TerminalView {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
-        let m = &ks.modifiers;
-        let key = ks.key.as_str();
-        let copy = if cfg!(target_os = "macos") {
-            m.platform && !m.control && !m.alt && key == "c"
-        } else {
-            m.control && m.shift && key == "c"
-        };
-        let paste = if cfg!(target_os = "macos") {
-            m.platform && !m.control && !m.alt && key == "v"
-        } else {
-            (m.control && m.shift && key == "v")
-                || (cfg!(windows) && m.control && !m.alt && key == "v")
-        };
-        // Any other key drops a first Ctrl+C waiting for its second.
-        let interrupt = !copy && self.marked.is_none() && keys::is_interrupt(ks);
-        if !interrupt && self.double_interrupt.reset() {
-            cx.notify();
-        }
-        if copy {
-            self.copy_selection(cx);
-            cx.stop_propagation();
-            return;
-        }
-        if paste {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.paste(&text, cx);
-            }
-            cx.stop_propagation();
-            return;
+        let interrupt = self.marked.is_none() && keys::is_interrupt(ks);
+        if !interrupt {
+            self.drop_first_interrupt(cx);
         }
         // Composition in progress or plain text: the input handler delivers it.
         if self.marked.is_some()
@@ -1169,6 +1161,8 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::complete))
             .on_action(cx.listener(Self::back_tab))
             .on_action(cx.listener(Self::send_keystroke))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::paste))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))

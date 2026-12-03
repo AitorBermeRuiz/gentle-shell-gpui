@@ -606,6 +606,10 @@ pub struct Workspace {
     focus: gpui_kit::FocusHandle,
     /// Gentle Shell updated outside the app ([`shell_watch`]).
     shell_check: shell_watch::ShellCheck,
+    /// Tracks the right sidebar's whole container (docked and floating), so
+    /// hiding it can hand focus back to the active pane whatever view inside
+    /// it held the keyboard.
+    right_sidebar_focus: gpui_kit::FocusHandle,
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -754,6 +758,7 @@ impl Workspace {
             devices,
             focus: cx.focus_handle(),
             shell_check: Default::default(),
+            right_sidebar_focus: cx.focus_handle(),
             _surge_end: None,
             _title_poll: cx.spawn(async move |this, cx| {
                 loop {

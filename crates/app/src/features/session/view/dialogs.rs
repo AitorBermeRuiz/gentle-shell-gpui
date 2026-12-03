@@ -1,6 +1,7 @@
 //! Extension dialogs (`select`, `confirm`, `input`, `editor`): the card over
 //! the composer and its keyboard handling.
 
+use gentle_core::questionnaire::{self, Step};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
@@ -100,6 +101,10 @@ impl SessionView {
         };
         let (title, current) = split_current(raw_title);
         let title = if title.is_empty() { "Choose" } else { title };
+        let progress = match &dialog.method {
+            UiMethod::Select { title, .. } => self.questionnaire_progress(title),
+            _ => None,
+        };
 
         let header = h_flex()
             .gap_2p5()
@@ -357,6 +362,7 @@ impl SessionView {
             .border_color(ui::accent().opacity(0.45))
             .bg(ui::surface())
             .shadow_lg()
+            .when_some(progress, |this, progress| this.child(progress))
             .child(header)
             .child(body)
             .child(footer);
@@ -386,6 +392,76 @@ enum KeyAction {
     Answer(UiAnswer),
     /// Submit the input/editor's text, like its submit button.
     SubmitInput,
+}
+
+impl SessionView {
+    /// `Question 2 of 3` and the questionnaire's steps, when this Select is
+    /// one question of the pending `ask_user_question` (its title is
+    /// `"<header>: <question>"`). Multi-select rounds repeat the title, so
+    /// they keep their step.
+    fn questionnaire_progress(&self, title: &str) -> Option<Div> {
+        let questionnaire = self.desktop.sections().questionnaire()?;
+        let questions = &questionnaire.questions;
+        let Step { index, total } = questionnaire::step(
+            title,
+            questions
+                .iter()
+                .map(|q| (q.header.as_deref(), q.question.as_str())),
+        )?;
+        let steps = questions.iter().enumerate().map(|(i, question)| {
+            let header = question.header.as_deref().unwrap_or_default();
+            let header = gentle_core::text::first_line(header, 16);
+            let header = if header.is_empty() {
+                format!("Question {}", i + 1)
+            } else {
+                header
+            };
+            if i == index {
+                // The current step keeps its room; the others yield first.
+                return ui::chip(header, ui::accent())
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .font_weight(FontWeight::SEMIBOLD);
+            }
+            let done = i < index;
+            h_flex()
+                .min_w_0()
+                .gap_1()
+                .text_size(rems(10.5 / 16.))
+                .text_color(if done { ui::muted() } else { ui::faint() })
+                .when(done, |this| {
+                    this.child(
+                        Icon::new(IconName::Check)
+                            .xsmall()
+                            .flex_shrink_0()
+                            .text_color(ui::success()),
+                    )
+                })
+                .child(div().min_w_0().truncate().child(header))
+        });
+        Some(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(rems(11. / 16.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ui::muted())
+                        .child(format!("Question {} of {total}", index + 1)),
+                )
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .overflow_hidden()
+                        .children(steps),
+                ),
+        )
+    }
 }
 
 /// The selected-row marker of lists and pickers.

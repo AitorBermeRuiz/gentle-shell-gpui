@@ -29,7 +29,7 @@ pub struct Contributions {
 /// The calendar, or why it can't be shown. `github` is the repository's
 /// `(owner, repo)` when known; otherwise `origin` is read for it.
 pub fn read(toplevel: &Path, github: Option<(String, String)>) -> Result<Contributions, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::shared::http::config()
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(15)))
         .build()
