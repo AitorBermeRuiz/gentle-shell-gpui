@@ -14,7 +14,7 @@ use pi_rpc::desktop_rpc::DesktopMethod;
 
 use super::SessionView;
 use super::state::desktop::permission::Report;
-use super::state::{BackendStatus, Preload, Preloaded};
+use super::state::{BackendStatus, Preload, Preloaded, Provisional};
 use super::view;
 use super::{ReadFailure, ReadOutcome, ReadRequest, ReadSupport};
 use gentle_core::transcript::{NoticeLevel, Transcript};
@@ -414,6 +414,8 @@ impl SessionView {
         // resume for when the folder is back, never resuming it elsewhere.
         if !self.cwd.is_dir() {
             self.backend.status = BackendStatus::FolderMissing;
+            self.models.provisional = Provisional::Off;
+            self._provisional = Task::ready(());
             // The replaced backend's events (its exit) no longer reach the tab.
             self._io = Task::ready(());
             self.sync_chrome(cx);
@@ -421,6 +423,7 @@ impl SessionView {
             return;
         }
         self.refresh_git(cx);
+        self.read_provisional_model(cx);
         let cwd = self.cwd.clone();
         // A conversation to open goes in at launch (`--session`), not by
         // `switch_session` after: Gentle Shell treats the launch session as
@@ -558,6 +561,40 @@ impl SessionView {
         });
         self.sync_chrome(cx);
         cx.notify();
+    }
+
+    /// Show the agent home's default model (`settings.json`) in the model
+    /// picker while the backend starts, marked provisional, instead of "No
+    /// model": read off the UI thread, it shows unless `get_state` answered
+    /// first, and that answer replaces it. A tab that already shows a model
+    /// (a restart) keeps it until `get_state` answers, as before. Only a home
+    /// this computer reads for the tab's backend counts (`backend::
+    /// agent_settings`); display only, never sent to the agent.
+    fn read_provisional_model(&mut self, cx: &mut Context<Self>) {
+        if self.models.current.is_some() {
+            self.models.provisional = Provisional::Off;
+            self._provisional = Task::ready(());
+            return;
+        }
+        self.models.provisional = Provisional::Reading;
+        let runs_on = self.runs_on.clone();
+        let cwd = self.cwd.clone();
+        self._provisional = cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    let runs_on =
+                        runs_on.unwrap_or_else(|| crate::features::backend::for_tab(&cwd));
+                    let text = crate::features::backend::agent_settings(&runs_on)?;
+                    let settings = serde_json::from_str(&text).ok()?;
+                    gentle_core::agent_settings::default_model(&settings)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.models.provisional.read(found);
+                cx.notify();
+            });
+        });
     }
 
     /// Show the conversation `path` resumes to while the backend starts:

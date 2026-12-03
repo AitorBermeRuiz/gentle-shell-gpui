@@ -3,6 +3,7 @@
 //! no OS APIs (see docs/adr/0002-nucleo-puro-incremental.md).
 
 pub mod activity;
+pub mod agent_settings;
 pub mod alert_timing;
 pub mod attachments;
 pub mod backend;
@@ -27,6 +28,7 @@ pub mod glass;
 pub mod header_layout;
 pub mod hydration;
 pub mod ides;
+pub mod image_viewer;
 pub mod input_style;
 pub mod interface_size;
 pub mod keymap;
@@ -38,6 +40,7 @@ pub mod panel_borders;
 pub mod preview;
 pub mod profiles;
 pub mod prompt_history;
+pub mod questionnaire;
 pub mod quit;
 pub mod screen;
 pub mod scroll;

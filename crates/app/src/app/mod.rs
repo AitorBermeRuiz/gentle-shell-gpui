@@ -54,6 +54,8 @@ fn leader_bindings(prefix: &str) -> Vec<(String, Box<dyn Action>)> {
         entry(p, "c", NewTab),
         entry(p, "t", NewTerminalTab),
         entry(p, "shift-c", NewCanvasTab),
+        entry(p, "shift-a", workspace::NewAgentPane),
+        entry(p, "shift-t", workspace::NewTerminalPane),
         entry(p, "n", NextTab),
         entry(p, "p", PrevTab),
         entry(p, "1", ActivateTab1),
@@ -70,6 +72,7 @@ fn leader_bindings(prefix: &str) -> Vec<(String, Box<dyn Action>)> {
         entry(p, "g", FocusChanges),
         entry(p, "b", ToggleSidebar),
         entry(p, "shift-b", ToggleCompactSidebar),
+        entry(p, "w", workspace::BrowseTabs),
         // `:` is shift-; on most layouts; platforms report it either way.
         entry(p, ":", workspace::OpenPalette),
         entry(p, "shift-;", workspace::OpenPalette),
@@ -361,6 +364,7 @@ fn bind_keys_from(user: keymap::Keymap, cx: &mut App) -> Vec<String> {
     cx.set_global(ActiveLeader(user.leader.clone()));
     cx.bind_keys(pane_mode_bindings());
     files::bind_keys(cx);
+    workspace::sidebars::bind_keys(cx);
     crate::features::canvas::bind_keys(cx);
     crate::features::terminal::bind_keys(cx);
     // Defaults with no context: a user entry in a context never beats these.
@@ -559,6 +563,14 @@ crate::app::shortcuts::define_shortcuts! {
     ("Interface", "", if cfg!(target_os = "macos") { "cmd-shift-=" } else { "ctrl-shift-=" }, ZoomIn, None),
     ("Interface", "Zoom out", if cfg!(target_os = "macos") { "cmd--" } else { "ctrl--" }, ZoomOut, None),
     ("Interface", "Reset zoom", if cfg!(target_os = "macos") { "cmd-0" } else { "ctrl-0" }, ActualSize, None),
+    // Ctrl+Insert / Shift+Insert, the Windows and Linux alternatives to
+    // Ctrl+C / Ctrl+V in text: Copy copies what Ctrl+C would (the focused
+    // text field's selection, or text selected in the conversation), Paste
+    // pastes into a text field. A terminal binds its own.
+    #[cfg(not(target_os = "macos"))]
+    ("Text", "Copy selected text (alternative)", "ctrl-insert", gpui_kit::base::input::Copy, Some("Root")),
+    #[cfg(not(target_os = "macos"))]
+    ("Text", "Paste into a text field (alternative)", "shift-insert", gpui_kit::base::input::Paste, Some("Input")),
 }
 
 fn bind_defaults(cx: &mut App) {
@@ -875,6 +887,44 @@ mod tests {
         );
     }
 
+    /// The leader's ⇧A and ⇧T split the focused pane with an agent or a
+    /// terminal; the keys the pane menu and the palette show for them follow
+    /// the leader in use.
+    #[gpui::test]
+    fn leader_splits_with_an_agent_or_a_terminal(cx: &mut TestAppContext) {
+        use crate::features::workspace::{NewAgentPane, NewTerminalPane};
+        use crate::shared::ui::action_keys;
+        use gpui::{KeyContext, Keystroke};
+        use gpui_kit::component::kbd::Kbd;
+
+        cx.update(gpui_kit::init);
+        for leader in [DEFAULT_LEADER, "ctrl-a"] {
+            let user = keymap::parse(&format!(r#"{{"leader": "{leader}"}}"#));
+            cx.update(|cx| bind_keys_from(user, cx));
+            let workspace = [KeyContext::parse("GentleWorkspace").unwrap()];
+            for (key, action) in [
+                ("shift-a", &NewAgentPane as &dyn gpui_kit::Action),
+                ("shift-t", &NewTerminalPane),
+            ] {
+                let input = [leader, key].map(|k| Keystroke::parse(k).unwrap());
+                cx.update(|cx| {
+                    let map = cx.key_bindings();
+                    let (found, pending) = map.borrow().bindings_for_input(&input, &workspace);
+                    assert!(!pending);
+                    assert_eq!(
+                        found.first().map(|b| b.action().name()),
+                        Some(action.name()),
+                        "{leader} {key}"
+                    );
+                    assert_eq!(
+                        action_keys(action, None, cx).map(String::from),
+                        Some(input.each_ref().map(Kbd::format).join(" ")),
+                    );
+                });
+            }
+        }
+    }
+
     /// A user keymap entry becomes a binding; an unknown action and a bad
     /// context are reported as per-entry errors, not fatal.
     #[gpui::test]
@@ -1013,9 +1063,9 @@ mod tests {
             .map(|(keys, _)| keys)
             .collect();
         let expected: Vec<String> = [
-            "h", "j", "k", "l", "v", "s", "x", "u", "c", "t", "shift-c", "n", "p", "1", "2", "3",
-            "4", "5", "6", "7", "8", "9", "i", "f", "g", "b", "shift-b", ":", "shift-;", "shift-w",
-            "]", "[", "}", "shift-]", "{", "shift-[", "space",
+            "h", "j", "k", "l", "v", "s", "x", "u", "c", "t", "shift-c", "shift-a", "shift-t", "n",
+            "p", "1", "2", "3", "4", "5", "6", "7", "8", "9", "i", "f", "g", "b", "shift-b", "w",
+            ":", "shift-;", "shift-w", "]", "[", "}", "shift-]", "{", "shift-[", "space",
         ]
         .into_iter()
         .map(|key| format!("{DEFAULT_LEADER} {key}"))

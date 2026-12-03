@@ -20,7 +20,7 @@ fn base_url() -> String {
 }
 
 fn get(path: &str) -> Result<serde_json::Value, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::shared::http::config()
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(8)))

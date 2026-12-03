@@ -20,7 +20,7 @@ use super::state::desktop::review::Applied as ReviewApplied;
 use super::state::desktop::subscription::Applied as SubscriptionApplied;
 use super::state::desktop::supervision::Applied as SupervisionApplied;
 use super::state::desktop::{self, Applied as DesktopApplied, Send as DesktopSend};
-use super::state::{BackendStatus, ModelInfo, Preload};
+use super::state::{BackendStatus, ModelInfo, Preload, Provisional};
 use super::{SessionEvent, SessionView, attachments, builtins};
 use crate::features::profiles::{
     ConfigChange, ConfigFailure, ConfigOutcome, ConfigSupport, ConfigTicket, ProfileApply,
@@ -473,6 +473,30 @@ impl SessionView {
         self.desktop.subscription_snapshot()
     }
 
+    /// The providers this session spends from: its model's provider, then
+    /// each one its profile's routes name (orchestrator and agents), as
+    /// Gentle Shell's own usage panel scopes them. A bare model id counts
+    /// only when one provider in the catalog offers it.
+    pub(crate) fn usage_scope(&self) -> Vec<String> {
+        let current = self.models.current.as_ref().map(|m| m.provider.as_str());
+        gentle_core::usage::subscription::usage_scope(
+            current,
+            self.desktop.sections().profile_routes(),
+            |id| {
+                let mut providers = self
+                    .models
+                    .available
+                    .iter()
+                    .filter(|model| model.id == id)
+                    .map(|model| model.provider.as_str());
+                let first = providers.next()?;
+                providers
+                    .all(|other| other == first)
+                    .then(|| first.to_string())
+            },
+        )
+    }
+
     /// Ask the server for the whole-account subscription usage once (the Usage
     /// screen opened). Idempotent: a later call is a no-op.
     pub(crate) fn subscription_seed(&mut self, cx: &mut Context<Self>) {
@@ -812,6 +836,9 @@ impl SessionView {
     pub(super) fn refresh_state(&mut self, cx: &mut Context<Self>) {
         self.set_model_default(None, cx);
         self.request(json!({"type": "get_state"}), cx, |this, result, _| {
+            // The backend's answer names the model (or none): the default
+            // shown meanwhile goes, even when it failed.
+            this.models.provisional = Provisional::Off;
             if let Some(state) = this.report(result) {
                 let first_record = this.process().and_then(|p| p.first_record());
                 this.backend.startup.state_answered(first_record);
@@ -877,6 +904,7 @@ impl SessionView {
     /// or a model or thinking-level command.
     fn refresh_model(&mut self, cx: &mut Context<Self>) {
         self.request(json!({"type": "get_state"}), cx, |this, result, _| {
+            this.models.provisional = Provisional::Off;
             if let Some(state) = this.report(result) {
                 this.models.current = ModelInfo::parse(&state["model"]);
                 this.models.thinking = state["thinkingLevel"].as_str().unwrap_or("off").to_string();
@@ -1017,6 +1045,7 @@ impl SessionView {
         self.request(command, cx, move |this, result, cx| {
             if this.report(result).is_some() {
                 this.models.current = Some(model);
+                this.models.provisional = Provisional::Off;
                 this.refresh_stats(cx);
                 this.refresh_thinking_levels(cx);
                 this.request(json!({"type": "get_state"}), cx, |this, result, _| {

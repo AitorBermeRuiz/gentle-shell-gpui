@@ -1,5 +1,6 @@
 //! The Diagnostics section: record what the app uses while a problem
-//! happens, then show the file to attach to an issue.
+//! happens, then show the file to attach to an issue; and the crash log,
+//! once the app has left one.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -22,6 +23,7 @@ impl SettingsView {
     pub(super) fn diagnostics_section(&self, cx: &mut Context<Self>) -> Div {
         let running = diagnostics::recording(cx).map(file_name);
         let latest = diagnostics::latest();
+        let crash_log = diagnostics::crash::path().filter(|path| path.is_file());
         let status = match (&running, &latest) {
             (Some(name), _) => h_flex()
                 .gap_2()
@@ -82,7 +84,25 @@ impl SettingsView {
                                 .on_click(move |_, _, cx| cx.reveal_path(&path)),
                         )
                     },
-                )),
+                ))
+                .when_some(crash_log, |column, path| {
+                    column
+                        .child(div().text_color(ui::faint()).child(
+                            "If the app closed by itself, its crash log says what failed: \
+                             attach it too. Read it first, the error may quote text from \
+                             the app.",
+                        ))
+                        .child(
+                            h_flex().child(
+                                Button::new("diagnostics-crash-log")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::FileText))
+                                    .label("Show crash log")
+                                    .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                            ),
+                        )
+                }),
         )
     }
 }

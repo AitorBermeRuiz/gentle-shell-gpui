@@ -101,6 +101,23 @@ const USER_SLACK: usize = 2;
 /// Pane widths below which the composer sheds secondary chrome.
 const NARROW: f32 = 520.;
 const TINY: f32 = 420.;
+/// The composer's widest width (rem-scaled, as `NARROW`).
+const COMPOSER_MAX: f32 = 720.;
+
+/// The space between the pane's sides and the composer: less in a narrow
+/// pane.
+fn composer_gutter(narrow: bool) -> Rems {
+    rems(if narrow { 12. } else { 24. } / 16.)
+}
+
+/// The composer's width in a pane `pane` px wide: the pane less its gutters
+/// (see [`composer_gutter`]), up to `COMPOSER_MAX`.
+fn composer_width(pane: f32, rem_size: Pixels) -> Pixels {
+    let narrow = pane < f32::from(rems(NARROW / 16.).to_pixels(rem_size));
+    let gutter = f32::from(composer_gutter(narrow).to_pixels(rem_size));
+    let max = f32::from(rems(COMPOSER_MAX / 16.).to_pixels(rem_size));
+    px((pane - 2. * gutter).min(max).max(0.))
+}
 
 /// The agent tab as one drop target: files dropped anywhere on it attach
 /// (S10), whoever dragged them.
@@ -2549,7 +2566,7 @@ impl Render for SessionView {
                 ),
             })
             .map(|main| {
-                let (composer, strip) = self.render_composer(rem_size, cx);
+                let (composer, strip) = self.render_composer(rem_size, window, cx);
                 // Bar docks the composer in a strip across the pane, on a
                 // hairline; Prompt adds its status strip along the bottom.
                 let dock = super::input_style::style(cx) == InputStyle::Bar;
@@ -2557,7 +2574,7 @@ impl Render for SessionView {
                     h_flex()
                         .w_full()
                         .justify_center()
-                        .map(|d| if narrow { d.px_3() } else { d.px_6() })
+                        .px(composer_gutter(narrow))
                         .when(dock, |d| {
                             d.pt_3()
                                 .border_t_1()
@@ -2573,7 +2590,7 @@ impl Render for SessionView {
                                 .relative()
                                 .flex_1()
                                 .min_w_0()
-                                .max_w(rems(720. / 16.))
+                                .max_w(rems(COMPOSER_MAX / 16.))
                                 .gap_1p5()
                                 .when(todo_look == TodoStyle::Card && !surface_open, |d| {
                                     d.children(self.render_todo_card(cx))
@@ -4484,5 +4501,131 @@ mod tests {
         assert_eq!(command_language("python3 - <<'EOF'"), "python");
         assert_eq!(command_language("/usr/bin/node x.js"), "javascript");
         assert_eq!(command_language("cargo test"), "bash");
+    }
+
+    struct JobsCardFixture {
+        session: gpui_kit::Entity<super::SessionView>,
+        width: f32,
+    }
+
+    impl gpui_kit::Render for JobsCardFixture {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            _: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            use gpui_kit::{ParentElement as _, Styled as _};
+            gpui_kit::div()
+                .w(gpui_kit::px(self.width))
+                .h_full()
+                .child(self.session.clone())
+        }
+    }
+
+    /// S7: the Background jobs card spans the input box exactly, even with
+    /// other chips (here "2 queued" and the mode picker) to the jobs chip's
+    /// right, in wide, medium and narrow panes; it sits above the activity
+    /// line and closes again from its chip or a row's click.
+    #[gpui::test]
+    fn the_jobs_card_spans_the_composer_whatever_sits_right_of_its_chip(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let session = cx.new(|cx| {
+                let mut view =
+                    super::SessionView::new(std::env::temp_dir(), None, window, cx, false);
+                view.backend.started = true;
+                view.activity.queued = 2;
+                view.extension
+                    .widgets
+                    .insert("lint".into(), vec!["ok".into()]);
+                view.activity.jobs = vec![gentle_core::gentle_state::Job {
+                    id: "job-1".into(),
+                    kind: "bash".into(),
+                    label: "npm test".into(),
+                    status: "running".into(),
+                    exit_code: None,
+                    output_path: None,
+                }];
+                view
+            });
+            JobsCardFixture {
+                session,
+                width: 900.,
+            }
+        });
+        let click_on = |cx: &mut gpui_kit::VisualTestContext, selector: &'static str| {
+            let at = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} drawn"))
+                .center();
+            cx.simulate_click(at, gpui_kit::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let click = |cx: &mut gpui_kit::VisualTestContext| {
+            let at = cx
+                .debug_bounds("jobs-chip")
+                .expect("jobs chip drawn")
+                .center();
+            cx.simulate_click(at, gpui_kit::Modifiers::none());
+            cx.run_until_parked();
+        };
+        for width in [900., 600., 400.] {
+            root.update(cx, |root, cx| {
+                root.width = width;
+                root.session.update(cx, |view, cx| {
+                    view.pane_width.set(width);
+                    cx.notify();
+                });
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("jobs-card").is_none(), "closed at {width}");
+            click(cx);
+            let row = cx.debug_bounds("activity-row").expect("activity row");
+            let card = cx
+                .debug_bounds("jobs-card")
+                .unwrap_or_else(|| panic!("jobs card open at {width}"));
+            let near = |a: gpui_kit::Pixels, b: gpui_kit::Pixels| (f32::from(a - b)).abs() <= 1.;
+            assert!(
+                near(card.left(), row.left()) && near(card.right(), row.right()),
+                "card spans the composer at {width}: card {card:?}, row {row:?}"
+            );
+            assert!(card.bottom() <= row.top(), "card above the activity line");
+            click(cx);
+            assert!(cx.debug_bounds("jobs-card").is_none(), "closes at {width}");
+        }
+        // Back at a typical width.
+        root.update(cx, |root, cx| {
+            root.width = 900.;
+            root.session.update(cx, |view, cx| {
+                view.pane_width.set(900.);
+                cx.notify();
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // A row's click still acts and closes the card, which reopens.
+        click(cx);
+        click_on(cx, "jobs-card-row-job-1");
+        assert!(cx.debug_bounds("jobs-card").is_none(), "a row closes it");
+        click(cx);
+        assert!(
+            cx.debug_bounds("jobs-card").is_some(),
+            "reopens after a row"
+        );
+        click(cx);
+        // Every other chip's card keeps hanging off its chip, 360 wide.
+        click_on(cx, "widget-lint-chip");
+        let chip = cx.debug_bounds("widget-lint-chip").expect("widget chip");
+        let card = cx
+            .debug_bounds("widget-lint-card")
+            .expect("widget card open");
+        assert_eq!(card.size.width, gpui_kit::px(360.));
+        assert_eq!(card.right(), chip.right());
     }
 }

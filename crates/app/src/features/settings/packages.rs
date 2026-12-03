@@ -107,9 +107,12 @@ impl SettingsView {
         let updates = self.shell_updates.status.as_ref();
         let updating_shell = self.shell_update.blocks_packages();
         let available = updates.map_or(0, crate::features::updates::status::packages_with_updates);
-        // gentle-ai updates the packages of an install it manages.
-        let managed = s.managed
-            || updates.is_some_and(|status| {
+        // "Update packages" is offered only for an install known not to be
+        // managed: gentle-ai updates the packages of one it manages, and
+        // until the launcher's probe answers whether it does is unknown.
+        let offer_update = self.load.probed()
+            && !s.managed
+            && !updates.is_some_and(|status| {
                 status.gentle_shell.channel == pi_rpc::desktop_rpc::ShellChannel::GentleAiManaged
             });
         section(IconName::Layers, "Packages")
@@ -131,7 +134,7 @@ impl SettingsView {
                                     format!("{available} packages have updates")
                                 }),
                         )
-                        .when(!managed, |d| {
+                        .when(offer_update, |d| {
                             d.child(
                                 Button::new("update-packages")
                                     .xsmall()

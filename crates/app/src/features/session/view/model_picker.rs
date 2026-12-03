@@ -4,7 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -124,18 +124,41 @@ impl SessionView {
         }
     }
 
+    /// The provisional default's label: its name once the catalog lists it,
+    /// else the id `settings.json` names.
+    fn provisional_label(&self, default: &gentle_core::agent_settings::DefaultModel) -> String {
+        self.models
+            .available
+            .iter()
+            .find(|m| {
+                m.id == default.model
+                    && default
+                        .provider
+                        .as_ref()
+                        .is_none_or(|provider| *provider == m.provider)
+            })
+            .map_or_else(|| default.model.clone(), |m| m.name.clone())
+    }
+
     pub(super) fn render_model_picker(
         &self,
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let weak = cx.entity().downgrade();
-        let label = self
-            .models
-            .current
-            .as_ref()
-            .map(|m| m.name.clone())
-            .unwrap_or_else(|| "No model".into());
+        // While the backend starts, the agent home's default stands in for
+        // "No model", muted and turning, until `get_state` names the real one.
+        let provisional = match self.backend.status {
+            BackendStatus::Starting | BackendStatus::Ready(_) if self.models.current.is_none() => {
+                self.models.provisional.shown()
+            }
+            _ => None,
+        };
+        let label = match (&self.models.current, provisional) {
+            (Some(model), _) => model.name.clone(),
+            (None, Some(default)) => self.provisional_label(default),
+            (None, None) => "No model".into(),
+        };
         let dot = self
             .models
             .current
@@ -144,9 +167,20 @@ impl SessionView {
         let trigger = Button::new("model")
             .ghost()
             .xsmall()
-            .text_color(ui::info())
-            .tooltip("Choose model")
-            .child(div().size(rems(7. / 16.)).rounded_full().bg(dot))
+            .text_color(if provisional.is_some() {
+                ui::muted()
+            } else {
+                ui::info()
+            })
+            .tooltip(if provisional.is_some() {
+                "Default model · waiting for the agent"
+            } else {
+                "Choose model"
+            })
+            .map(|button| match provisional {
+                Some(_) => button.child(ui::spinner(Size::XSmall, ui::muted())),
+                None => button.child(div().size(rems(7. / 16.)).rounded_full().bg(dot)),
+            })
             .child(
                 div()
                     .min_w_0()

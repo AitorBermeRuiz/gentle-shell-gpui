@@ -65,7 +65,7 @@ mod responsive;
 mod right_sidebar;
 mod shell_watch;
 mod sidebar_motion;
-mod sidebars;
+pub mod sidebars;
 mod spaces;
 mod stages;
 mod tab_panel;
@@ -102,6 +102,7 @@ actions!(
         FocusPrevPane,
         ToggleSidebar,
         ToggleCompactSidebar,
+        BrowseTabs,
         OpenProviders,
         OpenSessions,
         OpenPalette,
@@ -591,6 +592,8 @@ pub struct Workspace {
     /// The which-key panel for a sequence GPUI holds pending (`gg`); the
     /// leader and pane mode draw their own.
     which_key: Option<which_key::WhichKey>,
+    /// The tab sidebar while it is browsed from the keyboard.
+    tab_list: sidebars::TabList,
     /// Panes and tabs closed, most recent last, to reopen.
     closed: Vec<closed::Closed>,
     /// Folders last opened or closed as workspaces (canonical), most recent
@@ -610,6 +613,10 @@ pub struct Workspace {
     focus: gpui_kit::FocusHandle,
     /// Gentle Shell updated outside the app ([`shell_watch`]).
     shell_check: shell_watch::ShellCheck,
+    /// Tracks the right sidebar's whole container (docked and floating), so
+    /// hiding it can hand focus back to the active pane whatever view inside
+    /// it held the keyboard.
+    right_sidebar_focus: gpui_kit::FocusHandle,
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -761,12 +768,14 @@ impl Workspace {
             pane_mode_focus: cx.focus_handle(),
             leader: None,
             which_key: None,
+            tab_list: sidebars::TabList::new(cx),
             closed: Vec::new(),
             recent_folders: saved.recent_folders,
             music,
             devices,
             focus: cx.focus_handle(),
             shell_check: Default::default(),
+            right_sidebar_focus: cx.focus_handle(),
             _surge_end: None,
             _title_poll: cx.spawn(async move |this, cx| {
                 loop {

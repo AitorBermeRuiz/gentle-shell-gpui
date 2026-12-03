@@ -48,6 +48,10 @@ pub enum PaletteAction {
     Welcome,
     /// Put the `gsd` command on the user's PATH.
     InstallGsd,
+    #[cfg(target_os = "linux")]
+    DesktopEntry {
+        install: bool,
+    },
     /// The folder explorer: pick a folder and open Gentle Shell there.
     OpenExplorer,
     Agents,
@@ -82,6 +86,8 @@ pub enum PaletteAction {
     ToggleSidebar,
     /// Compact the vertical tab sidebar to its icon rail, or expand it.
     ToggleCompactSidebar,
+    /// Move through the tab sidebar from the keyboard.
+    BrowseTabs,
     OpenFiles,
     OpenGit,
     SetLayoutPreset(LayoutPreset),
@@ -111,6 +117,8 @@ pub enum PaletteAction {
     /// A Gentle Shell command whose UI is terminal-only, opened natively.
     Screen(Screen),
     SwitchWorkspace(usize),
+    /// Show the tab with this id, in whichever workspace it is.
+    GoToTab(usize),
     RenameWorkspace {
         index: usize,
         name: String,
@@ -165,14 +173,16 @@ pub enum Category {
     All,
     Commands,
     Workspaces,
+    Tabs,
     Files,
     Branches,
 }
 
-const CATEGORIES: [(Category, &str); 5] = [
+const CATEGORIES: [(Category, &str); 6] = [
     (Category::All, "All"),
     (Category::Commands, "Commands"),
     (Category::Workspaces, "Workspaces"),
+    (Category::Tabs, "Tabs"),
     (Category::Files, "Files"),
     (Category::Branches, "Branches"),
 ];
@@ -183,6 +193,7 @@ impl Category {
             Category::All => "Search commands, workspaces, files…",
             Category::Commands => "Type a command or screen…",
             Category::Workspaces => "Find or create a workspace…",
+            Category::Tabs => "Find a tab by title or workspace…",
             Category::Files => "Find a file…",
             Category::Branches => "Find a branch…",
         }
@@ -208,7 +219,20 @@ pub struct Activity {
     pub needs_you: usize,
 }
 
+/// A tab of any workspace as the palette lists it.
+#[derive(Clone, Debug)]
+pub struct TabRow {
+    /// The tab's id: its index may change while the palette is open.
+    pub id: usize,
+    pub title: String,
+    pub workspace: String,
+    pub icon: IconName,
+    /// The tab on screen.
+    pub current: bool,
+}
+
 pub struct PaletteInput {
+    pub tabs: Vec<TabRow>,
     /// Slash commands of the active agent pane.
     pub commands: Vec<gentle_core::commands::SlashCommand>,
     pub workspaces: Vec<WorkspaceRow>,
@@ -245,6 +269,7 @@ enum Line {
 pub(crate) const MAX_FILES: usize = 20_000;
 
 pub struct PaletteView {
+    tabs: Vec<TabRow>,
     query: Entity<InputState>,
     category: Category,
     selected: usize,
@@ -316,6 +341,7 @@ impl PaletteView {
         });
 
         let mut this = Self {
+            tabs: input.tabs,
             query,
             category: input.category,
             selected: 0,

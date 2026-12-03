@@ -1235,11 +1235,13 @@ mod tests {
                     pane_mode_focus: cx.focus_handle(),
                     leader: None,
                     which_key: None,
+                    tab_list: crate::features::workspace::sidebars::TabList::new(cx),
                     closed: Vec::new(),
                     recent_folders: Vec::new(),
                     music: cx.new(|cx| Music::new(window, cx)),
                     devices: cx.new(DevicePanel::new),
                     focus: cx.focus_handle(),
+                    right_sidebar_focus: cx.focus_handle(),
                 });
                 test(&workspace, window, cx);
             })

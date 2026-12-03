@@ -92,11 +92,22 @@ impl Workspace {
 
     /// Approximate on-screen size of each pane in the current tab.
     pub(super) fn pane_sizes(&self, window: &Window) -> Vec<(PaneId, f32, f32)> {
+        self.tab()
+            .and_then(|t| t.built_tree())
+            .map(|tree| self.tree_pane_sizes(tree, window))
+            .unwrap_or_default()
+    }
+
+    /// Approximate on-screen size each pane of `tree` has, or would have if
+    /// its tab were the one shown.
+    pub(super) fn tree_pane_sizes(
+        &self,
+        tree: &PaneTree<PaneId>,
+        window: &Window,
+    ) -> Vec<(PaneId, f32, f32)> {
         let (w, h) = self.pane_area(window);
         let mut out = Vec::new();
-        if let Some(tree) = self.tab().and_then(|t| t.built_tree()) {
-            leaf_sizes(tree, w, h, &mut out);
-        }
+        leaf_sizes(tree, w, h, &mut out);
         out
     }
 
@@ -573,7 +584,13 @@ impl Workspace {
         };
         let id = match saved.kind {
             PaneKind::Agent => {
-                let resume = saved.session.clone().filter(|p| p.exists());
+                let resume = saved.session.clone().filter(|path| {
+                    // WSL reports a distro path, not a path Windows can check.
+                    matches!(
+                        crate::features::backend::for_tab(&saved.cwd),
+                        gentle_core::backend::Backend::Wsl { .. }
+                    ) || path.exists()
+                });
                 // Started once its tab is shown (see `start_shown`).
                 let id = self.new_agent_pane(saved.cwd.clone(), None, resume, false, window, cx);
                 if let Some(session) = self.panes.get(&id).and_then(|p| p.session.clone()) {
@@ -749,6 +766,30 @@ impl Workspace {
             pane.item.focus.focus(window, cx);
         } else {
             self.focus.focus(window, cx);
+        }
+    }
+
+    /// Pane mode lasts while its handle holds the keyboard. `away` (something
+    /// covers the panes, or the window went to the background) ends it and
+    /// hands the keyboard back to the active pane; focus leaving the handle
+    /// (a click in a pane, Tab) ends it too, and whatever took the focus
+    /// keeps it. Called on every render.
+    pub(super) fn sync_pane_mode(
+        &mut self,
+        away: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pane_mode {
+            return;
+        }
+        let parked = self.pane_mode_focus.is_focused(window);
+        if away || !parked {
+            self.pane_mode = false;
+            if parked {
+                self.focus_active(window, cx);
+            }
+            cx.notify();
         }
     }
 
@@ -1401,6 +1442,8 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{Context, EntityId, TestAppContext, Window};
 
@@ -1656,6 +1699,29 @@ mod tests {
                 assert_eq!(holders, 1, "pane {pane}");
             }
             assert!(tabs[0].state.contains(&kept));
+        });
+    }
+
+    #[gpui::test]
+    fn a_restored_wsl_agent_keeps_a_session_path_missing_on_the_host(cx: &mut TestAppContext) {
+        let conversation = PathBuf::from(format!(
+            "/gs-restore-wsl-{}/conversation.jsonl",
+            std::process::id()
+        ));
+        assert!(!conversation.exists());
+        let saved = SavedPane {
+            kind: PaneKind::Agent,
+            cwd: PathBuf::from(r"\\wsl.localhost\Ubuntu\home\shop"),
+            path: None,
+            session: Some(conversation),
+            title: Some("Saved conversation".into()),
+        };
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, move |workspace, window, cx| {
+            let id = workspace
+                .restore_pane_in_space(0, &saved, window, cx)
+                .unwrap();
+            assert_eq!(workspace.saved_pane(id, cx).as_ref(), Some(&saved));
         });
     }
 

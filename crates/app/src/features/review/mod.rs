@@ -26,14 +26,22 @@ pub enum ReviewEvent {
 }
 
 pub struct ReviewView {
-    /// The repository's top level (or the folder, outside one).
+    /// The repository's top level (or the folder, outside one); the folder
+    /// until git has named the top level.
     root: PathBuf,
-    changes: Entity<ChangesView>,
+    /// The folder it was opened for, to tell a repeated open apart without
+    /// asking git again.
+    opened: PathBuf,
+    /// `None` until the repository's top level is known (see
+    /// [`ReviewView::new`]).
+    changes: Option<Entity<ChangesView>>,
     diff: Option<Entity<FileView>>,
     /// The file `diff` shows; cleared to reload it when the changes move.
     shown: Option<PathBuf>,
     focus: FocusHandle,
-    _changes: Subscription,
+    _changes: Option<Subscription>,
+    /// Finds the top level; dropped (cancelled) with the review.
+    _root: Task<()>,
 }
 
 impl EventEmitter<ReviewEvent> for ReviewView {}
@@ -45,10 +53,38 @@ impl Focusable for ReviewView {
 }
 
 impl ReviewView {
+    /// The folder this review was opened for (not its repository root).
+    pub fn opened(&self) -> &PathBuf {
+        &self.opened
+    }
+
     /// The review of the repository `cwd` is in, showing the first changed
-    /// file's diff once its status is read.
+    /// file's diff once its status is read. It opens at once: git names the
+    /// repository's top level in the background, and the changes list comes
+    /// with it.
     pub fn new(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let root = crate::features::git::toplevel(&cwd).unwrap_or(cwd);
+        let folder = cwd.clone();
+        let root = cx.spawn_in(window, async move |this, cx| {
+            let root = cx
+                .background_executor()
+                .spawn(async move { crate::features::git::toplevel(&folder).unwrap_or(folder) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| this.attach(root, window, cx));
+        });
+        Self {
+            root: cwd.clone(),
+            opened: cwd,
+            changes: None,
+            diff: None,
+            shown: None,
+            focus: cx.focus_handle(),
+            _changes: None,
+            _root: root,
+        }
+    }
+
+    /// The changes list of the repository at `root`, now that git named it.
+    fn attach(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let changes = cx.new(|cx| ChangesView::new(root.clone(), window, cx));
         let subscription = cx.subscribe_in(
             &changes,
@@ -73,14 +109,10 @@ impl ReviewView {
             },
         );
         changes.update(cx, |changes, cx| changes.open_diff(cx));
-        Self {
-            root,
-            changes,
-            diff: None,
-            shown: None,
-            focus: cx.focus_handle(),
-            _changes: subscription,
-        }
+        self.root = root;
+        self.changes = Some(changes);
+        self._changes = Some(subscription);
+        cx.notify();
     }
 
     /// Swap in `path`'s diff, in the mode the last one had (Unified at
@@ -118,7 +150,12 @@ impl ReviewView {
     }
 
     fn render_empty(&self, cx: &App) -> Div {
-        let clean = self.changes.read(cx).change_count() == 0;
+        let text = match &self.changes {
+            // As the changes list says until its first read.
+            None => "Reading git status…",
+            Some(changes) if changes.read(cx).change_count() == 0 => "Working tree clean",
+            Some(_) => "Select a file",
+        };
         v_flex()
             .size_full()
             .items_center()
@@ -129,11 +166,7 @@ impl ReviewView {
                 div()
                     .text_size(rems(13. / 16.))
                     .text_color(ui::muted())
-                    .child(if clean {
-                        "Working tree clean"
-                    } else {
-                        "Select a file"
-                    }),
+                    .child(text),
             )
     }
 }
@@ -145,7 +178,10 @@ impl Render for ReviewView {
             Some(diff) => diff.clone().into_any_element(),
             None => self.render_empty(cx).into_any_element(),
         };
-        let files = self.changes.read(cx).change_count();
+        let files = self
+            .changes
+            .as_ref()
+            .map_or(0, |changes| changes.read(cx).change_count());
         let repo = self
             .root
             .file_name()
@@ -214,7 +250,7 @@ impl Render for ReviewView {
                             .rounded_xl()
                             .bg(ui::surface())
                             .overflow_hidden()
-                            .child(self.changes.clone()),
+                            .children(self.changes.clone()),
                     ),
             );
         let (backdrop, panel) = ui::workspace_screen(None);
@@ -229,5 +265,58 @@ impl Render for ReviewView {
                 .child(header)
                 .child(body),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ReviewView;
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    /// S8: opening the review asks git nothing on the UI thread: it opens on
+    /// the folder at once and finds the repository's top level in the
+    /// background, the changes list with it.
+    #[gpui::test]
+    fn the_review_finds_its_repository_off_the_ui_thread(cx: &mut TestAppContext) {
+        if pi_rpc::command("git").arg("--version").output().is_err() {
+            return;
+        }
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let dir = std::env::temp_dir().join(format!(
+            "gentle-review-root-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let sub = dir.join("crates").join("app");
+        std::fs::create_dir_all(&sub).unwrap();
+        crate::features::git::run(&dir, &["init", "-q", "-b", "main"]).unwrap();
+        let top = std::fs::canonicalize(&dir).unwrap();
+
+        let cx = cx.add_empty_window();
+        let view = cx.update(|window, cx| cx.new(|cx| ReviewView::new(sub.clone(), window, cx)));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.opened(), &sub);
+            assert_eq!(view.root, sub, "no git read before the UI thread returns");
+            assert!(view.changes.is_none(), "the list waits for the top level");
+        });
+
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.opened(),
+                &sub,
+                "a repeated open still matches the folder"
+            );
+            assert_eq!(std::fs::canonicalize(&view.root).unwrap(), top);
+            assert!(view.changes.is_some(), "the list came with it");
+        });
+        drop(view);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

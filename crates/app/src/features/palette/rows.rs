@@ -7,7 +7,7 @@ use gpui_kit::assets::IconName;
 use crate::shared::ui;
 use gentle_core::fuzzy::{Needle, fuzzy_score, rank_files};
 
-use super::{Branch, Category, Line, PaletteAction, PaletteView, Row, WorkspaceRow};
+use super::{Branch, Category, Line, PaletteAction, PaletteView, Row, TabRow, WorkspaceRow};
 
 impl PaletteView {
     /// Re-match the rows against the current query and category.
@@ -25,6 +25,9 @@ impl PaletteView {
         if matches!(self.category, Category::All | Category::Commands) {
             rows.extend(self.command_rows(if all { 12 } else { 80 }));
         }
+        if self.category == Category::Tabs {
+            rows.extend(self.tab_rows());
+        }
         if self.category == Category::Files || (all && typed) {
             rows.extend(self.file_rows(if all { 8 } else { 60 }));
         }
@@ -36,6 +39,46 @@ impl PaletteView {
         }
         self.lines = Self::lines(&rows);
         self.rows = rows;
+    }
+
+    /// Every tab that matches by title or workspace; unsearched, in the
+    /// workspaces' order.
+    fn tab_rows(&self) -> Vec<Row> {
+        let query = self.needle.lower.as_str();
+        // One buffer for every tab's "workspace title".
+        let mut both = String::new();
+        let mut scored: Vec<(usize, &TabRow)> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                let score = fuzzy_score(query, &tab.title).or_else(|| {
+                    both.clear();
+                    both.push_str(&tab.workspace);
+                    both.push(' ');
+                    both.push_str(&tab.title);
+                    fuzzy_score(query, &both)
+                })?;
+                Some((score, tab))
+            })
+            .collect();
+        scored.sort_by_key(|(score, _)| *score);
+        scored
+            .into_iter()
+            .map(|(_, tab)| Row {
+                icon: tab.icon,
+                title: tab.title.clone(),
+                meta: String::new(),
+                detail: if tab.current {
+                    format!("{} · current", tab.workspace)
+                } else {
+                    tab.workspace.clone()
+                },
+                group: "Tabs",
+                action: PaletteAction::GoToTab(tab.id),
+                workspace: None,
+                current: tab.current,
+            })
+            .collect()
     }
 
     fn workspace_rows(&self, all: bool, cx: &App) -> Vec<Row> {
@@ -271,6 +314,7 @@ mod tests {
     ) -> (Entity<PaletteView>, &mut VisualTestContext) {
         cx.update(gpui_kit::init);
         let input = PaletteInput {
+            tabs: Vec::new(),
             commands: Vec::new(),
             workspaces,
             recent,

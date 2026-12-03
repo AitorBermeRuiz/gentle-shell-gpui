@@ -41,6 +41,18 @@ fn drag_saved_width(
 }
 
 impl Workspace {
+    /// Something over the window holds the keyboard and the pointer: a
+    /// screen, the agents panel, a dialog or sheet, a drag or a browser
+    /// popover. `agents_session` is whether the agents panel is open.
+    pub(super) fn covered(&self, agents_session: bool, window: &mut Window, cx: &mut App) -> bool {
+        self.overlay.is_some()
+            || agents_session
+            || window.has_active_dialog(cx)
+            || window.has_active_sheet(cx)
+            || cx.has_active_drag()
+            || crate::features::browser::popovers_open(cx)
+    }
+
     fn sidebar_handle(&self, side: Side, cx: &mut Context<Self>) -> impl IntoElement {
         let (id, revision) = match side {
             Side::Tabs => ("tabs-resize-handle", self.tabs_sidebar_motion.revision),
@@ -260,22 +272,11 @@ impl Render for Workspace {
         // Native web views would cover a screen or a dialog opened over
         // them, and swallow the pointer while a pane is dragged over them;
         // device cards stop capturing while covered.
-        let covered = self.overlay.is_some()
-            || agents_session.is_some()
-            || window.has_active_dialog(cx)
-            || window.has_active_sheet(cx)
-            || cx.has_active_drag()
-            || crate::features::browser::popovers_open(cx);
+        let covered = self.covered(agents_session.is_some(), window, cx);
         // A sidebar floating over the panes covers them too, so pane mode
         // ends when one opens.
-        if self.pane_mode && (covered || active_overlay.is_some() || !window.is_window_active()) {
-            self.pane_mode = false;
-            // Focus still parked on the pane-mode handle goes back to the
-            // active pane; an overlay that already took it keeps it.
-            if self.pane_mode_focus.is_focused(window) {
-                self.focus_active(window, cx);
-            }
-        }
+        let away = covered || active_overlay.is_some() || !window.is_window_active();
+        self.sync_pane_mode(away, window, cx);
         // The leader guide keeps its own focus; anything that covers the
         // window or takes focus away cancels it (Esc handled in the guide).
         if self.leader.is_some()
@@ -283,6 +284,11 @@ impl Render for Workspace {
         {
             self.cancel_leader(window, cx);
         }
+        let tabs_listed = self.tab_layout == TabLayout::Vertical
+            && !geometry.compact
+            && tabs_width > 0.
+            && !covered;
+        self.sync_tab_list(tabs_listed, window, cx);
         self.set_stages_covered(covered, active_overlay, cx);
         self.sync_web_views(covered || active_overlay.is_some(), cx);
         let (devices_docked, devices_floating, devices_overlay) = {
@@ -403,6 +409,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_focus_prev_pane))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_compact_sidebar))
+            .on_action(cx.listener(Self::on_browse_tabs))
             .on_action(cx.listener(Self::on_open_providers))
             .on_action(cx.listener(Self::on_open_sessions))
             .on_action(cx.listener(Self::on_open_palette))
@@ -648,8 +655,8 @@ impl Render for Workspace {
                                                     None,
                                                     cx,
                                                 ))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.request_sidebar(cx)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.request_sidebar(window, cx)
                                                 })),
                                         )
                                     }),
@@ -730,6 +737,7 @@ impl Render for Workspace {
                             div()
                                 .id("files-sidebar-panel")
                                 .debug_selector(|| "files-sidebar-panel".into())
+                                .track_focus(&self.right_sidebar_focus)
                                 // Include the 6 px divider inside this wrapper;
                                 // the surface and overall row geometry stay put.
                                 .w(rems((files_width + 6.) / 16.))
@@ -791,6 +799,7 @@ impl Render for Workspace {
                 root.child(
                     div()
                         .id("responsive-tool-overlay")
+                        .track_focus(&self.right_sidebar_focus)
                         .absolute()
                         .top(rems((TITLE_BAR_HEIGHT + responsive::ROW_GAP) / 16.))
                         .bottom(rems(responsive::ROW_GAP / 16.))
@@ -813,8 +822,8 @@ impl Render for Workspace {
                                             .xsmall()
                                             .icon(Icon::new(IconName::X))
                                             .tooltip("Hide tool")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.toggle_sidebar(cx);
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_sidebar(window, cx);
                                             })),
                                     ),
                                 )
