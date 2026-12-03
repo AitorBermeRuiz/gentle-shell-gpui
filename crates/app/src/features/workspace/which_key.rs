@@ -65,13 +65,13 @@ pub(super) fn pending_hint(window: &Window, cx: &App) -> Option<WhichKey> {
     sequence_hint(input, &window.context_stack(), &cx.key_bindings().borrow())
 }
 
-/// The panel for pane mode: the keys bound in its context.
+/// The panel for pane mode: the keys bound only while it is on, those whose
+/// context matches the workspace with `pane_mode` and not without it.
 pub(super) fn pane_mode_hint(map: &Keymap) -> Option<WhichKey> {
-    let contexts = [KeyContext::parse("GentleWorkspace pane_mode").ok()?];
-    let entries = next_keys(&[], &contexts, map, |binding| {
-        binding
-            .predicate()
-            .is_some_and(|p| p.to_string().contains("pane_mode"))
+    let on = [KeyContext::parse("GentleWorkspace pane_mode").ok()?];
+    let off = [KeyContext::parse("GentleWorkspace").ok()?];
+    let entries = next_keys(&[], &on, map, |binding| {
+        binding.predicate().is_some_and(|p| !p.eval(&off))
     });
     (!entries.is_empty()).then(|| WhichKey {
         title: "Pane mode".into(),
@@ -95,12 +95,13 @@ impl Workspace {
     }
 }
 
-/// The floating panel over the window's bottom edge. Entries wrap into the
-/// columns the width allows, and scroll when the window is too short.
+/// The floating panel over the window's bottom edge, below the title bar so
+/// its controls stay reachable. Entries wrap into the columns the width
+/// allows, and scroll when the window is too short.
 pub(super) fn panel(hint: &WhichKey, cx: &App) -> Div {
     div()
         .absolute()
-        .top(rems(20. / 16.))
+        .top(rems((render::TITLE_BAR_HEIGHT + responsive::ROW_GAP) / 16.))
         .bottom(rems(20. / 16.))
         .left_0()
         .right_0()
@@ -203,7 +204,8 @@ mod tests {
         assert!(sequence_hint(&done, &contexts, &map).is_none());
     }
 
-    /// Pane mode lists only the keys bound in its context.
+    /// Pane mode lists only the keys bound in its context, not those that
+    /// also run outside it (`!pane_mode` names it too).
     #[test]
     fn pane_mode_hint_lists_the_pane_mode_keys() {
         let context = Some("GentleWorkspace && pane_mode");
@@ -213,6 +215,7 @@ mod tests {
             KeyBinding::new("escape", ExitPaneMode, context),
             KeyBinding::new("enter", ExitPaneMode, context),
             KeyBinding::new("ctrl-alt-p", OpenPalette, None),
+            KeyBinding::new("p", OpenPalette, Some("GentleWorkspace || !pane_mode")),
         ]);
         let hint = pane_mode_hint(&map).expect("pane mode has keys");
         assert_eq!(hint.title, "Pane mode");
@@ -256,7 +259,8 @@ mod tests {
         });
     }
 
-    /// Narrow, short or scaled, the panel stays inside the window.
+    /// Narrow, short or scaled, the panel stays inside the window and below
+    /// the title bar, whose controls it must not cover.
     #[gpui::test]
     fn the_panel_fits_narrow_and_scaled_windows(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::{Context, IntoElement, ParentElement as _, Render};
@@ -281,7 +285,7 @@ mod tests {
             footer: "Esc cancels",
         };
         let (_, cx) = cx.add_window_view(|_, _| Probe(hint));
-        for (width, height) in [(400., 360.), (1400., 900.)] {
+        for (width, height) in [(400., 360.), (900., 220.), (1400., 900.)] {
             for scale in [0.8, 1., 1.5] {
                 cx.update(|window, _| window.set_rem_size(px(16. * scale)));
                 cx.simulate_resize(size(px(width), px(height)));
@@ -296,8 +300,13 @@ mod tests {
                     panel.left() >= px(0.) && panel.right() <= px(width),
                     "{at}: {panel:?}"
                 );
+                // Floored: layout snaps to half pixels.
+                let title_bar = px(((super::render::TITLE_BAR_HEIGHT
+                    + super::responsive::ROW_GAP)
+                    * scale)
+                    .floor());
                 assert!(
-                    panel.top() >= px(0.) && panel.bottom() <= px(height),
+                    panel.top() >= title_bar && panel.bottom() <= px(height),
                     "{at}: {panel:?}"
                 );
                 assert!(panel.size.width > px(200.), "{at}: {panel:?}");
