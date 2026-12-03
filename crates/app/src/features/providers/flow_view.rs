@@ -11,6 +11,7 @@ use pi_rpc::AuthPrompt;
 
 use super::render::{badge, notice};
 use super::{Flow, ProvidersView};
+use crate::shared::language;
 use crate::shared::ui;
 
 impl ProvidersView {
@@ -22,7 +23,12 @@ impl ProvidersView {
                 .child(
                     v_flex()
                         .min_w_0()
-                        .child(div().text_xs().text_color(ui::muted()).child("Sign in to"))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(ui::muted())
+                                .child(language::text(cx, "providers.header.sign_in_to")),
+                        )
                         .child(
                             div()
                                 .truncate()
@@ -43,7 +49,12 @@ impl ProvidersView {
                         h_flex()
                             .gap_2()
                             .items_start()
-                            .child(Icon::new(IconName::Globe).small().text_color(ui::info()).mt_0p5())
+                            .child(
+                                Icon::new(IconName::Globe)
+                                    .small()
+                                    .text_color(ui::info())
+                                    .mt_0p5(),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -51,7 +62,7 @@ impl ProvidersView {
                                     .text_sm()
                                     .text_color(ui::muted())
                                     .child(instructions.clone().unwrap_or_else(|| {
-                                        "Your browser opened the sign-in page. Finish there; if it does not return here, paste the code or redirect URL below.".into()
+                                        language::text(cx, "providers.flow.opened_note")
                                     })),
                             ),
                     )
@@ -61,7 +72,7 @@ impl ProvidersView {
                                 .small()
                                 .ghost()
                                 .icon(Icon::new(IconName::ExternalLink))
-                                .label("Open the sign-in page again")
+                                .label(language::text(cx, "providers.flow.open_again"))
                                 .on_click(move |_, _, cx| cx.open_url(&url)),
                         ),
                     ),
@@ -73,9 +84,12 @@ impl ProvidersView {
                 ui::card()
                     .gap_3()
                     .p_4()
-                    .child(div().text_sm().text_color(ui::muted()).child(
-                        "Enter this code on the verification page (copied to the clipboard):",
-                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(ui::muted())
+                            .child(language::text(cx, "providers.flow.device_note")),
+                    )
                     .child(
                         ui::well_box().items_center().py_3().child(
                             div()
@@ -91,7 +105,7 @@ impl ProvidersView {
                                 .small()
                                 .ghost()
                                 .icon(Icon::new(IconName::ExternalLink))
-                                .label("Open verification page")
+                                .label(language::text(cx, "providers.flow.open_verification"))
                                 .on_click(move |_, _, cx| cx.open_url(&uri)),
                         ),
                     ),
@@ -172,7 +186,7 @@ impl ProvidersView {
                                 Button::new("auth-submit")
                                     .primary()
                                     .icon(Icon::new(IconName::ArrowRight))
-                                    .label("Continue")
+                                    .label(language::text(cx, "providers.flow.continue"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.submit_answer(window, cx)
                                     })),
@@ -189,14 +203,16 @@ impl ProvidersView {
                         .text_sm()
                         .text_color(ui::muted())
                         .child(Spinner::new().small().color(ui::accent()))
-                        .child("Waiting for the provider…"),
+                        .child(language::text(cx, "providers.flow.waiting")),
                 )
             }
-            Some(Ok(())) => column = column.child(notice(
-                IconName::CircleCheck,
-                ui::success(),
-                "Signed in. Tabs without a conversation reload their models now; open a new tab for the others.".into(),
-            )),
+            Some(Ok(())) => {
+                column = column.child(notice(
+                    IconName::CircleCheck,
+                    ui::success(),
+                    language::text(cx, "providers.flow.signed_in"),
+                ))
+            }
             Some(Err(error)) => {
                 column = column.child(notice(IconName::CircleAlert, ui::danger(), error.clone()))
             }

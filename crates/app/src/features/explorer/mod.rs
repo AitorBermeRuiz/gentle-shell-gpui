@@ -86,8 +86,12 @@ impl ExplorerView {
     ) -> Self {
         let shown = crate::features::workspaces::root_key(dir.clone());
         recent.retain(|folder| *folder != shown);
-        let filter =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter or paste a path…"));
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::shared::language::text(
+                cx,
+                "explorer.filter_placeholder",
+            ))
+        });
         filter.update(cx, |state, cx| state.focus(window, cx));
         let subscription = cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {

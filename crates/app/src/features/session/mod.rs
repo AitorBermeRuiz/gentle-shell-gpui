@@ -11,14 +11,14 @@ use gpui_kit::*;
 use pi_rpc::desktop_rpc::DesktopMethod;
 use pi_rpc::{UiAnswer, UiMethod};
 
-use crate::shared::ui;
+use crate::shared::{language, ui};
 use gentle_core::double_interrupt::{self, Outcome};
 use gentle_core::transcript::{NoticeLevel, Transcript};
 
 mod agents;
 mod agents_dock;
 mod attachments;
-mod builtins;
+pub(crate) mod builtins;
 mod events;
 mod fork;
 pub mod input_style;
@@ -331,12 +331,16 @@ impl SessionView {
             TextareaState::new(window, cx)
                 .auto_grow(1, 10)
                 .submit_on_enter(true)
-                .placeholder("What are we cooking?")
+                .placeholder(language::text(cx, "session.tab.placeholder"))
         });
         let dialog_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8));
-        let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models…"));
-        let history_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search prompts…"));
+        let model_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(language::text(cx, "session.tab.search_models"))
+        });
+        let history_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "session.tab.search_prompts"))
+        });
         // GPUI keeps decoded images until told to drop them.
         cx.on_release(|this, cx| {
             this.image_cache.release_all(cx);
@@ -436,6 +440,11 @@ impl SessionView {
             input_style::follow(cx),
             // Configuration › Appearance › Task list changed: show it so.
             todo_style::follow(cx),
+            // A language chosen later: the composer and the two pickers keep
+            // the prompt they were made with until they are given the new one.
+            cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
+                this.refresh_placeholders(window, cx)
+            }),
         ];
         let live_slots = crate::shared::overlay::LiveSlots::default();
         let live_layer = cx.new(|_| crate::shared::overlay::LiveLayer::new(live_slots.clone()));
@@ -527,6 +536,21 @@ impl SessionView {
             this.ensure_started(window, cx);
         }
         this
+    }
+
+    /// A language chosen later reaches the prompts this tab keeps between
+    /// frames: the composer's, the model picker's and the prompt history's.
+    fn refresh_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = language::text(cx, "session.tab.placeholder");
+        self.composer
+            .update(cx, |state, cx| state.set_placeholder(composer, window, cx));
+        let models = language::text(cx, "session.tab.search_models");
+        self.model_search
+            .update(cx, |state, cx| state.set_placeholder(models, window, cx));
+        let prompts = language::text(cx, "session.tab.search_prompts");
+        self.history_search
+            .update(cx, |state, cx| state.set_placeholder(prompts, window, cx));
+        cx.notify();
     }
 
     /// The layer this view's live indicators move on (pulses, shimmers,
@@ -686,10 +710,8 @@ impl SessionView {
                 .iter()
                 .any(|command| command.name == name)
         {
-            self.note(
-                format!("/{name} is not available on this agent's backend."),
-                cx,
-            );
+            let not_available = language::text(cx, "session.tab.not_available");
+            self.note(format!("/{name} {not_available}"), cx);
             return;
         }
         let weak = cx.entity().downgrade();
@@ -791,7 +813,7 @@ impl SessionView {
             conversation: self.conversation,
             models: self.models.rev,
             skills: self.skill_dirs.len(),
-            todo: self.todo_brief(),
+            todo: self.todo_brief(cx),
         };
         if self.chrome.as_ref() != Some(&chrome) {
             self.chrome = Some(chrome);
@@ -812,7 +834,8 @@ impl SessionView {
     /// Put `text` on the clipboard and say so.
     fn copy_text(&mut self, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.toast(Notification::success("Copied to the clipboard."), cx);
+        let copied = language::text(cx, "session.view.copied");
+        self.toast(Notification::success(copied), cx);
     }
 
     /// Run `f` with this tab's window, after the current update.

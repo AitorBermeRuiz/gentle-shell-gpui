@@ -5,8 +5,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use gentle_core::profiles::{
-    AgentSource, PinRead, PinStatus, RouteEntry, Routing, assignment_names, assignment_names_of,
-    bootstrap_profiles, create_profile, evaluate_pin, serialize_profiles,
+    AccountsProblem, AgentSource, PinRead, PinStatus, RouteEntry, Routing, assignment_names,
+    assignment_names_of, bootstrap_profiles, create_profile, evaluate_pin, serialize_profiles,
     update_frontmatter_routing,
 };
 use pi_rpc::desktop_rpc::{
@@ -91,8 +91,10 @@ fn claude_accounts_read_names_only_and_nothing_without_the_file() {
         "agent/claude-profile-accounts.json",
         r#"{"version":1,"accounts":{"work":"sk-ant-SECRET"}"#,
     );
-    let problem = read_claude_accounts(&agent).unwrap().unwrap_err();
-    assert!(!problem.contains("SECRET"), "{problem}");
+    assert_eq!(
+        read_claude_accounts(&agent),
+        Some(Err(AccountsProblem::Malformed))
+    );
 }
 
 #[test]

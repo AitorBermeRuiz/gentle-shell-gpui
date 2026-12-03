@@ -798,8 +798,8 @@ fn the_jobs_chip_hides_while_the_session_has_no_jobs(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_jobs_card_lists_jobs_newest_first_with_their_status(cx: &mut TestAppContext) {
     let (view, cx) = three_jobs(cx);
-    let rows: Vec<(String, String)> = view.read_with(cx, |view, _| {
-        view.job_rows()
+    let rows: Vec<(String, String)> = view.read_with(cx, |view, cx| {
+        view.job_rows(cx)
             .iter()
             .map(|row| (row.id().to_string(), row.status()))
             .collect()
@@ -2259,7 +2259,7 @@ fn session_info_opens_existing_context_popover(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| {
         assert_eq!(
             view.usage.session_stats.as_deref(),
-            Some(&[("Total tokens", "1234".to_owned())][..])
+            Some(&[("session.details.total_tokens", "1234".to_owned())][..])
         );
         view.reset_conversation();
         assert!(view.usage.session_stats.is_none());

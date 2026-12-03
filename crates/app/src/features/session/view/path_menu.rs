@@ -24,7 +24,7 @@ use gpui_kit::*;
 use crate::features::files::{file_icon, list_dir};
 use crate::features::palette::{MAX_FILES, walk_files};
 use crate::features::session::SessionView;
-use crate::shared::ui;
+use crate::shared::{language, ui};
 use gentle_core::fuzzy::{FileEntry, Needle, rank_files};
 use gentle_core::markdown::paths;
 
@@ -572,12 +572,15 @@ impl SessionView {
                             .px_2()
                             .pt_1()
                             .pb_1()
-                            .child(ui::section_label("Files"))
+                            .child(ui::section_label(language::text(
+                                cx,
+                                "session.paths.section",
+                            )))
                             .child(
                                 div()
                                     .text_size(rems(10. / 16.))
                                     .text_color(ui::faint())
-                                    .child("↵ insert · tab folders"),
+                                    .child(language::text(cx, "session.paths.hint")),
                             ),
                     )
                     .child(

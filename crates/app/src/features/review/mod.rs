@@ -14,7 +14,7 @@ use gpui_kit::*;
 
 use crate::features::files::{ChangesEvent, ChangesView, FileView};
 use crate::shared::pane::CloseViewer;
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// What the workspace does for the review.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,9 +152,11 @@ impl ReviewView {
     fn render_empty(&self, cx: &App) -> Div {
         let text = match &self.changes {
             // As the changes list says until its first read.
-            None => "Reading git status…",
-            Some(changes) if changes.read(cx).change_count() == 0 => "Working tree clean",
-            Some(_) => "Select a file",
+            None => language::text(cx, "review.empty.reading"),
+            Some(changes) if changes.read(cx).change_count() == 0 => {
+                language::text(cx, "review.empty.clean")
+            }
+            Some(_) => language::text(cx, "review.empty.choose"),
         };
         v_flex()
             .size_full()
@@ -189,9 +191,14 @@ impl Render for ReviewView {
             .unwrap_or_else(|| self.root.display().to_string());
         let detail = match files {
             0 => repo,
-            1 => format!("1 changed file · {repo}"),
-            n => format!("{n} changed files · {repo}"),
+            1 => format!("1 {} · {repo}", language::text(cx, "review.changed.one")),
+            n => format!(
+                "{n} {} · {repo}",
+                language::text(cx, "review.changed.other")
+            ),
         };
+        let title = language::text(cx, "review.title");
+        let close_tooltip = language::text(cx, "review.close_tooltip");
         let header = ui::screen_header()
             .child(Icon::new(IconName::Diff).small().text_color(ui::muted()))
             .child(
@@ -200,7 +207,7 @@ impl Render for ReviewView {
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ui::fg())
-                    .child("Review"),
+                    .child(title),
             )
             .child(
                 div()
@@ -216,7 +223,7 @@ impl Render for ReviewView {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::X))
-                    .tooltip("Close (Esc)")
+                    .tooltip(close_tooltip)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ReviewEvent::Close))),
             );
         // No line between the columns: the list sits on its own surface,

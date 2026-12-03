@@ -31,6 +31,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::platform::shell_idle::ShellIdle;
+use crate::shared::language;
 use crate::shared::ui;
 
 /// Font size and padding in px at 100 %; they follow the interface size.
@@ -283,7 +284,8 @@ impl TerminalView {
                     None,
                     None,
                     Some(SharedString::from(format!(
-                        "Could not start the shell: {err}"
+                        "{} {err}",
+                        language::text(cx, "terminal.error.start.prefix")
                     ))),
                 ),
             };
@@ -1191,7 +1193,7 @@ impl Render for TerminalView {
                         .absolute()
                         .bottom(rems(PADDING / 16.))
                         .right(rems(PADDING / 16.))
-                        .child(ui::chip("Process exited", ui::faint())),
+                        .child(ui::chip(language::text(cx, "terminal.exited"), ui::faint())),
                 )
             })
             .when(self.double_interrupt.armed().is_some(), |this| {
@@ -1203,6 +1205,7 @@ impl Render for TerminalView {
                         .right(rems(PADDING / 16.))
                         .child(ui::close_hint(
                             self.close_hints,
+                            ui::close_hint_text(cx).into(),
                             cx.theme().font_family.clone(),
                         )),
                 )

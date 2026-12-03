@@ -12,6 +12,7 @@ use gpui_kit::*;
 use super::{TINY, clock, composer_width};
 use crate::features::session::SessionView;
 use crate::features::session::agents::now_ms;
+use crate::shared::language;
 use crate::shared::ui;
 use gentle_core::gentle_state::JobOutcome;
 use gentle_core::tools;
@@ -64,11 +65,10 @@ impl SessionView {
                 }
                 _ => None,
             });
-        let provider = self
-            .models
-            .current
-            .as_ref()
-            .map_or_else(|| "the agent".to_string(), |m| m.provider.clone());
+        let provider = self.models.current.as_ref().map_or_else(
+            || language::text(cx, "session.activity.the_agent"),
+            |m| m.provider.clone(),
+        );
         let sections = self.desktop.sections();
         // Gentle Shell's own ODD phase (`implementing…`) when its session feed
         // reports one; the phase inferred from tool calls otherwise.
@@ -81,11 +81,21 @@ impl SessionView {
             .map(|question| {
                 let text = gentle_core::text::first_line(&question.question, 80);
                 if question.terminal_only {
-                    format!("Answer in Gentle Shell's terminal: {text}")
+                    format!(
+                        "{} {text}",
+                        language::text(cx, "session.activity.answer_in_terminal.prefix")
+                    )
                 } else {
-                    format!("Waiting for an answer: {text}")
+                    format!(
+                        "{} {text}",
+                        language::text(cx, "session.activity.waiting_answer.prefix")
+                    )
                 }
             });
+
+        let stopping_word = language::text(cx, "session.activity.stopping");
+        let waiting_for = language::text(cx, "session.activity.waiting.prefix");
+        let working = language::text(cx, "session.activity.working");
 
         let left = h_flex()
             .flex_1()
@@ -123,11 +133,15 @@ impl SessionView {
                 })
                 .child(div().h(rems(10. / 16.)).w(px(1.)).bg(ui::border_strong()))
                 .map(|this| match (waiting, feed_phase, self.activity.phase) {
-                    _ if stopping => this.child(div().text_color(ui::muted()).child("✿ stopping…")),
+                    _ if stopping => this.child(
+                        div()
+                            .text_color(ui::muted())
+                            .child(format!("✿ {stopping_word}")),
+                    ),
                     (Some(_), _, _) => this.child(
                         div()
                             .text_color(ui::petal())
-                            .child(format!("✿ waiting for {provider}…")),
+                            .child(format!("✿ {waiting_for} {provider}…")),
                     ),
                     (None, Some(label), _) => {
                         this.child(div().text_color(ui::petal()).child(format!("✿ {label}")))
@@ -136,7 +150,7 @@ impl SessionView {
                         this.child(div().text_color(ui::petal()).child(format!("✿ {phase}…")))
                     }
                     (None, None, None) => {
-                        this.child(div().text_color(ui::petal()).child("✿ working…"))
+                        this.child(div().text_color(ui::petal()).child(format!("✿ {working}")))
                     }
                 })
                 .when_some(current_tool, |this, tool| {
@@ -184,7 +198,14 @@ impl SessionView {
             .iter()
             .filter(|(k, _)| !matches!(k.as_str(), "gentle:mode" | "gentle:yolo" | "gentle-jobs"))
             .filter(|(k, _)| memory.is_none() || k.as_str() != "engram")
-            .map(|(k, s)| (k.clone(), s.clone()))
+            .map(|(k, s)| {
+                let text = if k == "engram" {
+                    memory_status_text(s, cx)
+                } else {
+                    s.clone()
+                };
+                (k.clone(), text)
+            })
             .collect();
         let limit_color = |percent: u32| {
             use gentle_core::usage::subscription::LimitTone;
@@ -242,8 +263,16 @@ impl SessionView {
             // behind the composer.
             .children(self.render_todo_ring(cx))
             .when(self.activity.queued > 0, |this| {
+                let unit = language::text(
+                    cx,
+                    if self.activity.queued == 1 {
+                        "session.activity.queued.one"
+                    } else {
+                        "session.activity.queued.other"
+                    },
+                );
                 this.child(ui::chip(
-                    format!("{} queued", self.activity.queued),
+                    format!("{} {unit}", self.activity.queued),
                     ui::warning(),
                 ))
             })
@@ -354,7 +383,7 @@ impl SessionView {
         }
         let now = now_ms();
         let rows: Vec<(String, String, String, Hsla, Option<String>)> = self
-            .job_rows()
+            .job_rows(cx)
             .iter()
             .take(20)
             .map(|row| {
@@ -423,7 +452,7 @@ impl SessionView {
         .into_any_element();
         let card = chip_popover(
             ChipPopoverOptions::new("jobs", IconName::Activity, color, label)
-                .title("Background jobs")
+                .title(language::text(cx, "session.activity.background_jobs"))
                 .count(format!("{}/{}", tally.running, tally.total))
                 // Output reads better long and low, as wide as the input,
                 // than tall over the conversation.
@@ -612,6 +641,15 @@ impl SessionView {
         let weak = cx.entity().downgrade();
         let open_agents = weak.clone();
         let ids: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
+        let active_unit = language::text(
+            cx,
+            if active == 1 {
+                "session.activity.active.one"
+            } else {
+                "session.activity.active.other"
+            },
+        );
+        let total_unit = language::text(cx, "session.activity.total");
         chip_popover(
             ChipPopoverOptions::new(
                 "helpers",
@@ -619,16 +657,16 @@ impl SessionView {
                 color,
                 format!("{active}/{total}"),
             )
-            .title("Helpers")
+            .title(language::text(cx, "session.activity.helpers"))
             .pill(
-                format!("{active} active"),
+                format!("{active} {active_unit}"),
                 if active > 0 {
                     ui::warning()
                 } else {
                     ui::muted()
                 },
             )
-            .pill(format!("{total} total"), ui::muted())
+            .pill(format!("{total} {total_unit}"), ui::muted())
             .row_click(std::rc::Rc::new(move |ix, _, cx| {
                 if let Some(id) = ids.get(ix).cloned() {
                     let _ = weak.update(cx, |_, cx| {
@@ -644,7 +682,7 @@ impl SessionView {
                             .xsmall()
                             .icon(Icon::new(IconName::Users))
                             .label(ui::with_action_keys(
-                                "Open Agents",
+                                &language::text(cx, "session.activity.open_agents"),
                                 &crate::features::session::ToggleAgents,
                                 Some(crate::features::session::CONTEXT),
                                 cx,
@@ -726,9 +764,17 @@ impl SessionView {
         if files == 0 {
             return None;
         }
+        let unit = language::text(
+            cx,
+            if files == 1 {
+                "session.activity.files.one"
+            } else {
+                "session.activity.files.other"
+            },
+        );
         let tip = format!(
-            "Review changes · {files} {}",
-            if files == 1 { "file" } else { "files" }
+            "{} {files} {unit}",
+            language::text(cx, "session.activity.review_changes.prefix")
         );
         Some(
             h_flex()
@@ -762,7 +808,7 @@ impl SessionView {
     /// What the session spent, quietly beside the send: the cost in the
     /// code font after a dollar sign (or the last response's output), the
     /// last response's tokens on click.
-    pub(super) fn render_usage_chip(&self) -> Option<impl IntoElement + use<>> {
+    pub(super) fn render_usage_chip(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let usage = self.transcript.last_usage;
         let cost = self.usage.cost;
         let (icon, label) = if cost > 0.0 {
@@ -770,31 +816,49 @@ impl SessionView {
         } else {
             (
                 IconName::ChartPie,
-                format!("out {}", format_tokens(usage?.output)),
+                format!(
+                    "{} {}",
+                    language::text(cx, "session.usage.out"),
+                    format_tokens(usage?.output)
+                ),
             )
         };
-        let rows: Vec<(&'static str, String)> = usage
+        let rows: Vec<(String, String)> = usage
             .map(|usage| {
                 vec![
-                    ("Input", format_tokens(usage.input)),
-                    ("Output", format_tokens(usage.output)),
-                    ("Cache read", format_tokens(usage.cache_read)),
+                    (
+                        language::text(cx, "session.usage.input"),
+                        format_tokens(usage.input),
+                    ),
+                    (
+                        language::text(cx, "session.usage.output"),
+                        format_tokens(usage.output),
+                    ),
+                    (
+                        language::text(cx, "session.usage.cache_read"),
+                        format_tokens(usage.cache_read),
+                    ),
                 ]
             })
             .unwrap_or_default()
             .into_iter()
-            .chain((cost > 0.0).then(|| ("Session cost", format!("${cost:.2}"))))
+            .chain((cost > 0.0).then(|| {
+                (
+                    language::text(cx, "session.usage.session_cost"),
+                    format!("${cost:.2}"),
+                )
+            }))
             .collect();
         Some(chip_popover(
             ChipPopoverOptions::new("last-usage", icon, ui::faint(), label)
-                .title("Usage")
+                .title(language::text(cx, "session.usage.title"))
                 .mono(),
             move || {
                 rows.iter()
                     .map(|(name, value)| {
                         h_flex()
                             .text_size(rems(12. / 16.))
-                            .child(div().flex_1().text_color(ui::muted()).child(*name))
+                            .child(div().flex_1().text_color(ui::muted()).child(name.clone()))
                             .child(
                                 div()
                                     .font_family(ui::mono())
@@ -810,6 +874,19 @@ impl SessionView {
     }
 }
 
+/// gentle-engram's `🧠 <project> · <state>` with the state in the interface
+/// language; a status of another shape, or a state this does not know, is
+/// shown as sent.
+fn memory_status_text(status: &str, cx: &App) -> String {
+    let Some((head, state)) = status.split_once(" · ") else {
+        return status.to_string();
+    };
+    match gentle_core::engram::state_text(state) {
+        Some((key, part)) => format!("{head} · {}", language::text(cx, key).replace("{}", part)),
+        None => status.to_string(),
+    }
+}
+
 /// gentle-engram's status as a button in the changes button's look: the
 /// brain, `#id` once the status names a memory (saved, updated, read,
 /// reviewed); the status itself and what opens in the tooltip.
@@ -819,11 +896,17 @@ fn render_memory_button(
     cx: &mut Context<SessionView>,
 ) -> impl IntoElement + use<> {
     let opens = match (target.observation, &target.project) {
-        (Some(id), _) => format!("Open memory #{id}"),
-        (None, Some(project)) => format!("Open {project}'s memories"),
-        (None, None) => "Open Memory".to_string(),
+        (Some(id), _) => format!(
+            "{}{id}",
+            language::text(cx, "session.activity.open_memory.prefix")
+        ),
+        (None, Some(project)) => format!(
+            "{} {project}",
+            language::text(cx, "session.activity.open_memories.prefix")
+        ),
+        (None, None) => language::text(cx, "session.activity.open_memory_plain"),
     };
-    let tip = format!("{status}\n{opens}");
+    let tip = format!("{}\n{opens}", memory_status_text(&status, cx));
     h_flex()
         .id("engram-memory")
         .flex_none()
@@ -1112,10 +1195,13 @@ pub(super) fn chip_popover(
                         .id("context-ring")
                         .when(!open && !compacting, |ring| {
                             ring.tooltip(|window, cx| {
-                                Tooltip::element(|_, _| {
+                                Tooltip::element(|_, cx| {
                                     div()
                                         .debug_selector(|| "context-ring-tooltip".into())
-                                        .child("Context usage and compaction")
+                                        .child(language::text(
+                                            cx,
+                                            "session.activity.context_tooltip",
+                                        ))
                                 })
                                 .build(window, cx)
                             })

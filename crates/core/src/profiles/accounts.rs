@@ -69,24 +69,15 @@ impl ClaudeAccounts {
 }
 
 /// Why the file could not be used. Carries no text from the file, so it is
-/// safe to show and log.
+/// safe to show and log; the screen puts it in words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountsProblem {
+    /// It exists but could not be read.
+    Unreadable,
     /// Not JSON, or not the version 1 shape.
     Malformed,
     /// A `version` other than 1.
     UnsupportedVersion(u64),
-}
-
-impl fmt::Display for AccountsProblem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Malformed => write!(f, "{CLAUDE_ACCOUNTS_FILE} is not valid"),
-            Self::UnsupportedVersion(version) => {
-                write!(f, "{CLAUDE_ACCOUNTS_FILE} has unknown version {version}")
-            }
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -208,9 +199,11 @@ mod tests {
             r#"{"version":1,"bindings":"work"}"#,
             &format!(r#"{{"version":1,"accounts":{{"work":"{TOKEN}"}}"#),
         ] {
-            let problem = parse_claude_accounts(text).unwrap_err();
-            assert_eq!(problem, AccountsProblem::Malformed, "{text}");
-            assert!(!problem.to_string().contains("SECRET"));
+            assert_eq!(
+                parse_claude_accounts(text),
+                Err(AccountsProblem::Malformed),
+                "{text}"
+            );
         }
         assert_eq!(
             parse_claude_accounts(r#"{"version":2,"accounts":{"work":"t"}}"#),

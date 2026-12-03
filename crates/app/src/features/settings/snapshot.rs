@@ -3,9 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
+use gpui_kit::App;
 use serde_json::Value;
 
 use super::background::{BackgroundPolicy, resolve_background_policy};
+use crate::shared::language;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -28,12 +30,15 @@ pub struct Snapshot {
     pub active_profile: Option<String>,
     pub profiles: Vec<String>,
     pub background_subagents: BackgroundPolicy,
-    pub banner: Option<String>,
+    /// The user's `banner.json`, in words where the screen draws it.
+    pub banner: Option<Value>,
     pub bridge_plan: Option<String>,
     /// Gentle Shell's Claude accounts and the profiles bound to each, from
     /// `claude-profile-accounts.json` (names only); `None` without the file.
-    pub claude_accounts: Option<Result<gentle_core::profiles::ClaudeAccounts, String>>,
-    pub claude_code: Option<String>,
+    pub claude_accounts: Option<
+        Result<gentle_core::profiles::ClaudeAccounts, gentle_core::profiles::AccountsProblem>,
+    >,
+    pub claude_code: Option<super::claude::ClaudeAuth>,
     /// A newer Gentle Shell release, checked as the launcher's startup does
     /// (only when the active tab's Shell does not report its update status).
     pub update: Option<crate::features::updates::UpdateOffer>,
@@ -79,9 +84,18 @@ pub fn npm_name(source: &str) -> Option<&str> {
 }
 
 /// `pink · rose on · text on`: a `banner.json` (or Gentle Shell's `banner`
-/// store) in words, defaults where a setting is missing.
-pub(super) fn describe_banner(banner: &Value) -> String {
-    let on_off = |value: &Value| if *value == false { "off" } else { "on" };
+/// store) in words, defaults where a setting is missing. The color and the two
+/// flags keep the names their own file gives them.
+pub(super) fn describe_banner(banner: &Value, cx: &App) -> String {
+    let on = language::text(cx, "settings.appearance.terminal.banner_on");
+    let off = language::text(cx, "settings.appearance.terminal.banner_off");
+    let on_off = |value: &Value| {
+        if *value == false {
+            off.as_str()
+        } else {
+            on.as_str()
+        }
+    };
     format!(
         "{} · rose {} · text {}",
         banner["color"].as_str().unwrap_or("pink"),
@@ -136,7 +150,7 @@ pub fn read_snapshot(agent: &Path, config: &Path, cwd: &Path) -> Snapshot {
             .ok()
             .as_deref(),
     );
-    let banner = read_json(&config.join("banner.json")).map(|b| describe_banner(&b));
+    let banner = read_json(&config.join("banner.json"));
     Snapshot {
         home_mode: String::new(),
         agent: agent.to_path_buf(),
@@ -248,7 +262,9 @@ mod tests {
             launcher: Some(PathBuf::from("/bin/gentle-shell")),
             versions: vec!["gentle-shell 1.0.0".into()],
             managed: true,
-            claude_code: Some("signed in".into()),
+            claude_code: Some(super::super::claude::ClaudeAuth::SignedIn(
+                "claude.ai".into(),
+            )),
             update: Some(offer.clone()),
             engram_update: Some(offer.clone()),
             ..Snapshot::default()
