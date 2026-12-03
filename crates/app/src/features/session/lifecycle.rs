@@ -585,9 +585,9 @@ impl SessionView {
                 .spawn(async move {
                     let runs_on =
                         runs_on.unwrap_or_else(|| crate::features::backend::for_tab(&cwd));
-                    crate::features::backend::agent_settings(&runs_on)
-                        .as_deref()
-                        .and_then(gentle_core::agent_settings::default_model)
+                    let text = crate::features::backend::agent_settings(&runs_on)?;
+                    let settings = serde_json::from_str(&text).ok()?;
+                    gentle_core::agent_settings::default_model(&settings)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {

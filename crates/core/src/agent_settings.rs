@@ -1,88 +1,99 @@
 //! The agent home's `settings.json` (Pi's own file): the default model a new
 //! session starts on, read before its backend answers `get_state`.
 
+use std::fmt;
+
 use serde_json::Value;
 
 /// The model `settings.json` names for new sessions (`defaultProvider`,
-/// `defaultModel`) and its thinking level (`defaultThinkingLevel`).
+/// `defaultModel`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DefaultModel {
     pub provider: Option<String>,
     pub model: String,
-    pub thinking: Option<String>,
 }
 
-/// The default model in the agent home's `settings.json` text: `None` when
-/// the file is not JSON or names no `defaultModel` (a provider alone picks no
-/// model). Read like Configuration's Models page reads it.
-pub fn default_model(settings: &str) -> Option<DefaultModel> {
-    let settings: Value = serde_json::from_str(settings).ok()?;
-    let text = |key: &str| settings[key].as_str().map(str::to_string);
+/// `provider/model`, or the model alone when no provider is named.
+impl fmt::Display for DefaultModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.provider {
+            Some(provider) => write!(f, "{provider}/{}", self.model),
+            None => f.write_str(&self.model),
+        }
+    }
+}
+
+/// The default model in the agent home's parsed `settings.json`: `None` when
+/// it names no `defaultModel` (a provider alone picks no model). An empty
+/// string names nothing, for the model and the provider alike.
+pub fn default_model(settings: &Value) -> Option<DefaultModel> {
+    let text = |key: &str| {
+        settings[key]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
     Some(DefaultModel {
-        provider: text("defaultProvider"),
         model: text("defaultModel")?,
-        thinking: text("defaultThinkingLevel"),
+        provider: text("defaultProvider"),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
-    fn provider_model_and_thinking() {
-        let text = r#"{"defaultProvider":"anthropic","defaultModel":"claude-opus-4-5","defaultThinkingLevel":"high","theme":"dark"}"#;
+    fn provider_and_model() {
+        let settings = json!({"defaultProvider":"anthropic","defaultModel":"claude-opus-4-5","defaultThinkingLevel":"high","theme":"dark"});
+        let found = default_model(&settings).unwrap();
         assert_eq!(
-            default_model(text),
-            Some(DefaultModel {
+            found,
+            DefaultModel {
                 provider: Some("anthropic".into()),
                 model: "claude-opus-4-5".into(),
-                thinking: Some("high".into()),
-            })
+            }
         );
-    }
-
-    #[test]
-    fn thinking_level_is_optional() {
-        let text = r#"{"defaultProvider":"openai","defaultModel":"gpt-5"}"#;
-        assert_eq!(
-            default_model(text),
-            Some(DefaultModel {
-                provider: Some("openai".into()),
-                model: "gpt-5".into(),
-                thinking: None,
-            })
-        );
+        assert_eq!(found.to_string(), "anthropic/claude-opus-4-5");
     }
 
     #[test]
     fn a_model_without_provider_is_kept() {
-        assert_eq!(
-            default_model(r#"{"defaultModel":"gpt-5"}"#),
-            Some(DefaultModel {
-                provider: None,
-                model: "gpt-5".into(),
-                thinking: None,
-            })
-        );
+        for settings in [
+            json!({"defaultModel":"gpt-5"}),
+            json!({"defaultProvider":"","defaultModel":"gpt-5"}),
+        ] {
+            let found = default_model(&settings).unwrap();
+            assert_eq!(
+                found,
+                DefaultModel {
+                    provider: None,
+                    model: "gpt-5".into(),
+                }
+            );
+            assert_eq!(found.to_string(), "gpt-5");
+        }
     }
 
     #[test]
     fn no_default_model_is_none() {
-        assert_eq!(default_model("{}"), None);
-        assert_eq!(default_model(r#"{"defaultProvider":"anthropic"}"#), None);
+        assert_eq!(default_model(&json!({})), None);
+        assert_eq!(default_model(&Value::Null), None);
+        assert_eq!(default_model(&json!(["defaultModel"])), None);
+        assert_eq!(default_model(&json!({"defaultProvider":"anthropic"})), None);
         assert_eq!(
-            default_model(r#"{"defaultProvider":"anthropic","defaultModel":null}"#),
+            default_model(&json!({"defaultProvider":"anthropic","defaultModel":null})),
             None
         );
-        assert_eq!(default_model(r#"{"defaultModel":42}"#), None);
+        assert_eq!(default_model(&json!({"defaultModel":42})), None);
     }
 
     #[test]
-    fn malformed_text_is_none() {
-        assert_eq!(default_model(""), None);
-        assert_eq!(default_model("{\"defaultModel\":"), None);
-        assert_eq!(default_model("[\"defaultModel\"]"), None);
-        assert_eq!(default_model("not json"), None);
+    fn an_empty_model_names_nothing() {
+        assert_eq!(
+            default_model(&json!({"defaultProvider":"anthropic","defaultModel":""})),
+            None
+        );
     }
 }

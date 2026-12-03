@@ -7962,7 +7962,6 @@ mod tests {
         gentle_core::agent_settings::DefaultModel {
             provider: Some("anthropic".into()),
             model: "claude-opus-4-5".into(),
-            thinking: None,
         }
     }
 
