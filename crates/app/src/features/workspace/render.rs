@@ -839,6 +839,10 @@ impl Render for Workspace {
             })
             .children(self.render_badge_picker(window, cx))
             .children(self.render_context_menu(cx))
+            .children(
+                self.which_key_hint(cx)
+                    .map(|hint| which_key::panel(&hint, cx)),
+            )
             .children(browser_dock_drag)
             // Dim the entire workspace body once. Insetting the scrim along
             // with the modal creates a visible rectangular edge in the gaps

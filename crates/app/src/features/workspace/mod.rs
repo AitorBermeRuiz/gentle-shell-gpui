@@ -71,6 +71,7 @@ mod stages;
 mod tab_panel;
 mod tabs;
 mod view;
+mod which_key;
 
 use menu::{OpenMenu, WorkspaceRename};
 
@@ -588,6 +589,9 @@ pub struct Workspace {
     pane_mode_focus: FocusHandle,
     /// The leader guide, pending until a choice, from whatever focus opened it.
     leader: Option<(Option<FocusHandle>, LeaderSelection)>,
+    /// The which-key panel for a sequence GPUI holds pending (`gg`); the
+    /// leader and pane mode draw their own.
+    which_key: Option<which_key::WhichKey>,
     /// The tab sidebar while it is browsed from the keyboard.
     tab_list: sidebars::TabList,
     /// Panes and tabs closed, most recent last, to reopen.
@@ -706,6 +710,14 @@ impl Workspace {
             }),
         );
         lifecycle.push(leader::watch_leader_keys(cx.weak_entity(), cx));
+        // The which-key panel follows the window's pending key sequence.
+        lifecycle.push(cx.observe_pending_input(window, |this, window, cx| {
+            let hint = which_key::pending_hint(window, cx);
+            if this.which_key != hint {
+                this.which_key = hint;
+                cx.notify();
+            }
+        }));
         let mut this = Self {
             current: saved.current.min(spaces.len().saturating_sub(1)),
             spaces,
@@ -755,6 +767,7 @@ impl Workspace {
             pane_mode: false,
             pane_mode_focus: cx.focus_handle(),
             leader: None,
+            which_key: None,
             tab_list: sidebars::TabList::new(cx),
             closed: Vec::new(),
             recent_folders: saved.recent_folders,

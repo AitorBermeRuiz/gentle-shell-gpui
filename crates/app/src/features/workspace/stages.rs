@@ -1234,6 +1234,7 @@ mod tests {
                     pane_mode: false,
                     pane_mode_focus: cx.focus_handle(),
                     leader: None,
+                    which_key: None,
                     tab_list: crate::features::workspace::sidebars::TabList::new(cx),
                     closed: Vec::new(),
                     recent_folders: Vec::new(),
