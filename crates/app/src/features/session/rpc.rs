@@ -473,6 +473,30 @@ impl SessionView {
         self.desktop.subscription_snapshot()
     }
 
+    /// The providers this session spends from: its model's provider, then
+    /// each one its profile's routes name (orchestrator and agents), as
+    /// Gentle Shell's own usage panel scopes them. A bare model id counts
+    /// only when one provider in the catalog offers it.
+    pub(crate) fn usage_scope(&self) -> Vec<String> {
+        let current = self.models.current.as_ref().map(|m| m.provider.as_str());
+        gentle_core::usage::subscription::usage_scope(
+            current,
+            self.desktop.sections().profile_routes(),
+            |id| {
+                let mut providers = self
+                    .models
+                    .available
+                    .iter()
+                    .filter(|model| model.id == id)
+                    .map(|model| model.provider.as_str());
+                let first = providers.next()?;
+                providers
+                    .all(|other| other == first)
+                    .then(|| first.to_string())
+            },
+        )
+    }
+
     /// Ask the server for the whole-account subscription usage once (the Usage
     /// screen opened). Idempotent: a later call is a no-op.
     pub(crate) fn subscription_seed(&mut self, cx: &mut Context<Self>) {

@@ -1624,4 +1624,63 @@ mod tests {
             assert!(pane_focus.is_focused(window));
         });
     }
+
+    /// An agent closed by accident is resumed from Sessions: with no agent
+    /// left in the workspace (only a terminal), the picked conversation opens
+    /// in a new agent tab. Before the fix the pick matched the terminal's
+    /// folder, found no agent there to switch, and nothing happened.
+    #[gpui::test]
+    fn resuming_with_no_agent_left_opens_it_in_a_new_tab(cx: &mut TestAppContext) {
+        use crate::features::sessions::SessionsEvent;
+
+        let (workspace, mut cx) = workspace_window(cx);
+        let root = std::env::temp_dir();
+        let file = root.join("closed-by-accident.jsonl");
+        cx.update(|window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            cx.set_global(PaneFactories {
+                terminal: Some(Rc::new(|_, _, cx| PaneItem {
+                    kind: PaneKind::Terminal,
+                    view: cx.new(|_| Invisible).into(),
+                    focus: cx.focus_handle(),
+                    title: Rc::new(|_| "Terminal".into()),
+                    unsaved: None,
+                })),
+                ..Default::default()
+            });
+            workspace.update(cx, |ws, cx| {
+                let pane = ws
+                    .new_factory_pane(PaneKind::Terminal, root.clone(), window, cx)
+                    .unwrap();
+                ws.push_pane_tab(pane, window, cx);
+                ws.open_sessions(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let sessions = workspace.read_with(&cx, |ws, _| match &ws.overlay {
+            Some((super::super::Overlay::Sessions(view), _)) => view.clone(),
+            _ => panic!("Sessions is open"),
+        });
+        cx.update(|_, cx| {
+            sessions.update(cx, |_, cx| {
+                cx.emit(SessionsEvent::Open {
+                    path: file.clone(),
+                    cwd: root.clone(),
+                })
+            });
+        });
+        cx.run_until_parked();
+        workspace.read_with(&cx, |ws, _| {
+            assert!(ws.overlay.is_none(), "Sessions closed");
+            let resumed = ws
+                .panes
+                .values()
+                .find(|pane| pane.item.kind == PaneKind::Agent)
+                .expect("a new agent tab");
+            assert_eq!(resumed.session_file.as_ref(), Some(&file));
+            assert_eq!(resumed.cwd, root);
+        });
+    }
 }

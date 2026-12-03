@@ -84,6 +84,7 @@ Everything the app stores lives under `dirs::data_dir()/gentle-shell-gpui/`, or 
 | `login-path.json` | `pi-rpc/src/launch.rs` (`set_login_path_file`, set in `main.rs`): the last login PATH read (`path`) and the shell it came from (`source`: `$SHELL`, or `registry` on Windows). A later launch starts its first agent on it while the login shell runs again in the background; a program not found on it before that read answers (`gentle-shell`, `node` or another installed since the last launch) makes the lookup read the login shell then and look once more. Deleting it makes the next launch wait for the login shell once. |
 | `toolchain/` | `features/setup/mod.rs` (Node, npm prefix, Engram, Maestro and its Java, and the diagram renderer `bin/merman-cli`, installed by the app) |
 | `diagnostics/` | `features/diagnostics/`: resource recordings (`diagnostics-<UTC>.jsonl`), only when diagnostics are on; the newest 10 are kept. |
+| `crash.log`, `crash.old.log` | `features/diagnostics/crash.rs`: every panic, always on (see [Crash log](#crash-log)). Past 512 KB the log becomes `crash.old.log`, replacing the previous one. |
 | `avatars/` | `features/history/avatars.rs`: commit authors' pictures for the Git pane, 64 px PNGs named by the SHA-256 of the address; an empty `<hash>.none` marks an address without one for a week. Deleting the folder makes the pane look them up again. |
 
 `dirs::data_dir()` is `~/Library/Application Support` on macOS, `$XDG_DATA_HOME` or `~/.local/share` on Linux and `%APPDATA%` on Windows. On macOS and Linux it is derived from `HOME`.
@@ -251,6 +252,10 @@ For a report from someone else's machine ("it eats CPU with many agents", "this 
 - **The app's other children** (terminals, the device hub) with their trees.
 
 A line holds numbers, source locations and executable names only: no prompts, paths, arguments or project names, so the file can be attached to an issue as is. It stops at 64 MB; the newest 10 recordings are kept. Off, each hook is one relaxed load of an atomic flag; the startup steps are a few `Instant`s a tab keeps either way, read only while recording. `gentle-shell-gpui --diagnostics-report [FILE]` prints the ranking (`gentle_core::diagnostics::report`) and a *Backend startup* section with every login `PATH` read and every tab start, step by step (`not recorded` for recordings made before these steps existed).
+
+#### Crash log
+
+A panic is written to `<data dir>/gentle-shell-gpui/crash.log` before Rust's own hook prints it to stderr (`features/diagnostics/crash.rs`, installed first thing in `main`, so the agents' commands that run the same binary write there too). A release build on Windows has no console, and a panic where Rust can't unwind (a window procedure or another callback from the system) aborts the process (`0xc0000409`, fast-fail 7) with nothing else to read, so this file is where such a crash is explained. Each entry (`gentle_core::diagnostics::crash_entry`) starts with `===`, the time in UTC, the version and the system, then the thread, the source location, the message (cut at 4 KB) and the backtrace with every frame's address; on Windows also the `image base`, so a frame's address minus it can be compared with the *Fault offset* of the event log. When it exists, **Configuration › General › Diagnostics** shows a *Show crash log* button. Unlike a recording, a panic message may quote text from the app (a file name, part of a prompt): read the entry before attaching it to an issue. A crash that is not a panic (an allocation failure, a stack overflow, a fault in native code) does not reach the hook and leaves no entry.
 
 ## Commits and pull requests
 

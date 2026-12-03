@@ -639,9 +639,10 @@ impl SessionView {
                 |this| this.children(self.render_todo_chip(collapse)),
             )
             // The plan-limits chip keeps its width; the model picker before
-            // it is the one that shrinks in a narrow pane.
+            // it is the one that shrinks in a narrow pane, where the chip
+            // drops its "+N more providers".
             .when_some(
-                self.render_plan_limits_chip(legacy_chips_shown, cx),
+                self.render_plan_limits_chip(legacy_chips_shown, narrow, cx),
                 |this, chip| this.child(div().flex_shrink_0().child(chip)),
             );
 

@@ -39,6 +39,7 @@ pub mod panel_borders;
 pub mod preview;
 pub mod profiles;
 pub mod prompt_history;
+pub mod questionnaire;
 pub mod quit;
 pub mod screen;
 pub mod scroll;

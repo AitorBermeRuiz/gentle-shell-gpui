@@ -15,7 +15,8 @@
 //! {sessionPath}`.
 //!
 //! Either way a session from another project opens in a new tab rooted at its
-//! folder; Gentle Shell's listing names projects, not folders, so that one
+//! folder, as does any session when no agent tab is left (the one that ran it
+//! was closed); Gentle Shell's listing names projects, not folders, so that one
 //! file is found by its id.
 
 use std::io::Read as _;
