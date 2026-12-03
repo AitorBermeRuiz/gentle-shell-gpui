@@ -15,7 +15,7 @@ const USER_AGENT: &str = concat!("gentle-shell-gpui/", env!("CARGO_PKG_VERSION")
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn agent(download: bool) -> ureq::Agent {
-    let config = ureq::Agent::config_builder().http_status_as_error(false);
+    let config = crate::shared::http::config().http_status_as_error(false);
     let config = if download {
         config
             .timeout_connect(Some(Duration::from_secs(20)))

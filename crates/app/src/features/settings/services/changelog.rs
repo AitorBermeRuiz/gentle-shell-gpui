@@ -139,7 +139,7 @@ fn parse_pi(text: &str) -> Vec<Note> {
 }
 
 pub(in crate::features::settings) fn fetch(project: Project) -> Result<Vec<Note>, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::shared::http::config()
         .timeout_global(Some(Duration::from_secs(15)))
         .build()
         .into();
