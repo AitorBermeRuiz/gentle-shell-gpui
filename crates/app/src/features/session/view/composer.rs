@@ -20,7 +20,7 @@ use gpui_kit::*;
 use super::activity::{ChipPopoverOptions, chip_popover};
 use super::dialogs::checkbox_box;
 use super::session_details::{context_metrics, render_session_details};
-use super::{FileStrip, NARROW, TINY, file_tile, image_tile, number_badge};
+use super::{COMPOSER_MAX, FileStrip, NARROW, TINY, file_tile, image_tile, number_badge};
 use crate::features::session::attachments::{self, PastedText};
 use crate::features::session::submit::{IMAGE_TOKEN_ID, SKILL_TOKEN_ID};
 use crate::features::session::{CONTEXT, SessionView, Stop};
@@ -556,6 +556,7 @@ impl SessionView {
     pub(super) fn render_composer(
         &self,
         rem_size: Pixels,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
         let empty = self.composer.read(cx).value().trim().is_empty()
@@ -910,13 +911,13 @@ impl SessionView {
         let main = v_flex()
             .w_full()
             .min_w_0()
-            .max_w(rems(720. / 16.))
+            .max_w(rems(COMPOSER_MAX / 16.))
             .gap_1p5()
             .children(self.render_history_picker(cx))
             .children(self.render_slash_menu(cx))
             .children(self.render_dialog(cx))
             .children(self.render_review_confirm(cx))
-            .child(self.render_activity(rem_size, cx))
+            .child(self.render_activity(rem_size, window, cx))
             // Drawer: the task list rises from behind the input box, so the
             // sheet goes first and the box paints over its tucked-in edge.
             .child(

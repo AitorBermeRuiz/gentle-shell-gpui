@@ -594,8 +594,10 @@ impl Workspace {
                     Some(session) => session.read(cx).cwd().clone(),
                     None => self.active_cwd(cx),
                 };
-                self.close_overlay(window, cx);
-                self.open_review(cwd, window, cx);
+                if !self.focus_open_review(&cwd, window, cx) {
+                    self.close_overlay(window, cx);
+                    self.open_review(cwd, window, cx);
+                }
             }
             Screen::Tower => {
                 self.close_overlay(window, cx);
@@ -636,6 +638,20 @@ impl Workspace {
                 self.open_tab(PaneKind::Tower, cwd, None, None, window, cx);
             }
         }
+    }
+
+    /// Whether `cwd`'s review is already the overlay (a repeated click, or
+    /// clicks queued while it opened); if so it is focused and kept instead
+    /// of being rebuilt with its git reads started again.
+    fn focus_open_review(&self, cwd: &PathBuf, window: &mut Window, cx: &mut App) -> bool {
+        let Some((Overlay::Review(view), _)) = &self.overlay else {
+            return false;
+        };
+        if view.read(cx).opened() != cwd {
+            return false;
+        }
+        view.focus_handle(cx).focus(window, cx);
+        true
     }
 
     /// The review screen of the repository `cwd` is in, as a modal over the

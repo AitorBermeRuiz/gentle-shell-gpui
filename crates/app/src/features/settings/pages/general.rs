@@ -10,7 +10,7 @@ use pi_rpc::desktop_rpc::ShellStatus;
 
 use super::super::{
     SettingsView,
-    layout::{row, section},
+    layout::{pending_row, row, section},
     shell_status::{status_rows, warns},
     snapshot::Snapshot,
 };
@@ -27,6 +27,7 @@ pub(super) fn render(
         .child(view.diagnostics_section(cx))
         .child(gentle_shell_section(
             snapshot,
+            view.load.probed(),
             view.shell_status.status.as_ref(),
         ))
         .child(view.runs_on_section(cx))
@@ -36,26 +37,38 @@ pub(super) fn render(
 
 /// The homes and launcher, then, when the active agent tab's Shell offers
 /// `get_status`, what `/gentle:status` reports and whether it warns.
-fn gentle_shell_section(snapshot: &Snapshot, status: Option<&ShellStatus>) -> Div {
+/// Until the launcher's probe answers, its rows say they are checking.
+fn gentle_shell_section(snapshot: &Snapshot, probed: bool, status: Option<&ShellStatus>) -> Div {
+    let probing = |label| pending_row(label, "checking…").into_any_element();
     section(IconName::SquareTerminal, "Gentle Shell")
-        .child(row(
-            "Home",
-            if snapshot.home_mode.is_empty() {
-                snapshot.agent.display().to_string()
-            } else {
-                snapshot.home_mode.clone()
-            },
-        ))
+        .child(if probed {
+            row(
+                "Home",
+                if snapshot.home_mode.is_empty() {
+                    snapshot.agent.display().to_string()
+                } else {
+                    snapshot.home_mode.clone()
+                },
+            )
+            .into_any_element()
+        } else {
+            probing("Home")
+        })
         .child(row("Agent dir", snapshot.agent.display().to_string()))
         .child(row("Config dir", snapshot.config.display().to_string()))
-        .child(row(
-            "Launcher",
-            snapshot
-                .launcher
-                .as_ref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|| "not found".into()),
-        ))
+        .child(if probed {
+            row(
+                "Launcher",
+                snapshot
+                    .launcher
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| "not found".into()),
+            )
+            .into_any_element()
+        } else {
+            probing("Launcher")
+        })
         .children(status.map(status_block))
         .child(
             h_flex()

@@ -5,11 +5,11 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, Selectable, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{TINY, clock};
+use super::{TINY, clock, composer_width};
 use crate::features::session::SessionView;
 use crate::features::session::agents::now_ms;
 use crate::shared::ui;
@@ -23,6 +23,7 @@ impl SessionView {
     pub(super) fn render_activity(
         &self,
         rem_size: Pixels,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // The task panel lists the helpers and jobs: their chips step aside.
@@ -157,6 +158,20 @@ impl SessionView {
         // limit. Engram's status is the exception: its brain opens the
         // Memory screen on what it names (folded too in tiny panes).
         let collapse = width < f32::from(rems(TINY / 16.).to_pixels(rem_size));
+        // The jobs card spans the composer, whatever chips sit right of its
+        // own: it hangs off the whole line, and its chip opens it.
+        let jobs_open = window.use_keyed_state("jobs-card-open", cx, |_, _| false);
+        let jobs = if panel {
+            None
+        } else {
+            self.render_jobs_chip(composer_width(width, rem_size), jobs_open.clone(), cx)
+        };
+        // A chip gone with its jobs (or into the task panel) leaves no card
+        // to reopen by itself.
+        if jobs.is_none() && *jobs_open.read(cx) {
+            jobs_open.update(cx, |open, _| *open = false);
+        }
+        let (jobs_chip, jobs_card) = jobs.unzip();
         let memory = self
             .extension
             .statuses
@@ -240,7 +255,7 @@ impl SessionView {
                 this.child(self.render_helpers_chip(cx))
             })
             // Background jobs right after the helpers: how many run.
-            .when(!panel, |this| this.children(self.render_jobs_chip(cx)))
+            .children(jobs_chip)
             .children(
                 self.extension
                     .rate_limits
@@ -270,6 +285,8 @@ impl SessionView {
             .child(self.render_mode_picker(cx));
 
         h_flex()
+            .debug_selector(|| "activity-row".into())
+            .relative()
             .w_full()
             .min_w_0()
             .overflow_hidden()
@@ -279,6 +296,15 @@ impl SessionView {
             .text_size(rems(11. / 16.))
             .child(left)
             .child(right)
+            .children(jobs_card.map(|card| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h_0()
+                    .child(card)
+            }))
     }
 
     // ── Status chips (Tern-style: everything that used to sit in a side
@@ -309,7 +335,17 @@ impl SessionView {
     /// accent while one runs and muted at rest. The card lists the latest
     /// 20 newest first (label, status, elapsed); a row opens that job's
     /// output in the Agents window's Jobs tab, which lists them all.
-    fn render_jobs_chip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    ///
+    /// Returns the chip and its card apart: the card is `width` wide (the
+    /// composer's) and hangs off the whole activity line, so chips right of
+    /// this one cannot push it past the composer's left edge; `open` holds
+    /// whether it shows.
+    fn render_jobs_chip(
+        &self,
+        width: Pixels,
+        open: Entity<bool>,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, AnyElement)> {
         // Counts use the full list, never the truncated display rows, so a
         // >20-job session still reports its real running/total.
         let tally = self.job_tally();
@@ -343,10 +379,56 @@ impl SessionView {
         };
         let weak = cx.entity().downgrade();
         let ids: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
-        Some(chip_popover(
-            ChipPopoverOptions::new("jobs", IconName::Activity, color, tally.label())
+        let label: SharedString = tally.label().into();
+        let shown = *open.read(cx);
+        let set_open = {
+            let open = open.clone();
+            move |value: bool, cx: &mut App| {
+                open.update(cx, |open, cx| {
+                    if *open != value {
+                        *open = value;
+                        cx.notify();
+                    }
+                });
+            }
+        };
+        let chip = chip_button(
+            &"jobs".into(),
+            IconName::Activity,
+            color,
+            label.clone(),
+            false,
+        )
+        .selected(shown)
+        .on_mouse_down(MouseButton::Left, {
+            let open = open.clone();
+            let set_open = set_open.clone();
+            move |_, _, cx| {
+                // Pressed while the card was open, the card's own
+                // click-outside already closed it: only a chip pressed while
+                // closed opens it, as a popover's trigger does.
+                if *open.read(cx) == shown {
+                    set_open(!shown, cx);
+                }
+            }
+        })
+        .on_click({
+            let set_open = set_open.clone();
+            move |event, _, cx| {
+                if event.is_keyboard() {
+                    set_open(!shown, cx);
+                }
+            }
+        })
+        .into_any_element();
+        let card = chip_popover(
+            ChipPopoverOptions::new("jobs", IconName::Activity, color, label)
                 .title("Background jobs")
                 .count(format!("{}/{}", tally.running, tally.total))
+                // Output reads better long and low, as wide as the input,
+                // than tall over the conversation.
+                .wide(width, rems(200. / 16.))
+                .spanning()
                 .row_click(std::rc::Rc::new(move |ix, _, cx| {
                     if let Some(id) = ids.get(ix) {
                         let _ = weak.update(cx, |this, cx| this.show_job(id, cx));
@@ -400,7 +482,12 @@ impl SessionView {
                     })
                     .collect()
             },
-        ))
+        )
+        .open(shown)
+        // Escape, a click outside or a row's click closes it.
+        .on_open_change(move |open, _, cx| set_open(*open, cx))
+        .into_any_element();
+        Some((chip, card))
     }
 
     /// Extension widgets (`setWidget`): one chip each, its lines on click.
@@ -795,6 +882,12 @@ pub(super) struct ChipPopoverOptions {
     footer_action: Option<ChipFooterAction>,
     row_click: Option<ChipRowClick>,
     mono: bool,
+    /// The card's width and its list's height when not the default
+    /// 360×380 (see [`ChipPopoverOptions::wide`]).
+    wide: Option<(Pixels, Rems)>,
+    /// Hung off its parent's width, not its chip (see
+    /// [`ChipPopoverOptions::spanning`]).
+    spanning: bool,
     ring: Option<(
         f32,
         ButtonCustomVariant,
@@ -824,6 +917,8 @@ impl ChipPopoverOptions {
             footer_action: None,
             row_click: None,
             mono: false,
+            wide: None,
+            spanning: false,
             ring: None,
         }
     }
@@ -891,6 +986,65 @@ impl ChipPopoverOptions {
         self.mono = true;
         self
     }
+
+    /// A card `width` wide whose list scrolls past `list_height`: a long,
+    /// low card the width of the composer, leaving the chat above in view.
+    pub(super) fn wide(mut self, width: Pixels, list_height: Rems) -> Self {
+        self.wide = Some((width, list_height));
+        self
+    }
+
+    /// The card hangs off an invisible anchor as wide as its parent (the
+    /// activity line, so the composer) instead of off its chip, and opens
+    /// only through `Popover::open`: the chip, drawn apart with
+    /// [`chip_button`], may sit anywhere along the line.
+    pub(super) fn spanning(mut self) -> Self {
+        self.spanning = true;
+        self
+    }
+}
+
+/// A chip's trigger look: a ghost xsmall button with its icon and label.
+fn chip_button(
+    id: &SharedString,
+    icon: IconName,
+    color: Hsla,
+    label: SharedString,
+    mono: bool,
+) -> Button {
+    let selector = format!("{id}-chip");
+    Button::new(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .ghost()
+        .xsmall()
+        .text_color(color)
+        .when(mono, |b| b.font_family(ui::mono()))
+        .icon(Icon::new(icon))
+        .label(label)
+}
+
+/// The invisible, zero-height trigger a spanning card hangs off (see
+/// [`ChipPopoverOptions::spanning`]): as wide as its parent, never clicked.
+#[derive(IntoElement)]
+struct CardAnchor {
+    open: bool,
+}
+
+impl Selectable for CardAnchor {
+    fn selected(mut self, selected: bool) -> Self {
+        self.open = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.open
+    }
+}
+
+impl RenderOnce for CardAnchor {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div().w_full().h_0()
+    }
 }
 
 /// A status chip over the composer that opens a card above it: icon, title,
@@ -912,68 +1066,73 @@ pub(super) fn chip_popover(
         footer_action,
         row_click,
         mono,
+        wide,
+        spanning,
         ring,
     } = options;
+    let (width, list_height): (Length, Rems) = match wide {
+        Some((width, height)) => (width.into(), height),
+        None => (rems(360. / 16.).into(), rems(380. / 16.)),
+    };
     let ring_session = ring
         .as_ref()
         .map(|(_, _, session, open, _, compacting)| (session.downgrade(), *open && !compacting));
-    let trigger = if let Some((percent, style, session, open, hovered, compacting)) = ring {
+    let popover =
+        Popover::new(SharedString::from(format!("{id}-popover"))).anchor(Anchor::BottomRight);
+    // A spanning card's chip is drawn apart: it builds no trigger here.
+    let popover = if spanning {
+        popover
+            .trigger(CardAnchor { open: false })
+            .trigger_style(StyleRefinement::default().w_full())
+    } else if let Some((percent, style, session, open, hovered, compacting)) = ring {
         let hover_session = session.downgrade();
-        Button::new("context-ring-trigger")
-            .custom(style)
-            .xsmall()
-            .size(rems(25. / 16.))
-            .p_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .cursor(CursorStyle::Arrow)
-            .disabled(compacting)
-            .on_hover(move |hovered, _, cx| {
-                let _ = hover_session.update(cx, |session, cx| {
-                    let hovered = *hovered && !session.usage.compacting;
-                    if session.usage.context_ring_hovered != hovered {
-                        session.usage.context_ring_hovered = hovered;
-                        cx.notify();
-                    }
-                });
-            })
-            .child(
-                div()
-                    .id("context-ring")
-                    .when(!open && !compacting, |ring| {
-                        ring.tooltip(|window, cx| {
-                            Tooltip::element(|_, _| {
-                                div()
-                                    .debug_selector(|| "context-ring-tooltip".into())
-                                    .child("Context usage and compaction")
+        popover.trigger(
+            Button::new("context-ring-trigger")
+                .custom(style)
+                .xsmall()
+                .size(rems(25. / 16.))
+                .p_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor(CursorStyle::Arrow)
+                .disabled(compacting)
+                .on_hover(move |hovered, _, cx| {
+                    let _ = hover_session.update(cx, |session, cx| {
+                        let hovered = *hovered && !session.usage.compacting;
+                        if session.usage.context_ring_hovered != hovered {
+                            session.usage.context_ring_hovered = hovered;
+                            cx.notify();
+                        }
+                    });
+                })
+                .child(
+                    div()
+                        .id("context-ring")
+                        .when(!open && !compacting, |ring| {
+                            ring.tooltip(|window, cx| {
+                                Tooltip::element(|_, _| {
+                                    div()
+                                        .debug_selector(|| "context-ring-tooltip".into())
+                                        .child("Context usage and compaction")
+                                })
+                                .build(window, cx)
                             })
-                            .build(window, cx)
                         })
-                    })
-                    .child(ui::progress_ring(
-                        percent / 100.,
-                        color,
-                        hovered && !compacting,
-                        rems(25. / 16.),
-                    )),
-            )
+                        .child(ui::progress_ring(
+                            percent / 100.,
+                            color,
+                            hovered && !compacting,
+                            rems(25. / 16.),
+                        )),
+                ),
+        )
     } else {
-        let selector = format!("{id}-chip");
-        Button::new(SharedString::from(selector.clone()))
-            .debug_selector(move || selector.clone())
-            .ghost()
-            .xsmall()
-            .text_color(color)
-            .when(mono, |b| b.font_family(ui::mono()))
-            .icon(Icon::new(icon))
-            .label(label)
+        popover.trigger(chip_button(&id, icon, color, label, mono))
     };
-    Popover::new(SharedString::from(format!("{id}-popover")))
-        .anchor(Anchor::BottomRight)
-        .trigger(trigger)
-        .w(rems(360. / 16.))
+    popover
+        .w(width)
         .appearance(false)
         .when_some(ring_session, |popover, (session, open)| {
             popover.open(open).on_open_change(move |open, _, cx| {
@@ -1046,6 +1205,10 @@ pub(super) fn chip_popover(
                 None => list,
             };
             ui::island(cx)
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("{id}-card")
+                })
                 .w_full()
                 .child(ui::popover_in(
                     ElementId::Name(format!("{id}-content-in").into()),
@@ -1101,7 +1264,7 @@ pub(super) fn chip_popover(
                                 .relative()
                                 .min_h_0()
                                 .flex_shrink(1.)
-                                .max_h(rems(380. / 16.))
+                                .max_h(list_height)
                                 .child(list)
                                 .child(div().absolute().inset_0().child(ui::scrollbar(&scroll))),
                         )
