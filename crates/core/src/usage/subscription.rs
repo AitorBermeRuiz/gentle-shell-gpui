@@ -164,8 +164,9 @@ pub fn window_display_label(window: &UsageWindow) -> String {
     if window.label.is_empty() {
         return "period".into();
     }
+    // Exactly a week: a longer window (OpenCode Go's month) is not weekly.
     let week =
-        window.label == "week" || window.label == "7d" || window.window_seconds >= WEEK as f64;
+        window.label == "week" || window.label == "7d" || window.window_seconds == WEEK as f64;
     let five_hours = window.label == "5h"
         || (window.window_seconds > 0.0 && window.window_seconds == 5.0 * HOUR as f64);
     if week {
@@ -668,6 +669,15 @@ mod tests {
             ..window("", 0.0)
         };
         assert_eq!(window_display_label(&five_hours_left), "period");
+        // A month is not a week, however long its window.
+        assert_eq!(
+            window_display_label(&window_len("month", 0.0, 30.0 * DAY as f64)),
+            "month"
+        );
+        assert_eq!(
+            window_display_label(&window_len("168h", 0.0, WEEK as f64)),
+            "Weekly · all models"
+        );
     }
 
     #[test]
