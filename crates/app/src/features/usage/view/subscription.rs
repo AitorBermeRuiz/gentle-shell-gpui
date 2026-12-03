@@ -182,6 +182,11 @@ impl UsageView {
                             .text_color(ui::champagne())
                             .child(card.title.clone()),
                     )
+                    // The agent tab's session spends from it (its model or a
+                    // route of its profile), as the terminal panel marks it.
+                    .when(card.in_use, |d| {
+                        d.child(ui::chip("in use", ui::success()).flex_shrink_0())
+                    })
                     .when_some(plan, |d, plan| {
                         d.child(ui::chip(plan, ui::accent()).flex_shrink_0())
                     })

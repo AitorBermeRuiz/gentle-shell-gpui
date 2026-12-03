@@ -41,6 +41,10 @@ pub(super) struct ProviderCard {
     /// RPC only: whether the server can refresh this provider's usage on
     /// request. `None` on the legacy path (which always fetches directly).
     pub(super) refresh: Option<UsageRefresh>,
+    /// RPC only: the agent tab's session spends from this provider (its
+    /// model's, or one its profile routes to). Always `false` on the legacy
+    /// path.
+    pub(super) in_use: bool,
 }
 
 /// A pending request. Holds a secret, so it deliberately has no `Debug`.
@@ -80,6 +84,7 @@ pub(super) fn discover(auth: &Map<String, Value>, now: i64) -> Discovery {
                 title: provider_title(id),
                 state,
                 refresh: None,
+                in_use: false,
             },
             fetch,
         ));

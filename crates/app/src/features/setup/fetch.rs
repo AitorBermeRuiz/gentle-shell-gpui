@@ -150,7 +150,7 @@ pub fn parse_java_runtime(json: &str) -> Option<Package> {
 // ── HTTP ───────────────────────────────────────────────────────────────────
 
 fn agent(download: bool) -> ureq::Agent {
-    let config = ureq::Agent::config_builder().http_status_as_error(false);
+    let config = crate::shared::http::config().http_status_as_error(false);
     let config = if download {
         config
             .timeout_connect(Some(Duration::from_secs(20)))

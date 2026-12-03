@@ -213,7 +213,15 @@ impl Workspace {
             PaletteAction::ReloadKeymap => self.reload_keymap(window, cx),
             PaletteAction::Setup => self.open_onboarding(None, window, cx),
             PaletteAction::Welcome => self.open_welcome(None, window, cx),
-            PaletteAction::InstallGsd => self.install_gsd(window, cx),
+            PaletteAction::InstallGsd => {
+                self.run_install(crate::platform::gsd::install, window, cx)
+            }
+            #[cfg(target_os = "linux")]
+            PaletteAction::DesktopEntry { install } => self.run_install(
+                move || crate::platform::desktop_entry::run(install),
+                window,
+                cx,
+            ),
             PaletteAction::OpenExplorer => self.open_explorer(window, cx),
             PaletteAction::NewTab => self.on_new_tab(&NewTab, window, cx),
             PaletteAction::NewTerminalTab => self.on_new_terminal_tab(&NewTerminalTab, window, cx),
@@ -244,7 +252,7 @@ impl Workspace {
             PaletteAction::UnsplitTab => self.unsplit_tab(window, cx),
             PaletteAction::ClosePane => self.on_close_pane(&ClosePane, window, cx),
             PaletteAction::ReopenClosed => self.reopen_closed(window, cx),
-            PaletteAction::ToggleSidebar => self.request_sidebar(cx),
+            PaletteAction::ToggleSidebar => self.request_sidebar(window, cx),
             PaletteAction::ToggleCompactSidebar => self.toggle_sidebar_compact(cx),
             PaletteAction::OpenFiles => self.select_right_tool(LayoutTool::Files, window, cx),
             PaletteAction::OpenGit => self.select_right_tool(LayoutTool::Git, window, cx),
@@ -371,12 +379,17 @@ impl Workspace {
         }
     }
 
-    /// Palette → Install `gsd` command; the result arrives as a notification.
-    fn install_gsd(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Run a user-requested installation off the UI thread and report its result.
+    fn run_install(
+        &mut self,
+        action: impl FnOnce() -> Result<String, String> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn_in(window, async move |_, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { crate::platform::gsd::install() })
+                .spawn(async move { action() })
                 .await;
             let _ = cx.update(|window, cx| {
                 let note = match result {
@@ -649,11 +662,16 @@ impl Workspace {
 
     /// The window's active agent tab (`active_session`) is the one the
     /// sessions screen asks to list and switch, when its Gentle Shell offers
-    /// it; its backend is started (probe included) first.
+    /// it; its backend is started (probe included) first. The screen browses
+    /// that agent's folder, else the workspace's root: not the focused
+    /// pane's own folder (a file's, a terminal's), where no conversation of
+    /// the project was recorded.
     pub(super) fn open_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.start_active_session(window, cx);
-        let cwd = self.active_cwd(cx);
         let session = self.active_session();
+        let cwd = session
+            .as_ref()
+            .map_or_else(|| self.root(), |t| t.read(cx).cwd().clone());
         let current = session.as_ref().and_then(|t| t.read(cx).session_file());
         let view = cx.new(|cx| SessionsView::new(cwd, current, session, window, cx));
         let subscription = cx.subscribe_in(
@@ -667,15 +685,25 @@ impl Workspace {
                         tab.update(cx, |s, cx| s.new_session(window, cx));
                     }
                 }
+                // The agent in the conversation's folder switches to it;
+                // with none there (another project's, or the only agent was
+                // closed) it opens in a new agent tab.
                 SessionsEvent::Open { path, cwd } => {
                     this.close_overlay(window, cx);
                     let path = path.clone();
-                    if *cwd == this.active_cwd(cx) {
-                        if let Some(tab) = this.active_session() {
-                            tab.update(cx, |s, cx| s.open_session(path, cx));
-                        }
-                    } else {
-                        this.open_tab(PaneKind::Agent, cwd.clone(), None, Some(path), window, cx);
+                    match this
+                        .active_session()
+                        .filter(|tab| tab.read(cx).cwd() == cwd)
+                    {
+                        Some(tab) => tab.update(cx, |s, cx| s.open_session(path, cx)),
+                        None => this.open_tab(
+                            PaneKind::Agent,
+                            cwd.clone(),
+                            None,
+                            Some(path),
+                            window,
+                            cx,
+                        ),
                     }
                 }
             },

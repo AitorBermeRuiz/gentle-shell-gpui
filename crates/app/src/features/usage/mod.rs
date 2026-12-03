@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_kit::*;
 
 use gentle_core::usage::stats::{StatsRange, StatsSummary, aggregate_stats};
-use gentle_core::usage::subscription::{ProviderUsage, UsageLimit, UsageWindow};
+use gentle_core::usage::subscription::{ProviderUsage, UsageLimit, UsageWindow, same_subscription};
 use pi_rpc::desktop_rpc::{
     DesktopMethod, ProviderUsage as RpcProviderUsage, StatsScope, UsageLimit as RpcUsageLimit,
     UsageResetAt, UsageStats, UsageStatus, UsageWindow as RpcUsageWindow,
@@ -139,8 +139,9 @@ enum UsageMode {
 }
 
 /// The provider ids the subscription RPC wire speaks, mapped to the same
-/// titles the legacy cards use; any other provider shows its own id.
-fn rpc_provider_title(id: &str) -> SharedString {
+/// titles the legacy cards use; any other provider shows its own id. The
+/// plan-limits chip names a mixed profile's providers with it too.
+pub(crate) fn rpc_provider_title(id: &str) -> SharedString {
     match id {
         "codex" | "openai-codex" => "ChatGPT · Codex".into(),
         "openai" => "OpenAI · ChatGPT".into(),
@@ -206,15 +207,30 @@ fn rpc_provider_card(provider: &RpcProviderUsage, now: i64) -> ProviderCard {
         title: rpc_provider_title(&provider.provider),
         state,
         refresh: provider.refresh,
+        in_use: false,
     }
 }
 
-/// The Subscription tab's card list from an RPC subscription snapshot.
-fn rpc_cards(providers: &[RpcProviderUsage], now: i64) -> Vec<ProviderCard> {
-    providers
+/// The Subscription tab's card list from an RPC subscription snapshot, as
+/// one group: the providers the session spends from (`scope`) first and
+/// marked, in scope order, then every other reporting provider as reported.
+fn rpc_cards(providers: &[RpcProviderUsage], scope: &[String], now: i64) -> Vec<ProviderCard> {
+    let mut cards: Vec<(Option<usize>, ProviderCard)> = providers
         .iter()
-        .map(|p| rpc_provider_card(p, now))
-        .collect()
+        .map(|provider| {
+            let rank = scope
+                .iter()
+                .position(|scoped| same_subscription(scoped, &provider.provider));
+            let card = ProviderCard {
+                in_use: rank.is_some(),
+                ..rpc_provider_card(provider, now)
+            };
+            (rank, card)
+        })
+        .collect();
+    // Stable: equal ranks (every provider out of scope) keep the reported order.
+    cards.sort_by_key(|(rank, _)| rank.unwrap_or(usize::MAX));
+    cards.into_iter().map(|(_, card)| card).collect()
 }
 
 /// What the Subscription tab should do when the owning session changes, given
@@ -244,6 +260,7 @@ fn rpc_usage_state(
     not_ready: bool,
     pending: bool,
     providers: &[RpcProviderUsage],
+    scope: &[String],
     error: Option<String>,
     now: i64,
 ) -> UsageState {
@@ -251,7 +268,7 @@ fn rpc_usage_state(
         UsageState::Loading
     } else if !providers.is_empty() {
         UsageState::Loaded {
-            cards: rpc_cards(providers, now),
+            cards: rpc_cards(providers, scope, now),
             others: Vec::new(),
             empty: UsageEmpty::Reported,
         }
@@ -405,11 +422,13 @@ impl UsageView {
         let Some(session) = &self.session else {
             return;
         };
-        let snapshot = session.read(cx).subscription_snapshot();
+        let session = session.read(cx);
+        let snapshot = session.subscription_snapshot();
         self.usage = rpc_usage_state(
             snapshot.not_ready,
             snapshot.pending,
             &snapshot.providers,
+            &session.usage_scope(),
             snapshot.error.clone(),
             now_ms(),
         );
@@ -823,7 +842,7 @@ mod tests {
                 ],
             }],
         }));
-        let cards = rpc_cards(&usage.providers, NOW);
+        let cards = rpc_cards(&usage.providers, &[], NOW);
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].title, "Anthropic · Claude");
         let CardState::Ready(core) = &cards[0].state else {
@@ -846,13 +865,43 @@ mod tests {
         let usage = usage_with(serde_json::json!({
             "provider": "nan", "status": "ok", "refresh": "out_of_scope", "limits": [],
         }));
-        let cards = rpc_cards(&usage.providers, NOW);
+        let cards = rpc_cards(&usage.providers, &[], NOW);
         assert_eq!(cards[0].refresh, Some(UsageRefresh::OutOfScope));
     }
 
     #[test]
+    fn providers_the_session_spends_from_lead_the_one_list_and_are_marked() {
+        let usage = |id: &str| {
+            usage_with(serde_json::json!({ "provider": id, "status": "ok", "limits": [] }))
+                .providers
+                .remove(0)
+        };
+        let providers = [
+            usage("nan"),
+            usage("openai-codex"),
+            usage("opencode-go"),
+            usage("anthropic"),
+        ];
+        let scope = ["claude-bridge".to_string(), "opencode-go".to_string()];
+        let cards: Vec<(String, bool)> = rpc_cards(&providers, &scope, NOW)
+            .into_iter()
+            .map(|card| (card.id, card.in_use))
+            .collect();
+        assert_eq!(
+            cards,
+            [
+                ("anthropic".to_string(), true),
+                ("opencode-go".to_string(), true),
+                ("nan".to_string(), false),
+                ("openai-codex".to_string(), false),
+            ],
+            "in scope order, then every other provider as reported"
+        );
+    }
+
+    #[test]
     fn rpc_empty_state_uses_reported_copy_not_sign_in() {
-        let state = rpc_usage_state(false, false, &[], None, NOW);
+        let state = rpc_usage_state(false, false, &[], &[], None, NOW);
         match state {
             UsageState::Loaded { cards, empty, .. } => {
                 assert!(cards.is_empty());
@@ -865,15 +914,15 @@ mod tests {
 
         // Loading and failure states are unchanged.
         assert!(matches!(
-            rpc_usage_state(true, false, &[], None, NOW),
+            rpc_usage_state(true, false, &[], &[], None, NOW),
             UsageState::Loading
         ));
         assert!(matches!(
-            rpc_usage_state(false, true, &[], None, NOW),
+            rpc_usage_state(false, true, &[], &[], None, NOW),
             UsageState::Loading
         ));
         assert!(matches!(
-            rpc_usage_state(false, false, &[], Some("boom".into()), NOW),
+            rpc_usage_state(false, false, &[], &[], Some("boom".into()), NOW),
             UsageState::Failed(_)
         ));
     }
