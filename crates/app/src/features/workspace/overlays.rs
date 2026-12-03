@@ -659,9 +659,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.focus_open_review(&cwd, window, cx) {
-            return;
-        }
         let view = cx.new(|cx| ReviewView::new(cwd, window, cx));
         let subscription = cx.subscribe_in(
             &view,
