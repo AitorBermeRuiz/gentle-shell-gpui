@@ -6,6 +6,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use gentle_core::skill_source::SkillSource;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use pi_rpc::PiProcess;
@@ -802,6 +803,18 @@ impl SessionView {
                             path
                         };
                         Some((name.to_string(), dir))
+                    })
+                    .collect();
+                // Where each skill comes from, for both menus.
+                let home = dirs::home_dir();
+                this.skill_sources = data["commands"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|c| c["source"] == "skill")
+                    .filter_map(|c| {
+                        let source = SkillSource::from_info(&c["sourceInfo"], home.as_deref());
+                        Some((c["name"].as_str()?.to_string(), source))
                     })
                     .collect();
                 // The window shows which skills an agent has (Architecture docs).

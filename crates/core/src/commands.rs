@@ -3,6 +3,8 @@
 //! "requires TUI mode". The app routes the ones it has a native screen for and
 //! marks unavailable user commands SOON in both menus.
 
+use crate::skill_source::SkillSource;
+
 /// A native screen a slash command opens instead of reaching the backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -163,6 +165,8 @@ pub struct SlashCommand {
     pub terminal: bool,
     /// The backend or native catalog identifies this command as unavailable.
     pub pending: bool,
+    /// Where a skill comes from (`skill:` rows); `None` for anything else.
+    pub source: Option<SkillSource>,
 }
 
 impl SlashCommand {
@@ -193,6 +197,7 @@ pub fn menu(
             description: (*description).into(),
             terminal: false,
             pending: false,
+            source: None,
         });
     }
     for command in pi {
@@ -210,6 +215,7 @@ pub fn menu(
             description: (*key).into(),
             terminal: true,
             pending: true,
+            source: None,
         });
     }
     for (name, description) in backend {
@@ -222,6 +228,7 @@ pub fn menu(
                 description: description.clone(),
                 terminal: false,
                 pending: false,
+                source: None,
             });
         if !description.is_empty() {
             command.description = description.clone();
@@ -265,6 +272,7 @@ mod tests {
             description: format!("{name} (Pi)"),
             terminal,
             pending: false,
+            source: None,
         }
     }
 
@@ -366,6 +374,7 @@ mod tests {
             description: String::new(),
             terminal: false,
             pending: extension_pending(name, rpc),
+            source: None,
         });
         let backend = vec![("future:terminal".into(), "Registered".into())];
         let rows = menu(&[], &[pi("future-builtin", false)], &extensions, &backend);
