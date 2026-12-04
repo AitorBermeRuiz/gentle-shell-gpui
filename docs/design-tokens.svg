@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="3930" viewBox="0 0 1000 3930">
 <style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;font-size:12px}.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}.b{font-weight:600}.h{font-size:11px;font-weight:600;letter-spacing:.06em}.c{text-anchor:middle}.t{font-size:20px}.n{font-size:17px}.s{font-size:11px}</style>
 <rect x="0" y="0" width="1000" height="3930" rx="0" fill="#0f0f12"/>
-<text x="20" y="34" class="b t" fill="#f4f4f6">Gentle Shell Desktop · design tokens · v0.1.30</text>
+<text x="20" y="34" class="b t" fill="#f4f4f6">Gentle Shell Desktop · design tokens</text>
 <text x="20" y="58" fill="#b4b4bc">Glass: transparency 0.60, blur 0.00, opacity 0.00 (the macOS and Windows defaults; Linux starts at 0.15). Glass is shown over each theme&apos;s own background.</text>
-<text x="20" y="80" fill="#b4b4bc">Generated from ui::Palette::new; do not edit by hand. Regenerate with:</text>
+<text x="20" y="80" fill="#b4b4bc">Generated from the palette code (ui::Palette::new) and checked on every pull request, so it depicts the code at this commit. Regenerate with:</text>
 <text x="20" y="100" class="m" fill="#8c8c96">UPDATE_DESIGN_TOKENS=1 cargo test -p gentle-shell-gpui --bin gentle-shell-gpui design_tokens</text>
 <g>
 <rect x="20" y="136" width="960" height="522" rx="14" fill="#060407"/>

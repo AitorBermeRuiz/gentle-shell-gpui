@@ -82,7 +82,6 @@ fn board_svg() -> String {
         .map(theme_tokens)
         .collect();
     design_board::svg(&Board {
-        version: env!("CARGO_PKG_VERSION").to_string(),
         glass: GlassValues {
             transparency: GLASS.transparency,
             blur: GLASS.blur,

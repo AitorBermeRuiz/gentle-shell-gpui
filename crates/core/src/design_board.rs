@@ -256,7 +256,6 @@ pub struct GlassValues {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Board {
-    pub version: String,
     pub glass: GlassValues,
     /// Where the glass values come from, after them in the header.
     pub glass_note: String,
@@ -340,8 +339,7 @@ fn header(out: &mut String, board: &Board) {
     );
     let _ = writeln!(
         out,
-        r#"<text x="{MARGIN}" y="34" {title}>Gentle Shell Desktop · design tokens · v{}</text>"#,
-        escape(&board.version)
+        r#"<text x="{MARGIN}" y="34" {title}>Gentle Shell Desktop · design tokens</text>"#
     );
     text(
         out,
@@ -360,7 +358,7 @@ fn header(out: &mut String, board: &Board) {
         80,
         "",
         body,
-        "Generated from ui::Palette::new; do not edit by hand. Regenerate with:",
+        "Generated from the palette code (ui::Palette::new) and checked on every pull request, so it depicts the code at this commit. Regenerate with:",
     );
     text(out, MARGIN, 100, "m", code, &board.regenerate);
 }
@@ -693,7 +691,6 @@ mod tests {
     #[test]
     fn theme_names_are_escaped() {
         let board = Board {
-            version: "1.2.3".into(),
             glass: GlassValues {
                 transparency: 0.6,
                 blur: 0.,
@@ -706,7 +703,6 @@ mod tests {
         let svg = svg(&board);
         assert!(svg.contains("Test &lt;&amp;&gt; &apos;theme&apos;"));
         assert!(!svg.contains("<&>"));
-        assert!(svg.contains("v1.2.3"));
         assert!(svg.contains("transparency 0.60, blur 0.00, opacity 0.00"));
     }
 }

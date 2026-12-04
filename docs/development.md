@@ -204,7 +204,7 @@ cargo test --workspace --locked
 
 CI runs clippy and the tests on macOS, Linux and Windows, but **not** `cargo fmt --check`: formatting is a local responsibility. `--locked` fails if `Cargo.lock` is out of date; commit the lock together with any dependency change. Clippy runs with `-D warnings`, so a `#[cfg(windows)]` with variables unused on macOS breaks CI on another platform (the existing pattern is `#[cfg_attr(not(windows), allow(unused_mut))]`, `features/setup/mod.rs`).
 
-A change to a theme, to `ui::Palette::new` or to the workspace version also changes the design-token board (`docs/design-tokens.svg`), and `cargo test` fails until it is regenerated with `UPDATE_DESIGN_TOKENS=1 cargo test -p gentle-shell-gpui --bin gentle-shell-gpui design_tokens`; commit the new board with the change (see [`design-system.md#token-board`](design-system.md#token-board)).
+A change to a theme or to `ui::Palette::new` also changes the design-token board (`docs/design-tokens.svg`), and `cargo test` fails until it is regenerated with `UPDATE_DESIGN_TOKENS=1 cargo test -p gentle-shell-gpui --bin gentle-shell-gpui design_tokens`; commit the new board with the change (see [`design-system.md#token-board`](design-system.md#token-board)).
 
 [`architecture.md`](architecture.md) also asks for a smoke test of the changed path; do it in an isolated environment.
 
@@ -319,8 +319,8 @@ Workflow steps:
 ### Cutting a release
 
 1. On an up-to-date `main` (a full clone, not shallow), run `scripts/credits.sh`. It regenerates `CREDITS.md`, the list Configuration › About shows, from the git history. If someone appears without an `@login` (or twice), add a line for their address to `.mailmap` and run it again. If the file changed, commit it on its own (`docs(credits): update contributors`).
-2. Change `version` in `[workspace.package]` of the root `Cargo.toml` and run `cargo check` so `Cargo.lock` updates. The design-token board prints the version: regenerate it with `UPDATE_DESIGN_TOKENS=1 cargo test -p gentle-shell-gpui --bin gentle-shell-gpui design_tokens`.
-3. Commit only those three files (`Cargo.toml`, `Cargo.lock`, `docs/design-tokens.svg`): `release: X.Y.Z`. Push to `main`.
+2. Change `version` in `[workspace.package]` of the root `Cargo.toml` and run `cargo check` so `Cargo.lock` updates.
+3. Commit only those two files: `release: X.Y.Z`. Push to `main`.
 4. Wait for CI on `main` to pass (and Cache warm, which triggers because `Cargo.lock` changed, so the tag reuses the cache).
 5. Optional: dry run from Actions → Release → Run workflow.
 6. `git tag vX.Y.Z && git push origin vX.Y.Z`.
@@ -406,7 +406,7 @@ It runs `generate.py` (SVG), `render.swift` (PNG in several sizes), `iconutil` (
 
 - [ ] `main` green in CI.
 - [ ] `scripts/credits.sh` run; `CREDITS.md` committed if it changed.
-- [ ] `version` changed in `[workspace.package]`, `cargo check` run, design-token board regenerated, `release: X.Y.Z` commit with `Cargo.toml`, `Cargo.lock` and `docs/design-tokens.svg`.
+- [ ] `version` changed in `[workspace.package]`, `cargo check` run, `release: X.Y.Z` commit with `Cargo.toml` and `Cargo.lock`.
 - [ ] CI for that commit green (and Cache warm finished).
 - [ ] Optional: Release dry run.
 - [ ] Tag `vX.Y.Z` matching the workspace version, pushed.
