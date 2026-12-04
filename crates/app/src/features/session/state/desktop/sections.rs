@@ -199,6 +199,7 @@ impl Sections {
                         description: command.description.clone().unwrap_or_default(),
                         terminal: command.terminal,
                         pending: command.rpc == Some(false),
+                        source: None,
                     })
                     .collect()
             })
@@ -223,6 +224,7 @@ impl Sections {
                             &command.name,
                             command.rpc,
                         ),
+                        source: None,
                     })
                     .collect()
             })

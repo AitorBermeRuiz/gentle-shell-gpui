@@ -384,7 +384,7 @@ The app-level live check `live_review_changes_and_external_config` (`session/sta
 | `get_state` | — | `refresh_state`, `set_model` | `model`, `thinkingLevel`, `sessionName`, `sessionFile`, `autoCompactionEnabled` |
 | `get_available_models` | — | `refresh_state` | Both model pickers put the current model first, then the default if `list_agent_definitions` (Gentle Shell 5.0.0+) reports one that's in the catalog. As in the terminal selector, the rest are sorted by provider name, preserving catalog order within each provider. `sort_like_shell` approximates the terminal's locale-aware provider comparison. Profiles takes the list and its order when the screen opens (`open_profiles`); a default that arrives later shows there after reopening. |
 | `get_available_thinking_levels` | — | `refresh_thinking_levels` | Effort slider |
-| `get_commands` | — | `refresh_state` | `/` menu and palette |
+| `get_commands` | — | `refresh_state` | `/` menu and palette; each skill's `sourceInfo` (`gentle_core::skill_source`: package spec, skills folder or launch option, and scope) labels its row, "unknown source" without one |
 | `get_messages` | — | `refresh_state` | Rebuild the conversation (`Transcript::load_messages`) |
 | `get_session_stats` | — | `refresh_stats` | Cost and `contextUsage.percent` |
 | `set_model` | `provider`, `modelId` | `set_model`, `workspace/overlays.rs` | Change model |
