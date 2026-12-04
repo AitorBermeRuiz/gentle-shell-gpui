@@ -44,6 +44,7 @@ mod rail;
 mod review;
 mod session_details;
 mod slash_menu;
+mod todo_board;
 mod todo_island;
 /// Room the message rail takes on the conversation's left edge.
 const RAIL_GUTTER: f32 = 18.;
@@ -2713,6 +2714,9 @@ impl Render for SessionView {
                                 .gap_1p5()
                                 .when(todo_look == TodoStyle::Card && !surface_open, |d| {
                                     d.children(self.render_todo_card(cx))
+                                })
+                                .when(todo_look == TodoStyle::Board && !surface_open, |d| {
+                                    d.children(self.render_todo_board(rem_size, cx))
                                 })
                                 .children(self.render_path_menu(cx))
                                 .child(composer),

@@ -1559,6 +1559,67 @@ pub fn spinner(size: impl Into<gpui_kit::component::Size>, color: Hsla) -> Div {
         .child(frames_every(SLOW_FRAME))
 }
 
+/// An arc turning on a faint track, `size` across: work under way on a row
+/// that names it (the task at work, a running step, a busy helper).
+#[track_caller]
+pub fn ring_spinner(color: Hsla, size: Rems) -> Div {
+    let start = live_phase(0.9) * std::f32::consts::TAU;
+    div()
+        .flex_none()
+        .size(size)
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let center = bounds.center();
+                    let radius = bounds.size.width.min(bounds.size.height) / 2. - px(1.);
+                    let arc = |window: &mut Window, from: f32, span: f32, color: Hsla| {
+                        let segments = (48. * span / std::f32::consts::TAU).ceil() as usize;
+                        let mut path = gpui_kit::PathBuilder::stroke(px(1.5));
+                        for i in 0..=segments {
+                            let angle = from + span * i as f32 / segments as f32;
+                            let at = point(
+                                center.x + radius * angle.cos(),
+                                center.y + radius * angle.sin(),
+                            );
+                            if i == 0 {
+                                path.move_to(at);
+                            } else {
+                                path.line_to(at);
+                            }
+                        }
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, color);
+                        }
+                    };
+                    arc(window, 0., std::f32::consts::TAU, color.opacity(0.22));
+                    arc(window, start, std::f32::consts::TAU * 0.3, color);
+                },
+            )
+            .size_full(),
+        )
+        .child(frames_every(SLOW_FRAME))
+}
+
+/// A provider's or model maker's mark, `size` across: in its own colors
+/// where it has them, in the text color otherwise.
+pub fn brand_mark(brand: gentle_core::provider_brand::Brand, size: Rems) -> gpui_kit::AnyElement {
+    let (path, color) = crate::shared::assets::provider_icon(brand);
+    if color {
+        gpui_kit::img(path)
+            .flex_none()
+            .size(size)
+            .into_any_element()
+    } else {
+        gpui_kit::svg()
+            .path(path)
+            .flex_none()
+            .size(size)
+            .text_color(fg())
+            .into_any_element()
+    }
+}
+
 /// Markdown the agent writes, after Tern's: more air between blocks than
 /// the reader's default, so a glance finds where each part starts, and
 /// code spans (paths, commands, names) in their own tint, so they stand

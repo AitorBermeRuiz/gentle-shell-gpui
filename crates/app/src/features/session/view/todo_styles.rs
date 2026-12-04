@@ -1,6 +1,7 @@
 //! The task list's other looks (Configuration › Appearance › Task list):
 //! a chip by the composer, a progress line, a side panel, a card above the
 //! composer, a corner widget and a drawer rising from behind the composer.
+//! The board is `todo_board`.
 //! The island (the default) is `todo_island`; every look shares its rows,
 //! its fold state and its morph.
 
@@ -84,7 +85,7 @@ impl Render for TodoCornerDrag {
     }
 }
 
-fn tone(progress: Progress) -> Hsla {
+pub(super) fn tone(progress: Progress) -> Hsla {
     if progress.finished() {
         ui::success()
     } else if progress.blocked > 0 {
@@ -273,7 +274,7 @@ fn compact_task_row(task: &TodoTask) -> AnyElement {
 }
 
 /// A thin bar filled to the list's progress.
-fn progress_bar(progress: Progress) -> Div {
+pub(super) fn progress_bar(progress: Progress) -> Div {
     div()
         .h(px(4.))
         .w_full()
@@ -856,7 +857,12 @@ impl SessionView {
     }
 
     /// "Show 3 more" / "Show less" under a panel section.
-    fn panel_more(&self, hidden: usize, all: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn panel_more(
+        &self,
+        hidden: usize,
+        all: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let more = if all {
             language::text(cx, "session.todo.show_less")
         } else {

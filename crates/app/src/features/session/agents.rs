@@ -167,7 +167,7 @@ impl<'a> Helper<'a> {
 
     /// The model Gentle Shell routed this helper to; the legacy widget does
     /// not carry one.
-    fn model(&self) -> Option<&str> {
+    pub(super) fn model(&self) -> Option<&str> {
         match self {
             Self::Structured(agent, _) => agent.model.as_deref(),
             Self::Legacy(_) => None,
