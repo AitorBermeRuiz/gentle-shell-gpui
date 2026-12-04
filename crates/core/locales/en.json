@@ -1233,6 +1233,7 @@
   "genui.table.counts.selected.one": "selected",
   "genui.table.counts.selected.other": "selected",
   "genui.form.all_at_once": "The agent gets every answer at once",
+  "genui.form.custom": "Other answer…",
   "genui.form.edit_answers": "Edit answers",
   "genui.form.not_sent": "Not sent yet",
   "genui.form.problems.one": "answer needs a fix",
