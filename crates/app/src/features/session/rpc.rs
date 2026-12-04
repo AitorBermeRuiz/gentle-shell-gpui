@@ -9,7 +9,7 @@ use anyhow::Result;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use pi_rpc::PiProcess;
-use pi_rpc::desktop_rpc::{ConfigStore, ConfigWrite, DesktopMethod, ReviewScope};
+use pi_rpc::desktop_rpc::{ConfigStore, ConfigWrite, DesktopMethod, ReviewScope, Telemetry};
 use serde_json::{Value, json};
 
 use super::state::desktop::config::Applied as ConfigApplied;
@@ -117,6 +117,12 @@ impl SessionView {
             });
         })
         .detach();
+    }
+
+    /// The last `telemetry_changed` policy the backend pushed, once, if one
+    /// arrived: the configuration screen re-renders its row from it.
+    pub(crate) fn take_telemetry_event(&mut self) -> Option<Telemetry> {
+        self.desktop.take_telemetry_event()
     }
 
     /// The response data, or `None` with the error shown in the conversation.
@@ -679,7 +685,9 @@ impl SessionView {
             | DesktopMethod::GetBackgroundSubagents
             | DesktopMethod::SetBackgroundSubagents
             | DesktopMethod::GetAuthStatus
-            | DesktopMethod::ReloadCredentials => {
+            | DesktopMethod::ReloadCredentials
+            | DesktopMethod::GetTelemetry
+            | DesktopMethod::SetTelemetry => {
                 let applied = self.desktop.reads_expire(generation);
                 self.apply_reads(applied, cx);
             }
@@ -756,7 +764,9 @@ impl SessionView {
             | DesktopMethod::GetBackgroundSubagents
             | DesktopMethod::SetBackgroundSubagents
             | DesktopMethod::GetAuthStatus
-            | DesktopMethod::ReloadCredentials => {
+            | DesktopMethod::ReloadCredentials
+            | DesktopMethod::GetTelemetry
+            | DesktopMethod::SetTelemetry => {
                 let applied = self.desktop.reads_outer(generation, handled);
                 self.apply_reads(applied, cx);
             }
