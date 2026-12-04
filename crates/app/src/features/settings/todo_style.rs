@@ -22,6 +22,7 @@ fn label_key(style: TodoStyle) -> &'static str {
         TodoStyle::Card => "settings.appearance.task_list.choice_card",
         TodoStyle::Corner => "settings.appearance.task_list.choice_corner",
         TodoStyle::Drawer => "settings.appearance.task_list.choice_drawer",
+        TodoStyle::Board => "settings.appearance.task_list.choice_board",
     }
 }
 
@@ -35,6 +36,7 @@ fn summary_key(style: TodoStyle) -> &'static str {
         TodoStyle::Card => "settings.appearance.task_list.summary_card",
         TodoStyle::Corner => "settings.appearance.task_list.summary_corner",
         TodoStyle::Drawer => "settings.appearance.task_list.summary_drawer",
+        TodoStyle::Board => "settings.appearance.task_list.summary_board",
     }
 }
 
@@ -101,7 +103,7 @@ impl SettingsView {
                             cx.notify();
                         }),
                     )
-                    // Seven choices: in a narrow Configuration they
+                    // Eight choices: in a narrow Configuration they
                     // wrap onto a second line instead of overflowing.
                     .flex_shrink(1.)
                     .min_w_0()

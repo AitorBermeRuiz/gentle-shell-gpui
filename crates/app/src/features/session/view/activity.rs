@@ -27,9 +27,13 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        // The task panel lists the helpers and jobs: their chips step aside.
-        let panel = self.todo_style_now(rem_size, cx) == gentle_core::todo_view::TodoStyle::Panel
-            && self.todo_panel_has_content();
+        // The task panel and the board list the helpers and jobs: their
+        // chips step aside.
+        let panel = match self.todo_style_now(rem_size, cx) {
+            gentle_core::todo_view::TodoStyle::Panel => self.todo_panel_has_content(),
+            gentle_core::todo_view::TodoStyle::Board => self.genui.expanded().is_none(),
+            _ => false,
+        };
         let busy = self.busy();
         let waiting = self.live.pending.as_ref().filter(|p| !p.started);
         let since = self.turn_since();

@@ -44,6 +44,7 @@ pub mod paths;
 pub mod preview;
 pub mod profiles;
 pub mod prompt_history;
+pub mod provider_brand;
 pub mod questionnaire;
 pub mod quit;
 pub mod screen;
