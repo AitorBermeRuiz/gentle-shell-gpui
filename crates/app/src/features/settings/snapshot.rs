@@ -33,6 +33,11 @@ pub struct Snapshot {
     /// The user's `banner.json`, in words where the screen draws it.
     pub banner: Option<Value>,
     pub bridge_plan: Option<String>,
+    /// Gentle Shell's Claude accounts and the profiles bound to each, from
+    /// `claude-profile-accounts.json` (names only); `None` without the file.
+    pub claude_accounts: Option<
+        Result<gentle_core::profiles::ClaudeAccounts, gentle_core::profiles::AccountsProblem>,
+    >,
     pub claude_code: Option<super::claude::ClaudeAuth>,
     /// A newer Gentle Shell release, checked as the launcher's startup does
     /// (only when the active tab's Shell does not report its update status).
@@ -181,6 +186,7 @@ pub fn read_snapshot(agent: &Path, config: &Path, cwd: &Path) -> Snapshot {
         banner,
         bridge_plan: read_json(&agent.join("claude-bridge.json"))
             .and_then(|v| str_of(&v["provider"]["plan"])),
+        claude_accounts: crate::features::profiles::read_claude_accounts(agent),
         claude_code: None,
         update: None,
         managed: false,

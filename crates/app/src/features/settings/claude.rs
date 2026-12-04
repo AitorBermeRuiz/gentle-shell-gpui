@@ -1,12 +1,15 @@
-//! The Claude bridge: Claude Code's sign-in (probed, briefly reused) and the
-//! bridge's plan in `claude-bridge.json`.
+//! The Claude bridge: Claude Code's sign-in (probed, briefly reused), the
+//! bridge's plan in `claude-bridge.json` and, read only, Gentle Shell's
+//! accounts per profile in `claude-profile-accounts.json`.
 
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use gentle_core::profiles::{AccountsProblem, ClaudeAccounts};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::h_flex;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pi_rpc::file_cache::Stamp;
 use serde_json::Value;
@@ -147,8 +150,9 @@ impl SettingsView {
         self.reload(cx);
     }
 
-    /// An existing bridge install: its package, Claude Code's sign-in and the
-    /// Pro/Max plan. `None` without the bridge: the app doesn't offer it.
+    /// An existing bridge install: its package, Claude Code's sign-in, Gentle
+    /// Shell's accounts per profile and the Pro/Max plan. `None` without the
+    /// bridge: the app doesn't offer it.
     pub(super) fn bridge_section(&self, s: &Snapshot, cx: &mut Context<Self>) -> Option<Div> {
         if !s.has_package("npm:pi-claude-bridge") {
             return None;
@@ -186,6 +190,12 @@ impl SettingsView {
                     language::text(cx, "settings.models.claude.checking"),
                 )
                 .into_any_element()
+            })
+            .when_some(s.claude_accounts.as_ref(), |d, accounts| {
+                d.child(row(
+                    language::text(cx, "settings.models.claude.accounts"),
+                    describe_accounts(accounts, cx),
+                ))
             })
             .child(row(
                 language::text(cx, "settings.models.claude.plan"),
@@ -226,6 +236,24 @@ fn describe_auth(auth: &ClaudeAuth, cx: &App) -> String {
         ),
         ClaudeAuth::NotSignedIn => language::text(cx, "settings.models.claude.not_signed_in"),
         ClaudeAuth::NoAnswer => language::text(cx, "settings.models.claude.no_answer"),
+    }
+}
+
+/// Gentle Shell's Claude accounts, or why `claude-profile-accounts.json`
+/// can't be used, in words.
+fn describe_accounts(accounts: &Result<ClaudeAccounts, AccountsProblem>, cx: &App) -> String {
+    match accounts {
+        Ok(accounts) => accounts.summary(),
+        Err(AccountsProblem::Unreadable) => {
+            language::text(cx, "settings.models.claude.accounts_unreadable")
+        }
+        Err(AccountsProblem::Malformed) => {
+            language::text(cx, "settings.models.claude.accounts_malformed")
+        }
+        Err(AccountsProblem::UnsupportedVersion(version)) => {
+            language::text(cx, "settings.models.claude.accounts_version")
+                .replace("{}", &version.to_string())
+        }
     }
 }
 

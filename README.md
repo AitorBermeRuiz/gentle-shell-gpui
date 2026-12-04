@@ -518,6 +518,8 @@ With an older Shell the list falls back to that widget alone (time, turns, tools
 
 A route's model picker searches by name, id or provider (every word must match: `bridge opus`), groups models by provider, and takes ↑/↓, Enter and Esc; a custom model id is the last row. Both the route and composer pickers follow the terminal selector's order: the session's current model first, then the default if available, then the rest by provider name (an approximation of the terminal's locale-aware comparison), preserving catalog order within each provider. Profiles takes the list and its order when the screen opens, so a default that arrives later shows there after reopening it. The default comes from the tab's Gentle Shell (5.0.0+) via `list_agent_definitions` and reflects the agent home's settings, not a project `.pi/settings.json` override. Older backends, or backends that don't return a usable default, skip that entry in the ordering. The effort menu opens in the same style. ⬇ / ⬆ next to the profile list import and export one profile in Gentle Shell's export format (`gentle-pi.agent_model_profile`): export suggests `profiles.export.json` in the config home, the file `/gentle:profiles import` reads in a terminal; importing a name that exists asks before replacing it.
 
+A profile Gentle Shell binds to a Claude account in `claude-profile-accounts.json` shows "Claude: <account>" under its name ("not configured" when the file has no such account), and Configuration › Claude bridge lists the accounts with the profiles bound to each. Only the account names are read, never the tokens; Usage and the plan-limits chip still show one Claude plan, since Gentle Shell doesn't say which account a window belongs to.
+
 </details>
 
 ---
