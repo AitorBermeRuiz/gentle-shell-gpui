@@ -44,6 +44,7 @@ mod shell_config;
 mod shell_status;
 mod sign_ins;
 mod snapshot;
+mod telemetry;
 mod theme;
 mod todo_style;
 mod tower;
@@ -145,6 +146,9 @@ pub struct SettingsView {
     sign_ins: sign_ins::SignIns,
     /// Where agents run: this computer, a WSL distro or a command.
     runs_on: runs_on::RunsOn,
+    /// The anonymous-usage-telemetry consent (`get_telemetry`,
+    /// `set_telemetry`), which gentle-ai owns.
+    telemetry: telemetry::TelemetryUi,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -260,6 +264,7 @@ impl SettingsView {
             shell_status: shell_status::ShellStatusRead::default(),
             sign_ins: sign_ins::SignIns::default(),
             runs_on: runs_on::RunsOn::new(window, cx),
+            telemetry: telemetry::TelemetryUi::default(),
         };
         // Engram updated in a terminal since the last look shows its version.
         crate::features::setup::forget_engram_version();
@@ -402,6 +407,7 @@ impl SettingsView {
         self.shell_config_changed(cx);
         self.background_changed(cx);
         self.sign_ins_changed(cx);
+        self.telemetry_changed(cx);
     }
 
     /// Show what the active tab's Gentle Shell reported over what the files
@@ -447,6 +453,7 @@ impl SettingsView {
         self.ask_shell_config(cx);
         self.ask_sign_ins(cx);
         self.ask_background(cx);
+        self.ask_telemetry(cx);
         self.start_load(!shell_updates, refresh_updates, cx);
     }
 }

@@ -1,5 +1,5 @@
-//! Environment details, Gentle Shell's own status and the existing
-//! onboarding checklist.
+//! Environment details, Gentle Shell's own status, the anonymous-usage-
+//! telemetry consent and the existing onboarding checklist.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -31,6 +31,7 @@ pub(super) fn render(
             view.shell_status.status.as_ref(),
             cx,
         ))
+        .child(view.telemetry_section(cx))
         .child(view.runs_on_section(cx))
         .child(view.workspaces_section(cx))
         .child(

@@ -830,12 +830,17 @@ pub(in crate::features::session) mod desktop {
                     | Some(DesktopMethod::GetProfileBinding)
                     | Some(DesktopMethod::ClearProfileBinding)
                     | Some(DesktopMethod::GetAuthStatus)
-                    | Some(DesktopMethod::ReloadCredentials) => Applied::default(),
+                    | Some(DesktopMethod::ReloadCredentials)
+                    | Some(DesktopMethod::GetTelemetry)
+                    | Some(DesktopMethod::SetTelemetry) => Applied::default(),
                     None => Applied::default(),
                 },
                 Ok(Some(DesktopRecord::Event(event))) => {
                     self.covered = Some(event.seq);
                     self.sections.apply_event(&event);
+                    // `telemetry_changed` belongs to the reads slice, which
+                    // stores the policy its screen re-renders from.
+                    self.reads.apply_event(&event);
                     Applied::default()
                 }
                 // Not this protocol's widget.
@@ -1388,6 +1393,13 @@ pub(in crate::features::session) mod desktop {
             ticket: reads::ReadTicket,
         ) -> Option<reads::ReadOutcome> {
             self.reads.take(ticket)
+        }
+
+        /// The last pushed `telemetry_changed` policy, once, if one arrived.
+        pub(in crate::features::session) fn take_telemetry_event(
+            &mut self,
+        ) -> Option<pi_rpc::desktop_rpc::Telemetry> {
+            self.reads.take_telemetry_event()
         }
 
         /// Gentle Shell's session sections, as the last reads and events left

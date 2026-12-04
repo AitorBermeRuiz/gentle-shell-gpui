@@ -172,7 +172,7 @@ pub(super) struct BackgroundUiState {
 
 impl SettingsView {
     /// Whether the active tab's Gentle Shell serves `method`.
-    fn shell_serves(&self, method: DesktopMethod, cx: &App) -> ReadSupport {
+    pub(super) fn shell_serves(&self, method: DesktopMethod, cx: &App) -> ReadSupport {
         self.session
             .as_ref()
             .map_or(ReadSupport::Legacy, |session| {
