@@ -394,8 +394,10 @@ impl UsageView {
             })
     }
 
-    fn table_row() -> Div {
+    /// A table row; `id` lets it light up as the pointer enters it.
+    fn table_row(id: impl Into<ElementId>) -> Stateful<Div> {
         h_flex()
+            .id(id)
             .px_2()
             .py_1p5()
             .gap_2()
@@ -423,7 +425,7 @@ impl UsageView {
                 .children(summary.models.iter().enumerate().map(|(i, model)| {
                     ui::appear(
                         ("usage-model", i),
-                        Self::table_row()
+                        Self::table_row(("usage-model-row", i))
                             .child(
                                 h_flex()
                                     .flex_1()
@@ -477,7 +479,7 @@ impl UsageView {
                 .children(providers.iter().enumerate().map(|(i, provider)| {
                     ui::appear(
                         ("usage-provider", i),
-                        Self::table_row()
+                        Self::table_row(("usage-provider-row", i))
                             .child(
                                 div()
                                     .flex_1()
@@ -523,7 +525,7 @@ impl UsageView {
                     };
                     ui::appear(
                         ("usage-project", i),
-                        Self::table_row()
+                        Self::table_row(("usage-project-row", i))
                             .child(
                                 h_flex()
                                     .flex_1()

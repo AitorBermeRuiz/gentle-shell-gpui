@@ -6,6 +6,7 @@ use gentle_core::profiles::normalize_model_id;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -314,7 +315,7 @@ impl ProfilesView {
                     .font_family(cx.theme().font_family.clone())
                     .text_color(ui::fg())
                     .child(ui::search_well(&search))
-                    .child(list);
+                    .child(div().relative().child(list).vertical_scrollbar(&scroll));
                 ui::island(cx)
                     .w_full()
                     .child(ui::popover_in(

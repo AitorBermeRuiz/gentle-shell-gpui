@@ -15,6 +15,7 @@ use super::{Ask, Doc, DocsEvent, DocsView, SkillState};
 use crate::features::files::{DiagramRenderer, diagram_renderer, install_diagram_renderer};
 use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 /// A section label over `body`.
 fn labelled(label: impl Into<SharedString>, body: impl IntoElement) -> Div {
@@ -513,20 +514,15 @@ impl Render for DocsView {
                         ),
                 )
                 .child(
-                    div()
-                        .id("docs-body")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(
-                            v_flex()
-                                .gap_5()
-                                .px_6()
-                                .py_5()
-                                .child(self.render_setup(cx))
-                                .child(self.render_asks(cx))
-                                .child(self.render_docs(cx)),
-                        ),
+                    div().id("docs-body").flex_1().min_h_0().scroll_y().child(
+                        v_flex()
+                            .gap_5()
+                            .px_6()
+                            .py_5()
+                            .child(self.render_setup(cx))
+                            .child(self.render_asks(cx))
+                            .child(self.render_docs(cx)),
+                    ),
                 ),
         ))
     }

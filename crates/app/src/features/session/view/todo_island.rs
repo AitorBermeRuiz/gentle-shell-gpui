@@ -11,6 +11,7 @@ use gpui_kit::*;
 use crate::features::session::SessionView;
 use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 impl SessionView {
     /// The todo island: a Dynamic-Island-style pill at the top of the
@@ -158,7 +159,7 @@ impl SessionView {
                 v_flex()
                     .id("todo-island-list")
                     .size_full()
-                    .overflow_y_scroll()
+                    .scroll_y()
                     .p(rems(TODO_LIST_PAD / 16.))
                     .gap(rems(TODO_ROW_GAP / 16.))
                     .children(todo_rows(&self.todo, 0..self.todo.tasks.len())),

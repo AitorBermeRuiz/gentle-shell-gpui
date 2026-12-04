@@ -22,6 +22,7 @@ use gpui_kit::*;
 use super::diagram::DiagramEvent;
 use super::live::AgentStatus;
 use super::panel::{Body, CHROME, MAX_HEIGHT, PanelView};
+use crate::shared::ui::ScrollArea as _;
 use crate::shared::{language, ui};
 
 /// Board geometry, px at 100 %.
@@ -817,7 +818,7 @@ impl PanelView {
                 div()
                     .id("genui-board")
                     .size_full()
-                    .overflow_scroll()
+                    .scroll_xy()
                     .on_mouse_move(cx.listener(Self::drag_card))
                     .on_mouse_up(
                         MouseButton::Left,

@@ -18,6 +18,7 @@ use serde_json::{Map, Value, json};
 
 use super::diagram::SendState;
 use super::panel::{Body, CHROME, MAX_HEIGHT, PanelView};
+use crate::shared::ui::ScrollArea as _;
 use crate::shared::{language, ui};
 
 /// A text field's state: one line, or several.
@@ -396,8 +397,9 @@ impl PanelView {
         };
         v_flex()
             .id("genui-form")
+            .debug_selector(|| "genui-form".into())
             .size_full()
-            .overflow_y_scroll()
+            .scroll_y()
             .p_3()
             .gap_3()
             .when_some(form.description.clone(), |d, description| {

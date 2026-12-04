@@ -1744,38 +1744,46 @@ impl HistoryView {
         };
         Some(
             v_flex()
-                .id("git-detail")
+                .relative()
                 .flex_none()
                 .max_h(relative(DETAIL_SHARE))
-                .overflow_y_scroll()
                 .mx_2()
                 .mb_1()
-                .px_3()
-                .py_2()
-                .gap_2()
                 .rounded_lg()
                 .bg(ui::surface())
-                .child(header)
+                .overflow_hidden()
                 .child(
-                    div()
-                        .text_sm()
-                        .when(self.docked, |d| {
-                            d.text_size(rems(ui::SIDEBAR_TEXT_SIZE / 16.))
+                    v_flex()
+                        .id("git-detail")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.detail_scroll)
+                        .px_3()
+                        .py_2()
+                        .gap_2()
+                        .child(header)
+                        .child(
+                            div()
+                                .text_sm()
+                                .when(self.docked, |d| {
+                                    d.text_size(rems(ui::SIDEBAR_TEXT_SIZE / 16.))
+                                })
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ui::fg())
+                                .child(commit.subject.clone()),
+                        )
+                        .when_some(body, |d, body| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .whitespace_normal()
+                                    .text_color(ui::muted())
+                                    .child(body),
+                            )
                         })
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ui::fg())
-                        .child(commit.subject.clone()),
+                        .child(files),
                 )
-                .when_some(body, |d, body| {
-                    d.child(
-                        div()
-                            .text_xs()
-                            .whitespace_normal()
-                            .text_color(ui::muted())
-                            .child(body),
-                    )
-                })
-                .child(files)
+                .vertical_scrollbar(&self.detail_scroll)
                 .into_any_element(),
         )
     }

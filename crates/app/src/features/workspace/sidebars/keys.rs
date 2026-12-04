@@ -38,7 +38,8 @@ pub fn bind_keys(cx: &mut App) {
 
 pub(in super::super) struct TabList {
     focus: FocusHandle,
-    scroll: ScrollHandle,
+    /// The list's scroll, which its scrollbar in the sidebar tracks too.
+    pub(super) scroll: ScrollHandle,
     /// While browsing: the highlighted tab's id, and where focus was.
     browsing: Option<(Option<usize>, Option<FocusHandle>)>,
     /// The highlight moved: scroll it into view when it is next laid out.

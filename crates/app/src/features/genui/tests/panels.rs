@@ -3,6 +3,8 @@
 //! command Send hands the conversation.
 
 use gentle_core::genui::{Outcome, Snapshot};
+use gpui_kit::component::Theme;
+use gpui_kit::component::scroll::ScrollbarMode;
 // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
 use gpui_kit::{
     AppContext as _, Bounds, Context, Entity, IntoElement, Modifiers, MouseButton, MouseDownEvent,
@@ -490,6 +492,29 @@ fn form_validates_then_submits_every_answer(cx: &mut TestAppContext) {
     assert_eq!(event["spec"]["submitted"], true);
     // Shown read-only while it goes out: no field to type in.
     assert!(cx.debug_bounds("genui-input-name").is_none());
+}
+
+/// A form longer than its card shows the scrollbar: a press near the bottom
+/// of its track scrolls the fields.
+#[gpui::test]
+fn a_long_form_scrolls_from_its_scrollbar(cx: &mut TestAppContext) {
+    let fields: Vec<Value> = (0..30)
+        .map(|i| json!({"id": format!("f{i}"), "label": format!("Field {i}")}))
+        .collect();
+    let (_, cx) = open(cx, "form", json!({ "fields": fields }));
+    cx.update(|window, cx| {
+        Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+        window.refresh();
+    });
+    let first = bounds(cx, "genui-input-f0").top();
+    let form = bounds(cx, "genui-form");
+    let submit = bounds(cx, "genui-form-submit");
+    let at = point(form.right() - px(6.), submit.top() - px(16.));
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(bounds(cx, "genui-input-f0").top() < first);
 }
 
 #[gpui::test]

@@ -119,6 +119,8 @@ pub struct HistoryView {
     /// Wall clock of the last read, Unix ms, for relative times.
     now_ms: i64,
     scroll: UniformListScrollHandle,
+    /// The selected commit's detail card, under its own scrollbar.
+    detail_scroll: ScrollHandle,
     /// The pane's width in the last frame: narrow panes drop columns.
     width: Rc<Cell<f32>>,
     /// Lane count measured from the last painted viewport, not the full log.
@@ -226,6 +228,7 @@ impl HistoryView {
             loading: false,
             now_ms: 0,
             scroll: UniformListScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
             width: Rc::default(),
             visible_lanes: Rc::new(Cell::new(1)),
             dock_lanes: vec![0],

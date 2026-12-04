@@ -1124,16 +1124,71 @@ pub(super) mod tests {
     use std::rc::Rc;
 
     use gentle_core::workspaces::LastTabClose;
+    use gpui_kit::component::Theme;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::component::input::InputState;
-    use gpui_kit::{AppContext as _, Context, Task, TestAppContext, Window, WindowOptions};
+    use gpui_kit::component::scroll::ScrollbarMode;
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, Modifiers, MouseButton, ParentElement as _,
+        Render, Styled as _, Task, TestAppContext, VisualTestContext, Window, WindowOptions, div,
+        point, px, size,
+    };
 
     use super::super::{
         DevicePanel, Invisible, Music, Notices, Pane, PaneFactories, PaneItem, TabLayout,
         TabSelection, Workspace,
     };
 
+    use crate::features::settings::SettingsView;
     use crate::features::workspace::Overlay;
+
+    /// Draws a screen in a window of its own, as the workspace would.
+    struct Shown(Entity<SettingsView>);
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    /// The Configuration body shows the window's scrollbar: a press near the
+    /// bottom of its track scrolls the page.
+    #[gpui::test]
+    fn settings_body_scrolls_from_its_scrollbar(cx: &mut TestAppContext) {
+        let captured = Rc::new(RefCell::new(None));
+        let out = captured.clone();
+        with_workspace(cx, vec![space_with("A", &[1])], 0, move |ws, window, cx| {
+            crate::shared::themes::init(cx);
+            ws.open_settings(window, cx);
+            let Some((Overlay::Settings(view), _)) = &ws.overlay else {
+                panic!("Configuration must open from the workspace");
+            };
+            *out.borrow_mut() = Some(view.clone());
+        });
+        let view = captured.borrow_mut().take().unwrap();
+        cx.update(|cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
+        let shown = view.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Shown(shown));
+        cx.simulate_resize(size(px(900.), px(420.)));
+        draw(cx);
+        assert_eq!(cx.update(|_, cx| view.read(cx).body_offset().y), px(0.));
+
+        let body = cx.debug_bounds("settings-body").expect("drawn");
+        let at = point(body.right() - px(6.), body.bottom() - px(8.));
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        draw(cx);
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        let offset = cx.update(|_, cx| view.read(cx).body_offset().y);
+        assert!(offset < px(0.), "{offset:?}");
+    }
 
     /// Showing another tab remembers the one shown before; showing the same
     /// tab again changes nothing.

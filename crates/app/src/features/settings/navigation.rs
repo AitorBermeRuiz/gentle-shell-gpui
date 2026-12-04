@@ -9,6 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::SettingsView;
+use crate::shared::ui::ScrollArea as _;
 use crate::shared::{language, ui};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -288,7 +289,7 @@ pub(super) fn sidebar(
                 .id("settings-navigation-scroll")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .scroll_y()
                 .px_2()
                 .pb_2()
                 .child(navigation_items(selected, &query, cx)),
@@ -331,7 +332,7 @@ pub(super) fn compact(
                 div()
                     .id("settings-compact-scroll")
                     .max_h(rems(260. / 16.))
-                    .overflow_y_scroll()
+                    .scroll_y()
                     .child(navigation_items(selected, &query, cx)),
             )
         })

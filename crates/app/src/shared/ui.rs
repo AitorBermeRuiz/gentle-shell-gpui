@@ -631,6 +631,34 @@ pub fn scrollbar(handle: &gpui_kit::ScrollHandle) -> gpui_kit::component::scroll
         })
 }
 
+/// A scroll area under the window's scrollbar, for an area that keeps no
+/// scroll handle of its own: in place of `overflow_y_scroll()` /
+/// `overflow_scroll()`. An area that keeps one (a picker that scrolls to its
+/// cursor) tracks it and gets `.vertical_scrollbar(&handle)` on a
+/// `relative()` parent instead, as Engram does.
+///
+/// The bar follows the theme's [`ScrollbarMode`](gpui_kit::component::scroll::ScrollbarMode)
+/// like every other one. The edge bounce stays off: it would hold the wheel
+/// at an inner area's edge (a form in the conversation) instead of letting
+/// it scroll the area around it.
+///
+/// The area's size, flex and maximum height move to the wrapper the kit lays
+/// around it; its padding, gap and background stay on the scrolled content.
+/// One call site drawn several times under the same parent needs `.id(..)`.
+pub trait ScrollArea: gpui_kit::component::scroll::ScrollableElement + Sized {
+    #[track_caller]
+    fn scroll_y(self) -> gpui_kit::component::scroll::Scrollable<Self> {
+        self.overflow_y_scrollbar().scroll_bounce(false)
+    }
+
+    #[track_caller]
+    fn scroll_xy(self) -> gpui_kit::component::scroll::Scrollable<Self> {
+        self.overflow_scrollbar().scroll_bounce(false)
+    }
+}
+
+impl<E: gpui_kit::component::scroll::ScrollableElement> ScrollArea for E {}
+
 /// A double Ctrl+C's window ("Press ⌃C again to close"): [`press_again_hint`].
 ///
 /// Its sentence is the interface's, not this helper's: [`close_hint_text`]
@@ -1293,7 +1321,13 @@ pub fn spring(t: f32) -> f32 {
 
 /// Fade and rise into place once, when first rendered. It slides with
 /// `relative().top()`, like [`pop_in`], so the rows around it don't move.
-pub fn appear(id: impl Into<ElementId>, element: Div) -> AnimationElement<Div> {
+/// Takes a row with an id too: a row with a `hover` style needs one, since
+/// GPUI redraws on the pointer entering or leaving only an element that keeps
+/// state (an id); without it the highlight waits for an unrelated redraw.
+pub fn appear<E: Styled + IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    element: E,
+) -> AnimationElement<E> {
     element.with_animation(
         id,
         Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),

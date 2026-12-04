@@ -335,6 +335,13 @@ impl SettingsView {
         self.setup.read(cx).usable()
     }
 
+    /// How far the body is scrolled; used by tests to check its scrollbar
+    /// moves it.
+    #[cfg(test)]
+    pub fn body_offset(&self) -> Point<Pixels> {
+        self.body_scroll.offset()
+    }
+
     /// Live panel state, read from the workspace; used by tests to verify the
     /// screen follows title-bar changes instead of caching a stale copy.
     #[cfg(test)]

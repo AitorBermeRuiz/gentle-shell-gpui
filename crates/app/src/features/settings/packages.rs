@@ -175,6 +175,8 @@ impl SettingsView {
         .children(s.packages.iter().enumerate().map(|(i, p)| {
             let source = p.source.clone();
             h_flex()
+                // An id, so the row lights up as the pointer enters it.
+                .id(("package-row", i))
                 .gap_2()
                 .px_2()
                 .py_1()

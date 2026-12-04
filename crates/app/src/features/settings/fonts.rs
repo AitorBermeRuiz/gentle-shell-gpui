@@ -12,6 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -308,16 +309,22 @@ impl FontsUi {
     }
 }
 
-/// A virtual list as tall as its rows, up to `max`, then scrolling. Inside
-/// a popover, which has no height of its own, a `uniform_list` alone either
-/// collapses to nothing or, sized from its rows, stops at its own cap while
-/// still stretching the popover to every row; the wrapper holds the cap.
-fn fit_rows(list: UniformList, max: Rems) -> Div {
-    v_flex().max_h(max).child(
-        list.with_sizing_behavior(ListSizingBehavior::Infer)
-            .flex_1()
-            .min_h_0(),
-    )
+/// A virtual list as tall as its rows, up to `max`, then scrolling under the
+/// window's scrollbar, tracking `scroll`. Inside a popover, which has no
+/// height of its own, a `uniform_list` alone either collapses to nothing or,
+/// sized from its rows, stops at its own cap while still stretching the
+/// popover to every row; the wrapper holds the cap.
+fn fit_rows(list: UniformList, max: Rems, scroll: &UniformListScrollHandle) -> Div {
+    v_flex()
+        .relative()
+        .max_h(max)
+        .child(
+            list.with_sizing_behavior(ListSizingBehavior::Infer)
+                .track_scroll(scroll)
+                .flex_1()
+                .min_h_0(),
+        )
+        .vertical_scrollbar(scroll)
 }
 
 fn slot_label(slot: FontSlot) -> &'static str {
@@ -738,9 +745,8 @@ impl SettingsView {
                     },
                 )
                 .px(rems(6. / 16.))
-                .pb(rems(6. / 16.))
-                .track_scroll(&scroll);
-                let list = fit_rows(list, rems(320. / 16.));
+                .pb(rems(6. / 16.));
+                let list = fit_rows(list, rems(320. / 16.), &scroll);
 
                 let list = if entries.is_empty() || entries.as_ref() == [None] {
                     v_flex()
@@ -784,12 +790,13 @@ mod tests {
     };
     use crate::shared::themes::Fonts;
     use crate::shared::ui;
+    use gpui_kit::component::scroll::{ScrollbarHandle as _, ScrollbarMode};
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
-    use gpui_kit::component::v_flex;
+    use gpui_kit::component::{Theme, v_flex};
     use gpui_kit::{
-        Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-        Styled as _, TestAppContext, VisualTestContext, Window, anchored, div, px, rems,
-        uniform_list,
+        Context, InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _,
+        Pixels, Render, Styled as _, TestAppContext, UniformListScrollHandle, VisualTestContext,
+        Window, anchored, div, point, px, rems, uniform_list,
     };
 
     fn texts(fonts: &Fonts) -> [String; 3] {
@@ -941,7 +948,7 @@ mod tests {
 
     /// A popover-like host: a content-sized column, positioned like the
     /// popover, with a header and the font list of `rows` 28 px rows.
-    struct ListHost(usize);
+    struct ListHost(usize, UniformListScrollHandle);
 
     impl Render for ListHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -957,15 +964,32 @@ mod tests {
                         .w(px(360.))
                         .debug_selector(|| "popover".into())
                         .child(div().h(px(30.)))
-                        .child(fit_rows(list, rems(20.)).debug_selector(|| "list".into())),
+                        .child(fit_rows(list, rems(20.), &self.1).debug_selector(|| "list".into())),
                 ),
             )
         }
     }
 
-    fn heights(rows: usize, cx: &mut TestAppContext) -> (Pixels, Pixels) {
-        let (_, cx) = cx.add_window_view(|_, _| ListHost(rows));
+    fn open(
+        rows: usize,
+        cx: &mut TestAppContext,
+    ) -> (UniformListScrollHandle, &mut VisualTestContext) {
+        let scroll = UniformListScrollHandle::new();
+        let host = scroll.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| ListHost(rows, host));
+        draw(cx);
+        (scroll, cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
         cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    fn heights(rows: usize, cx: &mut TestAppContext) -> (Pixels, Pixels) {
+        let (_, cx) = open(rows, cx);
         let height = |cx: &mut VisualTestContext, selector| {
             cx.debug_bounds(selector).expect("drawn").size.height
         };
@@ -974,11 +998,31 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_font_list_fits_its_rows_up_to_the_cap(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
         // Two rows: the list shows both, and the popover hugs them.
         assert_eq!(heights(2, cx), (px(62.), px(92.)));
         // Many rows: the list stops at 320 px and so does the popover,
         // instead of growing to every row.
         assert_eq!(heights(200, cx), (px(320.), px(350.)));
+    }
+
+    /// Past its cap the list shows the scrollbar: a press near the bottom of
+    /// its track scrolls the rows.
+    #[gpui_kit::test]
+    fn the_font_list_scrolls_from_its_scrollbar(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+        });
+        let (scroll, cx) = open(200, cx);
+        assert_eq!(scroll.offset().y, px(0.));
+        let list = cx.debug_bounds("list").expect("drawn");
+        let at = point(list.right() - px(6.), list.bottom() - px(8.));
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        draw(cx);
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert!(scroll.offset().y < px(0.), "{:?}", scroll.offset());
     }
 
     #[test]

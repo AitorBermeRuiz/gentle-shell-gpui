@@ -727,6 +727,8 @@ impl Workspace {
             .map(|tool| self.shortcut_button(tool, placement, cx))
             .collect::<Vec<_>>();
         rail.child(
+            // No scrollbar: the kit's thumb (6–8 px plus its inset) is wider
+            // than the 4 px beside the 34 px buttons and would cover them.
             v_flex()
                 .id(scroll_id)
                 .flex_1()

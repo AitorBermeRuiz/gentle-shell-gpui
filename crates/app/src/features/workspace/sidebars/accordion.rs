@@ -6,6 +6,7 @@
 use super::parts::INDENT;
 use super::*;
 use crate::shared::language;
+use gpui_kit::component::scroll::ScrollableElement as _;
 
 impl Workspace {
     pub(in super::super) fn render_accordion_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -66,7 +67,16 @@ impl Workspace {
             .size_full()
             .pt_2()
             .child(self.sidebar_search(cx))
-            .child(list)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(list)
+                    .vertical_scrollbar(&self.tab_list.scroll),
+            )
             .child(self.global_activity_row(cx))
             .child(self.new_tab_tiles(("sidebar-add-agent", "sidebar-add-terminal"), cx))
             .into_any_element()

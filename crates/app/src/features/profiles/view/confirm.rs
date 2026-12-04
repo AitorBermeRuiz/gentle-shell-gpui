@@ -9,6 +9,7 @@ use gpui_kit::*;
 use crate::features::profiles::{Confirm, ProfilesView};
 use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 impl ProfilesView {
     pub(super) fn render_confirm(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -195,7 +196,7 @@ impl ProfilesView {
                         div()
                             .id("confirm-lines")
                             .max_h(rems(160. / 16.))
-                            .overflow_y_scroll()
+                            .scroll_y()
                             .child(
                                 v_flex().gap_0p5().children(
                                     lines

@@ -47,6 +47,8 @@ impl Workspace {
         can_expand: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // No scrollbar: the 42 px rail leaves 7 px beside its 28 px tiles at
+        // 100 %, less than the kit's thumb with its inset, which would cover them.
         let mut list = v_flex()
             .id("compact-workspaces")
             .flex_1()

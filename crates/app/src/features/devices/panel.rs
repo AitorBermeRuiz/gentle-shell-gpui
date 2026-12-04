@@ -18,6 +18,7 @@ use crate::features::browser::WebSurface;
 use crate::shared::floating::{self, CardState, DragKind, Mode};
 use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 /// The docked column's width; a phone fits with its controls.
 pub const DOCK_WIDTH: f32 = 400.;
@@ -708,7 +709,7 @@ impl DevicePanel {
                 .id("device-picker")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .scroll_y()
                 .child(self.render_picker(cx))
                 .into_any_element();
         }

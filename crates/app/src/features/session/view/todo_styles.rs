@@ -23,6 +23,7 @@ use super::todo_island::{
 use crate::features::session::{SessionView, todo_style};
 use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 /// The side panel's width, and the narrowest conversation it leaves; below
 /// that the list shows as the island.
@@ -563,7 +564,7 @@ impl SessionView {
                     v_flex()
                         .id("todo-line-list")
                         .size_full()
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .p(rems(TODO_LIST_PAD / 16.))
                         .gap(rems(TODO_ROW_GAP / 16.))
                         .children(todo_rows(&self.todo, 0..tasks.len())),
@@ -821,23 +822,27 @@ impl SessionView {
         });
         Some(
             v_flex()
-                .id("todo-panel-list")
                 .debug_selector(|| "todo-panel".into())
                 .when(floats, |d| d.absolute().top_0().right_0().bottom_0())
                 .flex_none()
                 .w(rems(PANEL_W / 16.))
                 .h_full()
-                .overflow_y_scroll()
-                .py_3()
-                // Clear of the conversation's scroll rail, whose ticks sit
-                // on its right edge.
-                .pl_3()
-                .pr_3()
-                // One floating card per section, separated by space.
-                .gap_3()
-                .children(tasks)
-                .children(helpers)
-                .children(jobs)
+                .child(
+                    v_flex()
+                        .id("todo-panel-list")
+                        .size_full()
+                        .scroll_y()
+                        .py_3()
+                        // Clear of the conversation's scroll rail, whose ticks
+                        // sit on its right edge.
+                        .pl_3()
+                        .pr_3()
+                        // One floating card per section, separated by space.
+                        .gap_3()
+                        .children(tasks)
+                        .children(helpers)
+                        .children(jobs),
+                )
                 .with_animation(
                     "todo-panel-in",
                     Animation::new(Duration::from_millis(280)),
@@ -928,7 +933,7 @@ impl SessionView {
                     v_flex()
                         .id("todo-card-list")
                         .max_h(rems(TODO_MAX_BODY / 16.))
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .gap(rems(TODO_ROW_GAP / 16.))
                         .children(todo_rows(&self.todo, range)),
                 )
@@ -1051,7 +1056,7 @@ impl SessionView {
                     v_flex()
                         .id("todo-corner-list")
                         .size_full()
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .pt_2()
                         .gap(rems(TODO_ROW_GAP / 16.))
                         .children(todo_rows(&self.todo, 0..tasks.len())),
@@ -1295,7 +1300,7 @@ impl SessionView {
                             v_flex()
                                 .id("todo-drawer-list")
                                 .h(rems((content + DRAWER_TUCK) / 16.))
-                                .overflow_y_scroll()
+                                .scroll_y()
                                 .px(rems(TODO_LIST_PAD / 16.))
                                 .pb(rems(DRAWER_TUCK / 16.))
                                 .gap(rems(TODO_ROW_GAP / 16.))

@@ -23,6 +23,7 @@ use super::view::{
 };
 use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 use gentle_core::activity::{
     AgentTally, AgentTask, Progress, ProjectedProgress, Thread, ThreadItem, format_cost,
     helper_progress, is_active_status,
@@ -1324,7 +1325,7 @@ impl SessionView {
                     .id("agents-left")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .scroll_y()
                     .child(left_body),
             );
 
@@ -1339,7 +1340,7 @@ impl SessionView {
             .gap_3()
             .border_l_1()
             .border_color(ui::border())
-            .overflow_y_scroll()
+            .scroll_y()
             .children(selected.map(|helper| self.render_agent_detail(&helper, now, cx)));
 
         let stop_text = language::text(cx, "session.agents.stop");
