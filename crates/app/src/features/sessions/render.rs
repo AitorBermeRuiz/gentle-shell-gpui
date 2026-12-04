@@ -127,11 +127,13 @@ impl SessionsView {
         }
     }
 
+    /// `tooltips`: the rename and delete buttons' text, read once per list.
     fn render_row(
         &self,
         ix: usize,
         row: Row,
         now: i64,
+        tooltips: &[SharedString; 2],
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let current = self.is_current(row);
@@ -142,8 +144,6 @@ impl SessionsView {
         let title = SharedString::from(text.title);
         let renaming = self.renaming_input(row);
         let renaming_row = renaming.is_some();
-        let rename_tooltip = language::text(cx, "sessions.rename.tooltip");
-        let delete_tooltip = language::text(cx, "sessions.delete.tooltip");
         // One owned copy for every handler: they outlive the list.
         let target = Rc::new(row.target());
         let (rename_target, delete_target) = (target.clone(), target.clone());
@@ -293,7 +293,7 @@ impl SessionsView {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Pencil))
-                            .tooltip(rename_tooltip)
+                            .tooltip(tooltips[0].clone())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.start_rename(
@@ -309,7 +309,7 @@ impl SessionsView {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Trash))
-                            .tooltip(delete_tooltip)
+                            .tooltip(tooltips[1].clone())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.ask_delete(
@@ -379,11 +379,19 @@ impl SessionsView {
         }
         let hidden = visible.len().saturating_sub(MAX_ROWS);
         let now = now_ms();
+        let tooltips = [
+            language::text(cx, "sessions.rename.tooltip"),
+            language::text(cx, "sessions.delete.tooltip"),
+        ]
+        .map(SharedString::from);
         let rows: Vec<AnyElement> = visible
             .into_iter()
             .take(MAX_ROWS)
             .enumerate()
-            .map(|(ix, s)| self.render_row(ix, s, now, cx).into_any_element())
+            .map(|(ix, s)| {
+                self.render_row(ix, s, now, &tooltips, cx)
+                    .into_any_element()
+            })
             .collect();
         v_flex()
             .gap_0p5()
