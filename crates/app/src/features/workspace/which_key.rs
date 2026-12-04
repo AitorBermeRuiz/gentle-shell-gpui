@@ -6,6 +6,7 @@
 use gpui_kit::component::kbd::Kbd;
 
 use super::*;
+use crate::shared::ui::ScrollArea as _;
 
 /// What the panel shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,7 +140,7 @@ pub(super) fn panel(hint: &WhichKey, cx: &App) -> Div {
                     div()
                         .id("which-key-entries")
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .flex()
                         .flex_row()
                         .flex_wrap()

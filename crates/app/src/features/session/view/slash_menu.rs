@@ -1,5 +1,6 @@
 //! The `/` command menu over the composer.
 
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -164,72 +165,90 @@ impl SessionView {
                             ))),
                     )
                     .child(
-                        v_flex()
-                            .id("slash-list")
-                            .max_h(rems(SLASH_MENU_H / 16.))
-                            .overflow_y_scroll()
-                            .track_scroll(&self.live.slash_scroll)
-                            .children(matches.into_iter().enumerate().map(|(i, command)| {
-                                let pending = command.is_soon();
-                                let SlashCommand {
-                                    name, description, ..
-                                } = command;
-                                // The app's own built-ins carry a text key here;
-                                // a backend command brings its own sentence.
-                                let description = builtins::description_key(&name)
-                                    .map(|key| language::text(cx, key))
-                                    .unwrap_or(description);
-                                h_flex()
-                                    .id(("command", i))
-                                    .debug_selector(move || format!("slash-command-{i}"))
-                                    .w_full()
-                                    .px_2()
-                                    .py_1p5()
-                                    .gap_3()
-                                    .rounded_lg()
-                                    .when(!pending, |row| {
-                                        row.cursor_pointer()
-                                            .hover(|s| s.bg(ui::surface_hover()))
-                                            .when(i == cursor, |s| s.bg(ui::surface_hover()))
-                                    })
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .font_family(ui::mono())
-                                            .text_size(ui::code_rems(12.))
-                                            .text_color(if pending {
-                                                ui::faint()
-                                            } else {
-                                                ui::accent()
-                                            })
-                                            .child(format!("/{name}")),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .whitespace_nowrap()
-                                            .text_size(rems(12. / 16.))
-                                            .text_color(if pending {
-                                                ui::faint()
-                                            } else {
-                                                ui::muted()
-                                            })
-                                            .child(description),
-                                    )
-                                    // Pending commands are visible but disabled.
-                                    .when(pending, |row| {
-                                        row.child(div().flex_shrink_0().child(ui::chip(
-                                            language::text(cx, "session.slash.soon"),
-                                            ui::faint(),
-                                        )))
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.pick_command(&name, window, cx)
-                                    }))
-                            })),
+                        div()
+                            .relative()
+                            .child(
+                                v_flex()
+                                    .id("slash-list")
+                                    .max_h(rems(SLASH_MENU_H / 16.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.live.slash_scroll)
+                                    .children(matches.into_iter().enumerate().map(
+                                        |(i, command)| {
+                                            let pending = command.is_soon();
+                                            let SlashCommand {
+                                                name, description, ..
+                                            } = command;
+                                            // The app's own built-ins carry a text key here;
+                                            // a backend command brings its own sentence.
+                                            let description = builtins::description_key(&name)
+                                                .map(|key| language::text(cx, key))
+                                                .unwrap_or(description);
+                                            h_flex()
+                                                .id(("command", i))
+                                                .debug_selector(move || {
+                                                    format!("slash-command-{i}")
+                                                })
+                                                .w_full()
+                                                .px_2()
+                                                .py_1p5()
+                                                .gap_3()
+                                                .rounded_lg()
+                                                .when(!pending, |row| {
+                                                    row.cursor_pointer()
+                                                        .hover(|s| s.bg(ui::surface_hover()))
+                                                        .when(i == cursor, |s| {
+                                                            s.bg(ui::surface_hover())
+                                                        })
+                                                })
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .font_family(ui::mono())
+                                                        .text_size(ui::code_rems(12.))
+                                                        .text_color(if pending {
+                                                            ui::faint()
+                                                        } else {
+                                                            ui::accent()
+                                                        })
+                                                        .child(format!("/{name}")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .text_ellipsis()
+                                                        .whitespace_nowrap()
+                                                        .text_size(rems(12. / 16.))
+                                                        .text_color(if pending {
+                                                            ui::faint()
+                                                        } else {
+                                                            ui::muted()
+                                                        })
+                                                        .child(description),
+                                                )
+                                                // Pending commands are visible but disabled.
+                                                .when(pending, |row| {
+                                                    row.child(div().flex_shrink_0().child(
+                                                        ui::chip(
+                                                            language::text(
+                                                                cx,
+                                                                "session.slash.soon",
+                                                            ),
+                                                            ui::faint(),
+                                                        ),
+                                                    ))
+                                                })
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.pick_command(&name, window, cx)
+                                                    },
+                                                ))
+                                        },
+                                    )),
+                            )
+                            .vertical_scrollbar(&self.live.slash_scroll),
                     ),
             )
             .into_any_element(),

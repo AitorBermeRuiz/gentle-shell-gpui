@@ -11,6 +11,7 @@ use gpui_kit::*;
 
 use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 use super::{Leave, ProfilesView};
 
@@ -87,7 +88,7 @@ impl Render for ProfilesView {
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .p_4()
                         .child(if self.selected.is_some() {
                             self.render_table(cx).into_any_element()

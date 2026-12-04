@@ -22,6 +22,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::panel::{Body, CHROME, MAX_HEIGHT, PanelView};
+use crate::shared::ui::ScrollArea as _;
 use crate::shared::{language, ui};
 
 /// The file list's width (px at 100 %), shown with two files or more.
@@ -626,7 +627,7 @@ impl PanelView {
             .w(rems(FILES_W / 16.))
             .flex_shrink_0()
             .h_full()
-            .overflow_y_scroll()
+            .scroll_y()
             .p_1p5()
             .gap_0p5()
             .bg(ui::well())

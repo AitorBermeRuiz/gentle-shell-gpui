@@ -15,6 +15,7 @@ use gpui_kit::*;
 use serde_json::json;
 
 use super::{SessionEvent, SessionView};
+use crate::shared::ui::ScrollArea as _;
 use crate::shared::{language, ui};
 
 pub(crate) struct ForkEvent;
@@ -438,7 +439,7 @@ impl Render for ForkView {
                         .flex_1()
                         .min_h_0()
                         .max_h(rems(340. / 16.))
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .px_4()
                         .pb_3()
                         .child(list),

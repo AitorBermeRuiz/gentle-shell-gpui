@@ -11,6 +11,7 @@ use gpui_kit::*;
 use super::{Mode, ProvidersEvent, ProvidersView};
 use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 /// Rounded initial badge for a provider.
 pub(super) fn badge(name: &str, signed_in: bool) -> Div {
@@ -246,7 +247,7 @@ impl Render for ProvidersView {
                             .id("providers-body")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
+                            .scroll_y()
                             .p_4()
                             .child(body),
                     )

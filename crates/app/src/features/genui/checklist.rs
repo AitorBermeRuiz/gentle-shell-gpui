@@ -20,6 +20,7 @@ use gpui_kit::*;
 
 use super::motion;
 use super::panel::{Body, CHROME, MAX_HEIGHT, PanelView};
+use crate::shared::ui::ScrollArea as _;
 use crate::shared::{language, ui};
 
 /// A row's height and a sub-item's indent (px at 100 %).
@@ -674,7 +675,7 @@ impl PanelView {
         v_flex()
             .id("genui-checklist")
             .size_full()
-            .overflow_y_scroll()
+            .scroll_y()
             .py_1p5()
             .on_mouse_move(cx.listener(Self::drag_row))
             .on_mouse_up(

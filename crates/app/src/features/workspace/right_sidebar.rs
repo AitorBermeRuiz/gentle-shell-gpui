@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::shared::language;
+use crate::shared::ui::ScrollArea as _;
 
 pub(super) const ACTIVITY_BAR_WIDTH: f32 = 42.;
 
@@ -728,13 +729,14 @@ impl Workspace {
             .collect::<Vec<_>>();
         rail.child(
             v_flex()
-                .id(scroll_id)
                 .flex_1()
                 .min_h_0()
                 .w_full()
                 .items_center()
                 .gap_1()
-                .overflow_y_scroll()
+                .scroll_y()
+                // Both rails come from here: each keeps its own position.
+                .id(scroll_id)
                 .children(
                     profile
                         .rail_tools(placement, false)

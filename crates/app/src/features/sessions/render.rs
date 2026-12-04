@@ -12,6 +12,7 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::shared::ui::ScrollArea as _;
 use crate::shared::{language, ui};
 
 use super::view::Row;
@@ -480,7 +481,7 @@ impl Render for SessionsView {
                         .id("sessions-body")
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .px_2()
                         .pb_3()
                         .child(self.render_list(cx)),

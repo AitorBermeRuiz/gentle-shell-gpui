@@ -309,6 +309,7 @@ There is no Hidden setting for tabs. A legacy hidden preference restores its sav
 ### Dense lists, trees and graphs
 
 - Use scrolling or virtualization for long content. Keep headers and essential actions outside the scrolling body. Constrain widths and heights at the actual container, including nested scroll areas.
+- Every scroll container whose content can run past its height shows the window's scrollbar, so there is always a sign that more sits below and how long it is. An area that keeps no scroll handle of its own uses `ui::ScrollArea` (`.scroll_y()` in place of `overflow_y_scroll()`, `.scroll_xy()` for both axes); one that keeps a handle (a picker that scrolls to its cursor, a page that jumps to a section) tracks it and gets `.vertical_scrollbar(&handle)` on a `relative()` parent, as Engram does. Either way the bar follows the theme's scrollbar mode, shows nothing when the content fits, and dragging its thumb scrolls only its own area. A strip that only overflows sideways (the pinned surfaces' tabs, History's columns in a narrow pane) keeps the wheel without a bar.
 - Allocate decorative or structural columns to the relevant visible data. For a Git graph, keep commit nodes readable and connections aligned across visible rows. Do not reserve the widest lane count of unrelated history for every row or compress all nodes until unreadable.
 - Preserve the underlying data and default history scope. Compacting the presentation is not a reason to hide commits, collapse branches or change filters without an explicit user choice. If a dense graph still needs more space, offer scrolling or a larger view. Retain relevant connections and avoid implying relationships that are not in the data.
 - Keep the primary label readable, align repeated metadata, and provide the full value of clipped branch names, tags and paths through a reachable detail or tooltip. Use a second line when it improves readability without making the list unstable.
@@ -446,13 +447,13 @@ backdrop.occlude().child(ui::pop_in(
                 .child(Button::new("usage-close").ghost().xsmall().icon(Icon::new(IconName::X))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(UsageEvent::Close)))),
         )
-        .child(div().id("usage-body").flex_1().min_h_0().overflow_y_scroll().p_4().child(body))
+        .child(div().id("usage-body").flex_1().min_h_0().scroll_y().p_4().child(body))
         .child(footer),
 ))
 ```
 
 - Header, in this order: `small` icon in `muted`, `text_base SEMIBOLD` title, subtitle that takes the remaining space and truncates, optional actions (spinner, count chip, `segmented`, `ghost().xsmall()` buttons with tooltip) and the close X (`ghost().xsmall()` with `IconName::X`). No `esc` badge in the header: Esc closes every screen anyway.
-- The body is the only part that scrolls (`flex_1().min_h_0().overflow_y_scroll()` with an id).
+- The body is the only part that scrolls (`flex_1().min_h_0().scroll_y()` with an id), under the window's scrollbar (see [Dense lists, trees and graphs](#dense-lists-trees-and-graphs)).
 - The view does not handle Esc: it emits its `Close` event and the `Workspace` removes it (`on_close_overlay`). The veil uses `.occlude()` so clicks do not pass through to what is behind; only the palette closes on a click on the veil.
 - Screens open below the title bar (`Workspace::render` places them under its 36 px), so its buttons stay usable: a screen button opens its screen in place of the current one, and the open screen's button shows selected and closes it. Only the welcome and onboarding cover the whole window.
 
@@ -608,7 +609,7 @@ Typical screen footer: `h_flex().px_4().py_3().gap_2().border_t_1().border_color
 1. The view lives in its feature (`features/<name>/`); anything generic used by more than one feature goes to `shared/ui.rs`, not to the view.
 2. `ui::screen(Some(width))` (640–820) or `None`, wrapped in `ui::pop_in("<name>-screen", ..)` and with `.occlude()` on the veil.
 3. Header with `screen_header`: `muted` icon, `text_base SEMIBOLD` title, truncated subtitle, `ghost().xsmall()` actions with tooltip, and the close X; the view emits `Close` and the `Workspace` handles it.
-4. Scrollable body with an id; groups in `card()` with `section_label`; fields with `field()` + `Input::appearance(false)`; toggles with `segmented`.
+4. Scrollable body with an id and the window's scrollbar (`ui::ScrollArea::scroll_y`); groups in `card()` with `section_label`; fields with `field()` + `Input::appearance(false)`; toggles with `segmented`.
 5. Loading, empty and error states with the shapes above; nothing stays blank while reading.
 6. Footer with secondary `ghost` buttons on the left and a single `primary` on the right; `.loading` and `.disabled` reflect work in progress.
 7. New icons added to `ExtraIcons`.

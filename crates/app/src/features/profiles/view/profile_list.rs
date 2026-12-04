@@ -13,6 +13,7 @@ use gpui_kit::*;
 use crate::features::profiles::{Leave, NameMode, ProfilesView};
 use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 impl ProfilesView {
     pub(super) fn render_profile_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -68,7 +69,7 @@ impl ProfilesView {
                     .id("profiles-list")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .scroll_y()
                     .px_2()
                     .pb_2()
                     .child(

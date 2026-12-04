@@ -13,6 +13,7 @@
 use super::super::menu::WorkspaceMenuSource;
 use super::*;
 use crate::shared::language;
+use crate::shared::ui::ScrollArea as _;
 
 // Tiles are smaller than the rail and centered in it, so the column keeps
 // a margin on each side and a badge on a tile's corner stays inside it.
@@ -51,7 +52,7 @@ impl Workspace {
             .id("compact-workspaces")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .scroll_y()
             .w_full()
             .items_center()
             .px(rems(RAIL_INSET / 16.))

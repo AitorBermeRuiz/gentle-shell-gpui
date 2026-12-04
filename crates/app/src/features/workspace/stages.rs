@@ -15,6 +15,7 @@ use crate::shared::language;
 use gentle_core::browser::CardLayout;
 use gentle_core::web::same_page;
 use gpui_kit::component::popover::{Popover, PopoverState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Selectable};
 
 /// One web page, shown (floating, or docked in the window's right column) or
@@ -1066,20 +1067,26 @@ fn tray_panel(
                     ),
             )
     });
+    let scroll = keys.scroll(cx);
     let panel = v_flex()
         .w_full()
         .font_family(cx.theme().font_family.clone())
         .child(header)
         .child(div().h(px(1.)).bg(ui::border()))
         .child(
-            v_flex()
-                .id("instances-list")
-                .max_h(rems(420. / 16.))
-                .overflow_y_scroll()
-                .track_scroll(&keys.scroll(cx))
-                .px_1()
-                .py_1()
-                .children(rows),
+            div()
+                .relative()
+                .child(
+                    v_flex()
+                        .id("instances-list")
+                        .max_h(rems(420. / 16.))
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
+                        .px_1()
+                        .py_1()
+                        .children(rows),
+                )
+                .vertical_scrollbar(&scroll),
         );
     keys.list(panel, ids.len(), move |i, state, window, cx| {
         state.dismiss(window, cx);

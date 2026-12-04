@@ -9,6 +9,7 @@ use gpui_kit::*;
 
 use super::credentials::CardState;
 use super::{StatsSource, StatsState, Tab, UsageEvent, UsageState, UsageView};
+use crate::shared::ui::ScrollArea as _;
 use crate::shared::{language, ui};
 
 mod stats;
@@ -161,7 +162,7 @@ impl Render for UsageView {
                         .id("usage-body")
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .p_4()
                         .child(body),
                 )

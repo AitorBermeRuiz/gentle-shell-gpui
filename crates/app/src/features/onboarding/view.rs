@@ -14,6 +14,7 @@ use crate::features::setup::{Check, Fix, Need, Status};
 use crate::shared::banner::pixel_rose;
 use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 /// Install output lines a running row shows.
 const LOG_LINES: usize = 8;
@@ -490,7 +491,7 @@ impl Render for OnboardingView {
                             .id("onboarding-body")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
+                            .scroll_y()
                             .child(self.render_hero(cx))
                             .child(body),
                     )

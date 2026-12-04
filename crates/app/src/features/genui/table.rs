@@ -13,6 +13,7 @@ use gentle_core::genui::table::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -42,6 +43,8 @@ pub(super) struct TableState {
     pub filter: Option<Entity<InputState>>,
     pub filter_text: String,
     pub editing: Option<CellEdit>,
+    /// The rows' scroll, which their scrollbar tracks too.
+    pub scroll: UniformListScrollHandle,
     _filter_subscription: Option<Subscription>,
 }
 
@@ -53,6 +56,7 @@ impl TableState {
             filter: None,
             filter_text: String::new(),
             editing: None,
+            scroll: UniformListScrollHandle::new(),
             _filter_subscription: None,
         }
     }
@@ -321,6 +325,7 @@ impl PanelView {
         };
         let table = s.edits.working();
         let visible = s.visible();
+        let scroll = s.scroll.clone();
         let selectable = table.selectable;
         let flexible = !table.columns.iter().any(|c| c.kind == ColumnType::Text);
         let all_selected = !visible.is_empty()
@@ -443,6 +448,7 @@ impl PanelView {
                         .collect::<Vec<_>>()
                 }),
             )
+            .track_scroll(&scroll)
             .flex_1()
             .min_h_0()
             .into_any_element()
@@ -451,7 +457,16 @@ impl PanelView {
             .size_full()
             .child(toolbar)
             .child(header)
-            .child(rows)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(rows)
+                    .vertical_scrollbar(&scroll),
+            )
             .into_any_element()
     }
 

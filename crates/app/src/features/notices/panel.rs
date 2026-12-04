@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::PopoverState;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -255,14 +256,20 @@ pub(super) fn panel(
                         .when(!notice.read, |d| d.bg(ui::petal())),
                 )
         });
-        v_flex()
-            .id("notices-list")
-            .max_h(rems(420. / 16.))
-            .overflow_y_scroll()
-            .track_scroll(&keys.scroll(cx))
-            .px_1()
-            .pb_1()
-            .children(rows)
+        let scroll = keys.scroll(cx);
+        div()
+            .relative()
+            .child(
+                v_flex()
+                    .id("notices-list")
+                    .max_h(rems(420. / 16.))
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .px_1()
+                    .pb_1()
+                    .children(rows),
+            )
+            .vertical_scrollbar(&scroll)
             .into_any_element()
     };
 

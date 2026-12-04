@@ -5,6 +5,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -119,12 +120,19 @@ impl Render for SettingsView {
                                 )
                                 .child(
                                     div()
-                                        .id("settings-body")
+                                        .relative()
                                         .flex_1()
                                         .min_h_0()
-                                        .overflow_y_scroll()
-                                        .track_scroll(&self.body_scroll)
-                                        .child(body),
+                                        .child(
+                                            div()
+                                                .id("settings-body")
+                                                .debug_selector(|| "settings-body".into())
+                                                .size_full()
+                                                .overflow_y_scroll()
+                                                .track_scroll(&self.body_scroll)
+                                                .child(body),
+                                        )
+                                        .vertical_scrollbar(&self.body_scroll),
                                 ),
                         ),
                 ),

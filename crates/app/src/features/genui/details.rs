@@ -9,12 +9,13 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, Sizable as _, h_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::diagram::{DiagramView, Selection};
 use super::view::{node_icon, node_tone, status_color};
+use crate::shared::ui::ScrollArea as _;
 use crate::shared::{language, ui};
 
 impl DiagramView {
@@ -66,20 +67,12 @@ impl DiagramView {
                     .child(label),
             )
         };
-        let mut panel = ui::island(cx)
+        let mut panel = v_flex()
             .id("genui-details")
-            .absolute()
-            .top_2()
-            .right_2()
-            .w(rems(260. / 16.))
             .max_h(rems(320. / 16.))
-            .overflow_y_scroll()
+            .scroll_y()
             .p_3()
-            .gap_2()
-            .flex()
-            .flex_col()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation());
+            .gap_2();
         let weak = cx.entity().downgrade();
         let mut actions = h_flex().gap_1().flex_wrap();
         match selection {
@@ -435,7 +428,17 @@ impl DiagramView {
                         });
             }
         }
-        Some(panel.child(actions).into_any_element())
+        Some(
+            ui::island(cx)
+                .absolute()
+                .top_2()
+                .right_2()
+                .w(rems(260. / 16.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .child(panel.child(actions))
+                .into_any_element(),
+        )
     }
 }
 
