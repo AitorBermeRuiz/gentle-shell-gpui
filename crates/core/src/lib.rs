@@ -12,6 +12,7 @@ pub mod canvas;
 pub mod commands;
 pub mod contrast;
 pub mod credits;
+pub mod design_board;
 pub mod devices;
 pub mod diagnostics;
 pub mod display_server;
