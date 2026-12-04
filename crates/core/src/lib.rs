@@ -53,6 +53,7 @@ pub mod sessions;
 pub mod setup;
 pub mod system_open;
 pub mod text;
+pub mod theme_decorations;
 pub mod todo_view;
 pub mod tools;
 pub mod tower;
