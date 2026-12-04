@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use gentle_core::interface_size;
 use gentle_core::panel_borders::PanelBorders;
+use gentle_core::theme_decorations::ThemeDecorations;
 use gentle_core::typing_kisses::TypingKisses;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -38,6 +39,22 @@ fn kisses_summary_key(choice: TypingKisses) -> &'static str {
     match choice {
         TypingKisses::Auto => "settings.appearance.theme.typing_kisses_summary_auto",
         TypingKisses::Off => "settings.appearance.theme.typing_kisses_summary_off",
+    }
+}
+
+/// What each decorations choice is called, as the catalog key of its label.
+fn decorations_key(choice: ThemeDecorations) -> &'static str {
+    match choice {
+        ThemeDecorations::Shown => "settings.toggle.show",
+        ThemeDecorations::Hidden => "settings.toggle.hide",
+    }
+}
+
+/// One line next to the decorations choice, as the catalog key of its summary.
+fn decorations_summary_key(choice: ThemeDecorations) -> &'static str {
+    match choice {
+        ThemeDecorations::Shown => "settings.appearance.theme.decorations_summary_shown",
+        ThemeDecorations::Hidden => "settings.appearance.theme.decorations_summary_hidden",
     }
 }
 
@@ -245,13 +262,16 @@ impl SettingsView {
         let glass = state.glass;
         let size = state.interface_size;
         let active = state.active_theme().clone();
+        let decorations = backdrop::decorations(cx);
+        let shown = backdrop::shown(cx);
         // Blur softens the theme's own picture or scene; a sky gradient is
         // already soft, and without a backdrop there is nothing to blur.
-        let blurrable = active
-            .background
-            .as_ref()
-            .is_some_and(|b| b.image.is_some() || b.scene.is_some());
-        let blur_note = match active.background.as_ref() {
+        let blurrable = shown.is_some_and(|b| b.image.is_some() || b.scene.is_some());
+        let moves = shown.is_some_and(backdrop::Backdrop::moves);
+        let blur_note = match shown {
+            None if active.background.is_some() => {
+                language::text(cx, "settings.appearance.theme.blur_hidden")
+            }
             _ if !blurrable => language::text(cx, "settings.appearance.theme.blur_none"),
             Some(b) if b.scene.is_some() && b.image.is_none() => {
                 language::text(cx, "settings.appearance.theme.blur_scene")
@@ -291,6 +311,43 @@ impl SettingsView {
             language::text(cx, "settings.appearance.theme.opacity_hint"),
             true,
         ))
+        // Only a theme with decorations has something to hide.
+        .when(active.background.is_some(), |d| {
+            let labels: Vec<String> = ThemeDecorations::ALL
+                .iter()
+                .map(|choice| language::text(cx, decorations_key(*choice)))
+                .collect();
+            d.child(
+                h_flex()
+                    .pb_2()
+                    .gap_3()
+                    .items_start()
+                    .child(
+                        div()
+                            .w(rems(120. / 16.))
+                            .text_sm()
+                            .text_color(ui::muted())
+                            .child(language::text(cx, "settings.appearance.theme.decorations")),
+                    )
+                    .child(ui::segmented(
+                        "theme-decorations",
+                        &labels,
+                        ThemeDecorations::ALL.iter().position(|c| *c == decorations),
+                        cx.listener(|_, index: &usize, _, cx| {
+                            backdrop::set_decorations(ThemeDecorations::ALL[*index], cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(ui::faint())
+                            .child(language::text(cx, decorations_summary_key(decorations))),
+                    ),
+            )
+        })
         .child(interface_size_row(size, cx))
         .child(div().pt_1().pb_1().child(ui::section_label(language::text(
             cx,
@@ -299,80 +356,69 @@ impl SettingsView {
         // Above the rows, so a picker opening below never covers it.
         .child(self.reading_desk(cx))
         .children(self.fonts_rows(cx))
-        .when(
-            active
-                .background
-                .as_ref()
-                .is_some_and(backdrop::Backdrop::moves),
-            |d| {
-                let motion = backdrop::motion(cx);
-                let labels: Vec<String> = backdrop::Motion::ALL
-                    .iter()
-                    .map(|m| language::text(cx, m.label_key()))
-                    .collect();
-                let motion_tooltip =
-                    language::text(cx, "settings.appearance.theme.scene_motion_tooltip");
-                // What the choice does, or why
-                // the power state overrides it; the rules sit in the tooltip.
-                let note = language::text(
-                    cx,
-                    backdrop::power_note_key(cx).unwrap_or_else(|| motion.summary_key()),
-                );
-                d.child(
-                    h_flex()
-                        .pb_2()
-                        .gap_3()
-                        .child(
-                            div()
-                                .w(rems(120. / 16.))
-                                .text_sm()
-                                .text_color(ui::muted())
-                                .child(language::text(
-                                    cx,
-                                    "settings.appearance.theme.scene_motion",
-                                )),
-                        )
-                        .child(ui::segmented(
-                            "backdrop-motion",
-                            &labels,
-                            backdrop::Motion::ALL.iter().position(|m| *m == motion),
-                            cx.listener(|_, index: &usize, _, cx| {
-                                backdrop::set_motion(backdrop::Motion::ALL[*index], cx);
-                                cx.notify();
-                            }),
-                        ))
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .items_start()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .text_color(ui::faint())
-                                        .child(note),
-                                )
-                                .child(
-                                    // Informational only: no click, just the tooltip.
-                                    div()
-                                        .id("backdrop-motion-info")
-                                        .flex_none()
-                                        .child(
-                                            Icon::new(IconName::Info)
-                                                .xsmall()
-                                                .text_color(ui::faint()),
-                                        )
-                                        // Three short lines: the tooltip has no width of its own.
-                                        .tooltip(move |window, cx| {
-                                            ui::tooltip(motion_tooltip.clone()).build(window, cx)
-                                        }),
-                                ),
-                        ),
-                )
-            },
-        )
+        .when(moves, |d| {
+            let motion = backdrop::motion(cx);
+            let labels: Vec<String> = backdrop::Motion::ALL
+                .iter()
+                .map(|m| language::text(cx, m.label_key()))
+                .collect();
+            let motion_tooltip =
+                language::text(cx, "settings.appearance.theme.scene_motion_tooltip");
+            // What the choice does, or why
+            // the power state overrides it; the rules sit in the tooltip.
+            let note = language::text(
+                cx,
+                backdrop::power_note_key(cx).unwrap_or_else(|| motion.summary_key()),
+            );
+            d.child(
+                h_flex()
+                    .pb_2()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(rems(120. / 16.))
+                            .text_sm()
+                            .text_color(ui::muted())
+                            .child(language::text(cx, "settings.appearance.theme.scene_motion")),
+                    )
+                    .child(ui::segmented(
+                        "backdrop-motion",
+                        &labels,
+                        backdrop::Motion::ALL.iter().position(|m| *m == motion),
+                        cx.listener(|_, index: &usize, _, cx| {
+                            backdrop::set_motion(backdrop::Motion::ALL[*index], cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_start()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(ui::faint())
+                                    .child(note),
+                            )
+                            .child(
+                                // Informational only: no click, just the tooltip.
+                                div()
+                                    .id("backdrop-motion-info")
+                                    .flex_none()
+                                    .child(
+                                        Icon::new(IconName::Info).xsmall().text_color(ui::faint()),
+                                    )
+                                    // Three short lines: the tooltip has no width of its own.
+                                    .tooltip(move |window, cx| {
+                                        ui::tooltip(motion_tooltip.clone()).build(window, cx)
+                                    }),
+                            ),
+                    ),
+            )
+        })
         .child({
             let choice = crate::shared::kisses::typing(cx);
             let labels: Vec<String> = TypingKisses::ALL

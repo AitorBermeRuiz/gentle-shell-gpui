@@ -4,7 +4,8 @@
 //! the window's transparency.
 //!
 //! The scene moves only while the window is focused, and holds still with
-//! reduced motion or a speed of 0.
+//! reduced motion or a speed of 0. With the decorations hidden
+//! ([`ThemeDecorations`]) nothing draws and no scene runs.
 
 mod effects;
 pub mod model;
@@ -15,6 +16,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use gentle_core::theme_decorations::{self, ThemeDecorations};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -217,6 +219,10 @@ struct MotionChoice(Motion);
 
 impl Global for MotionChoice {}
 
+struct DecorationsChoice(ThemeDecorations);
+
+impl Global for DecorationsChoice {}
+
 /// The machine's power state, polled every [`POWER_POLL`].
 struct PowerNow(Power);
 
@@ -225,10 +231,13 @@ impl Global for PowerNow {}
 /// How often the power state is read again.
 const POWER_POLL: Duration = Duration::from_secs(20);
 
-/// Read the saved motion choice, and keep following the power state.
+/// Read the saved motion and decorations choices, and keep following the
+/// power state.
 pub fn init(cx: &mut App) {
-    let saved = crate::shared::themes::store_path()
-        .and_then(|path| crate::shared::themes::read_key(&path, Motion::KEY))
+    let store = crate::shared::themes::store_path();
+    let saved = store
+        .as_ref()
+        .and_then(|path| crate::shared::themes::read_key(path, Motion::KEY))
         .and_then(|value| {
             let name = value.as_str()?.to_string();
             Motion::ALL
@@ -237,6 +246,12 @@ pub fn init(cx: &mut App) {
         })
         .unwrap_or_default();
     cx.set_global(MotionChoice(saved));
+    let decorations = store
+        .as_ref()
+        .and_then(|path| crate::shared::themes::read_key(path, theme_decorations::KEY));
+    cx.set_global(DecorationsChoice(ThemeDecorations::from_json(
+        decorations.as_ref(),
+    )));
     cx.set_global(PowerNow(power::current()));
     cx.spawn(async move |cx| {
         loop {
@@ -307,10 +322,45 @@ pub fn set_motion(motion: Motion, cx: &mut App) {
     }
 }
 
-/// The backdrop layer for the window, or `None` when the active theme has none.
+/// Whether themes draw their decorations, by the person's choice.
+pub fn decorations(cx: &App) -> ThemeDecorations {
+    cx.try_global::<DecorationsChoice>()
+        .map_or_else(ThemeDecorations::default, |d| d.0)
+}
+
+/// Choose and save whether themes draw their decorations. Hiding them
+/// stops the scene: the next frame no longer renders the layer that keeps it.
+pub fn set_decorations(choice: ThemeDecorations, cx: &mut App) {
+    cx.set_global(DecorationsChoice(choice));
+    cx.refresh_windows();
+    if let Some(path) = crate::shared::themes::store_path() {
+        cx.background_executor()
+            .spawn(async move {
+                let _ = crate::shared::themes::write_key(
+                    &path,
+                    theme_decorations::KEY,
+                    choice.to_json(),
+                );
+            })
+            .detach();
+    }
+}
+
+/// The active theme's backdrop as it draws now: `None` when the theme has
+/// none or its decorations are hidden.
+pub fn shown(cx: &App) -> Option<&Backdrop> {
+    decorations(cx)
+        .shown()
+        .then(|| cx.global::<Themes>().active_theme().background.as_ref())
+        .flatten()
+}
+
+/// The backdrop layer for the window, or `None` when the active theme has
+/// none or its decorations are hidden. Without the layer its keyed state
+/// leaves with the frame, and the scene thread with it.
 pub fn layer(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let backdrop = shown(cx)?.clone();
     let theme = cx.global::<Themes>().active_theme().clone();
-    let backdrop = theme.background.clone()?;
     let motion = motion_now(cx);
     let moving = motion != Motion::Still
         && backdrop.speed > 0.
