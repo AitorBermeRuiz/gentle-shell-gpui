@@ -210,20 +210,6 @@ pub fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Into the platform trash (the macOS Trash, the freedesktop trash, the
-/// Recycle Bin).
-pub fn trash(path: &Path) -> Result<(), String> {
-    #[allow(unused_mut)]
-    let mut context = trash::TrashContext::new();
-    // NSFileManager needs no Finder automation permission (and plays no sound).
-    #[cfg(target_os = "macos")]
-    trash::macos::TrashContextExtMacos::set_delete_method(
-        &mut context,
-        trash::macos::DeleteMethod::NsFileManager,
-    );
-    context.delete(path).map_err(|e| e.to_string())
-}
-
 fn remove_all(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path)?.is_dir() {
         fs::remove_dir_all(path)
