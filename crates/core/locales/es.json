@@ -1233,6 +1233,7 @@
   "genui.table.counts.selected.one": "seleccionada",
   "genui.table.counts.selected.other": "seleccionadas",
   "genui.form.all_at_once": "El agente recibe todas las respuestas juntas",
+  "genui.form.custom": "Otra respuesta…",
   "genui.form.edit_answers": "Editar respuestas",
   "genui.form.not_sent": "Todavía no se envió",
   "genui.form.problems.one": "respuesta necesita una corrección",
