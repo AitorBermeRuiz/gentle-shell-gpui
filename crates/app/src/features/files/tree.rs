@@ -24,7 +24,7 @@ use super::ops::{self, ClipMode};
 use super::refs::{RefsEvent, RefsView};
 use super::{FileDrag, file_icon, status_color};
 use crate::features::git::{self, GitSnapshot};
-use crate::platform::ides;
+use crate::platform::{ides, trash};
 use crate::shared::{language, themes, ui};
 
 const ROW_HEIGHT: f32 = 26.;
@@ -1000,7 +1000,7 @@ impl FileTreeView {
         self.run(
             vec![parent],
             move || {
-                ops::trash(&path)
+                trash::move_to_trash(&path)
                     .map(|_| path.clone())
                     .map_err(|e| format!("{could_not_move} “{}” {to_trash}: {e}", file_name(&path)))
             },

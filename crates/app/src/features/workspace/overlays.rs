@@ -705,7 +705,8 @@ impl Workspace {
             .as_ref()
             .map_or_else(|| self.root(), |t| t.read(cx).cwd().clone());
         let current = session.as_ref().and_then(|t| t.read(cx).session_file());
-        let view = cx.new(|cx| SessionsView::new(cwd, current, session, window, cx));
+        let open_tabs = self.open_conversations(cx);
+        let view = cx.new(|cx| SessionsView::new(cwd, current, session, open_tabs, window, cx));
         let subscription = cx.subscribe_in(
             &view,
             window,
@@ -738,9 +739,75 @@ impl Workspace {
                         ),
                     }
                 }
+                SessionsEvent::Renamed { files, name } => this.show_renamed(files, name, cx),
             },
         );
         self.show_overlay(Overlay::Sessions(view), subscription, window, cx);
+    }
+
+    /// Every conversation a tab of this window shows, in every workspace:
+    /// built panes with their agent (a canvas keeps its floating agent's
+    /// file), and the saved panes of tabs not built yet.
+    fn open_conversations(&self, cx: &App) -> Vec<OpenTab> {
+        let mut open: Vec<OpenTab> = self
+            .panes
+            .values()
+            .filter_map(|pane| match &pane.session {
+                Some(session) => session.read(cx).session_file().map(|file| OpenTab {
+                    file,
+                    session: Some(session.clone()),
+                }),
+                None => pane.session_file.clone().map(|file| OpenTab {
+                    file,
+                    session: None,
+                }),
+            })
+            .collect();
+        for tab in self.spaces.iter().flat_map(|space| &space.tabs) {
+            if let Some(saved) = tab.state.unbuilt() {
+                open.extend(saved.layout.leaves().into_iter().filter_map(|pane| {
+                    pane.session.map(|file| OpenTab {
+                        file,
+                        session: None,
+                    })
+                }));
+            }
+        }
+        open
+    }
+
+    /// The Sessions screen named a conversation in its file: the tabs that
+    /// show it without running it take that name (built ones at once, saved
+    /// ones on their tab until built).
+    fn show_renamed(&mut self, files: &[PathBuf], name: &str, cx: &mut Context<Self>) {
+        for session in self.sessions() {
+            let shown = session
+                .read(cx)
+                .session_file()
+                .is_some_and(|file| files.contains(&file));
+            if shown {
+                session.update(cx, |s, cx| s.renamed_on_disk(name.to_string(), cx));
+            }
+        }
+        for tab in self.spaces.iter_mut().flat_map(|space| &mut space.tabs) {
+            if let TabState::Unbuilt(saved) = &mut tab.state
+                && let Some(layout) = saved.layout.filter_map(&mut |pane| {
+                    let mut pane = pane.clone();
+                    if pane
+                        .session
+                        .as_ref()
+                        .is_some_and(|file| files.contains(file))
+                    {
+                        pane.title = Some(name.to_string());
+                    }
+                    Some(pane)
+                })
+            {
+                saved.layout = layout;
+            }
+        }
+        self.schedule_save(cx);
+        cx.notify();
     }
 
     fn open_fork(
