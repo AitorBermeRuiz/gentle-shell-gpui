@@ -590,7 +590,7 @@ mod tests {
         assert_eq!(
             entries,
             [
-                ("opencode-go", "month", 31, PlanStatus::Stale),
+                ("OpenCode Go", "month", 31, PlanStatus::Stale),
                 (
                     "Anthropic · Claude · max",
                     "5-hour limit",
