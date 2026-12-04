@@ -4,6 +4,8 @@ pub mod assets;
 pub mod backdrop;
 pub mod banner;
 pub mod data_dir;
+#[cfg(test)]
+mod design_tokens;
 pub mod diagnostics;
 pub mod floating;
 pub mod gentle_state;

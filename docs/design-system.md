@@ -16,6 +16,16 @@ These principles come from the current code. They are not aspirations. The [resp
 
 ## Color
 
+### Token board
+
+![Every built-in theme's design tokens, their contrast and a strip of components built from them](design-tokens.svg)
+
+[`design-tokens.svg`](design-tokens.svg) shows every Gentle Shell theme embedded in the catalog side by side: each public token over that theme's window with its value, the contrast of `fg`, `muted`, `faint` and `accent` on `panel`, `surface` and `popover_bg`, and buttons, fields, a chip, a card, a user message and a code well drawn from the tokens. It is generated, not drawn: `shared/design_tokens.rs` resolves each theme with the same `ui::Palette::new` the app paints with, at a fixed glass (transparency 0.6, blur 0, opacity 0: the macOS and Windows defaults, so the board is the same whichever system writes it), and `gentle_core::design_board` lays it out. Glass is shown over each theme's own background, standing in for the desktop. A test fails while the committed board differs from what the code resolves, so a change to a theme or to the palette math regenerates it in the same commit:
+
+```bash
+UPDATE_DESIGN_TOKENS=1 cargo test -p gentle-shell-gpui --bin gentle-shell-gpui design_tokens
+```
+
 ### Where colors come from
 
 ```text
