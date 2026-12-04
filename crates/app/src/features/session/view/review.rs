@@ -157,6 +157,8 @@ pub(super) fn review_chip(
                     let on_pick = on_pick.clone();
                     let id = scope.as_str();
                     h_flex()
+                        // An id, so the row lights up as the pointer enters it.
+                        .id(SharedString::from(format!("review-row-{id}")))
                         .w_full()
                         .gap_3()
                         .px_2()

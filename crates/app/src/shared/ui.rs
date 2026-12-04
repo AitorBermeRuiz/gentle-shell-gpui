@@ -1321,7 +1321,13 @@ pub fn spring(t: f32) -> f32 {
 
 /// Fade and rise into place once, when first rendered. It slides with
 /// `relative().top()`, like [`pop_in`], so the rows around it don't move.
-pub fn appear(id: impl Into<ElementId>, element: Div) -> AnimationElement<Div> {
+/// Takes a row with an id too: a row with a `hover` style needs one, since
+/// GPUI redraws on the pointer entering or leaving only an element that keeps
+/// state (an id); without it the highlight waits for an unrelated redraw.
+pub fn appear<E: Styled + IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    element: E,
+) -> AnimationElement<E> {
     element.with_animation(
         id,
         Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),

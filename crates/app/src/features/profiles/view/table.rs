@@ -37,6 +37,8 @@ impl ProfilesView {
         };
         let custom = self.custom_target.as_deref() == Some(key);
         let row = v_flex()
+            // An id, so the row lights up as the pointer enters it.
+            .id(SharedString::from(format!("route-row-{key}")))
             .rounded_lg()
             .hover(|s| s.bg(ui::surface_hover()))
             .when(custom, |d| d.bg(ui::raised()))

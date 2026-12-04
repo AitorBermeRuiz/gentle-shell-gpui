@@ -122,6 +122,8 @@ impl ProvidersView {
                     .map(|s| format!("{} {s}", language::text(cx, "providers.row.via_prefix")))
             });
         let row = h_flex()
+            // An id, so the row lights up as the pointer enters it.
+            .id(SharedString::from(format!("provider-row-{}", provider.id)))
             .px_2()
             .py_1p5()
             .gap_3()
