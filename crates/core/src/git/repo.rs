@@ -4,6 +4,7 @@
 //! every operating system.
 
 use super::refs::Worktree;
+use crate::paths::{normalize, same, strip_dir};
 
 /// The repository's top level, shortened with `~` under `home`, when `root`
 /// is a folder strictly inside it; `None` when `root` is the top level itself
@@ -68,39 +69,6 @@ pub fn containing_worktree<'a>(
         })
         .max_by_key(|(depth, _)| *depth)
         .map(|(_, tree)| tree)
-}
-
-/// Forward slashes, no `\\?\` prefix, no trailing slash (`/` becomes empty).
-fn normalize(path: &str) -> String {
-    // A backslash separates folders only in a Windows path (a drive letter or
-    // `\\`); on Unix it is part of a name.
-    let windows = path.starts_with("\\\\")
-        || matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic());
-    let path = if windows {
-        path.replace('\\', "/")
-    } else {
-        path.to_string()
-    };
-    let path = match path.strip_prefix("//?/UNC/") {
-        Some(share) => format!("//{share}"),
-        None => path.strip_prefix("//?/").unwrap_or(&path).to_string(),
-    };
-    path.trim_end_matches('/').to_string()
-}
-
-fn same(a: &str, b: &str, ignore_case: bool) -> bool {
-    if ignore_case {
-        a.eq_ignore_ascii_case(b)
-    } else {
-        a == b
-    }
-}
-
-/// What follows `dir/` in `path`, when `path` is strictly inside `dir`.
-fn strip_dir<'a>(path: &'a str, dir: &str, ignore_case: bool) -> Option<&'a str> {
-    let head = path.get(..dir.len())?;
-    let rest = path[dir.len()..].strip_prefix('/')?;
-    (same(head, dir, ignore_case) && !rest.is_empty()).then_some(rest)
 }
 
 #[cfg(test)]

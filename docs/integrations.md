@@ -104,6 +104,8 @@ It also publishes `%LOCALAPPDATA%\Microsoft\WindowsApps\gentle-shell.cmd` (on th
 
 gentle-ai is what updates and repairs this install, so for it (`managed_by_gentle_ai`): Setup & requirements turns the Gentle Shell and Companion setup fixes into "Open terminal" with `gentle-ai` (a launcher without a version shows its own error there too). An incomplete managed install, not recognized as one, gets Retry with the refusal and diagnostics described below. It reports Node.js and Go as provided by the install, and Settings offers no `gentle-shell upgrade` (nor writes the update check into its `config\gentle-shell.json`, which gentle-ai verifies). Gentle AI itself is the package-local `gentle-pi\.gentle-ai\v<pin>\gentle-ai.exe`; the Companion setup check reads its pin from that package and the provisioning marker from `config\gentle-shell.json`.
 
+No tab works inside this folder, which its installer replaces whole: the first tab of a launch inside it (a shortcut may start the app there) opens the profile instead (`cli::launch_folder`), and a workspace root or tab folder an older build saved there (the install's `home` standing in for the profile turned `%LOCALAPPDATA%\Programs\Gentle Shell` into `<root>\home\AppData\Local\Programs\Gentle Shell`, a folder that never existed) comes back at the profile when `workspaces.json` loads, and such recent folders are forgotten (`workspaces::heal_installed_roots`). Folders compare as Windows does: letter case, either separator and the `\\?\` prefix don't matter (`gentle_core::paths::within`). A missing folder anywhere else still says so.
+
 ### Combined PATH
 
 | Function | What it does |
