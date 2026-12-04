@@ -13,7 +13,6 @@
 use super::super::menu::WorkspaceMenuSource;
 use super::*;
 use crate::shared::language;
-use crate::shared::ui::ScrollArea as _;
 
 // Tiles are smaller than the rail and centered in it, so the column keeps
 // a margin on each side and a badge on a tile's corner stays inside it.
@@ -48,11 +47,13 @@ impl Workspace {
         can_expand: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // No scrollbar: the 42 px rail leaves 7 px beside its 28 px tiles at
+        // 100 %, less than the kit's thumb with its inset, which would cover them.
         let mut list = v_flex()
             .id("compact-workspaces")
             .flex_1()
             .min_h_0()
-            .scroll_y()
+            .overflow_y_scroll()
             .w_full()
             .items_center()
             .px(rems(RAIL_INSET / 16.))
