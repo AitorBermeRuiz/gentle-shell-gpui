@@ -257,7 +257,7 @@ impl Workspace {
             PaletteAction::NewTerminalPane => self.split_with_kind(PaneKind::Terminal, window, cx),
             PaletteAction::MoveToNewTab => {
                 if let Some(pane) = self.focused_pane() {
-                    self.move_pane_to_new_tab(pane, window, cx)
+                    self.move_pane_to_new_tab(pane, None, window, cx)
                 }
             }
             PaletteAction::UnsplitTab => self.unsplit_tab(window, cx),

@@ -535,6 +535,10 @@ impl Workspace {
             .on_drop(cx.listener(move |this, drag: &TabDrag, window, cx| {
                 this.move_tab_to_workspace(drag.tab, index, window, cx);
             }))
+            .drag_over::<PaneDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
+            .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| {
+                this.drop_pane_on_workspace(drag.pane, index, window, cx);
+            }))
             .drag_over::<WorkspaceDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
             .on_drop(cx.listener(move |this, drag: &WorkspaceDrag, window, cx| {
                 this.move_workspace(drag.index, index, window, cx);
