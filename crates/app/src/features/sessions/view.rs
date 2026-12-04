@@ -12,13 +12,15 @@ use pi_rpc::desktop_rpc::{
 };
 
 use super::discovery::{find_session, list_sessions};
-use super::{Pending, Scope, SessionsEvent, SessionsView, Source};
+use super::{OpenTab, Pending, RowKey, Scope, SessionsEvent, SessionsView, Source};
 use crate::features::session::{
     READ_DECIDE_WAIT, ReadFailure, ReadOutcome, ReadRequest, ReadSupport, SessionView,
 };
 use crate::shared::language;
 
-fn same_file(a: &Path, b: &Path) -> bool {
+/// Whether `a` and `b` name the same file, also when spelled differently.
+/// Blocking when they differ (it resolves both): call off the UI thread.
+pub(super) fn same_file(a: &Path, b: &Path) -> bool {
     a == b || matches!((dunce::canonicalize(a), dunce::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
 
@@ -53,10 +55,20 @@ impl Row<'_> {
     }
 }
 
-/// A session to open, from either source.
+/// A session to open, rename or delete, from either source.
+#[derive(Clone)]
 pub(super) enum Target {
     File(Box<SessionSummary>),
     Shell(Box<SessionEntry>),
+}
+
+impl Target {
+    pub(super) fn key(&self) -> RowKey {
+        match self {
+            Target::File(session) => RowKey::File(session.path.clone()),
+            Target::Shell(entry) => RowKey::Shell(entry.id.clone()),
+        }
+    }
 }
 
 /// Who should list the sessions of `cwd`, given the agent tab (if any):
@@ -111,10 +123,12 @@ impl SessionsView {
         cwd: PathBuf,
         current_session_file: Option<PathBuf>,
         session: Option<Entity<SessionView>>,
+        open_tabs: Vec<OpenTab>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::empty(cwd, current_session_file, session, window, cx);
+        this.open_tabs = open_tabs;
         this.source = this.decide(cx);
         this.reload(cx);
         this
@@ -157,7 +171,10 @@ impl SessionsView {
             error: None,
             loading: false,
             filter,
+            open_tabs: Vec::new(),
+            renaming: None,
             _load: Task::ready(()),
+            _manage: Task::ready(()),
             _subscriptions: subscriptions,
         }
     }

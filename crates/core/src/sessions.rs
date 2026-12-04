@@ -1,12 +1,14 @@
 //! Session browser model: the summary shown for one Pi session file (title,
 //! search match, ordering), Pi's per-cwd session directory name, and the
 //! timestamp parsing/formatting the summaries use. [`branch`] rebuilds the
-//! conversation a session file resumes to.
+//! conversation a session file resumes to; [`manage`] renames and guards
+//! deleting one the way Pi's `/resume` does.
 
 use std::path::{Path, PathBuf};
 
 pub mod branch;
 pub mod fork;
+pub mod manage;
 
 /// What the browser shows for one session file.
 #[derive(Clone, Debug, PartialEq)]

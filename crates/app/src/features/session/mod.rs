@@ -594,6 +594,14 @@ impl SessionView {
         self.restored_title = title;
     }
 
+    /// Its conversation was named in the file while no backend of this tab
+    /// ran it (the Sessions screen renamed it): the tab shows that name, which
+    /// is the one its backend reads when it resumes the file.
+    pub fn renamed_on_disk(&mut self, name: String, cx: &mut Context<Self>) {
+        self.session_name = Some(name);
+        self.sync_chrome(cx);
+    }
+
     pub fn cwd(&self) -> &PathBuf {
         &self.cwd
     }
@@ -739,6 +747,17 @@ impl SessionView {
             .pending_session
             .clone()
             .or_else(|| self.session_file.clone())
+    }
+
+    /// The conversation file its running backend has open now: `None`
+    /// while the backend is not up or is still switching to another one.
+    /// Renaming that file goes through `set_session_name` ([`Self::rename`]),
+    /// so the backend keeps the name and the tab title follows.
+    pub fn live_session_file(&self) -> Option<&PathBuf> {
+        if self.process().is_none() || self.backend.pending_session.is_some() {
+            return None;
+        }
+        self.session_file.as_ref()
     }
 
     /// See the field: which conversation the tab shows, so the window can

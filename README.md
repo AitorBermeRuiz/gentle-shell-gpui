@@ -231,7 +231,7 @@ Categories: All, Commands, Workspaces, Tabs (every tab of every workspace, by ti
 
 ### Sessions (⌘⇧O) — Pick up any conversation
 
-Resume previous conversations for this project or any project; sessions from another project open in a new tab. ⌘N (Ctrl+N elsewhere) or the palette's **New session** starts a new session in a new agent tab of the same workspace, as ⌘T does, and never replaces the conversation you are in; the screen's **New session** button and `/new` start one in the active tab. With a Gentle Shell newer than 4.8 (its `main`), the active agent tab's Shell lists them itself (`list_sessions`, 50 at a time with **Load older sessions**) and opens one by id in that tab (`switch_session`); 4.8 and older keep reading the session files.
+Resume previous conversations for this project or any project; sessions from another project open in a new tab. Hover a row to rename it (✎, Enter saves, Esc cancels) or move it to the Trash (after a confirmation that names it); both work like the terminal's `/resume`, so Gentle Shell sees the same names and sessions. A session open in a tab, or running in another Gentle Shell, is not deleted until that tab or Gentle Shell is closed. ⌘N (Ctrl+N elsewhere) or the palette's **New session** starts a new session in a new agent tab of the same workspace, as ⌘T does, and never replaces the conversation you are in; the screen's **New session** button and `/new` start one in the active tab. With a Gentle Shell newer than 4.8 (its `main`), the active agent tab's Shell lists them itself (`list_sessions`, 50 at a time with **Load older sessions**) and opens one by id in that tab (`switch_session`); 4.8 and older keep reading the session files.
 
 ---
 
