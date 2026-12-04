@@ -162,6 +162,7 @@
   "settings.general.telemetry.enrollment_pending": "El envío empieza después del aviso de primer uso",
   "settings.general.telemetry.disabled_by": "Desactivado por",
   "settings.general.telemetry.update_needed": "Gentle Shell necesita una actualización para controlar esto.",
+  "settings.general.telemetry.open_a_tab": "Abre una pestaña de agente para ver o cambiar esto.",
   "settings.general.telemetry.binary_missing": "No se encontró gentle-ai, así que no se pudo leer la política de telemetría.",
   "settings.general.telemetry.timeout": "gentle-ai no respondió a tiempo.",
   "settings.general.telemetry.timeout_write": "gentle-ai no respondió a tiempo: puede que el cambio se haya aplicado o no. Se está leyendo la política de nuevo…",

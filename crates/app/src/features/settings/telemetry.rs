@@ -19,8 +19,8 @@ use super::layout::section;
 use crate::features::session::{ReadFailure, ReadOutcome, ReadRequest, ReadSupport, ReadTicket};
 use crate::shared::{language, ui};
 
-/// gentle-ai's own documentation, as the Gentle Shell README links it.
-const DOCS: &str = "https://gentle-ai-wiki.gentlemanprogramming.com/";
+/// gentle-ai's telemetry page: what is sent, what never is, and how to opt out.
+const DOCS: &str = "https://github.com/Gentleman-Programming/gentle-ai/blob/main/docs/telemetry.md";
 
 /// The row the derived fields ask for: which option is selected (0 Off, 1
 /// On), whether the selector is inert, and the sentence under it.
@@ -61,6 +61,8 @@ pub(super) fn row_of(state: &Telemetry, text: &dyn Fn(&'static str) -> String) -
 /// What General draws for the row.
 #[derive(Debug, PartialEq)]
 pub(super) enum Shown {
+    /// There is no agent tab: nobody to ask, so the row asks for one.
+    NoTab,
     /// The tab is still deciding, and nothing has been answered yet.
     Checking,
     /// The backend does not advertise the methods: the update notice, and no
@@ -70,15 +72,20 @@ pub(super) enum Shown {
     Reported(Row),
 }
 
-/// The row for this backend. A Shell that never decided shows the checking
-/// line instead of the update notice, so a starting tab never flashes it; a
-/// state already answered stays while the tab starts again.
+/// The row for this backend: `support` is `None` when there is no agent tab at
+/// all (nobody to ask, which is not a backend that lacks the methods). A Shell
+/// that never decided shows the checking line instead of the update notice, so
+/// a starting tab never flashes it; a state already answered stays while the
+/// tab starts again.
 pub(super) fn shown(
-    support: ReadSupport,
+    support: Option<ReadSupport>,
     refused: bool,
     state: Option<&Telemetry>,
     text: &dyn Fn(&'static str) -> String,
 ) -> Shown {
+    let Some(support) = support else {
+        return Shown::NoTab;
+    };
     if support == ReadSupport::Legacy || refused {
         return Shown::NeedsUpdate;
     }
@@ -294,24 +301,23 @@ impl SettingsView {
         let support = self
             .session
             .as_ref()
-            .map_or(ReadSupport::Legacy, |session| {
-                session.read(cx).read_support(DesktopMethod::GetTelemetry)
-            });
-        let drawing = {
+            .map(|session| session.read(cx).read_support(DesktopMethod::GetTelemetry));
+        let (drawing, note) = {
             let text = |key: &'static str| language::text(cx, key);
-            shown(
+            let drawing = shown(
                 support,
                 self.telemetry.unsupported,
                 self.telemetry.state.as_ref(),
                 &text,
-            )
+            );
+            let note = note_of(&drawing, &text);
+            (drawing, note)
         };
         let toggle = vec![
             language::text(cx, "settings.toggle.off"),
             language::text(cx, "settings.toggle.on"),
         ];
         let pending = self.telemetry.pending.is_some();
-        let note = note_of(&drawing, cx);
         // A locked policy is drawn inert: it is not clickable, and it is dimmed.
         let selector = match &drawing {
             Shown::Reported(row) => Some(div().when(row.locked, |d| d.opacity(0.5)).child(
@@ -356,13 +362,17 @@ impl SettingsView {
                 .when_some(self.telemetry.notice.clone(), |d, notice| {
                     d.child(div().text_xs().text_color(ui::danger()).child(notice))
                 })
+                // A row of its own, like the Gentle Shell section's folder
+                // links: a column would stretch the button and center it.
                 .child(
-                    Button::new("telemetry-docs")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::ExternalLink))
-                        .label(language::text(cx, "settings.general.telemetry.docs"))
-                        .on_click(|_, _, cx| cx.open_url(DOCS)),
+                    h_flex().child(
+                        Button::new("telemetry-docs")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::ExternalLink))
+                            .label(language::text(cx, "settings.general.telemetry.docs"))
+                            .on_click(|_, _, cx| cx.open_url(DOCS)),
+                    ),
                 )
                 .into_any_element(),
         )
@@ -370,16 +380,16 @@ impl SettingsView {
 }
 
 /// The sentence under the selector: the row's own, the update notice when
-/// there is no selector, or the checking line while the tab decides.
-fn note_of(shown: &Shown, cx: &App) -> Option<String> {
-    match shown {
-        Shown::Reported(row) => row.note.clone(),
-        Shown::NeedsUpdate => Some(language::text(
-            cx,
-            "settings.general.telemetry.update_needed",
-        )),
-        Shown::Checking => Some(language::text(cx, "settings.general.shell.checking")),
-    }
+/// there is no selector, the hint to open a tab when there is none, or the
+/// checking line while the tab decides.
+fn note_of(shown: &Shown, text: &dyn Fn(&'static str) -> String) -> Option<String> {
+    let key = match shown {
+        Shown::Reported(row) => return row.note.clone(),
+        Shown::NoTab => "settings.general.telemetry.open_a_tab",
+        Shown::NeedsUpdate => "settings.general.telemetry.update_needed",
+        Shown::Checking => "settings.general.shell.checking",
+    };
+    Some(text(key))
 }
 
 /// What a failed read or write says on the row.
@@ -398,7 +408,9 @@ mod tests {
     use pi_rpc::desktop_rpc::{DesktopErrorCode, DesktopRecord, SCHEMA, Telemetry, decode_payload};
     use serde_json::{Value, json};
 
-    use super::{Asked, Landed, Row, Shown, land, refusal_text, reread_after, row_of, shown};
+    use super::{
+        Asked, Landed, Row, Shown, land, note_of, refusal_text, reread_after, row_of, shown,
+    };
     use crate::features::session::{ReadFailure, ReadOutcome, ReadSupport};
 
     /// The text every sentence is drawn with in English.
@@ -485,11 +497,11 @@ mod tests {
     fn an_unadvertised_backend_asks_for_an_update() {
         let text = english();
         assert_eq!(
-            shown(ReadSupport::Legacy, false, None, &text),
+            shown(Some(ReadSupport::Legacy), false, None, &text),
             Shown::NeedsUpdate
         );
         assert_eq!(
-            shown(ReadSupport::NotReady, false, None, &text),
+            shown(Some(ReadSupport::NotReady), false, None, &text),
             Shown::Checking,
             "a starting tab is not a decision"
         );
@@ -497,7 +509,7 @@ mod tests {
             json!({"enabled": false, "source": "state", "reason": "disabled", "toggle": "off", "locked": false}),
         );
         assert_eq!(
-            shown(ReadSupport::Rpc, false, Some(&state), &text),
+            shown(Some(ReadSupport::Rpc), false, Some(&state), &text),
             Shown::Reported(Row {
                 selected: Some(0),
                 locked: false,
@@ -505,7 +517,7 @@ mod tests {
             })
         );
         assert_eq!(
-            shown(ReadSupport::NotReady, false, Some(&state), &text),
+            shown(Some(ReadSupport::NotReady), false, Some(&state), &text),
             Shown::Reported(Row {
                 selected: Some(0),
                 locked: false,
@@ -513,10 +525,51 @@ mod tests {
             }),
             "the last real state stays while the tab restarts"
         );
+        let update = shown(Some(ReadSupport::Rpc), true, None, &text);
         assert_eq!(
-            shown(ReadSupport::Rpc, true, None, &text),
+            update,
             Shown::NeedsUpdate,
             "a server that refused an advertised method is not asked again"
+        );
+        assert_eq!(
+            note_of(&update, &text),
+            Some("Gentle Shell needs an update to control this.".to_string())
+        );
+        assert_eq!(
+            note_of(&Shown::Checking, &text),
+            Some("Checking…".to_string())
+        );
+    }
+
+    /// With no agent tab there is nobody to ask: the note stays, a hint asks
+    /// for a tab, and no selector is offered, because there is no policy to
+    /// select.
+    #[test]
+    fn no_agent_tab_asks_for_one() {
+        let text = english();
+        let drawing = shown(None, false, None, &text);
+        assert_eq!(
+            drawing,
+            Shown::NoTab,
+            "no tab is its own case, not a backend without the methods"
+        );
+        assert_eq!(
+            note_of(&drawing, &text),
+            Some("Open an agent tab to see or change this.".to_string())
+        );
+        assert!(
+            !matches!(drawing, Shown::Reported(_)),
+            "no selector: there is no policy to select"
+        );
+        // A starting tab is not the same case, and neither is a backend
+        // without the methods.
+        assert_eq!(
+            shown(Some(ReadSupport::NotReady), false, None, &text),
+            Shown::Checking
+        );
+        assert_eq!(
+            shown(Some(ReadSupport::Legacy), false, None, &text),
+            Shown::NeedsUpdate
         );
     }
 
@@ -532,7 +585,7 @@ mod tests {
             Landed::State(answered.clone())
         );
         assert_eq!(
-            shown(ReadSupport::Rpc, false, Some(&answered), &english()),
+            shown(Some(ReadSupport::Rpc), false, Some(&answered), &english()),
             Shown::Reported(Row {
                 selected: Some(0),
                 locked: false,
@@ -588,7 +641,7 @@ mod tests {
             );
             assert_eq!(refusal_text(code, writing), Some(key), "{code}");
             assert_eq!(
-                shown(ReadSupport::Rpc, false, Some(&before), &english()),
+                shown(Some(ReadSupport::Rpc), false, Some(&before), &english()),
                 Shown::Reported(Row {
                     selected: Some(1),
                     locked: false,

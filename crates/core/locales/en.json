@@ -162,6 +162,7 @@
   "settings.general.telemetry.enrollment_pending": "Sending starts after the first-run notice",
   "settings.general.telemetry.disabled_by": "Disabled by",
   "settings.general.telemetry.update_needed": "Gentle Shell needs an update to control this.",
+  "settings.general.telemetry.open_a_tab": "Open an agent tab to see or change this.",
   "settings.general.telemetry.binary_missing": "gentle-ai was not found, so the telemetry policy could not be read.",
   "settings.general.telemetry.timeout": "gentle-ai did not answer in time.",
   "settings.general.telemetry.timeout_write": "gentle-ai did not answer in time: the change may or may not have applied. Reading the policy again…",
