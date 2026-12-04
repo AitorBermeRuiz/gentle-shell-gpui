@@ -1,12 +1,14 @@
 //! Rendering: the sessions screen (toolbar, scope toggle, footer) and the
-//! capped, filtered list of session rows, from the files or Gentle Shell.
+//! capped, filtered list of session rows, from the files or Gentle Shell,
+//! each with its rename field or its rename and delete buttons.
 
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gentle_core::sessions::{listed_title, project_name, relative_time};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Escape, Input};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -126,11 +128,13 @@ impl SessionsView {
         }
     }
 
+    /// `tooltips`: the rename and delete buttons' text, read once per list.
     fn render_row(
         &self,
         ix: usize,
         row: Row,
         now: i64,
+        tooltips: &[SharedString; 2],
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let current = self.is_current(row);
@@ -138,10 +142,17 @@ impl SessionsView {
         let current_chip = language::text(cx, "sessions.row.current");
         let new_tab_chip = language::text(cx, "sessions.row.new_tab");
         let text = self.row_text(row, now, cx);
-        let target = row.target();
+        let title = SharedString::from(text.title);
+        let renaming = self.renaming_input(row);
+        let renaming_row = renaming.is_some();
+        // One owned copy for every handler: they outlive the list.
+        let target = Rc::new(row.target());
+        let (rename_target, delete_target) = (target.clone(), target.clone());
+        let (rename_title, delete_title) = (title.clone(), title.clone());
         let row = h_flex()
             .id(("session-row", ix))
             .debug_selector(move || format!("session-row-{ix}"))
+            .group("session-row")
             .relative()
             .px_3()
             .py_2()
@@ -150,7 +161,11 @@ impl SessionsView {
             .cursor_pointer()
             .when(current, |d| d.bg(ui::raised()))
             .when(!current, |d| d.hover(|d| d.bg(ui::surface_hover())))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_target(&target, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.renaming.is_none() {
+                    this.open_target(&target, cx)
+                }
+            }))
             .when(current, |d| {
                 d.child(
                     div()
@@ -202,14 +217,42 @@ impl SessionsView {
                         h_flex()
                             .gap_2()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_sm()
-                                    .text_color(if text.titled { ui::fg() } else { ui::faint() })
-                                    .child(text.title),
-                            )
+                            .map(|d| match renaming {
+                                Some(input) => d.child(
+                                    ui::field()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h(rems(26. / 16.))
+                                        .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                                            this.finish_rename(false, window, cx)
+                                        }))
+                                        .child(
+                                            div().flex_1().min_w_0().child(
+                                                Input::new(&input).appearance(false).small(),
+                                            ),
+                                        )
+                                        .child(
+                                            ui::key_button("session-rename-enter", "↵").on_click(
+                                                cx.listener(|this, _, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.finish_rename(true, window, cx);
+                                                }),
+                                            ),
+                                        ),
+                                ),
+                                None => d.child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(if text.titled {
+                                            ui::fg()
+                                        } else {
+                                            ui::faint()
+                                        })
+                                        .child(title),
+                                ),
+                            })
                             .when(current, |d| {
                                 d.child(ui::chip(current_chip, ui::accent()).flex_shrink_0())
                             })
@@ -236,6 +279,48 @@ impl SessionsView {
                     .text_xs()
                     .text_color(ui::faint())
                     .child(text.meta.join(" · ")),
+            )
+            // Shown on hover, in a space kept for them so the row never shifts.
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_0p5()
+                    .invisible()
+                    .when(!renaming_row, |d| {
+                        d.group_hover("session-row", |s| s.visible())
+                    })
+                    .child(
+                        Button::new(("session-rename", ix))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Pencil))
+                            .tooltip(tooltips[0].clone())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.start_rename(
+                                    &rename_target,
+                                    rename_title.to_string(),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new(("session-delete", ix))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Trash))
+                            .tooltip(tooltips[1].clone())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.ask_delete(
+                                    &delete_target,
+                                    delete_title.to_string(),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    ),
             );
         ui::appear(("session-row-in", ix), div().child(row))
     }
@@ -295,11 +380,19 @@ impl SessionsView {
         }
         let hidden = visible.len().saturating_sub(MAX_ROWS);
         let now = now_ms();
+        let tooltips = [
+            language::text(cx, "sessions.rename.tooltip"),
+            language::text(cx, "sessions.delete.tooltip"),
+        ]
+        .map(SharedString::from);
         let rows: Vec<AnyElement> = visible
             .into_iter()
             .take(MAX_ROWS)
             .enumerate()
-            .map(|(ix, s)| self.render_row(ix, s, now, cx).into_any_element())
+            .map(|(ix, s)| {
+                self.render_row(ix, s, now, &tooltips, cx)
+                    .into_any_element()
+            })
             .collect();
         v_flex()
             .gap_0p5()

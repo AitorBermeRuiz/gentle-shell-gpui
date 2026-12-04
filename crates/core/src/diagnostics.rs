@@ -65,7 +65,7 @@ pub struct AppSample {
     pub rss_mb: f64,
     pub windows: usize,
     /// The active theme and how much its scene moves now (the motion
-    /// choice eased by the power state).
+    /// choice eased by the power state, or `Hidden` with its decorations off).
     pub theme: String,
     pub motion: String,
     /// Frames asked for per second, by the source line that asked.

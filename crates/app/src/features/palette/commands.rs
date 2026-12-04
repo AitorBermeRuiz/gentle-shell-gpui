@@ -589,6 +589,7 @@ pub(super) fn command_row(command: SlashCommand, cx: &App) -> Option<Row> {
     let SlashCommand {
         name,
         description: detail,
+        source,
         ..
     } = command;
     if commands::hidden(&name) {
@@ -620,8 +621,12 @@ pub(super) fn command_row(command: SlashCommand, cx: &App) -> Option<Row> {
     Some(Row {
         icon,
         title: format!("/{name}"),
+        // A skill says where it comes from in place of SOON (skills are never
+        // pending).
         meta: if pending {
             language::text(cx, "palette.soon")
+        } else if let Some(source) = &source {
+            session::skill_source_text(source, cx)
         } else {
             String::new()
         },
@@ -666,6 +671,7 @@ mod tests {
             description: detail.into(),
             terminal,
             pending: false,
+            source: None,
         }
     }
 
@@ -782,6 +788,32 @@ mod tests {
                 (row.title.as_str(), row.detail.as_str(), row.meta.as_str()),
                 ("/gentle:stats", "Local stats", "")
             );
+        });
+    }
+
+    #[gpui::test]
+    fn a_skill_row_says_where_the_skill_comes_from(cx: &mut TestAppContext) {
+        use gentle_core::skill_source::{SkillScope, SkillSource};
+        cx.update(|cx| {
+            let meta = |source| {
+                let mut skill = command("skill:docs", "Writes docs", false);
+                skill.source = Some(source);
+                command_row(skill, cx).unwrap().meta
+            };
+            assert_eq!(
+                meta(SkillSource::Package {
+                    spec: "npm:pi-btw".into(),
+                    scope: Some(SkillScope::Project),
+                }),
+                "npm:pi-btw · project"
+            );
+            assert_eq!(
+                meta(SkillSource::Launch {
+                    from: "gentle-pi".into()
+                }),
+                "gentle-pi · loaded at launch"
+            );
+            assert_eq!(meta(SkillSource::Unknown), "unknown source");
         });
     }
 

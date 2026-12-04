@@ -5,8 +5,8 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::features::session::SessionView;
 use crate::features::session::builtins;
+use crate::features::session::{self, SessionView};
 use crate::shared::{language, ui};
 use gentle_core::commands::SlashCommand;
 
@@ -177,8 +177,16 @@ impl SessionView {
                                         |(i, command)| {
                                             let pending = command.is_soon();
                                             let SlashCommand {
-                                                name, description, ..
+                                                name,
+                                                description,
+                                                source,
+                                                ..
                                             } = command;
+                                            let source = source.map(|source| {
+                                                SharedString::from(session::skill_source_text(
+                                                    &source, cx,
+                                                ))
+                                            });
                                             // The app's own built-ins carry a text key here;
                                             // a backend command brings its own sentence.
                                             let description = builtins::description_key(&name)
@@ -217,6 +225,11 @@ impl SessionView {
                                                     div()
                                                         .flex_1()
                                                         .min_w_0()
+                                                        // The source truncates before the
+                                                        // description gives up its last words.
+                                                        .when(source.is_some(), |d| {
+                                                            d.min_w(rems(96. / 16.))
+                                                        })
                                                         .overflow_hidden()
                                                         .text_ellipsis()
                                                         .whitespace_nowrap()
@@ -228,6 +241,26 @@ impl SessionView {
                                                         })
                                                         .child(description),
                                                 )
+                                                // Where a skill comes from: supplementary, so it
+                                                // truncates first and reads whole in the tooltip.
+                                                .when_some(source, |row, source| {
+                                                    row.child(
+                                                        div()
+                                                            .id(("skill-source", i))
+                                                            .min_w_0()
+                                                            .max_w(rems(200. / 16.))
+                                                            .overflow_hidden()
+                                                            .text_ellipsis()
+                                                            .whitespace_nowrap()
+                                                            .text_size(rems(11. / 16.))
+                                                            .text_color(ui::faint())
+                                                            .child(source.clone())
+                                                            .tooltip(move |window, cx| {
+                                                                ui::tooltip(source.clone())
+                                                                    .build(window, cx)
+                                                            }),
+                                                    )
+                                                })
                                                 // Pending commands are visible but disabled.
                                                 .when(pending, |row| {
                                                     row.child(div().flex_shrink_0().child(

@@ -13,6 +13,7 @@ use pi_rpc::{UiAnswer, UiMethod};
 
 use crate::shared::{language, ui};
 use gentle_core::double_interrupt::{self, Outcome};
+use gentle_core::skill_source::{SkillScope, SkillSource};
 use gentle_core::transcript::{NoticeLevel, Transcript};
 
 mod agents;
@@ -248,6 +249,8 @@ pub struct SessionView {
     prompt_history: gentle_core::prompt_history::PromptHistory,
     /// Each skill's folder, by name (without `skill:`).
     skill_dirs: Vec<(String, PathBuf)>,
+    /// Where each skill comes from, by command name (`skill:…`).
+    skill_sources: HashMap<String, SkillSource>,
     session_name: Option<String>,
     session_file: Option<PathBuf>,
     fork_pending: bool,
@@ -315,6 +318,30 @@ pub struct SessionView {
 }
 
 impl EventEmitter<SessionEvent> for SessionView {}
+
+/// Where a skill comes from, as the `/` menu and the palette word it:
+/// the package spec or folder with its scope, the package a launch option
+/// loaded it from, or an unknown source.
+pub fn skill_source_text(source: &SkillSource, cx: &App) -> String {
+    let scoped = |place: &str, scope: &Option<SkillScope>| {
+        let key = match scope {
+            Some(SkillScope::User) => "session.skill_source.user",
+            Some(SkillScope::Project) => "session.skill_source.project",
+            Some(SkillScope::Temporary) => "session.skill_source.temporary",
+            None => return place.to_string(),
+        };
+        format!("{place} · {}", language::text(cx, key))
+    };
+    match source {
+        SkillSource::Package { spec, scope } => scoped(spec, scope),
+        SkillSource::Folder { dir, scope } => scoped(dir, scope),
+        SkillSource::Launch { from } => format!(
+            "{from} · {}",
+            language::text(cx, "session.skill_source.launch")
+        ),
+        SkillSource::Unknown => language::text(cx, "session.skill_source.unknown"),
+    }
+}
 
 impl SessionView {
     /// `start_now: false` defers the backend until [`Self::ensure_started`]
@@ -500,6 +527,7 @@ impl SessionView {
             commands: Vec::new(),
             prompt_history: Default::default(),
             skill_dirs: Vec::new(),
+            skill_sources: HashMap::new(),
             session_name: None,
             session_file: None,
             fork_pending: false,
@@ -594,6 +622,14 @@ impl SessionView {
         self.restored_title = title;
     }
 
+    /// Its conversation was named in the file while no backend of this tab
+    /// ran it (the Sessions screen renamed it): the tab shows that name, which
+    /// is the one its backend reads when it resumes the file.
+    pub fn renamed_on_disk(&mut self, name: String, cx: &mut Context<Self>) {
+        self.session_name = Some(name);
+        self.sync_chrome(cx);
+    }
+
     pub fn cwd(&self) -> &PathBuf {
         &self.cwd
     }
@@ -682,12 +718,22 @@ impl SessionView {
     /// runs, then the session's Pi and extension commands. Unsupported user
     /// commands remain visible as SOON; internal channels are excluded.
     pub fn commands(&self) -> Vec<gentle_core::commands::SlashCommand> {
-        gentle_core::commands::menu(
+        let mut rows = gentle_core::commands::menu(
             builtins::BUILTINS,
             &self.desktop.sections().pi_commands(),
             &self.desktop.sections().extension_commands(),
             &self.commands,
-        )
+        );
+        // Every skill row says where it comes from, or that Pi did not say.
+        for row in rows.iter_mut().filter(|row| row.name.starts_with("skill:")) {
+            row.source = Some(
+                self.skill_sources
+                    .get(&row.name)
+                    .cloned()
+                    .unwrap_or(SkillSource::Unknown),
+            );
+        }
+        rows
     }
 
     /// The same availability policy used by the menus and direct submission.
@@ -739,6 +785,17 @@ impl SessionView {
             .pending_session
             .clone()
             .or_else(|| self.session_file.clone())
+    }
+
+    /// The conversation file its running backend has open now: `None`
+    /// while the backend is not up or is still switching to another one.
+    /// Renaming that file goes through `set_session_name` ([`Self::rename`]),
+    /// so the backend keeps the name and the tab title follows.
+    pub fn live_session_file(&self) -> Option<&PathBuf> {
+        if self.process().is_none() || self.backend.pending_session.is_some() {
+            return None;
+        }
+        self.session_file.as_ref()
     }
 
     /// See the field: which conversation the tab shows, so the window can

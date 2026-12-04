@@ -117,7 +117,7 @@ impl SettingsPage {
                 "home setup requirements agent directory configuration launcher path environment initial diagnostics performance cpu memory slow record recording report bug feedback backend wsl linux distro remote vm orbstack lima docker container where agents run status doctor dev binary assets routing workspace workspaces close closing last tab keep ask"
             }
             Self::Appearance => {
-                "theme color dark light import share transparency window opacity blur glass contrast readable readability accessibility interface zoom size font fonts family typeface nerd monospace code scene motion background picture animated library terminal banner rose text layout presets minimal expanded custom tools title bar reorder tabs vertical horizontal placement sidebar panels icon rail files expand compact hidden show hide visibility typing kisses hearts particles panel borders border outline edge lines composer input style card bar prompt pill soft task tasks todo todos list checklist plan island chip line panel card corner drawer progress ring tab notices toasts"
+                "theme color dark light import share transparency window opacity blur glass contrast readable readability accessibility interface zoom size font fonts family typeface nerd monospace code scene motion decorations wallpaper background picture animated library terminal banner rose text layout presets minimal expanded custom tools title bar reorder tabs vertical horizontal placement sidebar panels icon rail files expand compact hidden show hide visibility typing kisses hearts particles panel borders border outline edge lines composer input style card bar prompt pill soft task tasks todo todos list checklist plan island chip line panel card corner drawer progress ring tab notices toasts"
             }
             Self::Keyboard => {
                 "keyboard shortcuts shortcut keys keymap keybindings key bindings hotkeys commands leader ctrl space reload vim keys navigation lists changes change rebind unbind reset actions"
@@ -433,6 +433,7 @@ mod tests {
             ("terminal theme", SettingsPage::Appearance),
             ("banner", SettingsPage::Appearance),
             ("scene motion", SettingsPage::Appearance),
+            ("theme decorations", SettingsPage::Appearance),
             ("ffmpeg", SettingsPage::Devices),
             ("agent ui", SettingsPage::Agents),
             ("packages npm", SettingsPage::Extensions),

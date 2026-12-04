@@ -518,6 +518,56 @@ fn a_long_form_scrolls_from_its_scrollbar(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn form_choice_fields_take_a_typed_answer_when_allowed(cx: &mut TestAppContext) {
+    let (host, cx) = open(
+        cx,
+        "form",
+        json!({
+            "fields": [
+                {"id": "db", "type": "radio", "label": "Database", "options": ["pg", "sqlite"], "custom": true},
+                {"id": "tags", "type": "multiselect", "options": ["a", "b"], "custom": true},
+                {"id": "env", "type": "select", "options": ["prod"]}
+            ]
+        }),
+    );
+    // Only the fields that allow it get a box to type in.
+    assert!(cx.debug_bounds("genui-custom-env").is_none());
+
+    // A typed answer replaces the option picked before it…
+    click(cx, "genui-option-db-pg");
+    click(cx, "genui-custom-db");
+    cx.simulate_input("MariaDB");
+    // …and joins a multiselect's options.
+    click(cx, "genui-option-tags-b");
+    click(cx, "genui-custom-tags");
+    cx.simulate_input("mine");
+    click(cx, "genui-form-submit");
+
+    let event = last_event(&host, cx);
+    assert_eq!(
+        event["changes"][0]["values"],
+        json!({"db": "MariaDB", "tags": ["b", "mine"], "env": null})
+    );
+}
+
+#[gpui::test]
+fn form_picking_an_option_drops_the_typed_answer(cx: &mut TestAppContext) {
+    let (host, cx) = open(
+        cx,
+        "form",
+        json!({"fields": [
+            {"id": "db", "type": "radio", "options": ["pg", "sqlite"], "custom": true, "default": "MariaDB"}
+        ]}),
+    );
+    click(cx, "genui-option-db-sqlite");
+    click(cx, "genui-form-submit");
+    assert_eq!(
+        last_event(&host, cx)["changes"][0]["values"],
+        json!({"db": "sqlite"})
+    );
+}
+
+#[gpui::test]
 fn checklist_toggle_reorder_add_and_send(cx: &mut TestAppContext) {
     let (host, cx) = open(
         cx,

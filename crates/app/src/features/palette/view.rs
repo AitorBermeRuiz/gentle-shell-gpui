@@ -155,12 +155,23 @@ impl PaletteView {
                                 .child(row.title.clone()),
                         )
                         .when(!row.meta.is_empty(), |d| {
+                            // Supplementary (a skill's source can be a long
+                            // package spec): truncated, whole in the tooltip.
+                            let meta = SharedString::from(row.meta.clone());
                             d.child(
                                 div()
-                                    .flex_none()
+                                    .id(("palette-row-meta", i))
+                                    .min_w_0()
+                                    .max_w(rems(240. / 16.))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
                                     .text_xs()
                                     .text_color(ui::faint())
-                                    .child(row.meta.clone()),
+                                    .child(meta.clone())
+                                    .tooltip(move |window, cx| {
+                                        ui::tooltip(meta.clone()).build(window, cx)
+                                    }),
                             )
                         })
                         .children(activity)
