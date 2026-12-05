@@ -693,15 +693,24 @@ impl Workspace {
                 this.refresh_language(window, cx)
             }),
             // Keep a multi-stage grid filling the window as it resizes. A
-            // lone card keeps whatever size the user gave it.
-            cx.observe_window_bounds(window, |this, window, cx| {
-                if this.floating_stages(cx) >= 2 {
-                    this.tile_stages(window, cx);
-                }
-                // Responsive sidebar widths depend on the viewport, even
-                // when no floating stages are present.
-                cx.notify();
-            }),
+            // lone card keeps whatever size the user gave it. Dragging the
+            // window only moves it: nothing to lay out again (the drag
+            // reports every step, and GPUI already redraws for each).
+            {
+                let laid_out = std::cell::Cell::new(None);
+                cx.observe_window_bounds(window, move |this, window, cx| {
+                    let size = (window.viewport_size(), window.scale_factor());
+                    if laid_out.replace(Some(size)) == Some(size) {
+                        return;
+                    }
+                    if this.floating_stages(cx) >= 2 {
+                        this.tile_stages(window, cx);
+                    }
+                    // Responsive sidebar widths depend on the viewport, even
+                    // when no floating stages are present.
+                    cx.notify();
+                })
+            },
             // The ♪ button's look follows the player; the player's own panel
             // redraws itself (its spectrum) without redrawing the window.
             cx.subscribe(&music, |_, _, _: &MusicChanged, cx| cx.notify()),

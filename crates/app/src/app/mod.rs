@@ -165,7 +165,7 @@ pub fn run(
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(size(px(1280.), px(820.)), cx)),
             window_min_size: Some(size(px(720.), px(480.))),
-            window_background: WindowBackgroundAppearance::Blurred,
+            window_background: crate::shared::themes::window_background(),
             titlebar: Some(TitlebarOptions {
                 title: Some("Gentle Shell".into()),
                 appears_transparent: true,
