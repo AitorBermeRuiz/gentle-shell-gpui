@@ -364,22 +364,16 @@ fn act(number: u64, message: DeviceMessage, cx: &mut App) -> Result<Option<Value
             session,
             id,
             command,
-        } => {
-            let attachment = relay
-                .peer(number)
-                .and_then(|peer| peer.attached.iter().find(|a| a.session == session))
-                .ok_or(NOT_ATTACHED)?;
-            let process = attachment
-                .process
-                .upgrade()
-                .ok_or("that session's agent stopped")?;
-            // Held while the command is written, so its response can't reach
-            // the forwarder before its id is known.
-            let mut pending = attachment.pending.lock().unwrap();
-            let ours = process.relay(command).map_err(|err| format!("{err:#}"))?;
-            pending.insert(ours, id);
-            Ok(None)
-        }
+        } => request(relay, number, &session, id, |_| Ok(command)),
+        // Tagged with the attachment, so its answer reaches only it, and
+        // this window's tab leaves it alone.
+        DeviceMessage::Desktop {
+            session,
+            id,
+            payload,
+        } => request(relay, number, &session, id, |tag| {
+            wire::desktop_command(&payload, tag)
+        }),
         DeviceMessage::Answer {
             session,
             id,
@@ -458,6 +452,33 @@ fn act(number: u64, message: DeviceMessage, cx: &mut App) -> Result<Option<Value
     }
 }
 
+/// Write device `number`'s command to attached `session`'s backend, its
+/// response to come back under the device's `id`; `command` is given the
+/// attachment's number.
+fn request(
+    relay: &mut Relay,
+    number: u64,
+    session: &str,
+    id: String,
+    command: impl FnOnce(u64) -> Result<Value, String>,
+) -> Result<Option<Value>, String> {
+    let attachment = relay
+        .peer(number)
+        .and_then(|peer| peer.attached.iter().find(|a| a.session == session))
+        .ok_or(NOT_ATTACHED)?;
+    let command = command(attachment.number)?;
+    let process = attachment
+        .process
+        .upgrade()
+        .ok_or("that session's agent stopped")?;
+    // Held while the command is written, so its response can't reach the
+    // forwarder before its id is known.
+    let mut pending = attachment.pending.lock().unwrap();
+    let ours = process.relay(command).map_err(|err| format!("{err:#}"))?;
+    pending.insert(ours, id);
+    Ok(None)
+}
+
 /// Attach device `number` to `session`: a tap on its backend, and the
 /// requests whose answers make the snapshot, all before any record is
 /// forwarded.
@@ -492,6 +513,7 @@ fn attach(number: u64, session: String, cx: &mut App) -> Result<(), String> {
     let gate = Gate::default();
     let forwarder = Forwarder {
         session: session.clone(),
+        tag: serial,
         connection,
         records,
         pending: pending.clone(),
@@ -554,6 +576,8 @@ fn ended(number: u64, serial: u64, end: End, cx: &mut App) {
 /// Moves one session's records to one device.
 struct Forwarder {
     session: String,
+    /// The attachment's number: its Desktop requests' tag.
+    tag: u64,
     connection: Arc<Connection>,
     records: async_channel::Receiver<Value>,
     pending: Pending,
@@ -654,6 +678,11 @@ impl Forwarder {
             Some("extension_ui_response") => {
                 wire::resolved(&self.session, record["id"].as_str().unwrap_or_default())
             }
+            // A Desktop answer reaches only the attachment that asked.
+            Some("extension_ui_request") => match wire::desktop_record(record, self.tag) {
+                Some(record) => wire::event(&self.session, record),
+                None => return Ok(()),
+            },
             _ => wire::event(&self.session, record),
         };
         self.send(&message).await
@@ -734,6 +763,7 @@ mod tests {
         };
         let forwarder = Forwarder {
             session: "s".into(),
+            tag: 1,
             connection: connection.clone(),
             records,
             pending: attachment.pending.clone(),

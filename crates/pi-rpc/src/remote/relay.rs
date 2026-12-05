@@ -12,9 +12,15 @@
 //! - `{"type":"detach","session":"…"}`: the host answers `detached`.
 //! - `{"type":"request","session":"…","id":"…","command":{…}}`: any RPC
 //!   command of an attached session; the host answers `response` with the
-//!   device's `id`. Answers to questions go in `answer`, and prompts the
-//!   window's own channels correlate (`/gentle:desktop`, `/gentle-ui:event`)
-//!   are not relayed.
+//!   device's `id`. Answers to questions go in `answer`, Desktop channel
+//!   requests in `desktop`, and prompts the window's own channels correlate
+//!   (`/gentle:desktop`, `/gentle-ui:event`) are not relayed.
+//! - `{"type":"desktop","session":"…","id":"…","payload":"…"}`: one Gentle
+//!   Desktop request (the JSON document a `/gentle:desktop` prompt carries)
+//!   to an attached session. The host tags its `requestId` per attachment
+//!   and sends the prompt, answering `response` with the device's `id`; the
+//!   widget record that answers it reaches only this attachment, with its
+//!   `requestId` back as sent. Another client's answers never reach it.
 //! - `{"type":"answer","session":"…","id":"…","confirmed":true}` (or
 //!   `"value":"…"`, or `"cancelled":true`): answers the attached session's
 //!   question `id`. The first answer wins, from the window or any device.
@@ -57,7 +63,7 @@
 //!   is handled. Connecting again may succeed.
 
 use crate::UiAnswer;
-use crate::desktop_rpc::PROMPT_COMMAND;
+use crate::desktop_rpc::{MAX_REQUEST_BYTES, PROMPT_COMMAND};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
@@ -98,6 +104,12 @@ pub enum DeviceMessage {
         id: String,
         answer: UiAnswer,
     },
+    /// `payload` is a JSON object with a text `requestId`.
+    Desktop {
+        session: String,
+        id: String,
+        payload: String,
+    },
     /// `cwd` is not empty; the host checks it is a folder.
     Open {
         id: String,
@@ -130,6 +142,11 @@ impl DeviceMessage {
                 session: id(message, "session")?,
                 id: id(message, "id")?,
                 command: command(&message["command"])?,
+            },
+            "desktop" => Self::Desktop {
+                session: id(message, "session")?,
+                id: id(message, "id")?,
+                payload: desktop_payload(message)?,
             },
             "answer" => Self::Answer {
                 session: id(message, "session")?,
@@ -169,6 +186,82 @@ fn id(message: &Value, field: &str) -> Result<String, String> {
         Some(id) if !id.is_empty() && id.len() <= ID_LIMIT => Ok(id.to_string()),
         _ => Err(format!("{field} must be text of 1 to {ID_LIMIT} bytes")),
     }
+}
+
+/// A `desktop` message's payload: a JSON object of at most
+/// [`MAX_REQUEST_BYTES`] whose `requestId` leaves room for the host's tag.
+fn desktop_payload(message: &Value) -> Result<String, String> {
+    let payload = message["payload"]
+        .as_str()
+        .ok_or("a desktop request needs a payload")?;
+    if payload.len() > MAX_REQUEST_BYTES {
+        return Err(format!(
+            "a desktop payload must be at most {MAX_REQUEST_BYTES} bytes"
+        ));
+    }
+    let document: Value = serde_json::from_str(payload)
+        .map_err(|_| "a desktop payload must be a JSON object".to_string())?;
+    match document["requestId"].as_str() {
+        Some(id) if !id.is_empty() && id.len() <= DESKTOP_ID_LIMIT => Ok(payload.to_string()),
+        _ => Err(format!(
+            "a desktop payload's requestId must be text of 1 to {DESKTOP_ID_LIMIT} bytes"
+        )),
+    }
+}
+
+/// The longest `requestId` a device's Desktop request may carry: the host's
+/// tag goes before it, within the server's 128.
+const DESKTOP_ID_LIMIT: usize = 64;
+
+/// What a host puts before the `requestId` of the Desktop requests it
+/// relays: its window's own requests never start so, which is how a window
+/// sharing the backend tells them apart
+/// ([`crate::desktop_rpc::is_relayed_request`]).
+pub const RELAYED_REQUEST: &str = crate::desktop_rpc::RELAYED_REQUEST;
+
+/// The prompt that sends attachment `tag`'s Desktop `payload` (checked by
+/// [`DeviceMessage::parse`]) to the backend, its `requestId` tagged.
+pub fn desktop_command(payload: &str, tag: u64) -> Result<Value, String> {
+    let mut document: Map<String, Value> = serde_json::from_str(payload)
+        .map_err(|_| "a desktop payload must be a JSON object".to_string())?;
+    let request = document
+        .get("requestId")
+        .and_then(Value::as_str)
+        .ok_or("a desktop payload needs a requestId")?;
+    let tagged = format!("{RELAYED_REQUEST}{tag}-{request}");
+    document.insert("requestId".into(), Value::String(tagged));
+    Ok(json!({
+        "type": "prompt",
+        "message": format!("{PROMPT_COMMAND} {}", Value::Object(document)),
+    }))
+}
+
+/// What attachment `tag` gets of the backend's `record`: a Desktop widget
+/// that answers one of its own requests, with the `requestId` as it sent
+/// it; nothing for one answering anyone else's; anything else as it is.
+pub fn desktop_record(mut record: Value, tag: u64) -> Option<Value> {
+    let widget = record["type"] == "extension_ui_request"
+        && record["method"] == "setWidget"
+        && record["widgetKey"] == crate::desktop_rpc::WIDGET_KEY;
+    let line = match &record["widgetLines"] {
+        Value::Array(lines) if widget && lines.len() == 1 => lines[0].as_str(),
+        _ => None,
+    };
+    let Some(line) = line else {
+        return Some(record);
+    };
+    let Ok(Value::Object(mut document)) = serde_json::from_str::<Value>(line) else {
+        return Some(record);
+    };
+    // Events carry no requestId: every client follows them.
+    let Some(request) = document.get("requestId") else {
+        return Some(record);
+    };
+    let mine = format!("{RELAYED_REQUEST}{tag}-");
+    let restored = request.as_str()?.strip_prefix(&mine)?.to_string();
+    document.insert("requestId".into(), Value::String(restored));
+    record["widgetLines"] = json!([Value::Object(document).to_string()]);
+    Some(record)
 }
 
 fn command(command: &Value) -> Result<Value, String> {
@@ -385,6 +478,12 @@ pub fn detach(session: &str) -> Value {
 /// `request`, from a device: `command` under the device's `id`.
 pub fn request(session: &str, id: &str, command: Value) -> Value {
     json!({"type": "request", "session": session, "id": id, "command": command})
+}
+
+/// `desktop`, from a device: the Desktop request `payload` under the
+/// device's `id`.
+pub fn desktop(session: &str, id: &str, payload: &str) -> Value {
+    json!({"type": "desktop", "session": session, "id": id, "payload": payload})
 }
 
 /// `answer`, from a device, to the question `id`.
@@ -622,5 +721,73 @@ mod tests {
         assert!(DeviceMessage::parse(&multibyte).is_ok());
         let steer = req(json!({"type": "steer", "message": "/gentle:desktop"}));
         assert!(DeviceMessage::parse(&steer).is_err());
+    }
+
+    /// The widget record the backend writes for one Desktop document.
+    fn widget(document: Value) -> Value {
+        json!({"type": "extension_ui_request", "id": "w", "method": "setWidget",
+            "widgetKey": crate::desktop_rpc::WIDGET_KEY,
+            "widgetLines": [document.to_string()]})
+    }
+
+    fn line(record: &Value) -> Value {
+        serde_json::from_str(record["widgetLines"][0].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_desktop_answer_reaches_only_the_attachment_that_asked_with_its_own_id() {
+        let payload = json!({"schema": "s", "requestId": "desktop-3", "method": "get_config",
+            "params": {"store": "profiles"}})
+        .to_string();
+        let message = desktop("7", "d-1", &payload);
+        let Ok(DeviceMessage::Desktop { payload, .. }) = DeviceMessage::parse(&message) else {
+            panic!("refused");
+        };
+        let command = desktop_command(&payload, 4).unwrap();
+        let sent = command["message"].as_str().unwrap();
+        let document: Value =
+            serde_json::from_str(sent.strip_prefix("/gentle:desktop ").unwrap()).unwrap();
+        assert_eq!(document["requestId"], "relay-4-desktop-3");
+        assert_eq!(document["params"]["store"], "profiles");
+
+        let answer = widget(json!({"requestId": "relay-4-desktop-3", "ok": true, "data": {}}));
+        let mine = desktop_record(answer.clone(), 4).unwrap();
+        assert_eq!(line(&mine)["requestId"], "desktop-3");
+        // Attachment 14's tag starts like 4's: still not its answer.
+        assert!(desktop_record(answer.clone(), 14).is_none());
+        assert!(desktop_record(answer, 40).is_none());
+        // The window's own answers and unparseable-request errors are no
+        // device's.
+        let window = widget(json!({"requestId": "desktop-3", "ok": true}));
+        assert!(desktop_record(window, 4).is_none());
+        let unparsed = widget(json!({"requestId": null, "ok": false}));
+        assert!(desktop_record(unparsed, 4).is_none());
+        // Events and other records reach every attachment unchanged.
+        let event = widget(json!({"seq": 9, "event": "config_changed"}));
+        assert_eq!(desktop_record(event.clone(), 4), Some(event));
+        let status = json!({"type": "extension_ui_request", "id": "s", "method": "setStatus"});
+        assert_eq!(desktop_record(status.clone(), 4), Some(status));
+    }
+
+    #[test]
+    fn a_desktop_payload_must_be_an_object_with_a_short_request_id() {
+        for payload in [
+            json!("not json"),
+            json!("[]"),
+            json!("{}"),
+            json!(r#"{"requestId": 3}"#),
+            json!(r#"{"requestId": ""}"#),
+            json!(format!(r#"{{"requestId": "{}"}}"#, "x".repeat(65))),
+            json!(format!(
+                r#"{{"requestId": "a", "pad": "{}"}}"#,
+                "x".repeat(MAX_REQUEST_BYTES)
+            )),
+            json!(3),
+        ] {
+            let message = json!({"type": "desktop", "session": "7", "id": "1", "payload": payload});
+            assert!(DeviceMessage::parse(&message).is_err(), "{payload}");
+        }
+        let longest = format!(r#"{{"requestId": "{}"}}"#, "x".repeat(64));
+        assert!(DeviceMessage::parse(&desktop("7", "1", &longest)).is_ok());
     }
 }

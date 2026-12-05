@@ -485,23 +485,15 @@ impl Server {
                 session,
                 id,
                 command,
-            } => {
-                let mut state = self.state.lock().unwrap();
-                let attachment = state
-                    .client(number)
-                    .and_then(|client| client.attached.iter().find(|a| a.session == session))
-                    .ok_or(NOT_ATTACHED)?;
-                let process = attachment
-                    .process
-                    .upgrade()
-                    .ok_or("that session's agent stopped")?;
-                // Held while the command is written, so its response can't
-                // reach the forwarder before its id is known.
-                let mut pending = attachment.pending.lock().unwrap();
-                let ours = process.relay(command).map_err(|err| format!("{err:#}"))?;
-                pending.insert(ours, id);
-                Ok(None)
-            }
+            } => self.request(number, &session, id, |_| Ok(command)),
+            // Tagged with the attachment, so its answer reaches only it.
+            DeviceMessage::Desktop {
+                session,
+                id,
+                payload,
+            } => self.request(number, &session, id, |tag| {
+                wire::desktop_command(&payload, tag)
+            }),
             DeviceMessage::Answer {
                 session,
                 id,
@@ -518,6 +510,34 @@ impl Server {
                 answer_question(session, &id, answer).map(|()| None)
             }
         }
+    }
+
+    /// Write client `number`'s command to attached `session`'s agent, its
+    /// response to come back under the client's `id`; `command` is given
+    /// the attachment's number.
+    fn request(
+        &self,
+        number: u64,
+        session: &str,
+        id: String,
+        command: impl FnOnce(u64) -> Result<Value, String>,
+    ) -> Result<Option<Value>, String> {
+        let mut state = self.state.lock().unwrap();
+        let attachment = state
+            .client(number)
+            .and_then(|client| client.attached.iter().find(|a| a.session == session))
+            .ok_or(NOT_ATTACHED)?;
+        let command = command(attachment.number)?;
+        let process = attachment
+            .process
+            .upgrade()
+            .ok_or("that session's agent stopped")?;
+        // Held while the command is written, so its response can't reach
+        // the forwarder before its id is known.
+        let mut pending = attachment.pending.lock().unwrap();
+        let ours = process.relay(command).map_err(|err| format!("{err:#}"))?;
+        pending.insert(ours, id);
+        Ok(None)
     }
 
     /// Start an agent in `cwd` (`~` is this account's home) and list it.
@@ -626,6 +646,7 @@ impl Server {
         let gate = Gate::default();
         let forwarder = Forwarder {
             session: session.clone(),
+            tag: serial,
             connection: client.connection.clone(),
             records,
             pending: pending.clone(),
@@ -703,6 +724,8 @@ fn answer_question(session: &mut Session, id: &str, answer: UiAnswer) -> Result<
 /// Moves one session's records to one client, on a thread of its own.
 struct Forwarder {
     session: String,
+    /// The attachment's number: its Desktop requests' tag.
+    tag: u64,
     connection: Arc<Connection>,
     records: async_channel::Receiver<Value>,
     pending: Pending,
@@ -801,6 +824,11 @@ impl Forwarder {
             Some("extension_ui_response") => {
                 wire::resolved(&self.session, record["id"].as_str().unwrap_or_default())
             }
+            // A Desktop answer reaches only the attachment that asked.
+            Some("extension_ui_request") => match wire::desktop_record(record, self.tag) {
+                Some(record) => wire::event(&self.session, record),
+                None => return Ok(()),
+            },
             _ => wire::event(&self.session, record),
         };
         self.send(&message)

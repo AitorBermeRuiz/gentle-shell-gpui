@@ -768,11 +768,6 @@ impl SessionView {
                     .collect();
                 // The window shows which skills an agent has (Architecture docs).
                 this.sync_chrome(cx);
-                // The Desktop channel answers the window of the agent's own
-                // machine: a host doesn't relay it.
-                if this.remote.is_some() {
-                    return;
-                }
                 let applied = this.desktop.ready(registered);
                 if matches!(applied.report, Some(desktop::Report::MissingExtension)) {
                     // A Shell without Desktop RPC: the picker keeps the
