@@ -36,8 +36,9 @@ mod tests;
 
 pub use gentle_core::remote_machines::Machine as SavedMachine;
 pub use machines::{
-    AddVia, Machine, State as MachineState, add as add_machine, add_server, browse, follow,
-    open_session, opening as opening_session, remove as remove_machine, rename as rename_machine,
+    AddVia, Machine, State as MachineState, add as add_machine, add_server, browse,
+    close as close_session, follow, open_session, opening as opening_session,
+    remove as remove_machine, rename as rename_machine,
 };
 
 /// One of a machine's sessions, as a tab follows it.
@@ -67,6 +68,13 @@ pub struct BrowseMachine(pub String);
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = remote, no_json)]
 pub struct StartAgent(pub std::path::PathBuf);
+
+/// A paired device asked this window to close the agent tab whose session
+/// is this id (its view's entity id): its pane closes as its close button
+/// would, asking here first while its agent works.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = remote, no_json)]
+pub struct CloseAgent(pub u64);
 
 /// Why a remote tab's Files, Git, Terminal and Browser show nothing: they
 /// read this computer, and its agent runs on `machine`.

@@ -251,7 +251,8 @@ impl Workspace {
     }
 
     /// One of a machine's sessions as a 26 px row: bright while a tab
-    /// follows it. A click shows that tab, or opens one.
+    /// follows it. A click shows that tab, or opens one; its × ends the
+    /// session on that machine.
     fn remote_session_row(
         &self,
         ix: (usize, usize),
@@ -281,6 +282,7 @@ impl Workspace {
             .pr_2()
             .gap_1p5()
             .rounded_md()
+            .group("sidebar-remote-session")
             .cursor_pointer()
             .when(shown, |d| d.bg(ui::raised()))
             .when(!shown, |d| d.hover(|d| d.bg(ui::surface_hover())))
@@ -303,6 +305,35 @@ impl Workspace {
                     .text_size(rems(ui::SIDEBAR_TEXT_SIZE / 16.))
                     .text_color(if open { ui::fg() } else { ui::muted() })
                     .child(title),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!(
+                        "sidebar-close-remote-session-{}-{}",
+                        ix.0, ix.1
+                    )))
+                    .flex_none()
+                    .size(rems(18. / 16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .text_color(ui::faint())
+                    // The same space in every row, shown on hover.
+                    .when(!shown, |d| {
+                        d.invisible()
+                            .group_hover("sidebar-remote-session", |s| s.visible())
+                    })
+                    .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
+                    .tooltip(move |window, cx| Tooltip::new(close_tip.clone()).build(window, cx))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        cx.stop_propagation();
+                        if let Err(why) = remote::close_session(&machine, &session, cx) {
+                            window.push_notification(Notification::error(why), cx);
+                        }
+                    }))
+                    .child(Icon::new(IconName::X).xsmall()),
             )
     }
 }

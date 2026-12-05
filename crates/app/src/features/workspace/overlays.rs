@@ -461,6 +461,23 @@ impl Workspace {
         self.open_tab(PaneKind::Agent, folder, None, None, window, cx);
     }
 
+    /// A paired device asked to close the agent tab of session `id`: its
+    /// pane closes as its close button would.
+    pub(super) fn on_close_agent(
+        &mut self,
+        action: &crate::features::remote::CloseAgent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.panes.iter().find_map(|(id, pane)| {
+            let session = pane.session.as_ref()?;
+            (session.entity_id().as_u64() == action.0).then_some(*id)
+        });
+        if let Some(pane) = pane {
+            self.close_pane(pane, window, cx);
+        }
+    }
+
     /// Show the workspace rooted at `folder`, creating it (a new workspace
     /// opens with an agent tab). `gsd <folder>` and the explorer both land here.
     pub(super) fn show_folder(

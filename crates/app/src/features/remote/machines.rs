@@ -414,6 +414,28 @@ pub fn open_session(fingerprint: &str, folder: &str, cx: &mut App) -> Result<(),
     Ok(())
 }
 
+/// Stop the session `session` on the machine whose key is `fingerprint`:
+/// its agent ends there, and the tabs following it are told. Why not, when
+/// it can't be asked.
+pub fn close(fingerprint: &str, session: &str, cx: &App) -> Result<(), String> {
+    let machine = cx
+        .try_global::<Remote>()
+        .and_then(|remote| {
+            remote
+                .machines
+                .list
+                .iter()
+                .find(|machine| machine.saved.fingerprint == fingerprint)
+        })
+        .ok_or(GONE)?;
+    machine
+        .connection
+        .as_ref()
+        .ok_or("That machine isn't connected right now.")?
+        .send(&pi_rpc::remote::relay::close(session))
+        .map_err(|err| format!("{err:#}"))
+}
+
 /// List the folder `path` (empty or `~`: the home) on the machine whose key
 /// is `fingerprint`, one running `gentle-shell-server`. The answer comes on
 /// the receiver; it closes unanswered when the connection drops. Why not,

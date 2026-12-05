@@ -458,9 +458,9 @@ fn a_malformed_or_unknown_message_gets_an_error_and_changes_nothing(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn a_device_lists_this_machine_s_folders_but_closes_no_tab(cx: &mut TestAppContext) {
+fn a_device_lists_this_machine_s_folders(cx: &mut TestAppContext) {
     let scratch = Scratch::new("relay-browse");
-    let (view, cx) = hosting(&scratch, cx);
+    let (_view, cx) = hosting(&scratch, cx);
     let phone = device(&scratch, "phone", cx);
     let project = scratch.0.join("project");
     std::fs::create_dir_all(project.join("app/.git")).unwrap();
@@ -477,11 +477,6 @@ fn a_device_lists_this_machine_s_folders_but_closes_no_tab(cx: &mut TestAppConte
         entries.iter().any(|e| e.name == "app" && e.dir && e.repo),
         "{folder}"
     );
-    // The window's tabs close in the window.
-    phone
-        .send(&pi_rpc::remote::relay::close(&id(&view)))
-        .unwrap();
-    expect(&phone, "error", cx);
 }
 
 #[gpui_kit::test]

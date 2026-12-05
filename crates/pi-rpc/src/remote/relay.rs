@@ -23,8 +23,8 @@
 //!   headless server (`gentle-shell-server`) starts an agent; the app's
 //!   window opens an agent tab there, which it lists like its others.
 //! - `{"type":"close","session":"…"}`: stop the session's agent; every
-//!   device attached to it gets `detached`. A server's alone: the window's
-//!   tabs close in the window.
+//!   device attached to it gets `detached`. The app's window closes the
+//!   session's tab, asking first while its agent works.
 //! - `{"type":"browse","id":"…","path":"…"}`: list the host's folder `path`
 //!   (`~` or empty is the account's home); the host answers `folder` with
 //!   the device's `id`, so a device can pick where to `open`.

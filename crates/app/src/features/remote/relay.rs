@@ -404,8 +404,8 @@ fn act(number: u64, message: DeviceMessage, cx: &mut App) -> Result<Option<Value
                 .map_err(str::to_string)
         }
         // A device opens an agent tab in this window, in a folder it may
-        // pick by browsing: it can already drive any tab here, so this
-        // gives it nothing more. Closing stays the window's.
+        // pick by browsing, or closes one: it can already drive any tab
+        // here, so this gives it nothing more.
         DeviceMessage::Open { id, cwd } => {
             let folder = wire::resolve_folder(&cwd, dirs::home_dir().as_deref())?;
             let window = cx
@@ -440,10 +440,21 @@ fn act(number: u64, message: DeviceMessage, cx: &mut App) -> Result<Option<Value
                 .detach();
             Ok(None)
         }
-        DeviceMessage::Close { .. } => Err(
-            "this machine's sessions close in its window; a headless server's close from here"
-                .into(),
-        ),
+        DeviceMessage::Close { session } => {
+            let window = relay
+                .sessions
+                .iter()
+                .find(|s| s.id == session)
+                .map(|s| s.window)
+                .ok_or(NO_SESSION)?;
+            let id = session.parse().map_err(|_| NO_SESSION)?;
+            window
+                .update(cx, |_, window, cx| {
+                    window.dispatch_action(Box::new(super::CloseAgent(id)), cx)
+                })
+                .map_err(|_| NO_SESSION.to_string())?;
+            Ok(None)
+        }
     }
 }
 

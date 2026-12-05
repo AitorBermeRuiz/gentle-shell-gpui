@@ -357,6 +357,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_open_remote_session))
             .on_action(cx.listener(Self::on_browse_machine))
             .on_action(cx.listener(Self::on_start_agent))
+            .on_action(cx.listener(Self::on_close_agent))
             .on_action(cx.listener(Self::on_show_in_pane))
             .on_action(cx.listener(Self::on_close_viewer))
             .on_action(cx.listener(Self::on_open_commit_diff))
