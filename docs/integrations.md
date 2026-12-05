@@ -551,6 +551,7 @@ An MCP server's own UI (a tool with `_meta.ui.resourceUri` pointing at a `ui://`
 | Entry point | What happens |
 | --- | --- |
 | `gentle-open <url>` | A generated shim in `<data dir>/gentle-shell-gpui/toolchain/bin` (`.cmd` on Windows), written at startup by `platform/shims.rs` with `gentle-device`. It runs `<app> --open-url <url>`, which forwards an `OpenRequest` with `url` through the single-instance server to the running window. The agent's shell PATH already contains that `toolchain/bin` via `pi_rpc::child_path()`. |
+| A web link clicked in an answer | Follows **Open pages** (`session/view/links.rs`): on **Inside the app** it emits `SessionEvent::OpenWeb` and the card shows at once; on **In my browser** it opens in the chosen browser (`external::open`). A link that isn't `http(s)` opens as the system does, and a right-click still offers to copy the address. |
 | `/web <url>` | A composer built-in. It emits `SessionEvent::OpenWeb` without sending a prompt to Gentle Shell; the card shows at once. |
 | A shell tool prints a URL | `gentle_core::web::loopback_url` scans the tool's command, result text and extension `notify` messages; only `localhost`, `127.0.0.1` and `[::1]` URLs count (`SessionEvent::AgentWeb`), so a dev server (`Vite`, `Next`, `python -m http.server`, …) appears in the instance tray without asking. Public URLs require the explicit tool. A URL that is already open reuses its card; a new URL adds another one, so the agent can keep a web build and a mobile build visible together. |
 

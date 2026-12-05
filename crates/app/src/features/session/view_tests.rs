@@ -6424,7 +6424,9 @@ fn copying_an_answer_selection_says_so(cx: &mut TestAppContext) {
 }
 
 /// A link in an answer copies its address from its right-click menu, with
-/// nothing selected and without opening it; a click still opens it.
+/// nothing selected and without opening it. A click opens a web page where
+/// "Open pages" says: in a card of the app (the window is asked for it, the
+/// system's browser is not), or in the browser outside it.
 #[gpui::test]
 fn a_link_in_an_answer_copies_its_address(cx: &mut TestAppContext) {
     use gentle_core::transcript::{Block, Item};
@@ -6461,11 +6463,66 @@ fn a_link_in_an_answer_copies_its_address(cx: &mut TestAppContext) {
     assert_eq!(cx.opened_url(), None, "the menu doesn't open the link");
     assert!(view.read_with(cx, |view, _| view.live.link_menu.is_none()));
 
+    let pages = Rc::new(RefCell::new(Vec::new()));
+    let opened = pages.clone();
+    let _subscription = cx.cx.update(|cx| {
+        cx.subscribe(&view, move |_, event: &super::SessionEvent, _| {
+            if let super::SessionEvent::OpenWeb(url) = event {
+                opened.borrow_mut().push(url.clone());
+            }
+        })
+    });
+    cx.simulate_click(link, Modifiers::none());
+    assert_eq!(
+        cx.opened_url(),
+        None,
+        "Inside the app must not launch the OS browser"
+    );
+    assert_eq!(*pages.borrow(), ["https://example.com/guide"]);
+
+    cx.update(|_, cx| {
+        crate::features::browser::external::set_test_agent_pages(
+            gentle_core::web_browsers::AgentPages::Browser,
+            cx,
+        );
+    });
     cx.simulate_click(link, Modifiers::none());
     assert_eq!(
         cx.opened_url().as_deref(),
         Some("https://example.com/guide")
     );
+    assert_eq!(
+        pages.borrow().len(),
+        1,
+        "no card for a page that goes outside"
+    );
+}
+
+/// A link that isn't a web page (an address to write to) opens as the
+/// system does, whatever "Open pages" says.
+#[gpui::test]
+fn a_link_that_is_not_a_web_page_opens_as_the_system_does(cx: &mut TestAppContext) {
+    use gentle_core::transcript::{Block, Item};
+
+    let (view, cx) = rooted_tab(cx);
+    view.update_in(cx, |view, _, cx| {
+        view.transcript.items.push(Item::Assistant {
+            blocks: vec![Block::Text(
+                "[Write to us](mailto:hello@example.com) first".into(),
+            )],
+            streaming: false,
+            error: None,
+        });
+        view.sync_view(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    let answer = cx.debug_bounds("answer-0-0").expect("the answer is drawn");
+    let link = point(answer.left() + px(12.), answer.top() + px(8.));
+    cx.simulate_click(link, Modifiers::none());
+    assert_eq!(cx.opened_url().as_deref(), Some("mailto:hello@example.com"));
 }
 
 /// A path in an answer keeps its own right-click menu while text is

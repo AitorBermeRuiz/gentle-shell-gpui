@@ -1,6 +1,8 @@
-//! Links in an answer: a click opens one, as anywhere; a right-click (a
-//! long press on a touch screen) offers to copy its address, which a label
-//! like “Read the guide” doesn't show and copying its text doesn't give.
+//! Links in an answer: a click opens one (a web page where Configuration ›
+//! Devices › Browser › Open pages says, anything else as anywhere); a
+//! right-click (a long press on a touch screen) offers to copy its address,
+//! which a label like “Read the guide” doesn't show and copying its text
+//! doesn't give.
 //!
 //! The menu is the tab's own: the text reports a link's click once the
 //! button is released, after the answer's selection menu has already
@@ -11,7 +13,8 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
 
-use super::super::SessionView;
+use super::super::{SessionEvent, SessionView};
+use crate::features::browser::external;
 use crate::shared::language;
 
 /// The open link menu: where it was asked for, and the focus to give back.
@@ -23,7 +26,10 @@ pub(in crate::features::session) struct LinkMenu {
 }
 
 /// The answer text's link handler: a secondary click opens the link menu,
-/// any other the link (a middle click too, as the text does by default).
+/// any other the link (a middle click too, as the text does by default). A
+/// web page goes where the pages agents open go: a card in the app, shown
+/// at once, or the browser outside it. Anything else (`mailto:`, a file)
+/// opens as the system does.
 pub(super) fn on_link_click(
     view: WeakEntity<SessionView>,
 ) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
@@ -34,7 +40,14 @@ pub(super) fn on_link_click(
                 this.open_link_menu(url, position, window, cx)
             });
         } else if event.standard_click() || event.is_middle_click() {
-            cx.open_url(url);
+            if !gentle_core::web_browsers::is_web_url(url) {
+                cx.open_url(url);
+            } else if external::agent_pages(cx).outside() {
+                external::open(url, cx);
+            } else {
+                let url = url.to_string();
+                let _ = view.update(cx, |_, cx| cx.emit(SessionEvent::OpenWeb(url)));
+            }
         }
     }
 }
