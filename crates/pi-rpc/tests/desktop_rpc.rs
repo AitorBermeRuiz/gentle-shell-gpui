@@ -2123,6 +2123,56 @@ fn subscription_usage_decodes_providers_limits_and_windows() {
 }
 
 #[test]
+fn subscription_usage_and_rate_limit_allow_empty_window_label() {
+    // NaN Cloud's billing-period allowance intentionally carries an empty
+    // label (`NAN_PERIOD_LABEL = ""`), alongside an optional rolling window.
+    let nan = json!({
+        "provider": "nan",
+        "status": "ok",
+        "limits": [{
+            "name": "glm5.3-flash",
+            "limitReached": false,
+            "windows": [
+                {
+                    "label": "",
+                    "usedPercent": 25.0,
+                    "windowSeconds": 86400,
+                    "resetAt": 1789200000000u64,
+                    "used": 250.0,
+                    "budget": 1000.0,
+                },
+                {
+                    "label": "4h",
+                    "usedPercent": 10.0,
+                    "windowSeconds": 14400,
+                    "resetAt": null,
+                },
+            ],
+        }],
+    });
+
+    let provider = single_usage_provider(nan.clone());
+    assert_eq!(provider.provider, "nan");
+    assert_eq!(provider.limits.len(), 1);
+    assert_eq!(provider.limits[0].windows.len(), 2);
+    assert_eq!(provider.limits[0].windows[0].label, "");
+    assert_eq!(provider.limits[0].windows[1].label, "4h");
+
+    let event = record_event(
+        decode_widget(&widget(&event_line(
+            1,
+            "rate_limit",
+            json!({ "source": "refresh", "snapshots": [nan] }),
+        )))
+        .unwrap()
+        .unwrap(),
+    )
+    .rate_limit()
+    .unwrap();
+    assert_eq!(event.snapshots, vec![provider]);
+}
+
+#[test]
 fn subscription_usage_limits_default_to_empty_when_absent() {
     // A pending, failed or unavailable provider may omit `limits` entirely:
     // the typed accessor projects an empty list, never an error or invented
@@ -2338,7 +2388,9 @@ fn malformed_subscription_usage_payloads_are_rejected() {
         json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false }] }),
         json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": "nope" }] }),
         json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": [{}] }] }),
-        json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": [{ "label": "", "usedPercent": 1.0, "windowSeconds": 60, "resetAt": null }] }] }),
+        json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": [{ "usedPercent": 1.0, "windowSeconds": 60, "resetAt": null }] }] }),
+        json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": [{ "label": null, "usedPercent": 1.0, "windowSeconds": 60, "resetAt": null }] }] }),
+        json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": [{ "label": 7, "usedPercent": 1.0, "windowSeconds": 60, "resetAt": null }] }] }),
         json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": [{ "label": "w", "usedPercent": "full", "windowSeconds": 60, "resetAt": null }] }] }),
         json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": [{ "label": "w", "usedPercent": 1.0, "windowSeconds": "an hour", "resetAt": null }] }] }),
         json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": [{ "label": "w", "usedPercent": 1.0, "windowSeconds": 60 }] }] }),
