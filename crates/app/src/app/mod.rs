@@ -794,7 +794,12 @@ mod tests {
             ]}"#,
         );
         let messages = cx.update(|cx| bind_keys_from(user, cx));
-        assert!(messages.is_empty(), "{messages:?}");
+        // Other views may still bind ctrl-a (Select all on Linux and
+        // Windows); the text fields' key, unbound, is no longer named.
+        assert!(
+            messages.iter().all(|m| !m.contains("(in Input)")),
+            "{messages:?}"
+        );
         // The leader still works in a text field.
         let input = [
             KeyContext::parse("GentleWorkspace").unwrap(),
