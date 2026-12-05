@@ -164,6 +164,11 @@ impl RemoteUi {
                 }
             }),
         );
+        subscriptions.push(
+            cx.observe_global_in::<remote::Remote>(window, |this, window, cx| {
+                this.clear_added_field(window, cx)
+            }),
+        );
         Self {
             inputs,
             refused: [None; Field::ALL.len()],
