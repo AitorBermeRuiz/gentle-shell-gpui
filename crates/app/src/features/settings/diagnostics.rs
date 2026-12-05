@@ -60,7 +60,7 @@ impl SettingsView {
                 }))
         } else {
             ActionButton::new("diagnostics-start")
-                .ghost()
+                .secondary()
                 .small()
                 .icon(Icon::new(IconName::Play))
                 .label(language::text(cx, "settings.general.diagnostics.start"))
@@ -91,7 +91,7 @@ impl SettingsView {
                 .when_some(latest.filter(|_| running.is_none()), |row, path| {
                     row.child(
                         ActionButton::new("diagnostics-show")
-                            .ghost()
+                            .secondary()
                             .small()
                             .icon(Icon::new(IconName::FolderOpen))
                             .label(language::text(cx, "settings.general.diagnostics.show_last"))
@@ -118,7 +118,7 @@ impl SettingsView {
                     .child(
                         h_flex().child(
                             ActionButton::new("diagnostics-crash-log")
-                                .ghost()
+                                .secondary()
                                 .small()
                                 .icon(Icon::new(IconName::FileText))
                                 .label("Show crash log")

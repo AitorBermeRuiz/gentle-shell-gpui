@@ -37,7 +37,7 @@ pub(super) fn maestro(view: &SettingsView, cx: &mut Context<SettingsView>) -> Di
     v_flex().gap_3().child(view.maestro_section(cx)).child(
         h_flex().child(
             ActionButton::new("integrations-device-settings")
-                .ghost()
+                .secondary()
                 .small()
                 .icon(Icon::new(IconName::Smartphone))
                 .label(language::text(cx, "settings.integrations.devices"))

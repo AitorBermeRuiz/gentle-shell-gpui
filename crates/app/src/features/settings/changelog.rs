@@ -70,28 +70,19 @@ impl SettingsView {
         let project = state.project;
         let source = project.notes_url();
         let no_description = language::text(cx, "settings.updates.notes.empty");
-        let header =
-            h_flex()
-                .flex_wrap()
-                .gap_1()
-                .children(Project::ALL.into_iter().enumerate().map(|(index, target)| {
-                    ActionButton::new(("changelog-project", index))
-                        .small()
-                        .map(|button| {
-                            if target == project {
-                                button.primary()
-                            } else {
-                                button.ghost()
-                            }
-                        })
-                        .label(target.name())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.changelog.project != target {
-                                this.changelog.project = target;
-                                this.load_changelog(cx);
-                            }
-                        }))
-                }));
+        let names: Vec<&str> = Project::ALL.iter().map(|p| p.name()).collect();
+        let header = ui::segmented(
+            "changelog-project",
+            &names,
+            Project::ALL.iter().position(|p| *p == project),
+            cx.listener(|this, index: &usize, _, cx| {
+                let target = Project::ALL[*index];
+                if this.changelog.project != target {
+                    this.changelog.project = target;
+                    this.load_changelog(cx);
+                }
+            }),
+        );
         let body: AnyElement = if state.loading {
             h_flex()
                 .gap_2()
@@ -185,7 +176,7 @@ impl SettingsView {
                 .mt_3()
                 .child(
                     ActionButton::new("changelog-refresh")
-                        .ghost()
+                        .secondary()
                         .small()
                         .icon(Icon::new(IconName::RefreshCw))
                         .label(language::text(cx, "settings.updates.notes.refresh"))
@@ -194,7 +185,7 @@ impl SettingsView {
                 )
                 .child(
                     ActionButton::new("changelog-source")
-                        .ghost()
+                        .secondary()
                         .small()
                         .icon(Icon::new(IconName::ExternalLink))
                         .label(language::text(cx, "settings.updates.notes.open_history"))

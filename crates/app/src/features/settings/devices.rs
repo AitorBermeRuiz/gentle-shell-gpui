@@ -250,7 +250,7 @@ impl SettingsView {
                     actions().mt_2().child(
                         ActionButton::new("devices-ffmpeg")
                             .small()
-                            .ghost()
+                            .secondary()
                             .icon(Icon::new(IconName::SquareTerminal))
                             .label(format!(
                                 "{} ({})",

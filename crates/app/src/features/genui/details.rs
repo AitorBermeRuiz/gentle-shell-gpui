@@ -3,6 +3,7 @@
 //! locked), an edge's style and label, a group's description, or several
 //! nodes at once; with Rename, Group, Ask about this and Delete.
 
+use crate::shared::button::ActionButton;
 use gentle_core::genui::changes::NodePatch;
 use gentle_core::genui::diagram::{EdgeStyle, NodeKind, Status};
 use gpui_kit::assets::IconName;
@@ -29,11 +30,10 @@ impl DiagramView {
         let ask_label = language::text(cx, "genui.details.ask");
         let delete_label = language::text(cx, "genui.details.delete");
         let action = |id: &'static str, icon: IconName, label: String| {
-            Button::new(id)
+            ActionButton::new(id)
                 .debug_selector(|| id.into())
-                .ghost()
+                .secondary()
                 .xsmall()
-                .text_color(ui::muted())
                 .icon(Icon::new(icon))
                 .label(label)
         };

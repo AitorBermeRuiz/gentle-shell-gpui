@@ -10,6 +10,7 @@
 //! like `gsd <folder>`. The folders last opened or closed as workspaces top
 //! the folder it opens on while nothing is typed.
 
+use crate::shared::button::ActionButton;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -795,7 +796,7 @@ impl Render for ExplorerView {
                     .border_b_1()
                     .border_color(ui::border())
                     .child(
-                        Button::new("explorer-up")
+                        ActionButton::new("explorer-up")
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::ArrowUp))

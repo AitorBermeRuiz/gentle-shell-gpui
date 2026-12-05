@@ -5,6 +5,7 @@
 use super::badge::Mark;
 use super::tab_panel::TabMenu;
 use super::*;
+use crate::shared::button::ActionButton;
 use crate::shared::language;
 
 mod accordion;
@@ -411,8 +412,8 @@ impl Workspace {
         id: &'static str,
         icon: IconName,
         cx: &mut Context<Self>,
-    ) -> Button {
-        Button::new(id)
+    ) -> ActionButton {
+        ActionButton::new(id)
             .ghost()
             .xsmall()
             .icon(Icon::new(icon))

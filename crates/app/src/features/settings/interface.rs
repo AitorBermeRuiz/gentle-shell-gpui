@@ -487,7 +487,7 @@ impl SettingsView {
                 )
                 .child(
                     ActionButton::new("layout-reset-preset")
-                        .ghost()
+                        .secondary()
                         .xsmall()
                         .icon(Icon::new(IconName::RefreshCw))
                         .label(language::text(

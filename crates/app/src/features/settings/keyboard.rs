@@ -206,7 +206,7 @@ impl SettingsView {
             actions()
                 .child(
                     ActionButton::new("settings-reload-keymap")
-                        .ghost()
+                        .secondary()
                         .small()
                         .icon(Icon::new(IconName::RefreshCw))
                         .label(language::text(cx, "settings.keyboard.reload_keymap"))
@@ -259,7 +259,7 @@ impl SettingsView {
                     .child(
                         actions().mt_2().child(
                             ActionButton::new("shortcuts-open-keymap")
-                                .ghost()
+                                .secondary()
                                 .small()
                                 .label(language::text(cx, "settings.keyboard.open_keymap"))
                                 .on_click(
@@ -435,7 +435,7 @@ impl SettingsView {
                     .gap_1()
                     .child(
                         ActionButton::new(id("change"))
-                            .ghost()
+                            .secondary()
                             .xsmall()
                             .label(language::text(cx, "settings.keyboard.shortcuts.change"))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -444,7 +444,7 @@ impl SettingsView {
                     )
                     .child(
                         ActionButton::new(id("reset"))
-                            .ghost()
+                            .secondary()
                             .xsmall()
                             .label(language::text(cx, "settings.keyboard.shortcuts.reset"))
                             .disabled(!reset_row.customized)
@@ -458,7 +458,7 @@ impl SettingsView {
                     )
                     .child(
                         ActionButton::new(id("unbind"))
-                            .ghost()
+                            .secondary()
                             .xsmall()
                             .label(language::text(cx, "settings.keyboard.shortcuts.unbind"))
                             .disabled(unbind_row.keys.is_empty())

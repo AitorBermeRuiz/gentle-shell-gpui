@@ -388,21 +388,22 @@ fn a_long_table_keeps_its_layout_order_and_card_height(cx: &mut TestAppContext) 
     assert_eq!(cx.update(|_, cx| view.read(cx).card_height()), 470.);
 
     // The header, the first rows and their cells where they have always
-    // been (x, y, width, height).
+    // been (x, y, width, height); the panel header's 22 px tool buttons put
+    // the table one pixel lower than the kit's buttons did.
     for (selector, expected) in [
-        ("genui-th-name", [55., 96., 452., 18.]),
-        ("genui-th-tests", [515., 96., 96., 18.]),
-        ("genui-th-state", [619., 96., 136., 18.]),
-        ("genui-th-log", [763., 96., 110., 18.]),
-        ("genui-row-r0", [17., 120., 898., 32.]),
-        ("genui-row-r1", [17., 152., 898., 32.]),
-        ("genui-row-r9", [17., 408., 898., 32.]),
-        ("genui-check-r0", [29., 129.5, 18., 12.]),
-        ("genui-cell-r0-name", [55., 125.5, 452., 20.]),
-        ("genui-cell-r0-tests", [515., 125.5, 96., 20.]),
-        ("genui-cell-r0-state", [619., 125., 136., 21.]),
-        ("genui-cell-r0-log", [763., 125.5, 110., 20.]),
-        ("genui-cell-r9-log", [763., 413.5, 110., 20.]),
+        ("genui-th-name", [55., 97., 452., 18.]),
+        ("genui-th-tests", [515., 97., 96., 18.]),
+        ("genui-th-state", [619., 97., 136., 18.]),
+        ("genui-th-log", [763., 97., 110., 18.]),
+        ("genui-row-r0", [17., 121., 898., 32.]),
+        ("genui-row-r1", [17., 153., 898., 32.]),
+        ("genui-row-r9", [17., 409., 898., 32.]),
+        ("genui-check-r0", [29., 130.5, 18., 12.]),
+        ("genui-cell-r0-name", [55., 126.5, 452., 20.]),
+        ("genui-cell-r0-tests", [515., 126.5, 96., 20.]),
+        ("genui-cell-r0-state", [619., 126., 136., 21.]),
+        ("genui-cell-r0-log", [763., 126.5, 110., 20.]),
+        ("genui-cell-r9-log", [763., 414.5, 110., 20.]),
     ] {
         let b = bounds(cx, selector);
         let drawn = [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from);

@@ -145,7 +145,7 @@ impl SettingsView {
                     .child(
                         ActionButton::new("tower-refresh")
                             .small()
-                            .ghost()
+                            .secondary()
                             .icon(Icon::new(IconName::RefreshCw))
                             .label(language::text(
                                 cx,

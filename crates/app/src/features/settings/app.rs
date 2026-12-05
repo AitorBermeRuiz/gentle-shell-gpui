@@ -38,7 +38,7 @@ pub(super) fn app_section(cx: &App) -> Div {
     let releases_label = language::text(cx, "settings.updates.github_releases");
     let releases_button = |id: &'static str, url: String| {
         ActionButton::new(id)
-            .ghost()
+            .secondary()
             .small()
             .icon(Icon::new(IconName::ExternalLink))
             .label(releases_label.clone())
@@ -130,7 +130,7 @@ pub(super) fn app_section(cx: &App) -> Div {
                         .mt_1()
                         .child(
                             ActionButton::new("app-update-notes")
-                                .ghost()
+                                .secondary()
                                 .small()
                                 .icon(Icon::new(IconName::ExternalLink))
                                 .label(language::text(cx, "settings.updates.release_notes"))
@@ -141,7 +141,7 @@ pub(super) fn app_section(cx: &App) -> Div {
                         })
                         .child(
                             ActionButton::new("app-update-skip")
-                                .ghost()
+                                .secondary()
                                 .small()
                                 .label(language::text(cx, "settings.updates.card.skip"))
                                 .on_click(|_, _, cx| app_update::skip(cx)),
@@ -292,7 +292,7 @@ pub(super) fn app_section(cx: &App) -> Div {
     .child(
         actions().mt_2().child(
             ActionButton::new("app-update-check")
-                .ghost()
+                .secondary()
                 .small()
                 .icon(Icon::new(IconName::RefreshCw))
                 .label(language::text(cx, "settings.updates.check"))

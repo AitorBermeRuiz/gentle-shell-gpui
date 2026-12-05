@@ -3,6 +3,7 @@
 //! in, the graph list with its context menus, the selected commit's details,
 //! the hover card of a commit, and the footer.
 
+use crate::shared::button::ActionButton;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -236,7 +237,7 @@ impl HistoryView {
             .when(!self.docked, |d| {
                 let view = cx.entity_id();
                 d.child(
-                    Button::new("git-close")
+                    ActionButton::new("git-close")
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::X))
@@ -291,8 +292,8 @@ impl HistoryView {
             .child(self.refresh_button(cx))
     }
 
-    fn refresh_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("git-refresh")
+    fn refresh_button(&self, cx: &mut Context<Self>) -> ActionButton {
+        ActionButton::new("git-refresh")
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::RefreshCw))
@@ -364,7 +365,7 @@ impl HistoryView {
             .child(div().flex_1())
             .when(self.docked, |d| {
                 d.child(
-                    Button::new("git-open-full")
+                    ActionButton::new("git-open-full")
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::Maximize2))
@@ -447,15 +448,13 @@ impl HistoryView {
                     menu
                 })
         };
-        let filter = h_flex()
+        let filter = ui::field()
             .flex_1()
             .min_w(rems(90. / 16.))
             .max_w(rems(240. / 16.))
             .h(rems(26. / 16.))
             .px_2()
             .gap_1p5()
-            .rounded_md()
-            .bg(ui::well())
             .child(Icon::new(IconName::Search).xsmall().text_color(ui::faint()))
             .child(
                 div()
@@ -470,7 +469,7 @@ impl HistoryView {
             .map_or((0, 0), |(_, ahead, behind)| (*ahead, *behind));
         let has_remote = !history.remotes.is_empty();
         let tool = |id: &'static str, icon: IconName, label: String, tip: String| {
-            Button::new(id)
+            ActionButton::new(id)
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(icon))
@@ -742,7 +741,7 @@ impl HistoryView {
                 .child(field(&prompt.first))
                 .when_some(prompt.second.as_ref(), |d, second| d.child(field(second)))
                 .child(
-                    Button::new("git-prompt-ok")
+                    ActionButton::new("git-prompt-ok")
                         .outline()
                         .xsmall()
                         .label(language::text(cx, prompt.ask.confirm_key()))
@@ -751,8 +750,7 @@ impl HistoryView {
                         ),
                 )
                 .child(
-                    Button::new("git-prompt-cancel")
-                        .ghost()
+                    ActionButton::new("git-prompt-cancel")
                         .xsmall()
                         .label(language::text(cx, "history.prompt.cancel"))
                         .on_click(
@@ -795,7 +793,7 @@ impl HistoryView {
                                 )),
                         )
                         .child(
-                            Button::new("git-continue")
+                            ActionButton::new("git-continue")
                                 .outline()
                                 .xsmall()
                                 .label(language::text(cx, "history.banner.continue"))
@@ -805,8 +803,7 @@ impl HistoryView {
                                 ),
                         )
                         .child(
-                            Button::new("git-abort")
-                                .ghost()
+                            ActionButton::new("git-abort")
                                 .xsmall()
                                 .label(language::text(cx, "history.banner.abort"))
                                 .disabled(busy)
@@ -869,7 +866,7 @@ impl HistoryView {
                         )),
                 )
                 .child(
-                    Button::new("history-graph-left")
+                    ActionButton::new("history-graph-left")
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::ChevronLeft))
@@ -878,7 +875,7 @@ impl HistoryView {
                         .on_click(cx.listener(|this, _, _, cx| this.pan_graph(-1., cx))),
                 )
                 .child(
-                    Button::new("history-graph-right")
+                    ActionButton::new("history-graph-right")
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::ChevronRight))
@@ -1257,7 +1254,7 @@ impl HistoryView {
             .child(self.graph_cell(graph, lanes))
             .when_some(folded_count, |d, count| {
                 d.child(
-                    Button::new(("git-fold-merge", i))
+                    ActionButton::new(("git-fold-merge", i))
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(if expanded {
@@ -1687,7 +1684,7 @@ impl HistoryView {
                     .child(commit.short().to_string()),
             )
             .child(
-                Button::new("git-detail-copy")
+                ActionButton::new("git-detail-copy")
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::Copy))
@@ -1695,7 +1692,7 @@ impl HistoryView {
                     .on_click(cx.listener(move |this, _, _, cx| this.copy_hash(&hash, cx))),
             )
             .child(
-                Button::new("git-detail-close")
+                ActionButton::new("git-detail-close")
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::Close))

@@ -70,7 +70,7 @@ pub(super) fn backend_updates_section(
             actions().mt_2().child(
                 ActionButton::new("shell-update-check")
                     .small()
-                    .ghost()
+                    .secondary()
                     .icon(Icon::new(IconName::RefreshCw))
                     .label(check)
                     .loading(checking)

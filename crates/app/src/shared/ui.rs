@@ -1242,6 +1242,38 @@ pub fn segmented(
     selected: Option<usize>,
     on_select: impl Fn(&usize, &mut gpui_kit::Window, &mut App) + 'static,
 ) -> Div {
+    segmented_options(
+        id,
+        labels.iter().map(|label| (None, label.clone().into())),
+        selected,
+        on_select,
+    )
+}
+
+/// [`segmented`] with an icon before each label ("📁 This project",
+/// "🌐 All").
+pub fn segmented_icons(
+    id: &'static str,
+    options: &[(IconName, impl Into<SharedString> + Clone)],
+    selected: Option<usize>,
+    on_select: impl Fn(&usize, &mut gpui_kit::Window, &mut App) + 'static,
+) -> Div {
+    segmented_options(
+        id,
+        options
+            .iter()
+            .map(|(icon, label)| (Some(*icon), label.clone().into())),
+        selected,
+        on_select,
+    )
+}
+
+fn segmented_options(
+    id: &'static str,
+    options: impl Iterator<Item = (Option<IconName>, SharedString)>,
+    selected: Option<usize>,
+    on_select: impl Fn(&usize, &mut gpui_kit::Window, &mut App) + 'static,
+) -> Div {
     use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
     let on_select = std::rc::Rc::new(on_select);
     div()
@@ -1255,12 +1287,15 @@ pub fn segmented(
         .bg(well())
         .border_1()
         .border_color(border())
-        .children(labels.iter().enumerate().map(|(i, label)| {
-            let label: SharedString = label.clone().into();
+        .children(options.enumerate().map(|(i, (icon, label))| {
             let active = Some(i) == selected;
             let on_select = on_select.clone();
             div()
                 .id((id, i))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
                 .px_3()
                 .py(px(5.))
                 .rounded_md()
@@ -1289,6 +1324,13 @@ pub fn segmented(
                         .hover(|d| d.bg(surface_hover()).text_color(fg()))
                 })
                 .on_click(move |_, window, cx| on_select(&i, window, cx))
+                .when_some(icon, |d, icon| {
+                    d.child(Icon::new(icon).xsmall().text_color(if active {
+                        accent()
+                    } else {
+                        faint()
+                    }))
+                })
                 .child(label)
         }))
 }

@@ -652,7 +652,7 @@ impl SettingsView {
                         d.child(
                             ActionButton::new("theme-folder")
                                 .small()
-                                .ghost()
+                                .secondary()
                                 .icon(Icon::new(IconName::FolderOpen))
                                 .tooltip(language::text(
                                     cx,
@@ -825,7 +825,7 @@ fn interface_size_row(size: u16, cx: &App) -> Div {
                 d.child(
                     ActionButton::new("interface-reset")
                         .small()
-                        .ghost()
+                        .secondary()
                         .label(language::text(cx, "settings.appearance.theme.size_reset"))
                         .on_click(|_, _, cx| {
                             themes::set_interface_size(interface_size::DEFAULT, cx)
@@ -959,7 +959,7 @@ fn theme_card(
                 .when(shareable, |d| {
                     d.child(
                         ActionButton::new(("theme-share", index))
-                            .ghost()
+                            .secondary()
                             .xsmall()
                             .icon(Icon::new(IconName::Share2))
                             .tooltip(language::text(cx, "settings.appearance.theme.share"))

@@ -402,7 +402,7 @@ impl SettingsView {
                     )
                     .child(
                         ActionButton::new("background-cancel")
-                            .ghost()
+                            .secondary()
                             .small()
                             .label(language::text(cx, "settings.agents.background.cancel"))
                             .on_click(
@@ -452,7 +452,7 @@ impl SettingsView {
             .when(!writable && self.session.is_some(), |d| {
                 d.child(
                     ActionButton::new("persona-legacy-picker")
-                        .ghost()
+                        .secondary()
                         .small()
                         .label(language::text(
                             cx,

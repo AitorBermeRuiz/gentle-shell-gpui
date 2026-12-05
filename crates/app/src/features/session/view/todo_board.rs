@@ -6,13 +6,13 @@
 //! composer is narrow or a side is empty). The header folds the card, a
 //! section's label folds that section.
 
+use crate::shared::button::ActionButton;
 use std::time::Duration;
 
 use gentle_core::todo_view::{self, Progress, Step};
 use gentle_core::tools::TodoTask;
 use gentle_core::transcript::ToolStatus;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -650,7 +650,7 @@ impl SessionView {
                 let open_id = id.clone();
                 let stop_id = id.clone();
                 let action = |key: String, label: String| {
-                    Button::new(SharedString::from(key))
+                    ActionButton::new(SharedString::from(key))
                         .ghost()
                         .xsmall()
                         .label(label)

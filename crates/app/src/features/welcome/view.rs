@@ -2,6 +2,7 @@
 //! (green once everything required is ready), the heading, the install
 //! sequence, and the footer. ↵ is the main button.
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
@@ -129,16 +130,14 @@ impl WelcomeView {
             .gap_2()
             .when(!ready, |d| {
                 d.child(
-                    Button::new("welcome-skip")
-                        .ghost()
+                    ActionButton::new("welcome-skip")
                         .label(language::text(cx, "welcome.footer.skip"))
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.enter(cx))),
                 )
             })
             .child(
-                Button::new("welcome-recheck")
-                    .ghost()
+                ActionButton::new("welcome-recheck")
                     .icon(Icon::new(IconName::RefreshCw))
                     .label(language::text(cx, "welcome.footer.check_again"))
                     .loading(checking)

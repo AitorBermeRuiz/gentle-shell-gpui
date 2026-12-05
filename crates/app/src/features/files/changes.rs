@@ -4,6 +4,7 @@
 //! by-folder view, stash, and a commit box whose message Gentle Shell can
 //! write from the staged diff.
 
+use crate::shared::button::ActionButton;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -721,7 +722,11 @@ impl ChangesView {
             alert
                 .title(title.clone())
                 .description(why.clone())
-                .child(div().pt_2().child(Input::new(&input).small()))
+                .child(
+                    div()
+                        .pt_2()
+                        .child(ui::field().child(Input::new(&input).appearance(false).small())),
+                )
                 .ok_text(stash.clone())
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
@@ -882,18 +887,25 @@ impl ChangesView {
             let active = self.tree_mode == tree;
             div()
                 .id(id)
-                .size(rems(24. / 16.))
+                .size(rems(22. / 16.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded_md()
+                .border_1()
                 .cursor_pointer()
-                .when(active, |d| d.bg(ui::raised()))
-                .when(!active, |d| d.hover(|s| s.bg(ui::surface_hover())))
+                // The segmented toggle's chip, icon-only to fit the sidebar.
+                .when(active, |d| {
+                    d.bg(ui::raised()).border_color(ui::accent().opacity(0.4))
+                })
+                .when(!active, |d| {
+                    d.border_color(gpui_kit::transparent_black())
+                        .hover(|s| s.bg(ui::surface_hover()))
+                })
                 .child(Icon::new(icon).xsmall().text_color(if active {
-                    ui::fg()
+                    ui::accent()
                 } else {
-                    ui::muted()
+                    ui::faint()
                 }))
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
@@ -931,10 +943,12 @@ impl ChangesView {
             .child(
                 h_flex()
                     .flex_none()
-                    .p(px(2.))
+                    .p(px(3.))
                     .gap(px(2.))
                     .rounded_lg()
                     .bg(ui::well())
+                    .border_1()
+                    .border_color(ui::border())
                     .child(mode(
                         "changes-mode-list",
                         IconName::List,
@@ -949,7 +963,7 @@ impl ChangesView {
                     )),
             )
             .child(
-                Button::new("changes-stash")
+                ActionButton::new("changes-stash")
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::Archive))
@@ -1059,7 +1073,7 @@ impl ChangesView {
             )
             .child(div().flex_1())
             .child(
-                Button::new(id)
+                ActionButton::new(id)
                     .outline()
                     .xsmall()
                     .label(action)
@@ -1372,7 +1386,7 @@ impl ChangesView {
             }
             return clean
                 .child(
-                    Button::new("changes-show-stashes")
+                    ActionButton::new("changes-show-stashes")
                         .outline()
                         .small()
                         .icon(Icon::new(IconName::Archive))
@@ -1469,7 +1483,7 @@ impl ChangesView {
                             .flex_grow(10_000.)
                             .gap_1()
                             .child(
-                                Button::new("changes-write")
+                                ActionButton::new("changes-write")
                                     .ghost()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Sparkles))
@@ -1483,8 +1497,8 @@ impl ChangesView {
                                     ),
                             )
                             .child(
-                                Button::new("changes-amend")
-                                    .ghost()
+                                ActionButton::new("changes-amend")
+                                    .secondary()
                                     .xsmall()
                                     .label(language::text(cx, "files.changes.amend"))
                                     .selected(self.amend)

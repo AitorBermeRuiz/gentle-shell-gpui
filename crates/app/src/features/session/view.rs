@@ -2,6 +2,7 @@
 //! conversation's items (tool cards, thinking, messages, notices). The
 //! composer, its pickers, dialogs and overlays live in the child modules.
 
+use crate::shared::button::ActionButton;
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -9,7 +10,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenu, ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex, v_flex};
@@ -1066,7 +1066,7 @@ impl SessionView {
                                 .child(language::text(cx, "session.view.hero_sign_in_body")),
                         )
                         .child(
-                            Button::new("hero-sign-in")
+                            ActionButton::new("hero-sign-in")
                                 .primary()
                                 .small()
                                 .icon(Icon::new(IconName::LogIn))
@@ -1172,7 +1172,6 @@ impl SessionView {
                 .child(
                     h_flex().child(folder_missing_action("backend-restart", |button| {
                         button
-                            .ghost()
                             .icon(Icon::new(IconName::RotateCw))
                             .label(restart)
                             .on_click(
@@ -1235,7 +1234,6 @@ impl SessionView {
                     .gap_2()
                     .child(folder_missing_action("folder-missing-close", |button| {
                         button
-                            .ghost()
                             .label(language::text(cx, "session.view.close_tab"))
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(super::SessionEvent::CloseRequested)
@@ -1243,7 +1241,6 @@ impl SessionView {
                     }))
                     .child(folder_missing_action("folder-missing-retry", |button| {
                         button
-                            .ghost()
                             .icon(Icon::new(IconName::RotateCw))
                             .label(language::text(cx, "session.view.try_again"))
                             .on_click(
@@ -1685,7 +1682,7 @@ impl SessionView {
             .invisible()
             .group_hover("assistant", |s| s.visible())
             .child(
-                Button::new(("copy-answer", ix))
+                ActionButton::new(("copy-answer", ix))
                     .ghost()
                     .xsmall()
                     .text_color(ui::faint())
@@ -1722,7 +1719,7 @@ impl SessionView {
                 div()
                     .debug_selector(move || format!("copy-message-{ix}"))
                     .child(
-                        Button::new(("copy-message", ix))
+                        ActionButton::new(("copy-message", ix))
                             .ghost()
                             .xsmall()
                             .text_color(ui::faint())
@@ -3722,12 +3719,15 @@ fn number_badge(n: usize) -> Div {
 
 /// One action of the folder-missing card: a small button `style` finishes,
 /// whose label ends in an ellipsis in a narrow pane.
-fn folder_missing_action(id: &'static str, style: impl FnOnce(Button) -> Button) -> Div {
+fn folder_missing_action(
+    id: &'static str,
+    style: impl FnOnce(ActionButton) -> ActionButton,
+) -> Div {
     div()
         .debug_selector(move || id.into())
         .min_w_0()
         .flex_shrink(1.)
-        .child(style(Button::new(id).small()).min_w_0().flex_shrink(1.))
+        .child(style(ActionButton::new(id).small()))
 }
 
 fn notice_card(level: NoticeLevel, text: &str) -> Div {
@@ -3878,7 +3878,7 @@ fn code_block_header(block: &gpui_kit::base::text::CodeBlock, cx: &App) -> Div {
         )
         .child(
             div().debug_selector(|| "copy-code".into()).child(
-                Button::new("copy-code")
+                ActionButton::new("copy-code")
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::Copy))

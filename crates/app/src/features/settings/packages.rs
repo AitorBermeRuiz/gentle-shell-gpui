@@ -136,7 +136,7 @@ impl SettingsView {
                     d.child(
                         ActionButton::new("update-packages")
                             .small()
-                            .ghost()
+                            .secondary()
                             .icon(Icon::new(IconName::ArrowUp))
                             .label(language::text(cx, "settings.extensions.update_packages"))
                             .tooltip("gentle-shell update --extensions")
@@ -200,7 +200,7 @@ impl SettingsView {
                 .child(
                     ActionButton::new(("remove-package", i))
                         .xsmall()
-                        .ghost()
+                        .secondary()
                         .icon(Icon::new(IconName::Trash))
                         .tooltip("gentle-shell remove")
                         .disabled(updating_shell)

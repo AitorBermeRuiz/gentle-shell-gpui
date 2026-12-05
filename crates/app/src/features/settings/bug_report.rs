@@ -155,7 +155,7 @@ impl SettingsView {
                 .mt_3()
                 .child(
                     ActionButton::new("bug-copy")
-                        .ghost()
+                        .secondary()
                         .small()
                         .icon(Icon::new(IconName::Copy))
                         .label(if self.bug_report.copied {

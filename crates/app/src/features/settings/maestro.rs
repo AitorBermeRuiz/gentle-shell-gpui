@@ -183,7 +183,7 @@ impl SettingsView {
         let action = |id: &'static str, icon: IconName, label: String| {
             ActionButton::new(id)
                 .small()
-                .ghost()
+                .secondary()
                 .icon(Icon::new(icon))
                 .label(label)
                 .disabled(busy)

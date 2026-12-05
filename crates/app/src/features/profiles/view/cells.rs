@@ -1,6 +1,7 @@
 //! The route table's model, effort and tier cells and their menus; the
 //! model picker itself is `model_menu`.
 
+use crate::shared::button::ActionButton;
 use gentle_core::profiles::{
     ORCHESTRATOR, RouteEntry, THINKING_LEVELS, clamp_level, is_review_role,
 };
@@ -303,7 +304,7 @@ impl ProfilesView {
         let fast = tier == Some("fast");
         let key = key.to_string();
         cell.child(
-            Button::new(SharedString::from(format!("tier-{key}")))
+            ActionButton::new(SharedString::from(format!("tier-{key}")))
                 .xsmall()
                 .when(fast, |b| b.outline().selected(true))
                 .when(!fast, |b| b.ghost())

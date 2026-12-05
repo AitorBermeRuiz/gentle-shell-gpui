@@ -569,7 +569,7 @@ impl SettingsView {
                         h_flex().pt_2().child(
                             ActionButton::new("update-pi")
                                 .xsmall()
-                                .ghost()
+                                .secondary()
                                 .icon(Icon::new(IconName::ArrowUp))
                                 .label(label)
                                 .tooltip("gentle-shell update")
@@ -724,7 +724,7 @@ fn update_card(
                 .child(update_button)
                 .child(
                     ActionButton::new((id, 1usize))
-                        .ghost()
+                        .secondary()
                         .small()
                         .icon(Icon::new(IconName::ExternalLink))
                         .label(release_notes.to_string())
@@ -732,7 +732,7 @@ fn update_card(
                 )
                 .child(
                     ActionButton::new((id, 2usize))
-                        .ghost()
+                        .secondary()
                         .small()
                         .label(skip.to_string())
                         .disabled(busy)

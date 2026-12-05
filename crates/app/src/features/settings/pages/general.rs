@@ -92,7 +92,7 @@ fn gentle_shell_section(
                 .child({
                     let dir = snapshot.agent.clone();
                     ActionButton::new("open-agent-dir")
-                        .ghost()
+                        .secondary()
                         .small()
                         .icon(Icon::new(IconName::FolderOpen))
                         .label(language::text(cx, "settings.general.shell.open_agent_dir"))
@@ -101,7 +101,7 @@ fn gentle_shell_section(
                 .child({
                     let dir = snapshot.config.clone();
                     ActionButton::new("open-config-dir")
-                        .ghost()
+                        .secondary()
                         .small()
                         .icon(Icon::new(IconName::FolderOpen))
                         .label(language::text(cx, "settings.general.shell.open_config_dir"))

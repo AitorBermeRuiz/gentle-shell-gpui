@@ -345,7 +345,7 @@ impl SettingsView {
         .child(
             actions().mt_3().child(
                 ActionButton::new("telemetry-docs")
-                    .ghost()
+                    .secondary()
                     .small()
                     .icon(Icon::new(IconName::ExternalLink))
                     .label(language::text(cx, "settings.general.telemetry.docs"))

@@ -32,7 +32,7 @@ static CREDITS: LazyLock<Vec<Group>> =
 
 fn link(id: &'static str, label: String, url: &'static str) -> ActionButton {
     ActionButton::new(id)
-        .ghost()
+        .secondary()
         .small()
         .icon(Icon::new(IconName::ExternalLink))
         .label(label)
@@ -85,7 +85,7 @@ pub(super) fn credits_section(cx: &App) -> Div {
                 .children(group.people.iter().enumerate().map(|(ix, person)| {
                     match person.login.as_ref().zip(person.profile_url()) {
                         Some((login, url)) => ActionButton::new(("about-credit", ix))
-                            .ghost()
+                            .secondary()
                             .small()
                             .label(person.name.clone())
                             .tooltip(format!("@{login} {on_github}"))

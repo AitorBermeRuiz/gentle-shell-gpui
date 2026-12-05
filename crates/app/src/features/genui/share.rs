@@ -3,6 +3,7 @@
 //! save to a file, ask the agent to add it to the docs, save it as a
 //! template). The files themselves come from `gentle_core::genui::export`.
 
+use crate::shared::button::ActionButton;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -299,7 +300,7 @@ pub fn tools<V: EventEmitter<DiagramEvent>>(
         .flex_shrink_0()
         .gap_0p5()
         .child(
-            Button::new("genui-pin")
+            ActionButton::new("genui-pin")
                 .debug_selector(|| "genui-pin".into())
                 .ghost()
                 .xsmall()

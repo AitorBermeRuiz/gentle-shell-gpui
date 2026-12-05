@@ -564,16 +564,21 @@ A `gentle_ui` html page (`features/genui/html.rs`) uses the diagram card's shell
 
 ### Buttons and footers
 
+Every button is `shared::button::ActionButton` (`ActionButton::new(id)`), not the kit's `Button`; the kit's stays only where its own API is needed (`dropdown_menu`, a `Notification` action, the title bar's `title_button`, the composer's chips and send/stop).
+
 | Rule | Example |
 | --- | --- |
-| Secondary `ghost()` buttons on the left, a spacer (`div().flex_1()` or `ml_auto()`), the primary `primary()` last on the right. | Footer of Sessions, Usage, welcome, Profiles. |
-| Sizes: `small()` in footers, `xsmall()` in headers and bars, `large()` only in the welcome. | |
+| `primary()`: the one main action of a footer, dialog, card or banner: an `accent` → `accent_active` gradient, `on_accent` label, a soft `accent` glow. It goes last on the right. | Footer of Sessions, Usage, welcome, Profiles. |
+| `secondary()` (the default; `outline()` is the same): every other labelled action of a bar, footer, row, dialog or banner: `surface`, a `border_strong` hairline that turns `accent` on hover, the icon in `accent`. | Profiles' footer, Providers' rows, Configuration's actions. |
+| `ghost()`: a bare tool, no surface until hovered: icon-only header and toolbar buttons, the close X, inline link-like actions in dense content. | Refresh and close in headers. |
+| Sizes: `xsmall()` 22 px in headers and toolbars, `small()` 28 px in rows and footers, 32 px by default; one `rounded_lg` radius. | |
+| Choices are `ui::segmented` (text) or `ui::segmented_icons` (icon + text), never hand-drawn chips. | Sessions' This project / All, Usage's Subscription / Local stats. |
 | Icon-only buttons have a `tooltip`. Explanatory tooltips use `ui::tooltip` (the island outline and a small soft shadow) so they stand off the glass behind them. | Refresh in headers. |
 | A control that runs a bound action names its keys from the live keymap, never hand-written: `ui::with_action_keys(text, &Action, context, cx)` gives "text (keys)" for a tooltip, label or palette detail, and `ui::action_keys` the keys alone for a menu's `kbd`. They read the keymap when drawn, so a `keymap.json` binding shows at once; a single chord shows before a leader sequence, and nothing shows while nothing runs the action. `ui::shortcut` and `ui::platform_shortcut` are only for keys no action is bound to (a key handled in `on_key_down`, such as ⌘↵ to commit). | Commands (⌘K), the panes menu, the palette's rows. |
 | Work in progress: `.loading(busy)` and the label says so ("Installing…"); `.disabled(..)` when the action is not possible. | `welcome-primary`, `usage-refresh`, `welcome-recheck`. |
-| Destructive: `danger()` in confirmations (Discard, Delete), `danger().outline()` to stop agents. | `features/profiles/view/confirm.rs`, `features/session/agents.rs`. |
-| Inline confirm: `outline()`; cancel: `ghost()` with "Cancel". | Rename profile, custom model. |
-| Pill (`rounded(px(999.))`) only for the composer's send/stop and the welcome primary button. | `features/session/view/composer.rs` |
+| Destructive: `danger()` in confirmations (Discard, Delete). | `features/profiles/view/confirm.rs`, `features/session/agents.rs`. |
+| Inline confirm: `secondary()`; cancel: `ghost()` with "Cancel". | Rename profile, custom model. |
+| Pill only for the composer's send/stop. | `features/session/view/composer.rs` |
 | In a narrow panel the footer fits at 100 %: short labels, icon-only secondaries with a tooltip. Labelled buttons still get `.min_w_0().flex_shrink(1.)` so their labels end in an ellipsis instead of spilling past the edge, and a status line is the `flex_1().min_w_0()` spacer itself, so it truncates first. | Commit box in Changes (`features/files/changes.rs`). |
 
 Typical screen footer: `h_flex().px_4().py_3().gap_2().border_t_1().border_color(ui::border())`, with hints (`ui::hint_row` of `ui::hint`s) or a status line on the left.
