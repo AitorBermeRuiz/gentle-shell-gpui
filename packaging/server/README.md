@@ -33,13 +33,15 @@ The machine also needs Gentle Shell itself (`gentle-shell`), signed in to a prov
 
 | Command | What it does |
 | --- | --- |
-| `gentle-shell-server install [--tailnet]` | Start it now and with the machine: a systemd user service on Linux (with linger, so it keeps running logged out), a launchd agent on macOS, the account's Run key on Windows |
+| `gentle-shell-server install [--tailnet]` | Start it now and with the machine: a systemd user service on Linux (with linger, so it keeps running logged out), a launchd agent on macOS, the account's Run key on Windows. Run it again after updating the binary: it replaces the running server, whose sessions stop |
 | `gentle-shell-server start [--tailnet]` | Start it in the background now |
 | `gentle-shell-server status` | Whether it runs, and its sessions |
 | `gentle-shell-server stop` | Stop it and its sessions |
 | `gentle-shell-server uninstall` | Undo `install` |
 
 You don't have to start it: connecting over SSH starts it on demand.
+
+How it all works, with diagrams: [`docs/remote.md`](../../docs/remote.md).
 
 ## Connect
 
