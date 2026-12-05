@@ -1365,16 +1365,8 @@ pub(super) mod tests {
         if std::env::var(MARKER).ok().as_deref() == Some(name) {
             return false;
         }
-        let leaf = name.rsplit("::").next().unwrap();
-        let root = std::env::temp_dir().join(format!("gpui-menu-{}-{leaf}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
+        let scratch = crate::TestDir::new();
+        let root = &scratch.0;
         let launcher = root.join(if cfg!(windows) {
             "launcher.cmd"
         } else {
@@ -1425,13 +1417,13 @@ pub(super) mod tests {
             .env("GENTLE_SHELL_CONFIG", root.join("config.json"))
             .env("GENTLE_SHELL_BIN", &launcher)
             .env("SHELL", &shell)
-            .env("PATH", &root)
-            .env("TEMP", &root)
-            .env("TMP", &root)
-            .env("TMPDIR", &root)
+            .env("PATH", root)
+            .env("TEMP", root)
+            .env("TMP", root)
+            .env("TMPDIR", root)
             .env("GENTLE_SHELL_ARGS", "")
             .env(MARKER, name)
-            .current_dir(&root);
+            .current_dir(root);
         let status = command.status().expect("run isolated menu test");
         assert!(status.success(), "isolated menu test failed: {status}");
         true

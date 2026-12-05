@@ -35,7 +35,7 @@ fn shim_body(exe: &Path) -> String {
     // would expand a `%` in the path.
     let exe = exe.to_string_lossy().replace('%', "%%");
     format!(
-        "@echo off\r\nrem {MARKER}\r\nif \"%~1\"==\"workspace\" goto workspace\r\nstart \"\" \"{exe}\" --cwd %*\r\nexit /b %errorlevel%\r\n:workspace\r\n\"{exe}\" %*\r\nexit /b %errorlevel%\r\n"
+        "@echo off\r\nrem {MARKER}\r\nif \"%~1\"==\"workspace\" goto workspace\r\nif \"%~1\"==\"t\" goto tab\r\nif \"%~1\"==\"a\" goto tab\r\nstart \"\" \"{exe}\" --cwd %*\r\nexit /b %errorlevel%\r\n:workspace\r\n\"{exe}\" %*\r\nexit /b %errorlevel%\r\n:tab\r\n\"{exe}\" --tab %*\r\nexit /b %errorlevel%\r\n"
     )
 }
 
@@ -43,7 +43,7 @@ fn shim_body(exe: &Path) -> String {
 fn shim_body(exe: &Path) -> String {
     let exe = exe.to_string_lossy().replace('\'', "'\\''");
     format!(
-        "#!/bin/sh\n# {MARKER}\nif [ \"$1\" = workspace ]; then\n  exec '{exe}' \"$@\"\nfi\n'{exe}' --cwd \"$@\" >/dev/null 2>&1 &\n"
+        "#!/bin/sh\n# {MARKER}\ncase \"$1\" in\n  workspace) exec '{exe}' \"$@\" ;;\n  t|a) exec '{exe}' --tab \"$@\" ;;\nesac\n'{exe}' --cwd \"$@\" >/dev/null 2>&1 &\n"
     )
 }
 
@@ -196,6 +196,59 @@ mod tests {
     fn unix_shim_quotes_the_path_and_runs_in_the_background() {
         let body = shim_body(std::path::Path::new("/Apps/It's/gs"));
         assert!(body.contains(r#"'/Apps/It'\''s/gs' --cwd "$@" >/dev/null 2>&1 &"#));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gsd_dispatches_shell_words_and_preserves_folder_launches() {
+        use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+        let scratch = crate::TestDir::new();
+        let exe = scratch.0.join("Desktop's executable");
+        fs::write(
+            &exe,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > args\necho out\necho err >&2\nexit 17\n",
+        )
+        .unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        // Wait for detached folder launches to finish recording their argv, but
+        // check the status of the shim itself, not the status of `wait`.
+        let script = format!("{}\nstatus=$?; wait; exit \"$status\"", shim_body(&exe));
+        for (args, expected, synchronous) in [
+            (vec![], "--cwd\n", false),
+            (vec!["my folder"], "--cwd\nmy folder\n", false),
+            (vec!["./t"], "--cwd\n./t\n", false),
+            (vec!["./a"], "--cwd\n./a\n", false),
+            (
+                vec!["workspace", "list", "--json"],
+                "workspace\nlist\n--json\n",
+                true,
+            ),
+            (vec!["t"], "--tab\nt\n", true),
+            (vec!["a"], "--tab\na\n", true),
+            (vec!["t", "foo"], "--tab\nt\nfoo\n", true),
+        ] {
+            let out = Command::new("/bin/sh")
+                .args(["-c", &script, "gsd"])
+                .args(&args)
+                .current_dir(&scratch.0)
+                .output()
+                .unwrap();
+            assert_eq!(
+                fs::read_to_string(scratch.0.join("args")).unwrap(),
+                expected,
+                "{args:?}"
+            );
+            assert_eq!(out.status.code(), Some(if synchronous { 17 } else { 0 }));
+            assert_eq!(
+                out.stdout,
+                if synchronous { "out\n" } else { "" }.as_bytes()
+            );
+            assert_eq!(
+                out.stderr,
+                if synchronous { "err\n" } else { "" }.as_bytes()
+            );
+        }
     }
 
     #[test]

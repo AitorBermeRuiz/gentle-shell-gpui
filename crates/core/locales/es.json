@@ -251,7 +251,7 @@
   "settings.keyboard.shortcuts.no_keys": "Sin teclas",
   "settings.keyboard.shortcuts.in_context": "en",
   "settings.keyboard.shortcuts.custom": "personalizado",
-  "settings.keyboard.shortcuts.floating_terminal": "Muestra u oculta la misma sesión de shell local. Para abrir una pestaña en la carpeta actual de la shell, escribe gsp t (terminal) o gsp a (agente) y pulsa Enter.",
+  "settings.keyboard.shortcuts.floating_terminal": "Muestra u oculta la misma sesión de shell local. Para abrir una pestaña en la carpeta actual de la shell, escribe gsd t (terminal) o gsd a (agente) y pulsa Enter.",
   "settings.keyboard.shortcuts.change": "Cambiar",
   "settings.keyboard.shortcuts.reset": "Restablecer",
   "settings.keyboard.shortcuts.reset_tooltip": "Volver a las teclas predeterminadas",

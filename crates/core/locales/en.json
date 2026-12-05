@@ -251,7 +251,7 @@
   "settings.keyboard.shortcuts.no_keys": "No keys",
   "settings.keyboard.shortcuts.in_context": "in",
   "settings.keyboard.shortcuts.custom": "custom",
-  "settings.keyboard.shortcuts.floating_terminal": "Show or hide the same local shell session. To open a tab in the shell’s current folder, type gsp t (terminal) or gsp a (agent), then press Enter.",
+  "settings.keyboard.shortcuts.floating_terminal": "Show or hide the same local shell session. To open a tab in the shell’s current folder, type gsd t (terminal) or gsd a (agent), then press Enter.",
   "settings.keyboard.shortcuts.change": "Change",
   "settings.keyboard.shortcuts.reset": "Reset",
   "settings.keyboard.shortcuts.reset_tooltip": "Back to the default keys",

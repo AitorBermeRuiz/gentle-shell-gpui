@@ -12,6 +12,29 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Reply {
         let message = match command {
+            Command::OpenTab { kind, root } => {
+                let root = command_root(root)?;
+                if self.overlay.is_some() {
+                    self.on_close_overlay(&CloseOverlay, window, cx);
+                    if self.overlay.is_some() {
+                        return Err(
+                            "Setup is busy; wait for it to finish before opening a tab.".into()
+                        );
+                    }
+                }
+                let kind = match kind {
+                    protocol::TabKind::Terminal => PaneKind::Terminal,
+                    protocol::TabKind::Agent => PaneKind::Agent,
+                };
+                let pane = self
+                    .new_pane(kind, root.clone(), None, None, window, cx)
+                    .ok_or("Could not open the requested pane.")?;
+                self.show_folder(root, window, cx);
+                self.push_pane_tab(pane, window, cx);
+                window.activate_window();
+                cx.activate(true);
+                format!("Opened tab in '{}'", self.spaces[self.current].name)
+            }
             Command::Create { name, root } => {
                 self.check_workspace_name(&name, None)?;
                 let root = command_root(root)?;
@@ -113,4 +136,62 @@ fn command_root(root: PathBuf) -> Result<PathBuf, String> {
         ));
     }
     dunce::canonicalize(&root).map_err(|error| format!("Cannot open {}: {error}", root.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Command, Output, PaneKind, protocol};
+    use gpui_kit::TestAppContext;
+
+    #[gpui::test]
+    fn gsd_opens_one_tab_in_the_requested_workspace(cx: &mut TestAppContext) {
+        if super::super::view::tests::isolated_with_shell(
+            "features::workspace::commands::tests::gsd_opens_one_tab_in_the_requested_workspace",
+            false,
+        ) {
+            return;
+        }
+        super::super::tab_panel::tests::with_workspace(cx, vec![], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            ws.show_launch(None, None, window, cx);
+            let root = std::env::current_dir().unwrap();
+            let other = root.join("other");
+            std::fs::create_dir(&other).unwrap();
+            for (folder, kind, expected, workspaces, tabs) in [
+                (&root, protocol::TabKind::Terminal, PaneKind::Terminal, 1, 1),
+                (&other, protocol::TabKind::Agent, PaneKind::Agent, 2, 1),
+                (&root, protocol::TabKind::Agent, PaneKind::Agent, 2, 2),
+                (
+                    &other,
+                    protocol::TabKind::Terminal,
+                    PaneKind::Terminal,
+                    2,
+                    2,
+                ),
+            ] {
+                ws.workspace_command(
+                    Command::OpenTab {
+                        root: folder.clone(),
+                        kind,
+                    },
+                    window,
+                    cx,
+                )
+                .unwrap();
+                let Output::Workspaces(infos) =
+                    ws.workspace_command(Command::List, window, cx).unwrap()
+                else {
+                    panic!("expected workspace list")
+                };
+                assert_eq!(infos.len(), workspaces);
+                let current = infos.iter().find(|info| info.active).unwrap();
+                assert_eq!((&current.root, current.tabs), (folder, tabs));
+                assert_eq!(ws.panes[&ws.focused_pane().unwrap()].item.kind, expected);
+                assert_eq!(&ws.active_cwd(cx), folder);
+                assert!(ws.overlay.is_none());
+            }
+        });
+    }
 }
