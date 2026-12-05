@@ -198,6 +198,14 @@ fn relay_mut(cx: &mut App) -> Option<&mut Relay> {
     }
 }
 
+/// The id devices know the tab `view` by: this run's mark, then the view's
+/// entity id, so a device still following a tab from before the app
+/// restarted never takes a new tab that reuses the number.
+pub(crate) fn session_id(view: EntityId) -> String {
+    static RUN: std::sync::LazyLock<String> = std::sync::LazyLock::new(wire::run_id);
+    format!("{}-{}", *RUN, view.as_u64())
+}
+
 /// Follow every agent tab built from now on as a session.
 pub(super) fn observe_sessions(cx: &mut App) -> Subscription {
     cx.observe_new(|view: &mut SessionView, window, cx| {
@@ -206,7 +214,7 @@ pub(super) fn observe_sessions(cx: &mut App) -> Subscription {
             return;
         };
         let entity = cx.entity();
-        let id = entity.entity_id().as_u64().to_string();
+        let id = session_id(entity.entity_id());
         let session = Session {
             id: id.clone(),
             view: entity.downgrade(),
@@ -236,7 +244,7 @@ pub(super) fn observe_sessions(cx: &mut App) -> Subscription {
             {
                 let (peer, asked, _) = relay.opening.remove(at);
                 if let Some(peer) = relay.peer(peer) {
-                    let id = entity.entity_id().as_u64().to_string();
+                    let id = session_id(entity.entity_id());
                     let _ = peer.connection.send(&wire::opened(&asked, &id));
                 }
             }
@@ -435,13 +443,13 @@ fn act(number: u64, message: DeviceMessage, cx: &mut App) -> Result<Option<Value
             Ok(None)
         }
         DeviceMessage::Close { session } => {
-            let window = relay
+            let (window, view) = relay
                 .sessions
                 .iter()
                 .find(|s| s.id == session)
-                .map(|s| s.window)
+                .map(|s| (s.window, s.view.entity_id()))
                 .ok_or(NO_SESSION)?;
-            let id = session.parse().map_err(|_| NO_SESSION)?;
+            let id = view.as_u64();
             window
                 .update(cx, |_, window, cx| {
                     window.dispatch_action(Box::new(super::CloseAgent(id)), cx)

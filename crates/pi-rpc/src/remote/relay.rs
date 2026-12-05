@@ -213,6 +213,16 @@ fn desktop_payload(message: &Value) -> Result<String, String> {
 /// tag goes before it, within the server's 128.
 const DESKTOP_ID_LIMIT: usize = 64;
 
+/// A mark for one run of a host, to put before its session ids: a device
+/// still following a session from before the host restarted never takes a
+/// new session that got the same number for it. The clock, in hex.
+pub fn run_id() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    format!("{:x}", now.as_nanos() & 0xffff_ffff_ffff)
+}
+
 /// What a host puts before the `requestId` of the Desktop requests it
 /// relays: its window's own requests never start so, which is how a window
 /// sharing the backend tells them apart

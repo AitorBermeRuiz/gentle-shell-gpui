@@ -123,6 +123,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         paths: paths.clone(),
         state: Mutex::default(),
         counter: AtomicU64::new(0),
+        run: wire::run_id(),
     });
     if let Some((tailscale, policy, listeners)) = tailnet {
         let tailscale = Arc::new(tailscale);
@@ -195,6 +196,9 @@ struct Server {
     state: Mutex<State>,
     /// Numbers sessions, clients and attachments.
     counter: AtomicU64,
+    /// This run's mark, before each session's number: a tab still following
+    /// a session from before a restart never meets a new one with its id.
+    run: String,
 }
 
 #[derive(Default)]
@@ -545,7 +549,7 @@ impl Server {
         let cwd = folder(cwd)?;
         let spec = pi_rpc::resolve_backend(&cwd).map_err(|err| format!("{err:#}"))?;
         let (process, incoming) = PiProcess::spawn(&spec).map_err(|err| format!("{err:#}"))?;
-        let id = self.next().to_string();
+        let id = format!("{}-{}", self.run, self.next());
         let title = cwd
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())

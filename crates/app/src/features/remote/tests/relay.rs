@@ -167,7 +167,7 @@ pub(super) fn close(view: Entity<SessionView>, cx: &mut VisualTestContext) {
 }
 
 pub(super) fn id(view: &Entity<SessionView>) -> String {
-    view.entity_id().as_u64().to_string()
+    super::super::relay::session_id(view.entity_id())
 }
 
 fn attach(device: &Connection, view: &Entity<SessionView>, cx: &mut VisualTestContext) -> Value {
