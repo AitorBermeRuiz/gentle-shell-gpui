@@ -449,26 +449,21 @@ impl ExplorerView {
             .gap_0p5()
             .text_size(rems(13. / 16.))
             .child(
-                // Laid out from the right in reverse, so the segments that
-                // don't fit are the first ones, wrapped onto a clipped line.
+                // One row pinned to its end: when the path is longer than
+                // the room, the first segments run off the left edge and
+                // are clipped, the later ones stay next to the current
+                // folder with no gap before them.
                 h_flex()
                     .min_w_0()
                     .h(height)
-                    .flex_row_reverse()
-                    .flex_wrap()
+                    .justify_end()
                     .gap_0p5()
                     .overflow_hidden()
-                    .children(
-                        crumbs
-                            .into_iter()
-                            .enumerate()
-                            .rev()
-                            .map(|(i, (label, path))| {
-                                self.render_crumb(i, label, path, None, cx)
-                                    .flex_none()
-                                    .h(height)
-                            }),
-                    ),
+                    .children(crumbs.into_iter().enumerate().map(|(i, (label, path))| {
+                        self.render_crumb(i, label, path, None, cx)
+                            .flex_none()
+                            .h(height)
+                    })),
             )
             .children(current.map(|crumb| crumb.h(height)))
     }
