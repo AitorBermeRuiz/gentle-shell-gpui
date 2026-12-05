@@ -12,13 +12,12 @@ use gentle_core::git::log::{Commit, RefLabel, initials};
 use gentle_core::git::ops::{CommitFile, PullMode, ResetMode};
 use gentle_core::sessions::relative_time;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -343,7 +342,7 @@ impl HistoryView {
             .pb_1()
             .gap_1()
             .child(
-                Button::new("git-graph-mode")
+                ActionButton::new("git-graph-mode")
                     .ghost()
                     .xsmall()
                     .label(language::text(cx, mode.label_key()))
@@ -397,7 +396,7 @@ impl HistoryView {
         let picker = {
             let weak = weak.clone();
             let (current, scope) = (current.clone(), scope.clone());
-            Button::new("git-scope")
+            ActionButton::new("git-scope")
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(IconName::GitBranch))
@@ -512,7 +511,7 @@ impl HistoryView {
         let pull_modes = {
             let weak = weak.clone();
             let chosen = self.pull_mode;
-            Button::new("git-pull-mode")
+            ActionButton::new("git-pull-mode")
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(IconName::ChevronDown))
@@ -599,7 +598,7 @@ impl HistoryView {
             let lfs = self.lfs;
             let ides = self.ides.clone();
             let root = self.toplevel.clone();
-            Button::new("git-more")
+            ActionButton::new("git-more")
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(IconName::Ellipsis))

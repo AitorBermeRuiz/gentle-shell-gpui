@@ -4,8 +4,7 @@
 
 use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -112,7 +111,7 @@ impl WelcomeView {
             // terminal command): Continue waits for them.
             (language::text(cx, "welcome.footer.continue"), false)
         };
-        let primary = Button::new("welcome-primary")
+        let primary = ActionButton::new("welcome-primary")
             .primary()
             .large()
             .rounded(px(999.))

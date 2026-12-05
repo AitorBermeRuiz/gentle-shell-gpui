@@ -6,8 +6,8 @@
 //! search finds a page by its title, its category or the names of the
 //! settings on it. A category with one page is a page itself.
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -490,7 +490,7 @@ fn search_field(filter: &Entity<InputState>, query: &str, cx: &mut Context<Setti
         )
         .when(!query.is_empty(), |field| {
             field.child(
-                Button::new("settings-search-clear")
+                ActionButton::new("settings-search-clear")
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::X))
@@ -699,7 +699,7 @@ pub(super) fn compact(
         .pt_3()
         .pb_2()
         .child(
-            Button::new("settings-compact-picker")
+            ActionButton::new("settings-compact-picker")
                 .ghost()
                 .small()
                 .icon(Icon::new(IconName::ChevronDown))

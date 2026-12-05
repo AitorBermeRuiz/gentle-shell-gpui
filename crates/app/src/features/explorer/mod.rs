@@ -15,7 +15,6 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
@@ -650,7 +649,7 @@ impl ExplorerView {
     /// With agents in a WSL distro, the button that crosses trees: to this
     /// computer's folders from the distro's, to the distro's from anywhere
     /// else.
-    fn render_switch(&self, cx: &mut Context<Self>) -> Option<Button> {
+    fn render_switch(&self, cx: &mut Context<Self>) -> Option<ActionButton> {
         let Backend::Wsl { distro } = &self.backend else {
             return None;
         };
@@ -670,7 +669,7 @@ impl ExplorerView {
             )
         };
         Some(
-            Button::new(id)
+            ActionButton::new(id)
                 .ghost()
                 .xsmall()
                 .flex_none()
@@ -806,7 +805,7 @@ impl Render for ExplorerView {
                     .child(self.render_crumbs(cx))
                     .children(self.render_switch(cx))
                     .child(
-                        Button::new("explorer-open-agent")
+                        ActionButton::new("explorer-open-agent")
                             .primary()
                             .xsmall()
                             .flex_none()

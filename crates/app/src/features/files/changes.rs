@@ -13,10 +13,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _, DropdownButton};
+use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
@@ -1542,23 +1542,32 @@ impl ChangesView {
                     // tooltip rather than a cap on the button. It never
                     // shrinks.
                     .child(
-                        DropdownButton::new("changes-commit")
-                            .primary()
-                            .small()
+                        h_flex()
                             .flex_grow(1.)
                             .flex_shrink_0()
-                            .disabled(!ready || working)
-                            .button(
-                                Button::new("changes-commit-main")
+                            .gap(px(1.))
+                            .child(
+                                ActionButton::new("changes-commit-main")
+                                    .primary()
+                                    .small()
                                     .flex_grow(1.)
+                                    .rounded_r_none()
+                                    .disabled(!ready || working)
                                     .label(primary_label)
                                     .tooltip(format!("{primary_tip} ({})", ui::shortcut("↵")))
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.primary(window, cx)),
                                     ),
                             )
-                            .dropdown_menu(move |menu, _, cx| {
-                                let item =
+                            .child(
+                                ActionButton::new("changes-commit")
+                                    .primary()
+                                    .small()
+                                    .rounded_l_none()
+                                    .disabled(!ready || working)
+                                    .icon(Icon::new(IconName::ChevronDown))
+                                    .dropdown_menu(move |menu, _, cx| {
+                                        let item =
                                     |key: &'static str, icon: IconName, push: Option<bool>| {
                                         let weak = weak.clone();
                                         PopupMenuItem::new(language::text(cx, key))
@@ -1570,23 +1579,24 @@ impl ChangesView {
                                                 });
                                             })
                                     };
-                                menu.item(item(
-                                    "files.changes.commit",
-                                    IconName::GitCommitHorizontal,
-                                    Some(false),
-                                ))
-                                .item(item(
-                                    "files.changes.commit_push",
-                                    IconName::Upload,
-                                    Some(true),
-                                ))
-                                .separator()
-                                .item(item(
-                                    "files.changes.generate_message",
-                                    IconName::Sparkles,
-                                    None,
-                                ))
-                            }),
+                                        menu.item(item(
+                                            "files.changes.commit",
+                                            IconName::GitCommitHorizontal,
+                                            Some(false),
+                                        ))
+                                        .item(item(
+                                            "files.changes.commit_push",
+                                            IconName::Upload,
+                                            Some(true),
+                                        ))
+                                        .separator()
+                                        .item(item(
+                                            "files.changes.generate_message",
+                                            IconName::Sparkles,
+                                            None,
+                                        ))
+                                    }),
+                            ),
                     ),
             )
             .when_some(self.error.clone(), |d, error| {

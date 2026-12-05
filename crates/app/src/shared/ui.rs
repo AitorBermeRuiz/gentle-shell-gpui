@@ -5,6 +5,7 @@
 //!
 //! Views use these instead of ad-hoc colors so every screen looks alike.
 
+use crate::shared::button::ActionButton;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
@@ -1350,7 +1351,6 @@ pub fn adaptive_segmented(
     compact: bool,
     on_select: impl Fn(&usize, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    use gpui_kit::component::button::{Button, ButtonVariants as _};
     use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 
     if compact {
@@ -1359,7 +1359,7 @@ pub fn adaptive_segmented(
             || "View mode".to_string(),
             |label| format!("View mode: {label}"),
         );
-        Button::new(id)
+        ActionButton::new(id)
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::Ellipsis))

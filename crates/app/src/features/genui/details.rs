@@ -7,7 +7,6 @@ use crate::shared::button::ActionButton;
 use gentle_core::genui::changes::NodePatch;
 use gentle_core::genui::diagram::{EdgeStyle, NodeKind, Status};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
@@ -107,13 +106,15 @@ impl DiagramView {
                                         .child(field),
                                 )
                                 .child(
-                                    Button::new(SharedString::from(format!("genui-field-{id}")))
-                                        .debug_selector(|| format!("genui-field-{id}"))
-                                        .ghost()
-                                        .xsmall()
-                                        .label(label)
-                                        .dropdown_caret(true)
-                                        .dropdown_menu(move |m, _, _| menu(m)),
+                                    ActionButton::new(SharedString::from(format!(
+                                        "genui-field-{id}"
+                                    )))
+                                    .debug_selector(move || format!("genui-field-{id}"))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(label)
+                                    .dropdown_caret(true)
+                                    .dropdown_menu(move |m, _, _| menu(m)),
                                 )
                         };
                     let item = {
@@ -348,7 +349,7 @@ impl DiagramView {
                         .map(|&style| (style, language::text(cx, style_key(style))))
                         .collect();
                     panel = panel.child(
-                        Button::new("genui-style")
+                        ActionButton::new("genui-style")
                             .debug_selector(|| "genui-style".into())
                             .ghost()
                             .xsmall()

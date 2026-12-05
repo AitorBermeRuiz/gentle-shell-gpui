@@ -14,9 +14,8 @@ use gentle_core::genui::refs::CodeRef;
 use gentle_core::genui::style::Tint;
 use gentle_core::genui::template::Template;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, Sizable as _, h_flex};
+use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::*;
 use serde_json::Value;
 
@@ -314,7 +313,7 @@ pub fn tools<V: EventEmitter<DiagramEvent>>(
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(DiagramEvent::Pin(!pinned)))),
         )
         .child(
-            Button::new("genui-export")
+            ActionButton::new("genui-export")
                 .debug_selector(|| "genui-export".into())
                 .ghost()
                 .xsmall()

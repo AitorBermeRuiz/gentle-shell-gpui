@@ -1007,8 +1007,8 @@ impl Workspace {
 pub(super) const TITLE_ITEM: f32 = 28.;
 
 /// A quiet square icon button for the title bar.
-pub(super) fn title_button(id: &'static str, icon: IconName) -> Button {
-    Button::new(id).ghost().xsmall().icon(Icon::new(icon))
+pub(super) fn title_button(id: &'static str, icon: IconName) -> ActionButton {
+    ActionButton::new(id).ghost().xsmall().icon(Icon::new(icon))
 }
 
 /// The new-tab menu (Agent, Terminal, Canvas, Tower), shared by the title

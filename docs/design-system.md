@@ -564,7 +564,7 @@ A `gentle_ui` html page (`features/genui/html.rs`) uses the diagram card's shell
 
 ### Buttons and footers
 
-Every button is `shared::button::ActionButton` (`ActionButton::new(id)`), not the kit's `Button`; the kit's stays only where its own API is needed (`dropdown_menu`, a `Notification` action, the title bar's `title_button`, the composer's chips and send/stop).
+Every button is `shared::button::ActionButton` (`ActionButton::new(id)`), not the kit's `Button`. It is `Styled`, `InteractiveElement` and `DropdownMenu`, so `.min_w_0()`, `.rounded_r_none()` or `.dropdown_menu(..)` work on it (a split button is two of them: Changes' commit). The kit's stays only where its API is required: a `Notification` action, the composer's chips and send/stop, and the context ring.
 
 | Rule | Example |
 | --- | --- |

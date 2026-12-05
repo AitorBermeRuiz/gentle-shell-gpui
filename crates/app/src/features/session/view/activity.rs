@@ -1099,9 +1099,9 @@ fn chip_button(
     color: Hsla,
     label: SharedString,
     mono: bool,
-) -> Button {
+) -> ActionButton {
     let selector = format!("{id}-chip");
-    Button::new(SharedString::from(selector.clone()))
+    ActionButton::new(SharedString::from(selector.clone()))
         .debug_selector(move || selector.clone())
         .ghost()
         .xsmall()

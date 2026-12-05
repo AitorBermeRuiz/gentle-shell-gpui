@@ -9,8 +9,8 @@
 //!   surface until hovered, its icon in the accent.
 //! - `danger()`: a destructive main action.
 //!
-//! Sizes: `xsmall()` 22 px (toolbars), `small()` 28 px (rows, bars) and the
-//! default 32 px; one radius for all. It keeps the kit's
+//! Sizes: `xsmall()` 22 px (toolbars), `small()` 28 px (rows, bars), the
+//! default 32 px and `large()` 36 px (the welcome); one radius for all. It keeps the kit's
 //! builder names (`icon`, `label`, `tooltip`, `disabled`, `loading`,
 //! `selected`, `on_click`, `debug_selector`) and is `Selectable`, so it can
 //! open a popover.
@@ -18,6 +18,7 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Selectable, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -41,6 +42,7 @@ enum Height {
     XSmall,
     Small,
     Medium,
+    Large,
 }
 
 impl Height {
@@ -49,13 +51,17 @@ impl Height {
             Height::XSmall => 22.,
             Height::Small => 28.,
             Height::Medium => 32.,
+            Height::Large => 36.,
         }
     }
 }
 
 #[derive(IntoElement)]
 pub struct ActionButton {
-    id: ElementId,
+    /// The element it draws on: holds the id, and whatever a caller (a
+    /// dropdown menu, `.min_w_0()`) adds through `Styled` or
+    /// `InteractiveElement`, applied over the button's own look.
+    base: Stateful<Div>,
     variant: Variant,
     height: Height,
     full_width: bool,
@@ -75,7 +81,7 @@ pub struct ActionButton {
 impl ActionButton {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
-            id: id.into(),
+            base: div().id(id.into()),
             variant: Variant::Secondary,
             height: Height::Medium,
             full_width: false,
@@ -124,6 +130,11 @@ impl ActionButton {
 
     pub fn xsmall(mut self) -> Self {
         self.height = Height::XSmall;
+        self
+    }
+
+    pub fn large(mut self) -> Self {
+        self.height = Height::Large;
         self
     }
 
@@ -198,6 +209,22 @@ impl ActionButton {
     }
 }
 
+impl Styled for ActionButton {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.base.style()
+    }
+}
+
+impl InteractiveElement for ActionButton {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.base.interactivity()
+    }
+}
+
+impl StatefulInteractiveElement for ActionButton {}
+
+impl gpui_kit::component::menu::DropdownMenu for ActionButton {}
+
 impl Selectable for ActionButton {
     fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
@@ -220,7 +247,9 @@ fn lift(color: Hsla, alpha: f32, y: f32, blur: f32) -> BoxShadow {
 }
 
 impl RenderOnce for ActionButton {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        // The caller's styles win over the look below, as the kit's do.
+        let caller = std::mem::take(self.base.style());
         let accent = ui::accent();
         let accent_active = ui::petal_active();
         let on_accent = themes::palette(|p| p.on_accent);
@@ -246,8 +275,9 @@ impl RenderOnce for ActionButton {
         let on_click = self.on_click.clone();
         let selector = self.selector;
 
-        h_flex()
-            .id(self.id)
+        self.base
+            .flex()
+            .flex_row()
             .h(rems(height / 16.))
             .flex_none()
             .items_center()
@@ -342,5 +372,6 @@ impl RenderOnce for ActionButton {
             .when(self.caret, |d| {
                 d.child(Icon::new(IconName::ChevronDown).xsmall().text_color(accent))
             })
+            .refine_style(&caller)
     }
 }
