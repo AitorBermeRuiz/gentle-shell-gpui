@@ -153,25 +153,32 @@ fn connect(paths: &Paths) -> Result<Connection> {
 }
 
 /// Start the server with `options` with the machine or the session, and
-/// now. One started by hand is stopped first: it would keep the endpoint.
+/// now; return once it listens. One started by hand is stopped first: it
+/// would keep the endpoint.
 pub fn install(paths: &Paths, options: &Options) -> Result<()> {
     let exe = dunce_exe()?;
     if local::connect(paths).is_ok() {
         stop(paths)?;
     }
+    paths.create()?;
     if cfg!(target_os = "linux") {
-        install_systemd(&exe, options)
+        install_systemd(paths, &exe, options)?;
     } else if cfg!(target_os = "macos") {
-        install_launchd(paths, &exe, options)
+        install_launchd(paths, &exe, options)?;
     } else if cfg!(windows) {
-        install_run_key(paths, &exe, options)
+        install_run_key(paths, &exe, options)?;
     } else {
         bail!(
             "install knows systemd, launchd and Windows. Here, have your service manager \
              run `{} run`",
             exe.display()
-        )
+        );
     }
+    // The service manager returns once it started the process, before it
+    // listens: `status` right after would say it isn't running.
+    bridge::wait_for(paths, ANSWER_DEADLINE)?;
+    println!("listening at {}", paths.endpoint.display());
+    Ok(())
 }
 
 pub fn uninstall(paths: &Paths) -> Result<()> {
@@ -212,12 +219,12 @@ fn strip_verbatim(path: &Path) -> PathBuf {
     }
 }
 
-fn install_systemd(exe: &Path, options: &Options) -> Result<()> {
+fn install_systemd(paths: &Paths, exe: &Path, options: &Options) -> Result<()> {
     systemctl(&["--version"]).context("systemd's systemctl is not available")?;
     let dir = config_dir()?.join("systemd/user");
     std::fs::create_dir_all(&dir)?;
     let unit = dir.join(UNIT);
-    std::fs::write(&unit, unit_text(exe, &options.args()))
+    std::fs::write(&unit, unit_text(exe, &options.args(), &paths.log))
         .with_context(|| format!("could not write {}", unit.display()))?;
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", "--now", UNIT])?;
@@ -264,22 +271,26 @@ fn config_dir() -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("no home folder"))
 }
 
-/// The unit that runs `exe` as the server with `args`. systemd ends the
-/// sessions' agents with it (they are in its cgroup). A server that can't
-/// listen yet (Tailscale still connecting at boot) exits and is tried
-/// again every 5 seconds.
-fn unit_text(exe: &Path, args: &[String]) -> String {
+/// The unit that runs `exe` as the server with `args`, its output in `log`
+/// (as `start` and launchd write it; the journal has systemd's own lines).
+/// systemd ends the sessions' agents with it (they are in its cgroup). A
+/// server that can't listen yet (Tailscale still connecting at boot) exits
+/// and is tried again every 5 seconds.
+fn unit_text(exe: &Path, args: &[String], log: &Path) -> String {
     let mut command = format!("\"{}\" run", exe.display());
     for arg in args {
         command.push(' ');
         command.push_str(arg);
     }
+    let log = log.display();
     format!(
         "[Unit]\n\
          Description=Gentle Shell server (agent sessions for Gentle Shell Desktop)\n\
          \n\
          [Service]\n\
          ExecStart={command}\n\
+         StandardOutput=append:{log}\n\
+         StandardError=append:{log}\n\
          Restart=on-failure\n\
          RestartSec=5\n\
          \n\
@@ -310,7 +321,6 @@ fn install_launchd(paths: &Paths, exe: &Path, options: &Options) -> Result<()> {
     if let Some(dir) = plist.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    paths.create()?;
     let mut args = vec![exe.display().to_string(), "run".into()];
     args.extend(options.args());
     std::fs::write(&plist, plist_text(&args, &paths.log))
@@ -441,14 +451,19 @@ mod tests {
     }
 
     #[test]
-    fn the_unit_runs_the_installed_binary_with_its_options_and_restarts_it() {
+    fn the_unit_runs_the_installed_binary_with_its_options_logs_and_restarts_it() {
         let exe = Path::new("/home/me/.local/bin/gentle-shell-server");
-        let text = unit_text(exe, &[]);
+        let log = Path::new("/home/me/.local/state/gentle-shell-server/server.log");
+        let text = unit_text(exe, &[], log);
         assert!(text.contains("ExecStart=\"/home/me/.local/bin/gentle-shell-server\" run\n"));
+        assert!(text.contains(
+            "StandardOutput=append:/home/me/.local/state/gentle-shell-server/server.log\n"
+        ));
+        assert!(text.contains("StandardError=append:"));
         assert!(text.contains("Restart=on-failure"));
         assert!(text.contains("WantedBy=default.target"));
         assert!(
-            unit_text(exe, &options().args())
+            unit_text(exe, &options().args(), log)
                 .contains("run --tailnet=47471 --tailnet-allow-identified\n")
         );
     }
