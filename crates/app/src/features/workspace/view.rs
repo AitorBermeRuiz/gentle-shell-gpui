@@ -474,6 +474,7 @@ impl Workspace {
     pub(super) fn render_layout_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.entity().downgrade();
         let split = self.tab().is_some_and(|tab| tab.state.len() > 1);
+        let zoomed = self.tab().and_then(|tab| tab.state.zoomed_pane()).is_some();
         let target: SharedString = self
             .focused_pane()
             .map(|id| self.pane_title(id))
@@ -591,6 +592,31 @@ impl Workspace {
                         // Back out of a split: only a tab with several panes has one.
                         let menu = if split {
                             menu.separator()
+                                .item(entry(
+                                    if zoomed {
+                                        IconName::Minimize2
+                                    } else {
+                                        IconName::Maximize2
+                                    },
+                                    language::text(
+                                        cx,
+                                        if zoomed {
+                                            "workspace.layout.restore_split"
+                                        } else {
+                                            "workspace.layout.zoom"
+                                        },
+                                    ),
+                                    language::text(
+                                        cx,
+                                        if zoomed {
+                                            "workspace.layout.restore_split_why"
+                                        } else {
+                                            "workspace.layout.zoom_why"
+                                        },
+                                    ),
+                                    ui::action_keys(&TogglePaneZoom, None, cx),
+                                    Workspace::toggle_pane_zoom,
+                                ))
                                 .item(entry(
                                     IconName::ExternalLink,
                                     language::text(cx, "workspace.layout.move_to_tab"),
@@ -834,10 +860,19 @@ impl Workspace {
             return div().into_any_element();
         };
         let tiled = tab.state.len() > 1;
-        let focused = tiled && tab.focused() == Some(id);
+        // Pane mode's selection on a card takes the highlight.
+        let focused = tiled && tab.focused() == Some(id) && self.pane_mode_card(cx).is_none();
         let title = pane.title.clone();
         let body = div()
             .id(("pane", id))
+            .debug_selector(move || {
+                if focused {
+                    "workspace-focused-pane"
+                } else {
+                    "workspace-sibling-pane"
+                }
+                .into()
+            })
             .relative()
             .flex()
             .flex_col()
@@ -856,7 +891,14 @@ impl Workspace {
                 crate::shared::panel_borders::edge(cx)
             })
             .overflow_hidden()
-            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+            .capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
+                if let Some(pane) = this
+                    .panes
+                    .get(&id)
+                    .filter(|p| p.item.kind == PaneKind::Browser)
+                {
+                    pane.item.focus.focus(window, cx);
+                }
                 if let Some(tab) = this.tab_mut()
                     && tab.focused() != Some(id)
                     && tab.state.contains(&id)
@@ -985,7 +1027,9 @@ impl Workspace {
                 .flex()
                 .size_full()
                 .child(body)
-                .when(tiled, |d| d.child(grip)),
+                .when(tiled && tab.state.zoomed_pane().is_none(), |d| {
+                    d.child(grip)
+                }),
         )
         .into_any_element()
     }
@@ -994,6 +1038,9 @@ impl Workspace {
         match self.tab() {
             Some(tab) => match tab.built_tree() {
                 Some(tree) => {
+                    if let Some(id) = tab.state.zoomed_pane() {
+                        return self.render_pane(tab, id, window, cx);
+                    }
                     let mut path = Vec::new();
                     self.render_tree(tab, tree, &mut path, window, cx)
                 }
@@ -1401,7 +1448,7 @@ pub(super) mod tests {
 
     // Each interaction runs in its own process: SessionView reads its homes and
     // starts a launcher, neither of which may point at the user's installation.
-    fn isolated(name: &str) -> bool {
+    pub(in crate::features::workspace) fn isolated(name: &str) -> bool {
         isolated_with_shell(name, false)
     }
 
@@ -1873,6 +1920,123 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn pane_zoom_restores_the_live_split(cx: &mut TestAppContext) {
+        if isolated("features::workspace::view::tests::pane_zoom_restores_the_live_split") {
+            return;
+        }
+        let starts = Rc::new(std::cell::Cell::new(0));
+        let (workspace, mut cx) = workspace_window(cx);
+        let (agent, terminal, tree) = cx.update(|window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(starts.clone()));
+            crate::features::files::init(cx);
+            cx.set_global(PaneFactories {
+                terminal: Some(Rc::new(|_, _, cx| PaneItem {
+                    kind: PaneKind::Terminal,
+                    view: cx.new(|_| Invisible).into(),
+                    focus: cx.focus_handle(),
+                    title: Rc::new(|_| "Terminal".into()),
+                    unsaved: None,
+                })),
+                ..Default::default()
+            });
+            workspace.update(cx, |ws, cx| {
+                ws.open_tab(
+                    PaneKind::Agent,
+                    std::env::temp_dir(),
+                    None,
+                    None,
+                    window,
+                    cx,
+                );
+                let agent = ws.focused_pane().unwrap();
+                ws.on_new_terminal_pane(&super::super::NewTerminalPane, window, cx);
+                let terminal = ws.focused_pane().unwrap();
+                assert_ne!(agent, terminal);
+                let tree = ws.tab_mut().unwrap().built_tree_mut().unwrap();
+                assert!(tree.set_ratio(&[], 0.37));
+                (agent, terminal, tree.clone())
+            })
+        });
+        let entities =
+            |ws: &Workspace| [agent, terminal].map(|id| ws.panes[&id].item.view.entity_id());
+        let original = workspace.read_with(&cx, |ws, _| entities(ws));
+        let menu = |label: &'static str, cx: &mut gpui_kit::VisualTestContext| {
+            for target in ["title-layout-trigger", label] {
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    let _ = window.draw(cx);
+                });
+                let at = cx
+                    .debug_bounds(target)
+                    .unwrap_or_else(|| panic!("missing {target}"))
+                    .center();
+                cx.simulate_click(at, gpui_kit::Modifiers::none());
+            }
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        menu("Zoom pane", &mut cx);
+        assert!(cx.debug_bounds("workspace-sibling-pane").is_none());
+        let zoom_width = cx
+            .debug_bounds("workspace-focused-pane")
+            .unwrap()
+            .size
+            .width;
+        workspace.read_with(&cx, |ws, _| assert!(!ws.web_shown.contains(&agent)));
+        menu("Restore split", &mut cx);
+        assert!(cx.debug_bounds("workspace-sibling-pane").is_some());
+        assert!(
+            cx.debug_bounds("workspace-focused-pane")
+                .unwrap()
+                .size
+                .width
+                < zoom_width
+        );
+        workspace.read_with(&cx, |ws, _| {
+            assert!(ws.web_shown.contains(&agent));
+            assert_eq!(ws.tab().unwrap().built_tree(), Some(&tree));
+            assert_eq!(ws.focused_pane(), Some(terminal));
+            assert_eq!(entities(ws), original);
+        });
+
+        // Zoom the agent too. Leaving its tab (or workspace) must never
+        // apply zoom to the destination or lose the original tab's split.
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| ws.focus_pane(agent, window, cx));
+        });
+        menu("Zoom pane", &mut cx);
+        assert!(cx.debug_bounds("workspace-sibling-pane").is_none());
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                assert!(ws.web_shown.contains(&agent));
+                ws.open_tab(
+                    PaneKind::Terminal,
+                    std::env::temp_dir(),
+                    None,
+                    None,
+                    window,
+                    cx,
+                );
+                assert_eq!(ws.tab().unwrap().state.zoomed_pane(), None);
+                ws.activate(0, window, cx);
+                ws.switch_workspace(1, window, cx);
+                assert!(ws.tab().is_none());
+                ws.switch_workspace(0, window, cx);
+                assert_eq!(ws.tab().unwrap().state.zoomed_pane(), Some(agent));
+                assert_eq!(ws.tab().unwrap().built_tree(), Some(&tree));
+                assert_eq!(entities(ws), original);
+                ws.close_pane_now(agent, window, cx);
+                assert_eq!(ws.focused_pane(), Some(terminal));
+                assert_eq!(ws.tab().unwrap().state.zoomed_pane(), None);
+                assert_eq!(ws.panes[&terminal].item.view.entity_id(), original[1]);
+            });
+        });
+        assert_eq!(starts.get(), 1);
+    }
+
+    #[gpui::test]
     fn layout_menu_split_with_agent_activates(cx: &mut TestAppContext) {
         if isolated("features::workspace::view::tests::layout_menu_split_with_agent_activates") {
             return;
@@ -2008,6 +2172,7 @@ pub(super) mod tests {
                             id: 1,
                             pinned: false,
                             state: TabState::Built {
+                                zoomed: false,
                                 tree: PaneTree::Leaf(1),
                                 focused: 1,
                             },

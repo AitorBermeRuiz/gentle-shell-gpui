@@ -408,7 +408,7 @@ impl Workspace {
         for tab in space.tabs {
             for pane in tab.leaves() {
                 // Dropping a session drops its PiProcess, which shuts the backend down.
-                self.panes.remove(&pane);
+                self.drop_pane(pane);
             }
         }
         if self.current > index {

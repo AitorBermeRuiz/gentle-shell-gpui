@@ -301,6 +301,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Pane mode's selection is a card: leave the hidden pane alone.
+        if self.pane_mode_card(cx).is_some() {
+            return;
+        }
         if let Some(pane) = self.focused_pane() {
             self.close_pane(pane, window, cx);
         }
@@ -464,6 +468,7 @@ impl Workspace {
     ) {
         self.pane_mode = !self.pane_mode;
         if self.pane_mode {
+            self.mark_card_with_keyboard(window, cx);
             self.pane_mode_focus.focus(window, cx);
         } else {
             self.focus_active(window, cx);

@@ -159,6 +159,7 @@ pub(super) fn pane_kind_name(kind: PaneKind, cx: &App) -> String {
         PaneKind::History => "workspace.pane_kind.git",
         PaneKind::Canvas => "workspace.pane_kind.canvas",
         PaneKind::Tower => "workspace.pane_kind.tower",
+        PaneKind::Browser => "workspace.pane_kind.browser",
     };
     language::text(cx, key)
 }
@@ -242,7 +243,7 @@ impl Workspace {
                             todo: None,
                         }
                     }
-                    TabState::Built { tree, focused } => {
+                    TabState::Built { tree, focused, .. } => {
                         let leaves = tree.leaves();
                         TabEntry {
                             space: index,

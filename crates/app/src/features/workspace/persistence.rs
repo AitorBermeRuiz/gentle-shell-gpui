@@ -71,6 +71,10 @@ impl Workspace {
 
     pub(super) fn saved_pane(&self, id: PaneId, cx: &App) -> Option<SavedPane> {
         let pane = self.panes.get(&id)?;
+        // A browser stage lives only in this window, even while tiled.
+        if pane.item.kind == PaneKind::Browser {
+            return None;
+        }
         Some(SavedPane {
             kind: pane.item.kind,
             cwd: self.pane_cwd(pane, cx),
@@ -93,18 +97,23 @@ impl Workspace {
             .spaces
             .iter()
             .map(|space| {
-                let tabs = space
-                    .tabs
-                    .iter()
-                    .filter_map(|tab| {
+                let mut tabs = Vec::new();
+                let mut active_tab = 0;
+                for (i, tab) in space.tabs.iter().enumerate() {
+                    if let Some(saved) =
                         saved_tab(tab, self.tab_stamps(tab.id), |id| self.saved_pane(id, cx))
-                    })
-                    .collect();
+                    {
+                        if i <= space.active {
+                            active_tab = tabs.len();
+                        }
+                        tabs.push(saved);
+                    }
+                }
                 SavedWorkspace {
                     name: space.name.clone(),
                     root: space.root.clone(),
                     tabs,
-                    active_tab: space.active,
+                    active_tab,
                     last_active: space.last_active,
                     badge: space.badge,
                     sidebar_expanded: space.sidebar_expanded,
@@ -193,7 +202,7 @@ fn saved_tab(
                 ..saved.clone()
             });
         }
-        TabState::Built { tree, focused } => (tree, *focused),
+        TabState::Built { tree, focused, .. } => (tree, *focused),
     };
     let kept: Vec<PaneId> = tree
         .leaves()
@@ -273,6 +282,7 @@ mod tests {
             id: 2,
             pinned: true,
             state: TabState::Built {
+                zoomed: false,
                 tree: PaneTree::Split {
                     axis: SplitAxis::Vertical,
                     ratio: 0.5,
