@@ -803,6 +803,23 @@ impl Workspace {
         }
     }
 
+    /// Configuration on Remote access; with `new_session_on`, the folder
+    /// field to start a session on the machine whose key it is.
+    pub(super) fn open_remote_access(
+        &mut self,
+        new_session_on: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings(window, cx);
+        if let Some((Overlay::Settings(view), _)) = &self.overlay {
+            view.update(cx, |view, cx| match new_session_on {
+                Some(fingerprint) => view.ask_remote_session(fingerprint, window, cx),
+                None => view.show_remote_access(cx),
+            });
+        }
+    }
+
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.start_active_session(window, cx);
         let cwd = self.active_cwd(cx);

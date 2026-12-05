@@ -95,6 +95,8 @@ pub(super) struct RemoteUi {
     opening_on: Option<String>,
     /// Why the session could not be asked for.
     open_refused: Option<String>,
+    /// The add count last seen: a newer one clears the field it came from.
+    seen_adds: u64,
     _inputs: Vec<Subscription>,
 }
 
@@ -174,15 +176,62 @@ impl RemoteUi {
             session_folder,
             opening_on: None,
             open_refused: None,
+            seen_adds: remote::get(cx).map_or(0, |state| state.adds()),
             _inputs: subscriptions,
         }
     }
 }
 
 impl SettingsView {
-    /// Open on Remote access (the title bar's Host chip).
+    /// Open on Remote access (the title bar's Host chip, the sidebar).
     pub(crate) fn show_remote_access(&mut self, cx: &mut Context<Self>) {
         self.navigate_to(super::navigation::SettingsPage::RemoteAccess, cx);
+    }
+
+    /// Remote access with the folder field for a new session on the machine
+    /// whose key is `fingerprint`, scrolled into view and focused.
+    pub(crate) fn ask_remote_session(
+        &mut self,
+        fingerprint: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_remote_access(cx);
+        self.ask_session_folder(fingerprint, window, cx);
+        // Machines is the page's last section; scroll once it is laid out.
+        let view = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            let _ = view.update(cx, |view, cx| {
+                view.body_scroll.scroll_to_bottom();
+                cx.notify();
+            });
+        });
+    }
+
+    fn ask_session_folder(&mut self, fingerprint: String, window: &mut Window, cx: &mut App) {
+        self.remote.opening_on = Some(fingerprint);
+        self.remote.open_refused = None;
+        self.remote
+            .session_folder
+            .update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// A machine added: empty the field it was added from.
+    fn clear_added_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = remote::get(cx) else {
+            return;
+        };
+        let (adds, via) = (state.adds(), state.add_via());
+        if adds == self.remote.seen_adds {
+            return;
+        }
+        self.remote.seen_adds = adds;
+        let field = match via {
+            remote::AddVia::Link => &self.remote.machine_link,
+            remote::AddVia::Server => &self.remote.machine_server,
+        };
+        field.update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
     }
 
     /// Take what was typed in `field`: a valid value is saved and applied,
@@ -500,7 +549,20 @@ impl SettingsView {
             })
             .collect();
         let adding = state.adding_machine();
-        let add_error = state.add_machine_error().map(str::to_string);
+        let via = state.add_via();
+        // The last add's outcome, under the form it came from.
+        let outcome = state
+            .add_machine_error()
+            .map(|error| status_line(IconName::CircleAlert, ui::danger(), error.to_string()))
+            .or_else(|| {
+                state.added_machine().map(|added| {
+                    status_line(IconName::CircleCheck, ui::success(), added.to_string())
+                })
+            });
+        let (link_outcome, server_outcome) = match via {
+            remote::AddVia::Link => (outcome, None),
+            remote::AddVia::Server => (None, outcome),
+        };
         let list_error = state.machines_error().map(str::to_string);
         let rows: Vec<Div> = machines
             .iter()
@@ -538,14 +600,12 @@ impl SettingsView {
                         .small()
                         .icon(Icon::new(IconName::Plus))
                         .label("Add machine")
-                        .loading(adding)
+                        .loading(adding && via == remote::AddVia::Link)
                         .disabled(adding)
                         .on_click(cx.listener(|this, _, _, cx| this.add_machine(cx))),
                 ),
             )
-            .children(
-                add_error.map(|error| status_line(IconName::CircleAlert, ui::danger(), error)),
-            )
+            .children(link_outcome)
             .child(self.machine_input("Server address", &self.remote.machine_server))
             .child(
                 h_flex().pt_2().child(
@@ -554,11 +614,12 @@ impl SettingsView {
                         .small()
                         .icon(Icon::new(IconName::Plus))
                         .label("Add server")
-                        .loading(adding)
+                        .loading(adding && via == remote::AddVia::Server)
                         .disabled(adding)
                         .on_click(cx.listener(|this, _, _, cx| this.add_server_machine(cx))),
                 ),
             )
+            .children(server_outcome)
     }
 
     /// Under a connected machine running `gentle-shell-server`: New session,
@@ -611,11 +672,7 @@ impl SettingsView {
                     .label("New session")
                     .tooltip("Start an agent in a folder of that machine; it keeps running there")
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.remote.opening_on = Some(fingerprint.clone());
-                        this.remote.open_refused = None;
-                        this.remote
-                            .session_folder
-                            .update(cx, |state, cx| state.focus(window, cx));
+                        this.ask_session_folder(fingerprint.clone(), window, cx);
                         cx.notify();
                     })),
             )

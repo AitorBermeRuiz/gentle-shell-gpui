@@ -71,6 +71,13 @@ pub struct Machine {
     _follow: Task<()>,
 }
 
+/// Where a machine is added from: its pairing link, or its server address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddVia {
+    Link,
+    Server,
+}
+
 pub(super) struct Machines {
     /// `<app data dir>/remote`; `None` when the system has no data dir.
     dir: Option<PathBuf>,
@@ -79,6 +86,12 @@ pub(super) struct Machines {
     pub(super) error: Option<String>,
     pub(super) adding: bool,
     pub(super) add_error: Option<String>,
+    /// Which form the last add came from: its outcome shows under it.
+    pub(super) add_via: AddVia,
+    /// What the last add that worked did, said in words.
+    pub(super) added: Option<String>,
+    /// Counts adds that worked, so a form can clear its field once.
+    pub(super) adds: u64,
     /// This computer's key, read on first use.
     identity: Option<Identity>,
     /// Numbers `open` requests.
@@ -95,6 +108,9 @@ impl Machines {
             error: None,
             adding: false,
             add_error: None,
+            add_via: AddVia::Link,
+            added: None,
+            adds: 0,
             identity: None,
             opens: 0,
             _adding: Task::ready(()),
@@ -471,6 +487,8 @@ pub fn add(link: &str, device: &str, cx: &mut App) {
     if machines.adding {
         return;
     }
+    machines.add_via = AddVia::Link;
+    machines.added = None;
     let checked = PairingLink::parse(link.trim())
         .map_err(|_| BAD_LINK.to_string())
         .and_then(|link| {
@@ -515,6 +533,8 @@ pub fn add_server(address: &str, cx: &mut App) {
     if machines.adding {
         return;
     }
+    machines.add_via = AddVia::Server;
+    machines.added = None;
     let checked = ServerAddress::parse(address)
         .map_err(|_| {
             "Enter an SSH address like ssh://user@host, or a tailnet one like \
@@ -530,6 +550,19 @@ pub fn add_server(address: &str, cx: &mut App) {
             return;
         }
     };
+    // The same address again would only reconnect it, silently.
+    let known = machines
+        .list
+        .iter()
+        .find(|known| known.saved.fingerprint == new.fingerprint)
+        .map(|known| known.saved.name.clone());
+    if let Some(name) = known {
+        machines.add_error = None;
+        machines.added = Some(format!("{name} is already in your machines."));
+        machines.adds += 1;
+        cx.refresh_windows();
+        return;
+    }
     machines.adding = true;
     machines.add_error = None;
     let reaching = cx.spawn(async move |cx| {
@@ -574,6 +607,8 @@ fn added(new: Saved, identity: Identity, reached: anyhow::Result<Connection>, cx
         }
     };
     machines.error = None;
+    machines.added = Some(format!("Added {}.", saved.name));
+    machines.adds += 1;
     let fingerprint = saved.fingerprint.clone();
     let mut machine = Machine::follow(saved, identity, Some(connection), cx);
     let list = &mut cx.global_mut::<Remote>().machines.list;
@@ -599,6 +634,7 @@ pub fn remove(fingerprint: &str, cx: &mut App) {
     match machines.change(|list| list.retain(|saved| saved.fingerprint != fingerprint)) {
         Ok(_) => {
             machines.error = None;
+            machines.added = None;
             for machine in &mut machines.list {
                 if machine.saved.fingerprint == fingerprint {
                     for follower in machine.followers() {

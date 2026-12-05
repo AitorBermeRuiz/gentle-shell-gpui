@@ -230,6 +230,21 @@ impl Remote {
         self.machines.add_error.as_deref()
     }
 
+    /// Which form the last add came from.
+    pub fn add_via(&self) -> AddVia {
+        self.machines.add_via
+    }
+
+    /// What the last add that worked did.
+    pub fn added_machine(&self) -> Option<&str> {
+        self.machines.added.as_deref()
+    }
+
+    /// How many adds have worked; it changes with each.
+    pub fn adds(&self) -> u64 {
+        self.machines.adds
+    }
+
     /// How many admitted connections are open.
     #[cfg(test)]
     pub fn connections(&self) -> usize {

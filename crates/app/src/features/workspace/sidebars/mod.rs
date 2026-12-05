@@ -8,6 +8,7 @@ use super::*;
 
 mod accordion;
 mod compact;
+mod machines;
 mod parts;
 
 /// One tab as the sidebar draws it.
