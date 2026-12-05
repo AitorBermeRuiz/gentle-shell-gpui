@@ -270,7 +270,7 @@ impl SessionView {
                         } else {
                             Notification::warning(message.clone())
                         };
-                        window.push_notification(note, cx);
+                        window.push_notification(Self::revealing(note, |_, _| {}, cx), cx);
                     }
                     cx.emit(SessionEvent::Notice { level, message });
                 }

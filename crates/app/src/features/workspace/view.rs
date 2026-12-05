@@ -1765,4 +1765,152 @@ pub(super) mod tests {
             assert_eq!(resumed.cwd, root);
         });
     }
+
+    /// One toast drawn alone, so a test can find it and click it.
+    struct ToastHost(gpui_kit::Entity<gpui_kit::component::notification::Notification>);
+
+    impl gpui_kit::Render for ToastHost {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            _: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            use gpui_kit::{InteractiveElement as _, ParentElement as _};
+            gpui_kit::div().child(
+                gpui_kit::div()
+                    .debug_selector(|| "agent-toast".into())
+                    .child(self.0.clone()),
+            )
+        }
+    }
+
+    /// Workspace A shows a terminal tab over an agent tab, workspace B is
+    /// shown, and that agent finishes a task: its "Task done" toast and the
+    /// agent's pane.
+    fn agent_toast_elsewhere(
+        workspace: &gpui_kit::Entity<Workspace>,
+        cx: &mut gpui_kit::VisualTestContext,
+    ) -> (
+        gpui_kit::Entity<gpui_kit::component::notification::Notification>,
+        super::super::PaneId,
+        gpui_kit::Entity<crate::features::session::SessionView>,
+    ) {
+        use gentle_core::tools::TodoTask;
+        use gpui_kit::component::WindowExt as _;
+
+        let task = |status: &str| TodoTask {
+            title: "Wire the toast".into(),
+            status: status.into(),
+            note: None,
+        };
+        let (agent, session) = cx.update(|window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            crate::features::session::todo_style::set_test_toasts(true, cx);
+            cx.set_global(PaneFactories {
+                terminal: Some(Rc::new(|_, _, cx| PaneItem {
+                    kind: PaneKind::Terminal,
+                    view: cx.new(|_| Invisible).into(),
+                    focus: cx.focus_handle(),
+                    title: Rc::new(|_| "Terminal".into()),
+                    unsaved: None,
+                })),
+                ..Default::default()
+            });
+            workspace.update(cx, |ws, cx| {
+                let root = ws.root();
+                ws.open_tab(PaneKind::Agent, root.clone(), None, None, window, cx);
+                let agent = ws.focused_pane().unwrap();
+                let session = ws.active_session().unwrap();
+                ws.open_tab(PaneKind::Terminal, root.clone(), None, None, window, cx);
+                ws.switch_workspace(1, window, cx);
+                ws.open_tab(PaneKind::Terminal, root, None, None, window, cx);
+                (agent, session)
+            })
+        });
+        cx.run_until_parked();
+        session.update(cx, |session, cx| {
+            session.apply_todo(vec![task("pending")], cx);
+            session.apply_todo(vec![task("done")], cx);
+        });
+        cx.run_until_parked();
+        let toast = cx.update(|window, cx| window.notifications(cx).last().cloned());
+        (toast.expect("the agent's toast"), agent, session)
+    }
+
+    /// Click `toast`, drawn in a window of its own (without its slide-in, so
+    /// it is where it lands).
+    fn click_toast(
+        cx: &mut TestAppContext,
+        toast: gpui_kit::Entity<gpui_kit::component::notification::Notification>,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, cx) = cx.add_window_view(|_, _| ToastHost(toast));
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let at = cx.debug_bounds("agent-toast").expect("the toast").center();
+        cx.simulate_click(at, gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// A toast an agent raised, clicked while another workspace shows: the
+    /// window shows that agent (its workspace, its tab, its pane, focused)
+    /// and its task list unfolds, as the toast did before.
+    #[gpui::test]
+    fn toast_opens_agent_in_another_workspace(cx: &mut TestAppContext) {
+        if isolated("features::workspace::view::tests::toast_opens_agent_in_another_workspace") {
+            return;
+        }
+        let (workspace, mut wcx) = workspace_window(cx);
+        let (toast, agent, session) = agent_toast_elsewhere(&workspace, &mut wcx);
+        workspace.read_with(&wcx, |ws, _| {
+            assert_eq!(ws.current, 1);
+            assert_ne!(ws.focused_pane(), Some(agent));
+        });
+        assert!(!session.read_with(&wcx, |s, _| s.todo_open()));
+
+        click_toast(cx, toast);
+        wcx.run_until_parked();
+
+        assert!(session.read_with(&wcx, |s, _| s.todo_open()));
+        wcx.update(|window, cx| {
+            let ws = workspace.read(cx);
+            assert_eq!(ws.current, 0, "the agent's workspace");
+            assert_eq!(ws.spaces[0].active, 0, "the agent's tab");
+            assert_eq!(ws.focused_pane(), Some(agent), "the agent's pane");
+            assert!(ws.panes[&agent].item.focus.contains_focused(window, cx));
+        });
+    }
+
+    /// The agent behind a toast was closed: a click on it changes nothing.
+    #[gpui::test]
+    fn toast_opens_agent_noop_once_closed(cx: &mut TestAppContext) {
+        if isolated("features::workspace::view::tests::toast_opens_agent_noop_once_closed") {
+            return;
+        }
+        let (workspace, mut wcx) = workspace_window(cx);
+        let (toast, agent, session) = agent_toast_elsewhere(&workspace, &mut wcx);
+        let shown = wcx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.switch_workspace(0, window, cx);
+                ws.close_pane_now(agent, window, cx);
+                ws.switch_workspace(1, window, cx);
+                ws.focused_pane()
+            })
+        });
+        drop(session);
+        wcx.run_until_parked();
+
+        click_toast(cx, toast);
+        wcx.run_until_parked();
+
+        workspace.read_with(&wcx, |ws, _| {
+            assert_eq!(ws.current, 1);
+            assert_eq!(ws.focused_pane(), shown);
+            assert!(!ws.panes.contains_key(&agent));
+            assert_eq!(ws.spaces[0].tabs.len(), 1);
+        });
+    }
 }
