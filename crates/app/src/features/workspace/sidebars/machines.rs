@@ -114,7 +114,12 @@ impl Workspace {
             MachineState::Unreachable(why) => ("Unreachable", Some(why.as_str())),
             MachineState::Refused(why) => ("Refused", Some(why.as_str())),
         };
-        let selected = self.selected_machine.as_deref() == Some(saved.fingerprint.as_str());
+        // One highlight: the machine's row, unless the tab shown is one of
+        // its sessions, whose row has it then.
+        let selected = self.selected_machine.as_deref() == Some(saved.fingerprint.as_str())
+            && self
+                .shown_remote(cx)
+                .is_none_or(|at| at.machine != saved.fingerprint);
         let tip: SharedString = match why {
             Some(why) => format!("{} · {status} · {address}\n{why}", saved.name),
             None => format!("{} · {status} · {address}", saved.name),
@@ -134,7 +139,7 @@ impl Workspace {
                 })
                 .into_any_element(),
         };
-        let can_start = saved.is_server() && *connection == MachineState::Connected;
+        let can_start = *connection == MachineState::Connected;
         let fingerprint = saved.fingerprint.clone();
         h_flex()
             .id(("sidebar-machine", ix))
@@ -239,6 +244,12 @@ impl Workspace {
             .child(Icon::new(IconName::Plus).xsmall().text_color(ui::muted()))
     }
 
+    /// The remote session the tab shown follows, if it does.
+    fn shown_remote(&self, cx: &App) -> Option<SessionRef> {
+        let pane = self.panes.get(&self.focused_pane()?)?;
+        pane.session.as_ref()?.read(cx).remote_session().cloned()
+    }
+
     /// One of a machine's sessions as a 26 px row: bright while a tab
     /// follows it. A click shows that tab, or opens one.
     fn remote_session_row(
@@ -247,9 +258,11 @@ impl Workspace {
         at: SessionRef,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let open = self
-            .remote_session_pane(&at.machine, &at.session, cx)
-            .is_some();
+        let pane = self.remote_session_pane(&at.machine, &at.session, cx);
+        let open = pane.is_some();
+        let shown = pane.is_some()
+            && pane == self.focused_pane()
+            && self.selected_machine.as_deref() == Some(at.machine.as_str());
         let tip: SharedString = if open {
             format!("{} · shown in a tab", at.title).into()
         } else {
@@ -269,7 +282,8 @@ impl Workspace {
             .gap_1p5()
             .rounded_md()
             .cursor_pointer()
-            .hover(|d| d.bg(ui::surface_hover()))
+            .when(shown, |d| d.bg(ui::raised()))
+            .when(!shown, |d| d.hover(|d| d.bg(ui::surface_hover())))
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })

@@ -132,6 +132,8 @@ impl Workspace {
             // root handle focused so the window-level shortcuts stay
             // reachable there.
             self.focus_active(window, cx);
+            // It is the selection now, not a machine.
+            self.selected_machine = None;
         }
         self.spaces[index].last_active = workspaces::now();
         self.remember_folder(self.spaces[index].root.clone());

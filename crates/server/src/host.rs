@@ -675,53 +675,12 @@ impl Server {
 
 /// `cwd` as typed, `~` expanded, if it is a folder.
 fn folder(cwd: &str) -> Result<PathBuf, String> {
-    let cwd = cwd.trim();
-    let path = match (cwd.strip_prefix('~'), paths::home()) {
-        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
-            home.join(rest.trim_start_matches(['/', '\\']))
-        }
-        _ => PathBuf::from(cwd),
-    };
-    if !path.is_absolute() {
-        return Err(format!(
-            "{cwd} is not an absolute folder (start it with / or ~)"
-        ));
-    }
-    // Without Windows' `\\?\` prefix, which tools started there may not take.
-    match dunce::canonicalize(&path) {
-        Ok(path) if path.is_dir() => Ok(path),
-        Ok(_) => Err(format!("{cwd} is not a folder")),
-        Err(error) => Err(format!("{cwd}: {error}")),
-    }
+    wire::resolve_folder(cwd, paths::home().as_deref())
 }
 
-/// The folder `path` names (empty is the home) as an absolute path with `/`
-/// between its parts, and its entries: at most [`wire::FOLDER_LIMIT`], links
-/// followed, folders holding a `.git` marked as repositories.
+/// What `browse` answers for `path` (empty is the home).
 fn browse(path: &str) -> Result<(String, Vec<wire::FolderEntry>), String> {
-    let path = if path.trim().is_empty() { "~" } else { path };
-    let dir = folder(path)?;
-    let entries = std::fs::read_dir(&dir)
-        .map_err(|error| format!("{}: {error}", dir.display()))?
-        .flatten()
-        .take(wire::FOLDER_LIMIT)
-        .map(|item| {
-            let at = item.path();
-            let dir = at.is_dir();
-            wire::FolderEntry {
-                name: item.file_name().to_string_lossy().into_owned(),
-                dir,
-                repo: dir && at.join(".git").exists(),
-            }
-        })
-        .collect();
-    let shown = dir.to_string_lossy();
-    let shown = if cfg!(windows) {
-        shown.replace('\\', "/")
-    } else {
-        shown.into_owned()
-    };
-    Ok((shown, entries))
+    wire::read_folder(path, paths::home().as_deref())
 }
 
 /// Answer `session`'s open question `id`, when `answer` fits it.

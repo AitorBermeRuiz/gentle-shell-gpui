@@ -76,6 +76,17 @@ pub fn typed_remote_path(typed: &str) -> Option<String> {
     (typed.starts_with(['/', '~']) || drive).then(|| typed.replace('\\', "/"))
 }
 
+/// A typed path split for completing it: its folder (up to and with the
+/// last `/` or `\`; `~` alone is the home) and the start of the entry it
+/// names there. `None` when it has no folder part.
+pub fn typed_parent(typed: &str) -> Option<(&str, &str)> {
+    if typed == "~" {
+        return Some(("~", ""));
+    }
+    let at = typed.rfind(['/', '\\'])?;
+    Some((&typed[..=at], &typed[at + 1..]))
+}
+
 /// `typed` trimmed, without the quotes "Copy as path" puts around it.
 fn unquoted(typed: &str) -> &str {
     let typed = typed.trim();
@@ -121,8 +132,21 @@ pub fn distro_crumbs(dir: &str, backend: &Backend) -> Option<Vec<Crumb>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Crumb, Entry, distro_crumbs, typed_path, typed_remote_path, visible};
+    use super::{
+        Crumb, Entry, distro_crumbs, typed_parent, typed_path, typed_remote_path, visible,
+    };
     use crate::backend::Backend;
+
+    #[test]
+    fn a_typed_path_splits_into_its_folder_and_what_completes_there() {
+        assert_eq!(typed_parent("/home/ism"), Some(("/home/", "ism")));
+        assert_eq!(typed_parent("/home/"), Some(("/home/", "")));
+        assert_eq!(typed_parent("/"), Some(("/", "")));
+        assert_eq!(typed_parent("~"), Some(("~", "")));
+        assert_eq!(typed_parent("~/co"), Some(("~/", "co")));
+        assert_eq!(typed_parent(r"C:\Us"), Some((r"C:\", "Us")));
+        assert_eq!(typed_parent("src"), None);
+    }
 
     fn entry(name: &str, is_dir: bool) -> Entry {
         Entry {

@@ -397,18 +397,13 @@ impl Workspace {
                 .find(|m| m.saved.fingerprint == fingerprint)?;
             Some((
                 machine.saved.name.clone(),
-                machine.saved.is_server(),
                 machine.state == crate::features::remote::MachineState::Connected,
             ))
         });
         let why = match machine {
             None => return,
-            Some((name, false, _)) => Some(format!(
-                "{name} shares its own window's sessions; new ones start on a machine running \
-                 gentle-shell-server."
-            )),
-            Some((name, true, false)) => Some(format!("{name} isn't connected right now.")),
-            Some((name, true, true)) => {
+            Some((name, false)) => Some(format!("{name} isn't connected right now.")),
+            Some((name, true)) => {
                 let view = cx.new(|cx| ExplorerView::remote(fingerprint.clone(), name, window, cx));
                 let subscription = cx.subscribe_in(
                     &view,
@@ -441,6 +436,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.open_remote_explorer(action.0.clone(), window, cx);
+    }
+
+    /// A paired device asked for an agent tab in `folder`: the workspace
+    /// rooted there shows, created when missing, with a new agent tab.
+    pub(super) fn on_start_agent(
+        &mut self,
+        action: &crate::features::remote::StartAgent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = action.0.clone();
+        self.show_folder(folder.clone(), window, cx);
+        self.open_tab(PaneKind::Agent, folder, None, None, window, cx);
     }
 
     /// Show the workspace rooted at `folder`, creating it (a new workspace

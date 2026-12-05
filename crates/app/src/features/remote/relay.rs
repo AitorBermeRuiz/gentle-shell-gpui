@@ -29,6 +29,7 @@
 //! `detached` the device gets then.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -65,6 +66,9 @@ pub(super) struct Relay {
     peers: Vec<Peer>,
     /// Numbers peers and attachments.
     counter: u64,
+    /// Agent tabs devices asked to open, until the tab is built: the peer,
+    /// the device's id and the folder.
+    opening: Vec<(u64, String, PathBuf)>,
 }
 
 struct Session {
@@ -220,9 +224,22 @@ pub(super) fn observe_sessions(cx: &mut App) -> Subscription {
         })
         .detach();
         cx.on_release(move |_, cx| release(&id, cx)).detach();
+        // A tab a device asked for: tell it which session it is.
+        let cwd = dunce::canonicalize(view.cwd()).unwrap_or_else(|_| view.cwd().clone());
         if let Some(relay) = relay_mut(cx) {
             relay.sessions.push(session);
             relay.announce();
+            if let Some(at) = relay
+                .opening
+                .iter()
+                .position(|(_, _, folder)| *folder == cwd)
+            {
+                let (peer, asked, _) = relay.opening.remove(at);
+                if let Some(peer) = relay.peer(peer) {
+                    let id = entity.entity_id().as_u64().to_string();
+                    let _ = peer.connection.send(&wire::opened(&asked, &id));
+                }
+            }
         }
     })
 }
@@ -386,16 +403,47 @@ fn act(number: u64, message: DeviceMessage, cx: &mut App) -> Result<Option<Value
                 .map(|()| None)
                 .map_err(str::to_string)
         }
-        // The window's tabs are the person's: devices follow them, and
-        // open or close (and browse folders for) only sessions of a
-        // headless server.
-        DeviceMessage::Open { .. } | DeviceMessage::Browse { .. } | DeviceMessage::Close { .. } => {
-            Err(
-                "this machine's sessions open and close in its window; a headless server's open \
-             from here"
-                    .into(),
-            )
+        // A device opens an agent tab in this window, in a folder it may
+        // pick by browsing: it can already drive any tab here, so this
+        // gives it nothing more. Closing stays the window's.
+        DeviceMessage::Open { id, cwd } => {
+            let folder = wire::resolve_folder(&cwd, dirs::home_dir().as_deref())?;
+            let window = cx
+                .active_window()
+                .or_else(|| cx.windows().first().copied())
+                .ok_or("this machine has no window open")?;
+            cx.global_mut::<Remote>()
+                .relay
+                .opening
+                .push((number, id, folder.clone()));
+            window
+                .update(cx, |_, window, cx| {
+                    window.dispatch_action(Box::new(super::StartAgent(folder)), cx)
+                })
+                .map_err(|_| "this machine has no window open".to_string())?;
+            Ok(None)
         }
+        DeviceMessage::Browse { id, path } => {
+            let connection = relay
+                .peer(number)
+                .map(|peer| peer.connection.clone())
+                .ok_or(NOT_ATTACHED)?;
+            // Off the UI thread: a large or slow folder doesn't stall it.
+            cx.background_executor()
+                .spawn(async move {
+                    let reply = match wire::read_folder(&path, dirs::home_dir().as_deref()) {
+                        Ok((path, entries)) => wire::folder(&id, &path, &entries),
+                        Err(why) => wire::error(&json!({ "id": id }), &why),
+                    };
+                    let _ = connection.send(&reply);
+                })
+                .detach();
+            Ok(None)
+        }
+        DeviceMessage::Close { .. } => Err(
+            "this machine's sessions close in its window; a headless server's close from here"
+                .into(),
+        ),
     }
 }
 

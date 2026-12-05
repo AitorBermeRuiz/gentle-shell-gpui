@@ -572,9 +572,8 @@ impl SettingsView {
             .children(server_outcome)
     }
 
-    /// Under a connected machine running `gentle-shell-server`: New session,
-    /// which opens the folder explorer on that machine, and why the last one
-    /// didn't start.
+    /// Under a machine: New session, which opens the folder explorer on that
+    /// machine, and why the last one didn't start.
     fn new_session_row(
         &self,
         ix: usize,
@@ -582,9 +581,6 @@ impl SettingsView {
         open_error: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if !saved.is_server() {
-            return None;
-        }
         let fingerprint = saved.fingerprint.clone();
         let opening = remote::opening_session(&fingerprint, cx);
         let row = h_flex().pl_4().child(

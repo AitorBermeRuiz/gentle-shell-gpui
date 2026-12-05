@@ -20,7 +20,7 @@ impl Workspace {
             .child(self.workspace_section(cx));
         let query = self.tab_search.read(cx).value().trim().to_lowercase();
         let mut matches = 0;
-        for space in self.sidebar_spaces() {
+        for space in self.sidebar_spaces(cx) {
             let tabs = self.visible_tabs(space.index, cx);
             if searching && tabs.is_empty() && !space.name.to_lowercase().contains(&query) {
                 continue;

@@ -24,7 +24,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use gentle_core::backend::Backend;
-use gentle_core::explorer::{Entry, distro_crumbs, typed_path, typed_remote_path, visible};
+use gentle_core::explorer::{
+    Entry, distro_crumbs, typed_parent, typed_path, typed_remote_path, visible,
+};
 
 use crate::shared::ui;
 
@@ -67,6 +69,11 @@ pub struct ExplorerView {
     remote: Option<RemoteMachine>,
     /// The folder the filter names as an absolute path, which ↵ goes to.
     typed: Option<PathBuf>,
+    /// The folder last asked for, as asked (`~` stays `~`): a typed path
+    /// completes from it while it is the typed path's folder.
+    asked: Option<PathBuf>,
+    /// The listing on its way completes a typed path: it keeps the filter.
+    keep_filter: bool,
     dir: PathBuf,
     entries: Vec<Entry>,
     /// Folders holding a `.git`, marked as repositories.
@@ -150,11 +157,15 @@ impl ExplorerView {
         let filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter or paste a path…"));
         filter.update(cx, |state, cx| state.focus(window, cx));
-        let subscription = cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
-            if let InputEvent::Change = event {
-                this.refilter(None, cx);
-            }
-        });
+        let subscription = cx.subscribe_in(
+            &filter,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::Change = event {
+                    this.refilter(None, window, cx);
+                }
+            },
+        );
         Self {
             start,
             recent,
@@ -162,6 +173,8 @@ impl ExplorerView {
             backend,
             remote,
             typed: None,
+            asked: None,
+            keep_filter: false,
             dir: PathBuf::new(),
             entries: Vec::new(),
             repos: HashSet::new(),
@@ -184,6 +197,7 @@ impl ExplorerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.asked = Some(dir.clone());
         if self.remote.is_some() {
             self.list_remote(remote_path(&dir), select, window, cx);
         } else {
@@ -223,6 +237,7 @@ impl ExplorerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.asked = Some(PathBuf::from(&path));
         let Some(machine) = &self.remote else {
             return;
         };
@@ -315,21 +330,41 @@ impl ExplorerView {
         self.entries = entries;
         self.repos = repos;
         self.error = error;
-        self.filter
-            .update(cx, |state, cx| state.set_value("", window, cx));
-        self.refilter(select, cx);
+        if !std::mem::take(&mut self.keep_filter) {
+            self.filter
+                .update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        self.refilter(select, window, cx);
     }
 
-    fn refilter(&mut self, select: Option<String>, cx: &mut Context<Self>) {
+    fn refilter(&mut self, select: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let filter = self.filter.read(cx).value();
         self.typed = match &self.remote {
             Some(_) => typed_remote_path(&filter),
             None => typed_path(&filter, &self.backend, cfg!(windows)),
         }
         .map(PathBuf::from);
-        self.shown = match self.typed {
-            Some(_) => Vec::new(),
-            None => visible(&self.entries, &filter),
+        // A typed path completes: its folder's entries that match its last
+        // part, once that folder is listed (asked for here otherwise).
+        let completing = self.typed.as_ref().and_then(|typed| {
+            let typed = typed.to_string_lossy();
+            typed_parent(&typed).map(|(parent, prefix)| (PathBuf::from(parent), prefix.to_string()))
+        });
+        self.shown = match (self.typed.is_some(), completing) {
+            (false, _) => visible(&self.entries, &filter),
+            (true, Some((parent, prefix))) if self.asked.as_ref() == Some(&parent) => {
+                if self.error.is_some() {
+                    Vec::new()
+                } else {
+                    visible(&self.entries, &prefix)
+                }
+            }
+            (true, Some((parent, _))) => {
+                self.keep_filter = true;
+                self.load(parent, None, window, cx);
+                Vec::new()
+            }
+            (true, None) => Vec::new(),
         };
         self.recent_shown = if filter.is_empty() && self.dir == self.start {
             self.recent.len()
@@ -342,6 +377,29 @@ impl ExplorerView {
         self.scroll
             .scroll_to_item(self.list_index(self.selected), ScrollStrategy::Nearest);
         cx.notify();
+    }
+
+    /// ⇥ on a typed path: its last part becomes the folder selected, and
+    /// the path goes on into it.
+    fn complete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.selected_entry().filter(|e| e.is_dir).cloned() else {
+            return;
+        };
+        let Some(typed) = self
+            .typed
+            .as_ref()
+            .map(|t| t.to_string_lossy().into_owned())
+        else {
+            return;
+        };
+        let Some((parent, _)) = typed_parent(&typed) else {
+            return;
+        };
+        let separator = if parent.ends_with('\\') { '\\' } else { '/' };
+        let path = format!("{parent}{}{separator}", entry.name);
+        self.filter
+            .update(cx, |state, cx| state.set_value(path, window, cx));
+        self.refilter(None, window, cx);
     }
 
     /// Selectable rows: the recent folders shown, then the entries.
@@ -370,10 +428,17 @@ impl ExplorerView {
 
     /// The folder an "open here" acts on: the selected recent folder or
     /// folder, else the one shown; none until the first folder is read, nor
-    /// while a path is typed (↵ goes there first).
+    /// while a path is typed and no folder of it is selected (↵ goes there
+    /// first).
     fn target(&self) -> Option<PathBuf> {
-        if self.dir.as_os_str().is_empty() || self.typed.is_some() {
+        if self.dir.as_os_str().is_empty() {
             return None;
+        }
+        if self.typed.is_some() {
+            return self
+                .selected_entry()
+                .filter(|entry| entry.is_dir)
+                .map(|entry| self.dir.join(&entry.name));
         }
         if let Some(folder) = self.selected_recent() {
             return Some(folder.clone());
@@ -494,15 +559,21 @@ impl ExplorerView {
             "escape" if typed => {
                 self.filter
                     .update(cx, |state, cx| state.set_value("", window, cx));
-                self.refilter(None, cx);
+                self.refilter(None, window, cx);
             }
             "escape" => cx.emit(ExplorerEvent::Close),
             "enter" if secondary => self.open_agent(cx),
             "enter" if m.alt => self.open_terminal(cx),
+            // A typed path: into the folder it completes to, else there.
             "enter" => match self.typed.clone() {
+                Some(_) if self.selected_entry().is_some_and(|e| e.is_dir) => {
+                    self.enter(self.selected, window, cx)
+                }
                 Some(path) => self.go_to(path, window, cx),
                 None => self.enter(self.selected, window, cx),
             },
+            // ⇥ completes a typed path to the folder selected.
+            "tab" if self.typed.is_some() => self.complete(window, cx),
             "up" => self.move_selection(-1, cx),
             "down" => self.move_selection(1, cx),
             "p" if m.control => self.move_selection(-1, cx),
@@ -849,8 +920,8 @@ impl Render for ExplorerView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list = if self.rows() == 0 {
             let text = match (&self.typed, &self.error) {
-                (Some(path), _) => format!("↵ goes to {}", self.display_path(path).display()),
-                (None, Some(error)) => format!("Can't read this folder: {error}"),
+                (_, Some(error)) => format!("Can't read this folder: {error}"),
+                (Some(path), None) => format!("↵ goes to {}", self.display_path(path).display()),
                 (None, None) if self.entries.is_empty() => "Empty folder".into(),
                 (None, None) => "No matches".into(),
             };

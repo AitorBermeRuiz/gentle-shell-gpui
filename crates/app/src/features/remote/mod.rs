@@ -62,6 +62,12 @@ pub struct OpenSession(pub SessionRef);
 #[action(namespace = remote, no_json)]
 pub struct BrowseMachine(pub String);
 
+/// A paired device asked this window for an agent tab in this folder: the
+/// workspace rooted there shows (created when missing) with a new agent tab.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = remote, no_json)]
+pub struct StartAgent(pub std::path::PathBuf);
+
 /// Why a remote tab's Files, Git, Terminal and Browser show nothing: they
 /// read this computer, and its agent runs on `machine`.
 pub fn conversation_only(machine: &str) -> String {

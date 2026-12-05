@@ -19,15 +19,15 @@
 //!   `"value":"…"`, or `"cancelled":true`): answers the attached session's
 //!   question `id`. The first answer wins, from the window or any device.
 //! - `{"type":"open","id":"…","cwd":"…"}`: start a session in the host's
-//!   folder `cwd`; the host answers `opened` with the device's `id`. Only a
-//!   headless server (`gentle-shell-server`) opens sessions; the app's
-//!   window refuses it with an `error`.
+//!   folder `cwd`; the host answers `opened` with the device's `id`. A
+//!   headless server (`gentle-shell-server`) starts an agent; the app's
+//!   window opens an agent tab there, which it lists like its others.
 //! - `{"type":"close","session":"…"}`: stop the session's agent; every
-//!   device attached to it gets `detached`. Also a server's alone.
+//!   device attached to it gets `detached`. A server's alone: the window's
+//!   tabs close in the window.
 //! - `{"type":"browse","id":"…","path":"…"}`: list the host's folder `path`
 //!   (`~` or empty is the account's home); the host answers `folder` with
-//!   the device's `id`, so a device can pick where to `open`. A server's
-//!   alone too.
+//!   the device's `id`, so a device can pick where to `open`.
 //!
 //! The host sends:
 //!
@@ -59,6 +59,7 @@
 use crate::UiAnswer;
 use crate::desktop_rpc::PROMPT_COMMAND;
 use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
 
 /// The longest session or request id a device may send.
 const ID_LIMIT: usize = 256;
@@ -268,6 +269,59 @@ pub fn folder(id: &str, path: &str, entries: &[FolderEntry]) -> Value {
         .map(|e| json!({"name": e.name, "dir": e.dir, "repo": e.repo}))
         .collect();
     json!({"type": "folder", "id": id, "path": path, "entries": entries})
+}
+
+/// `cwd` as typed, with `~` as `home`, when it is a folder: its absolute
+/// path (without Windows' `\\?\` prefix, which tools started there may not
+/// take); why not, otherwise.
+pub fn resolve_folder(cwd: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+    let cwd = cwd.trim();
+    let path = match (cwd.strip_prefix('~'), home) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+            home.join(rest.trim_start_matches(['/', '\\']))
+        }
+        _ => PathBuf::from(cwd),
+    };
+    if !path.is_absolute() {
+        return Err(format!(
+            "{cwd} is not an absolute folder (start it with / or ~)"
+        ));
+    }
+    match dunce::canonicalize(&path) {
+        Ok(path) if path.is_dir() => Ok(path),
+        Ok(_) => Err(format!("{cwd} is not a folder")),
+        Err(error) => Err(format!("{cwd}: {error}")),
+    }
+}
+
+/// What `browse` answers for `path` (empty is `home`): the folder's
+/// absolute path with `/` between its parts, and its entries, at most
+/// [`FOLDER_LIMIT`], links followed, folders holding a `.git` marked as
+/// repositories.
+pub fn read_folder(path: &str, home: Option<&Path>) -> Result<(String, Vec<FolderEntry>), String> {
+    let path = if path.trim().is_empty() { "~" } else { path };
+    let dir = resolve_folder(path, home)?;
+    let entries = std::fs::read_dir(&dir)
+        .map_err(|error| format!("{}: {error}", dir.display()))?
+        .flatten()
+        .take(FOLDER_LIMIT)
+        .map(|item| {
+            let at = item.path();
+            let dir = at.is_dir();
+            FolderEntry {
+                name: item.file_name().to_string_lossy().into_owned(),
+                dir,
+                repo: dir && at.join(".git").exists(),
+            }
+        })
+        .collect();
+    let shown = dir.to_string_lossy();
+    let shown = if cfg!(windows) {
+        shown.replace('\\', "/")
+    } else {
+        shown.into_owned()
+    };
+    Ok((shown, entries))
 }
 
 /// A `folder` message's path and entries; entries without a name are

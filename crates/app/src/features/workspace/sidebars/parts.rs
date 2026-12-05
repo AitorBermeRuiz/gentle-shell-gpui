@@ -73,7 +73,7 @@ impl Workspace {
     /// Workspace `index`'s tabs that match the search.
     pub(super) fn visible_tabs(&self, index: usize, cx: &App) -> Vec<TabEntry> {
         let query = self.tab_search.read(cx).value().trim().to_lowercase();
-        let mut tabs = self.sidebar_tabs(index);
+        let mut tabs = self.sidebar_tabs(index, cx);
         if !query.is_empty() {
             let workspace_matches = self.spaces[index].name.to_lowercase().contains(&query);
             tabs.retain(|tab| {
