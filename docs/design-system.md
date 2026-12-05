@@ -77,7 +77,7 @@ All are argument-less functions in `crate::shared::ui` that return `Hsla`.
 | `accent()` | `accent` | Interactive things: links, focus, selection, the current session, running jobs. |
 | `petal()` | `accent` (the same color) | The brand: live dot, `✿`, focused panel, glows, effects. |
 | `petal_active()` | `accent_active` | Stronger variant of `petal`. |
-| `champagne()` | `heading` | Tool card titles, Settings section icons, highlighted code. |
+| `champagne()` | `heading` | Tool card titles, highlighted code. |
 | `info()` | `info` | Models, tool chips, "running" state. |
 | `success()` / `danger()` / `warning()` | same names | States; also on card borders with `.opacity(0.35)`. |
 | `panel()` | background tinted 4.5 % | Panels, sidebar. |
@@ -213,7 +213,7 @@ Recurring sizes:
 | Screen body | `p_4`, or `px_4 pt_4` with sections in `gap_3` |
 | Screen footer | `px_4`, `py_3`, `gap_2` |
 | Card header | `px_3`, `py_2`, `gap_2`; body `px_3 pb_2` |
-| Settings section | `card().p_4()` (`features/settings/layout.rs`) |
+| Settings section | `card().p_5()` headed by the icon on an `accent` tile (`features/settings/layout.rs`) |
 | Fields | `field` is 34 px tall; 30 px in compact bars |
 | Chip card | 360 px wide, `p_3`, at most 60 % of the window tall; list with `max_h` 380 (Jobs: the composer's width, list `max_h` 200) |
 
@@ -423,7 +423,7 @@ To use a Lucide icon that does not show up:
 
 A custom SVG, outside Lucide, would need one more branch in `AppAssets::load`; none exists today.
 
-Icon color: `muted` in screen headers and neutral cards, `faint` inside fields and in empty states, the tone color in states and extension cards, `champagne` in Settings sections.
+Icon color: `muted` in screen headers and neutral cards, `faint` inside fields and in empty states, the tone color in states and extension cards, `accent` on a soft `accent` tile in Settings section headers.
 
 ## Patterns
 
@@ -564,16 +564,21 @@ A `gentle_ui` html page (`features/genui/html.rs`) uses the diagram card's shell
 
 ### Buttons and footers
 
+Every button is `shared::button::ActionButton` (`ActionButton::new(id)`), not the kit's `Button`. It is `Styled`, `InteractiveElement` and `DropdownMenu`, so `.min_w_0()`, `.rounded_r_none()` or `.dropdown_menu(..)` work on it (a split button is two of them: Changes' commit). The kit's stays only where its API is required: a `Notification` action, the composer's chips and send/stop, and the context ring.
+
 | Rule | Example |
 | --- | --- |
-| Secondary `ghost()` buttons on the left, a spacer (`div().flex_1()` or `ml_auto()`), the primary `primary()` last on the right. | Footer of Sessions, Usage, welcome, Profiles. |
-| Sizes: `small()` in footers, `xsmall()` in headers and bars, `large()` only in the welcome. | |
+| `primary()`: the one main action of a footer, dialog, card or banner: an `accent` → `accent_active` gradient, `on_accent` label, a soft `accent` glow. It goes last on the right. | Footer of Sessions, Usage, welcome, Profiles. |
+| `secondary()` (the default; `outline()` is the same): every other labelled action of a bar, footer, row, dialog or banner: `surface`, a `border_strong` hairline that turns `accent` on hover, the icon in `accent`. | Profiles' footer, Providers' rows, Configuration's actions. |
+| `ghost()`: a bare tool, no surface until hovered: icon-only header and toolbar buttons, the close X, inline link-like actions in dense content. | Refresh and close in headers. |
+| Sizes: `xsmall()` 22 px in headers and toolbars, `small()` 28 px in rows and footers, 32 px by default; one `rounded_lg` radius. | |
+| Choices are `ui::segmented` (text) or `ui::segmented_icons` (icon + text), never hand-drawn chips. | Sessions' This project / All, Usage's Subscription / Local stats. |
 | Icon-only buttons have a `tooltip`. Explanatory tooltips use `ui::tooltip` (the island outline and a small soft shadow) so they stand off the glass behind them. | Refresh in headers. |
 | A control that runs a bound action names its keys from the live keymap, never hand-written: `ui::with_action_keys(text, &Action, context, cx)` gives "text (keys)" for a tooltip, label or palette detail, and `ui::action_keys` the keys alone for a menu's `kbd`. They read the keymap when drawn, so a `keymap.json` binding shows at once; a single chord shows before a leader sequence, and nothing shows while nothing runs the action. `ui::shortcut` and `ui::platform_shortcut` are only for keys no action is bound to (a key handled in `on_key_down`, such as ⌘↵ to commit). | Commands (⌘K), the panes menu, the palette's rows. |
 | Work in progress: `.loading(busy)` and the label says so ("Installing…"); `.disabled(..)` when the action is not possible. | `welcome-primary`, `usage-refresh`, `welcome-recheck`. |
-| Destructive: `danger()` in confirmations (Discard, Delete), `danger().outline()` to stop agents. | `features/profiles/view/confirm.rs`, `features/session/agents.rs`. |
-| Inline confirm: `outline()`; cancel: `ghost()` with "Cancel". | Rename profile, custom model. |
-| Pill (`rounded(px(999.))`) only for the composer's send/stop and the welcome primary button. | `features/session/view/composer.rs` |
+| Destructive: `danger()` in confirmations (Discard, Delete). | `features/profiles/view/confirm.rs`, `features/session/agents.rs`. |
+| Inline confirm: `secondary()`; cancel: `ghost()` with "Cancel". | Rename profile, custom model. |
+| Pill only for the composer's send/stop. | `features/session/view/composer.rs` |
 | In a narrow panel the footer fits at 100 %: short labels, icon-only secondaries with a tooltip. Labelled buttons still get `.min_w_0().flex_shrink(1.)` so their labels end in an ellipsis instead of spilling past the edge, and a status line is the `flex_1().min_w_0()` spacer itself, so it truncates first. | Commit box in Changes (`features/files/changes.rs`). |
 
 Typical screen footer: `h_flex().px_4().py_3().gap_2().border_t_1().border_color(ui::border())`, with hints (`ui::hint_row` of `ui::hint`s) or a status line on the left.
@@ -610,7 +615,7 @@ Typical screen footer: `h_flex().px_4().py_3().gap_2().border_t_1().border_color
 1. The view lives in its feature (`features/<name>/`); anything generic used by more than one feature goes to `shared/ui.rs`, not to the view.
 2. `ui::screen(Some(width))` (640–820) or `None`, wrapped in `ui::pop_in("<name>-screen", ..)` and with `.occlude()` on the veil.
 3. Header with `screen_header`: `muted` icon, `text_base SEMIBOLD` title, truncated subtitle, `ghost().xsmall()` actions with tooltip, and the close X; the view emits `Close` and the `Workspace` handles it.
-4. Scrollable body with an id and the window's scrollbar (`ui::ScrollArea::scroll_y`); groups in `card()` with `section_label`; fields with `field()` + `Input::appearance(false)`; toggles with `segmented`.
+4. Scrollable body with an id and the window's scrollbar (`ui::ScrollArea::scroll_y`); groups in `card()` with `section_label`; fields with `field()` + `Input::appearance(false)`; choices with `segmented`. Configuration's pages use their own kit in `features/settings/layout.rs` so every page reads alike: `section`/`section_described` (icon tile, title, optional description), `setting` (name and hint left, control right) or `stacked` (wide control below), `switch` for every on/off, `row`/`status_row` for read-only facts, `note` for hints, warnings and errors, and `actions` for a group's buttons.
 5. Loading, empty and error states with the shapes above; nothing stays blank while reading.
 6. Footer with secondary `ghost` buttons on the left and a single `primary` on the right; `.loading` and `.disabled` reflect work in progress.
 7. New icons added to `ExtraIcons`.

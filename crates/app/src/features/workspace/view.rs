@@ -4,6 +4,7 @@ use super::badge::{Mark, workspace_avatar};
 use super::menu::WorkspaceMenuSource;
 use super::tab_panel::TabMenu;
 use super::*;
+use crate::shared::button::ActionButton;
 use crate::shared::language;
 use gpui_kit::component::Selectable as _;
 
@@ -969,7 +970,7 @@ impl Workspace {
                 .text_color(ui::muted())
                 .child(language::text(cx, "workspace.empty.no_workspace"))
                 .child(
-                    Button::new("empty-open-folder")
+                    ActionButton::new("empty-open-folder")
                         .primary()
                         .small()
                         .icon(Icon::new(IconName::FolderOpen))
@@ -988,7 +989,7 @@ impl Workspace {
                 .text_color(ui::muted())
                 .child(language::text(cx, "workspace.empty.no_agents"))
                 .child(
-                    Button::new("empty-new-tab")
+                    ActionButton::new("empty-new-tab")
                         .primary()
                         .small()
                         .icon(Icon::new(IconName::Plus))
@@ -1006,8 +1007,8 @@ impl Workspace {
 pub(super) const TITLE_ITEM: f32 = 28.;
 
 /// A quiet square icon button for the title bar.
-pub(super) fn title_button(id: &'static str, icon: IconName) -> Button {
-    Button::new(id).ghost().xsmall().icon(Icon::new(icon))
+pub(super) fn title_button(id: &'static str, icon: IconName) -> ActionButton {
+    ActionButton::new(id).ghost().xsmall().icon(Icon::new(icon))
 }
 
 /// The new-tab menu (Agent, Terminal, Canvas, Tower), shared by the title

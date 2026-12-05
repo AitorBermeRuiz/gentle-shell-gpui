@@ -127,6 +127,10 @@ pub struct SettingsView {
     engram: upgrade::EngramUpdate,
     /// Theme: importing and sharing themes.
     theme_share: theme::ThemeShare,
+    /// Themes: the library's search by name, and its kind filter.
+    theme_search: Entity<InputState>,
+    _theme_search: Subscription,
+    theme_filter: theme::ThemeFilter,
     /// Fonts: the open picker, its search and cursor.
     fonts: fonts::FontsUi,
     /// Keyboard: the shortcuts list's search and key capture.
@@ -193,6 +197,18 @@ impl SettingsView {
                 _ => {}
             },
         );
+        let theme_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::shared::language::text(
+                cx,
+                "settings.appearance.themes.search",
+            ))
+        });
+        let theme_search_subscription =
+            cx.subscribe(&theme_search, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
         let shortcut_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::shared::language::text(
                 cx,
@@ -253,6 +269,9 @@ impl SettingsView {
             browsers: browser::Browsers::default(),
             engram: upgrade::EngramUpdate::default(),
             theme_share: theme::ThemeShare::new(window, cx),
+            theme_search,
+            _theme_search: theme_search_subscription,
+            theme_filter: theme::ThemeFilter::default(),
             fonts: fonts::FontsUi::new(window, cx),
             keymap: keyboard::KeymapUi::new(window, cx),
             _session_sub: session
@@ -291,6 +310,9 @@ impl SettingsView {
         let shortcuts = crate::shared::language::text(cx, "settings.keyboard.search");
         self.shortcut_search
             .update(cx, |state, cx| state.set_placeholder(shortcuts, window, cx));
+        let themes = crate::shared::language::text(cx, "settings.appearance.themes.search");
+        self.theme_search
+            .update(cx, |state, cx| state.set_placeholder(themes, window, cx));
         self.fonts.refresh_placeholder(window, cx);
         self.keymap.refresh_placeholder(window, cx);
         self.bug_report.refresh_placeholder(window, cx);
@@ -359,25 +381,25 @@ impl SettingsView {
         self.tabs_sidebar_hidden
     }
 
-    /// Open on the Updates page, where this app's update is installed.
+    /// Open on Updates' app page, where this app's update is installed.
     pub fn show_updates(&mut self, cx: &mut Context<Self>) {
-        self.navigate_to(SettingsPage::Updates, cx);
+        self.navigate_to(SettingsPage::UpdatesApp, cx);
     }
 
-    /// `/hotkeys` opens the Keyboard category: the editable shortcuts and
+    /// `/hotkeys` opens Keyboard's Shortcuts: the editable shortcuts and
     /// the default shortcut reference.
     pub(crate) fn show_hotkeys(&mut self, cx: &mut Context<Self>) {
-        self.navigate_to(SettingsPage::Keyboard, cx);
+        self.navigate_to(SettingsPage::KeyboardShortcuts, cx);
     }
 
-    /// `/gentle:persona` opens the existing Agents category.
+    /// `/gentle:persona` opens Agents' Gentle AI page, where the persona is.
     pub(crate) fn show_persona(&mut self, cx: &mut Context<Self>) {
-        self.navigate_to(SettingsPage::Agents, cx);
+        self.navigate_to(SettingsPage::AgentsGentleAi, cx);
     }
 
     /// `/gentle:music` when the player is not installed or usable.
     pub(crate) fn show_music(&mut self, cx: &mut Context<Self>) {
-        self.navigate_to(SettingsPage::Integrations, cx);
+        self.navigate_to(SettingsPage::IntegrationsMusic, cx);
     }
 
     /// Reuse a single navigation path for the sidebar, compact picker and search.
@@ -388,7 +410,7 @@ impl SettingsView {
             self.page = page;
             self.body_scroll.scroll_to_item(0);
         }
-        if page == SettingsPage::Updates && self.changelog.needs_load() {
+        if page == SettingsPage::UpdatesNews && self.changelog.needs_load() {
             self.load_changelog(cx);
         }
         self.page_opened(page, cx);

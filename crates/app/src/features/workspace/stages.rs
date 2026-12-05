@@ -10,6 +10,7 @@ use crate::features::browser::{
     BrowserEvent, BrowserPanel, CanvasNotice, card_layout, external, set_card_layout,
 };
 use crate::features::palette::{BrowserCard, CardCommand};
+use crate::shared::button::ActionButton;
 use crate::shared::floating;
 use crate::shared::language;
 use gentle_core::browser::CardLayout;
@@ -1035,7 +1036,7 @@ fn tray_panel(
                     .flex_none()
                     .gap_0p5()
                     .child(
-                        Button::new(("instance-toggle", id as usize))
+                        ActionButton::new(("instance-toggle", id as usize))
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(if shown {
@@ -1055,7 +1056,7 @@ fn tray_panel(
                             }),
                     )
                     .child(
-                        Button::new(("instance-close", id as usize))
+                        ActionButton::new(("instance-close", id as usize))
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::X))

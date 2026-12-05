@@ -1,6 +1,7 @@
 //! `Render` for the workspace window.
 
 use super::*;
+use crate::shared::button::ActionButton;
 use crate::shared::language;
 
 /// The title bar's height; overlay screens open below it.
@@ -612,7 +613,7 @@ impl Render for Workspace {
                                         d.child(self.render_title_shortcuts(cx))
                                     })
                                     .child(
-                                        Button::new("open-palette")
+                                        ActionButton::new("open-palette")
                                             .ghost()
                                             .xsmall()
                                             .icon(Icon::new(IconName::Command))
@@ -633,7 +634,7 @@ impl Render for Workspace {
                                     })
                                     .when(original_controls && has_files_sidebar, |d| {
                                         d.child(
-                                            Button::new("toggle-sidebar")
+                                            ActionButton::new("toggle-sidebar")
                                                 .ghost()
                                                 .xsmall()
                                                 .icon(Icon::new(
@@ -822,7 +823,7 @@ impl Render for Workspace {
                                 .size_full()
                                 .child(
                                     h_flex().flex_none().justify_end().px_1().child(
-                                        Button::new("close-responsive-tool")
+                                        ActionButton::new("close-responsive-tool")
                                             .ghost()
                                             .xsmall()
                                             .icon(Icon::new(IconName::X))
@@ -971,7 +972,7 @@ impl Workspace {
                 // Clicks here are not title-bar drags.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
-                    Button::new("title-devices")
+                    ActionButton::new("title-devices")
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::Smartphone))

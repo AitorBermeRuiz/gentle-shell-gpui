@@ -17,6 +17,7 @@
 //! while a screen covers the window. It stays up while the card is dragged:
 //! AppKit keeps sending the drag to the view the mouse went down in.
 
+use crate::shared::button::ActionButton;
 use std::rc::Rc;
 
 use gentle_core::browser::{CardLayout, LAYOUT_KEY, Profile};
@@ -24,7 +25,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -925,8 +925,8 @@ impl BrowserPanel {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(self.driven, |row| {
                         row.child(
-                            Button::new("browser-take-over")
-                                .ghost()
+                            ActionButton::new("browser-take-over")
+                                .secondary()
                                 .xsmall()
                                 .icon(Icon::new(IconName::Bot).text_color(ui::accent()))
                                 .label(language::text(cx, "browser.take_over"))
@@ -935,8 +935,8 @@ impl BrowserPanel {
                         )
                     })
                     .child(
-                        Button::new("browser-profile")
-                            .ghost()
+                        ActionButton::new("browser-profile")
+                            .secondary()
                             .xsmall()
                             .icon(Icon::new(IconName::User))
                             .label(profile_label)
@@ -951,7 +951,7 @@ impl BrowserPanel {
                             })),
                     )
                     .child(
-                        Button::new("browser-reload")
+                        ActionButton::new("browser-reload")
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::RotateCw))
@@ -959,7 +959,7 @@ impl BrowserPanel {
                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                     )
                     .child(
-                        Button::new("browser-external")
+                        ActionButton::new("browser-external")
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::ArrowUpRight))
@@ -967,7 +967,7 @@ impl BrowserPanel {
                             .on_click(move |_, _, cx| external::open(&url, cx)),
                     )
                     .child(
-                        Button::new("browser-dock")
+                        ActionButton::new("browser-dock")
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(if preferred_docked {
@@ -1000,14 +1000,14 @@ impl BrowserPanel {
                         // the others is easy to miss with the page this big.
                         row.child(
                             if maximized {
-                                Button::new("browser-maximize")
-                                    .ghost()
+                                ActionButton::new("browser-maximize")
+                                    .secondary()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Minimize2))
                                     .label(language::text(cx, "browser.restore"))
                                     .tooltip(language::text(cx, "browser.restore_tip"))
                             } else {
-                                Button::new("browser-maximize")
+                                ActionButton::new("browser-maximize")
                                     .ghost()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Maximize2))
@@ -1021,7 +1021,7 @@ impl BrowserPanel {
                         )
                     })
                     .child(
-                        Button::new("browser-hide")
+                        ActionButton::new("browser-hide")
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Minus))
@@ -1029,7 +1029,7 @@ impl BrowserPanel {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(BrowserEvent::Hide))),
                     )
                     .child(
-                        Button::new("browser-close")
+                        ActionButton::new("browser-close")
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
@@ -1077,8 +1077,8 @@ impl BrowserPanel {
                             .name_part()
                             .map_or_else(|| kind.clone(), |name| format!("{name} · {kind}"));
                         let selected = profile == current;
-                        Button::new(("browser-profile-pick", ix))
-                            .ghost()
+                        ActionButton::new(("browser-profile-pick", ix))
+                            .secondary()
                             .small()
                             .icon(Icon::new(if selected {
                                 IconName::Check
@@ -1093,8 +1093,8 @@ impl BrowserPanel {
                 pane.child(note(language::text(cx, "browser.profiles.note")))
                     .children(rows)
                     .child(
-                        Button::new("browser-profile-new")
-                            .ghost()
+                        ActionButton::new("browser-profile-new")
+                            .secondary()
                             .small()
                             .icon(Icon::new(IconName::Plus))
                             .label(language::text(cx, "browser.profiles.new"))
@@ -1103,8 +1103,8 @@ impl BrowserPanel {
                             ),
                     )
                     .child(
-                        Button::new("browser-profile-clear")
-                            .ghost()
+                        ActionButton::new("browser-profile-clear")
+                            .secondary()
                             .small()
                             .icon(Icon::new(IconName::Trash))
                             .label(language::text(cx, "browser.profiles.clear"))
@@ -1116,11 +1116,15 @@ impl BrowserPanel {
             }
             Choosing::Naming { input, .. } => pane
                 .child(note(language::text(cx, "browser.profiles.naming_note")))
-                .child(Input::new(input).small())
+                .child(
+                    ui::field()
+                        .w_full()
+                        .child(Input::new(input).appearance(false).small()),
+                )
                 .child(
                     h_flex().pt_1().child(
-                        Button::new("browser-profile-cancel")
-                            .ghost()
+                        ActionButton::new("browser-profile-cancel")
+                            .secondary()
                             .small()
                             .label(language::text(cx, "browser.cancel"))
                             .on_click(
@@ -1145,15 +1149,15 @@ impl BrowserPanel {
                         .pt_1()
                         .gap_1()
                         .child(
-                            Button::new("browser-clear-ok")
+                            ActionButton::new("browser-clear-ok")
                                 .danger()
                                 .small()
                                 .label(language::text(cx, "browser.profiles.clear_ok"))
                                 .on_click(cx.listener(|this, _, _, cx| this.clear_data(cx))),
                         )
                         .child(
-                            Button::new("browser-clear-cancel")
-                                .ghost()
+                            ActionButton::new("browser-clear-cancel")
+                                .secondary()
                                 .small()
                                 .label(language::text(cx, "browser.cancel"))
                                 .on_click(cx.listener(|this, _, _, cx| {

@@ -124,30 +124,6 @@ impl Workspace {
             ))
     }
 
-    pub(super) fn global_activity_row(&self, cx: &App) -> Div {
-        let mut total = Activity::default();
-        for space in &self.spaces {
-            let activity = self.space_activity(space);
-            total.working += activity.working;
-            total.needs_you += activity.needs_you;
-        }
-        h_flex()
-            .px_3()
-            .py_1()
-            .gap_2()
-            .text_xs()
-            .child(div().text_color(ui::accent()).child(format!(
-                "{} {}",
-                total.working,
-                language::text(cx, "workspace.sidebar.running")
-            )))
-            .child(div().text_color(ui::warning()).child(format!(
-                "{} {}",
-                total.needs_you,
-                language::text(cx, "workspace.sidebar.waiting")
-            )))
-    }
-
     /// The row a search with no match leaves, at `indent`.
     pub(super) fn quiet_row(text: String, indent: f32) -> Div {
         div()

@@ -6,7 +6,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::*;
 
 use super::SettingsView;
-use super::layout::{control, section};
+use super::layout::{section, setting};
 use crate::{
     features::workspace::last_tab,
     shared::{language, ui},
@@ -40,9 +40,9 @@ impl SettingsView {
             IconName::LayoutDashboard,
             language::text(cx, "settings.general.workspaces.section"),
         )
-        .child(control(
+        .child(setting(
             language::text(cx, "settings.general.workspaces.last_tab_closes"),
-            false,
+            Some(language::text(cx, hint_key(choice)).into()),
             ui::segmented(
                 "workspaces-last-tab",
                 &labels,
@@ -53,12 +53,5 @@ impl SettingsView {
                 }),
             ),
         ))
-        .child(
-            div()
-                .pt_2()
-                .text_xs()
-                .text_color(ui::faint())
-                .child(language::text(cx, hint_key(choice))),
-        )
     }
 }
