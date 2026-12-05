@@ -619,7 +619,20 @@ impl SettingsView {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&share.url).small()))
+                    .child(
+                        div().flex_1().min_w_0().child(super::layout::field(
+                            h_flex()
+                                .gap_2()
+                                .child(Icon::new(IconName::Link).xsmall().text_color(ui::faint()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(Input::new(&share.url).appearance(false).small()),
+                                ),
+                            false,
+                        )),
+                    )
                     .when(share.busy, |d| {
                         d.child(
                             div()

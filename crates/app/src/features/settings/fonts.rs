@@ -14,7 +14,6 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::SettingsView;
@@ -621,13 +620,9 @@ impl SettingsView {
         let input = &self.fonts.sizes[slot_index(slot)];
         let invalid = parse_size(&self.fonts.texts[slot_index(slot)]) == SizeInput::Invalid;
         column
-            .child(
-                div()
-                    .w(rems(48. / 16.))
-                    .rounded_md()
-                    .when(invalid, |d| d.border_1().border_color(ui::danger()))
-                    .child(Input::new(input).small()),
-            )
+            .child(div().w(rems(56. / 16.)).child(
+                super::layout::field(Input::new(input).appearance(false).small(), invalid).px_2(),
+            ))
             .child(div().text_xs().text_color(ui::muted()).child("px"))
     }
 

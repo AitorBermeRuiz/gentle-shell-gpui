@@ -1248,7 +1248,8 @@ pub fn segmented(
         .flex()
         .flex_row()
         .flex_shrink_0()
-        .p(px(2.))
+        .items_center()
+        .p(px(3.))
         .gap(px(2.))
         .rounded_lg()
         .bg(well())
@@ -1260,15 +1261,32 @@ pub fn segmented(
             let on_select = on_select.clone();
             div()
                 .id((id, i))
-                .px_2p5()
-                .py_1()
+                .px_3()
+                .py(px(5.))
                 .rounded_md()
+                .border_1()
                 .cursor_pointer()
                 .text_xs()
                 .whitespace_nowrap()
-                .when(active, |d| d.bg(raised()).text_color(fg()))
+                // The chosen option stands on a raised chip edged with the
+                // accent; the others light up under the mouse.
+                .when(active, |d| {
+                    d.bg(raised())
+                        .border_color(accent().opacity(0.4))
+                        .text_color(fg())
+                        .font_weight(FontWeight::MEDIUM)
+                        .shadow(vec![BoxShadow {
+                            color: backdrop().opacity(0.18),
+                            offset: point(px(0.), px(1.)),
+                            blur_radius: px(2.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        }])
+                })
                 .when(!active, |d| {
-                    d.text_color(muted()).hover(|d| d.text_color(fg()))
+                    d.border_color(gpui_kit::transparent_black())
+                        .text_color(muted())
+                        .hover(|d| d.bg(surface_hover()).text_color(fg()))
                 })
                 .on_click(move |_, window, cx| on_select(&i, window, cx))
                 .child(label)

@@ -129,39 +129,51 @@ pub(super) fn section_described(
 }
 
 fn section_head(icon: IconName, title: SharedString, description: Option<SharedString>) -> Div {
-    ui::card().p_5().gap_1().child(
-        h_flex()
-            .pb_3()
-            .gap_3()
-            .items_start()
-            .child(
-                div()
-                    .flex_none()
-                    .size(rems(32. / 16.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_lg()
-                    .bg(ui::accent().opacity(0.12))
-                    .child(Icon::new(icon).small().text_color(ui::accent())),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ui::fg())
-                            .child(title),
-                    )
-                    .children(
-                        description.map(|text| div().text_xs().text_color(ui::muted()).child(text)),
-                    ),
-            ),
-    )
+    ui::card()
+        .p_5()
+        .gap_1()
+        // A soft lift off the page, so groups read as cards.
+        .shadow(vec![BoxShadow {
+            color: ui::backdrop().opacity(0.14),
+            offset: point(px(0.), px(2.)),
+            blur_radius: px(10.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .child(
+            h_flex()
+                .pb_3()
+                .gap_3()
+                .items_start()
+                .child(
+                    div()
+                        .flex_none()
+                        .size(rems(32. / 16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_lg()
+                        .bg(ui::accent().opacity(0.12))
+                        .child(Icon::new(icon).small().text_color(ui::accent())),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ui::fg())
+                                .child(title),
+                        )
+                        .children(
+                            description
+                                .map(|text| div().text_xs().text_color(ui::muted()).child(text)),
+                        ),
+                ),
+        )
 }
 
 /// One setting: its `title` and (optional) `hint` on the left, its
@@ -281,6 +293,16 @@ pub(super) fn actions() -> Div {
         .justify_end()
         .border_t_1()
         .border_color(row_line())
+}
+
+/// A text field in the app's frame (`ui::field`): the well, the input
+/// border, the same height everywhere; outlined in the danger color while
+/// `invalid`. Pass an `Input::new(..).appearance(false)`.
+pub(super) fn field(input: impl IntoElement, invalid: bool) -> Div {
+    ui::field()
+        .w_full()
+        .when(invalid, |d| d.border_color(ui::danger()))
+        .child(div().flex_1().min_w_0().child(input))
 }
 
 pub(super) fn or_dash(value: &Option<String>, fallback: &str) -> String {
