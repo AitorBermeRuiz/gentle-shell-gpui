@@ -238,7 +238,8 @@ mod tests {
                 Default::default(),
             ));
             ws.show_launch(None, None, window, cx);
-            let root = std::env::current_dir().unwrap();
+            // Canonical like `gsd` sends it (Windows: long name, not RUNNER~1).
+            let root = dunce::canonicalize(std::env::current_dir().unwrap()).unwrap();
             let other = root.join("other");
             std::fs::create_dir(&other).unwrap();
             for (folder, kind, expected, workspaces, tabs) in [
