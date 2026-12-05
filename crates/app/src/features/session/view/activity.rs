@@ -182,7 +182,8 @@ impl SessionView {
         let jobs = if panel {
             None
         } else {
-            self.render_jobs_chip(composer_width(width, rem_size), jobs_open.clone(), cx)
+            let max = super::super::chat_width::cap(super::COMPOSER_MAX, cx);
+            self.render_jobs_chip(composer_width(width, rem_size, max), jobs_open.clone(), cx)
         };
         // A chip gone with its jobs (or into the task panel) leaves no card
         // to reopen by itself.
