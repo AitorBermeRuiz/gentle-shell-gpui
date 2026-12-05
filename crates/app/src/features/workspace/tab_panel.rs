@@ -1190,6 +1190,53 @@ pub(super) mod tests {
         assert!(offset < px(0.), "{offset:?}");
     }
 
+    /// Appearance unfolds into its sections in the rail: each is a page of
+    /// its own, under a breadcrumb; leaving Appearance folds them away.
+    #[gpui::test]
+    fn appearance_unfolds_into_its_sections(cx: &mut TestAppContext) {
+        let captured = Rc::new(RefCell::new(None));
+        let out = captured.clone();
+        with_workspace(cx, vec![space_with("A", &[1])], 0, move |ws, window, cx| {
+            crate::shared::themes::init(cx);
+            ws.open_settings(window, cx);
+            let Some((Overlay::Settings(view), _)) = &ws.overlay else {
+                panic!("Configuration must open from the workspace");
+            };
+            *out.borrow_mut() = Some(view.clone());
+        });
+        let view = captured.borrow_mut().take().unwrap();
+        let shown = view.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Shown(shown));
+        cx.simulate_resize(size(px(1200.), px(800.)));
+        draw(cx);
+        let drawn = |cx: &mut VisualTestContext, selector: &'static str| {
+            draw(cx);
+            cx.debug_bounds(selector).is_some()
+        };
+        let click = |cx: &mut VisualTestContext, selector: &'static str| {
+            let at = cx.debug_bounds(selector).expect(selector).center();
+            cx.simulate_click(at, Modifiers::default());
+            draw(cx);
+        };
+        assert!(drawn(cx, "settings-nav-appearance"));
+        assert!(
+            !drawn(cx, "settings-nav-appearance-themes"),
+            "folded at first"
+        );
+        assert!(!drawn(cx, "settings-breadcrumb"));
+
+        click(cx, "settings-nav-appearance");
+        assert!(drawn(cx, "settings-nav-appearance-themes"), "unfolded");
+        assert!(drawn(cx, "settings-breadcrumb"), "Appearance / Workspace");
+
+        click(cx, "settings-nav-appearance-themes");
+        assert!(drawn(cx, "settings-active-theme"), "the Themes page");
+
+        click(cx, "settings-nav-keyboard");
+        assert!(!drawn(cx, "settings-nav-appearance-themes"), "folded again");
+        assert!(!drawn(cx, "settings-breadcrumb"));
+    }
+
     /// Showing another tab remembers the one shown before; showing the same
     /// tab again changes nothing.
     #[test]

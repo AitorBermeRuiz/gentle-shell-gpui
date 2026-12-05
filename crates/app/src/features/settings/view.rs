@@ -104,6 +104,19 @@ impl Render for SettingsView {
                                         .px_4()
                                         .py_3()
                                         .gap_1()
+                                        // A section's category above its title:
+                                        // "Appearance / Themes".
+                                        .children(page.parent_label().map(|parent| {
+                                            div()
+                                                .debug_selector(|| "settings-breadcrumb".into())
+                                                .text_xs()
+                                                .text_color(ui::faint())
+                                                .child(format!(
+                                                    "{} / {}",
+                                                    language::text(cx, parent),
+                                                    language::text(cx, page.label())
+                                                ))
+                                        }))
                                         .child(
                                             div()
                                                 .text_base()

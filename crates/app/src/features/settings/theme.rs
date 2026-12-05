@@ -1,6 +1,8 @@
-//! The Theme section: the app's theme grid, the window's glass
-//! (transparency, blur, opacity), and sharing themes (export one as a
-//! `.gentletheme` file, import one from a file, a link or a drop).
+//! Appearance's Typography, Themes and Visual effects pages: the interface
+//! size and fonts; the theme library (searched by name, filtered by kind)
+//! and sharing themes (export one as a `.gentletheme` file, import one from
+//! a file, a link or a drop); and the window's glass (transparency, blur,
+//! opacity) with the theme's decorations, motion and the panel edges.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -25,6 +27,52 @@ use crate::shared::{language, themes, ui};
 
 /// A shared theme bigger than this isn't downloaded.
 const MAX_DOWNLOAD: u64 = 32 << 20;
+
+/// Which themes the library shows, by kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ThemeFilter {
+    #[default]
+    All,
+    Dark,
+    Light,
+    /// With a backdrop of its own: a sky, a picture or a scene.
+    Animated,
+}
+
+impl ThemeFilter {
+    const ALL: [Self; 4] = [Self::All, Self::Dark, Self::Light, Self::Animated];
+
+    /// The kind a theme is shown as: animated first, then light or dark.
+    fn of(theme: &themes::Theme) -> Self {
+        if theme.background.is_some() {
+            Self::Animated
+        } else if theme.light {
+            Self::Light
+        } else {
+            Self::Dark
+        }
+    }
+
+    /// Whether the library shows `theme` under this filter. An animated
+    /// theme is still dark or light.
+    fn admits(self, theme: &themes::Theme) -> bool {
+        match self {
+            Self::All => true,
+            Self::Dark => !theme.light,
+            Self::Light => theme.light,
+            Self::Animated => theme.background.is_some(),
+        }
+    }
+
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::All => "settings.appearance.themes.filter_all",
+            Self::Dark => "settings.appearance.themes.filter_dark",
+            Self::Light => "settings.appearance.themes.filter_light",
+            Self::Animated => "settings.appearance.themes.filter_animated",
+        }
+    }
+}
 
 /// What each kiss choice is called, as the catalog key of its label.
 fn kisses_key(choice: TypingKisses) -> &'static str {
@@ -238,29 +286,12 @@ impl SettingsView {
         .detach();
     }
 
-    /// Tern-style theme grid: a card per theme drawn in its own colors;
-    /// clicking applies it to every window and remembers it. Above it, the
-    /// Transparency, Blur and Opacity sliders set the glass and a stepper
-    /// sets the interface size.
-    pub(super) fn theme_section(&self, cx: &mut Context<Self>) -> Div {
+    /// Visual effects: the window's glass (Transparency, Blur and Opacity
+    /// sliders), the theme's decorations and scene motion, typing kisses
+    /// and the panel edges.
+    pub(super) fn effects_section(&self, cx: &mut Context<Self>) -> Div {
         let state = cx.global::<themes::Themes>();
-        let groups = [
-            (themes::Source::Gentle, "Gentle Shell".to_string()),
-            (
-                themes::Source::App,
-                language::text(cx, "settings.appearance.theme.group_animated"),
-            ),
-            (
-                themes::Source::Pi,
-                language::text(cx, "settings.appearance.theme.group_pi"),
-            ),
-            (
-                themes::Source::Builtin,
-                language::text(cx, "settings.appearance.theme.group_popular"),
-            ),
-        ];
         let glass = state.glass;
-        let size = state.interface_size;
         let active = state.active_theme().clone();
         let decorations = backdrop::decorations(cx);
         let shown = backdrop::shown(cx);
@@ -282,14 +313,10 @@ impl SettingsView {
             _ => language::text(cx, "settings.appearance.theme.blur_hint"),
         };
         let scene_stopped = language::text(cx, "settings.appearance.theme.scene_stopped");
-        let mut card = section(
-            IconName::Sparkles,
-            language::text(cx, "settings.appearance.theme.section"),
+        section(
+            IconName::Droplets,
+            language::text(cx, "settings.appearance.theme.window_interface"),
         )
-        .child(div().pt_1().pb_1().child(ui::section_label(language::text(
-            cx,
-            "settings.appearance.theme.window_interface",
-        ))))
         .child(glass_row(
             language::text(cx, "settings.appearance.theme.transparency"),
             &self.glass.transparency,
@@ -348,14 +375,6 @@ impl SettingsView {
                     ),
             )
         })
-        .child(interface_size_row(size, cx))
-        .child(div().pt_1().pb_1().child(ui::section_label(language::text(
-            cx,
-            "settings.appearance.theme.fonts",
-        ))))
-        // Above the rows, so a picker opening below never covers it.
-        .child(self.reading_desk(cx))
-        .children(self.fonts_rows(cx))
         .when(moves, |d| {
             let motion = backdrop::motion(cx);
             let labels: Vec<String> = backdrop::Motion::ALL
@@ -522,14 +541,113 @@ impl SettingsView {
                     .text_color(ui::danger())
                     .child(format!("{scene_stopped}: {error}")),
             )
-        });
+        })
+    }
+
+    /// Typography: the interface size, the Reading Desk and the fonts.
+    pub(super) fn typography_section(&self, cx: &mut Context<Self>) -> Div {
+        let size = cx.global::<themes::Themes>().interface_size;
+        section(
+            IconName::ALargeSmall,
+            language::text(cx, "settings.appearance.theme.fonts"),
+        )
+        .child(interface_size_row(size, cx))
+        // Above the rows, so a picker opening below never covers it.
+        .child(self.reading_desk(cx))
+        .children(self.fonts_rows(cx))
+    }
+
+    /// Themes: the active one, then the library (a card per theme drawn in
+    /// its own colors; a click applies it to every window and remembers it),
+    /// searched by name and filtered by kind, and importing one.
+    pub(super) fn theme_library_section(&self, cx: &mut Context<Self>) -> Div {
+        let state = cx.global::<themes::Themes>();
+        let active = state.active_theme().clone();
+        let groups = [
+            (themes::Source::Gentle, "Gentle Shell".to_string()),
+            (
+                themes::Source::App,
+                language::text(cx, "settings.appearance.theme.group_animated"),
+            ),
+            (
+                themes::Source::Pi,
+                language::text(cx, "settings.appearance.theme.group_pi"),
+            ),
+            (
+                themes::Source::Builtin,
+                language::text(cx, "settings.appearance.theme.group_popular"),
+            ),
+        ];
+        let query = self.theme_search.read(cx).value().trim().to_lowercase();
+        let filter = self.theme_filter;
+        let kind = language::text(cx, ThemeFilter::of(&active).label_key());
+        let filters: Vec<String> = ThemeFilter::ALL
+            .iter()
+            .map(|f| language::text(cx, f.label_key()))
+            .collect();
+        let mut card = section(
+            IconName::Sparkles,
+            language::text(cx, "settings.appearance.theme.library"),
+        )
+        .child(
+            v_flex()
+                .debug_selector(|| "settings-active-theme".into())
+                .gap_0p5()
+                .p_3()
+                .mb_2()
+                .rounded_lg()
+                .bg(ui::well())
+                .child(ui::section_label(language::text(
+                    cx,
+                    "settings.appearance.themes.active",
+                )))
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ui::fg())
+                        .child(active.name.clone()),
+                )
+                .child(div().text_xs().text_color(ui::muted()).child(kind)),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .pb_1()
+                .flex_wrap()
+                .child(
+                    ui::field()
+                        .flex_1()
+                        .min_w(rems(160. / 16.))
+                        .child(Icon::new(IconName::Search).small().text_color(ui::faint()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&self.theme_search).appearance(false).small()),
+                        ),
+                )
+                .child(ui::segmented(
+                    "theme-filter",
+                    &filters,
+                    ThemeFilter::ALL.iter().position(|f| *f == filter),
+                    cx.listener(|this, index: &usize, _, cx| {
+                        this.theme_filter = ThemeFilter::ALL[*index];
+                        cx.notify();
+                    }),
+                )),
+        );
         let cards_of = |source: themes::Source, cx: &mut Context<Self>| -> Vec<Stateful<Div>> {
             let state = cx.global::<themes::Themes>();
             let entries: Vec<(usize, themes::Theme)> = state
                 .catalog
                 .iter()
                 .enumerate()
-                .filter(|(_, t)| t.source == source)
+                .filter(|(_, t)| {
+                    t.source == source
+                        && filter.admits(t)
+                        && (query.is_empty() || t.name.to_lowercase().contains(&query))
+                })
                 .map(|(i, t)| (i, t.clone()))
                 .collect();
             let active = state.active;
@@ -538,23 +656,27 @@ impl SettingsView {
                 .map(|(i, t)| theme_card(i, &t, i == active, cx))
                 .collect()
         };
-        card = card.child(div().pt_3().pb_1().child(ui::section_label(language::text(
-            cx,
-            "settings.appearance.theme.library",
-        ))));
+        let mut shown = false;
         for (source, label) in groups {
             let cards = cards_of(source, cx);
             if cards.is_empty() {
                 continue;
             }
+            shown = true;
             card = card
                 .child(div().pt_2().pb_1p5().child(ui::section_label(label)))
-                .when(source == themes::Source::App, |d| {
-                    d.child(self.share_bar(cx))
-                })
                 .child(div().grid().grid_cols(4).gap_2().children(cards));
         }
-        card
+        if !shown {
+            card = card.child(
+                div()
+                    .py_3()
+                    .text_xs()
+                    .text_color(ui::muted())
+                    .child(language::text(cx, "settings.appearance.themes.no_match")),
+            );
+        }
+        card.child(div().pt_3().child(self.share_bar(cx)))
     }
 
     /// Above the animated themes: how to get more, and importing them.

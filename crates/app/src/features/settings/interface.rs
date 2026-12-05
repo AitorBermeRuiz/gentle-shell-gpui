@@ -450,7 +450,9 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub(super) fn interface_section(&self, cx: &mut Context<Self>) -> Div {
+    /// Workspace: the layout presets and the window's layout (tabs, the
+    /// navigator, the right panel, the title bar's utilities and controls).
+    pub(super) fn layout_section(&self, cx: &mut Context<Self>) -> Div {
         let profile = self.layout_profiles.current();
         let active = self.layout_profiles.active;
         let tab_index = usize::from(profile.vertical_tabs());
@@ -463,7 +465,7 @@ impl SettingsView {
             language::text(cx, "settings.appearance.layout.choice_icon_rail"),
         ];
 
-        let mut settings = section(
+        section(
             IconName::PanelLeft,
             language::text(cx, "settings.appearance.layout.section"),
         )
@@ -611,10 +613,18 @@ impl SettingsView {
             |p, visible| p.original_controls = visible,
             cx,
         ))
-        .child(div().pt_2().child(ui::section_label(language::text(
-            cx,
-            "settings.appearance.layout.tool_placement",
-        ))))
+    }
+
+    /// Tool placement: where each of the workspace's tools sits (title bar,
+    /// left or right rail, or only in Commands), and their order.
+    pub(super) fn tool_placement_section(&self, cx: &mut Context<Self>) -> Div {
+        let profile = self.layout_profiles.current();
+        let active = self.layout_profiles.active;
+        let mut settings = section(
+            IconName::Command,
+            language::text(cx, "settings.appearance.layout.tool_placement"),
+        )
+        .gap_2()
         .child(
             div()
                 .text_xs()

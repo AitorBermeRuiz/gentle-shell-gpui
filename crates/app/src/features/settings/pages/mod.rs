@@ -42,6 +42,12 @@ impl SettingsView {
             (SettingsPage::Notifications, _) => notifications::render(self, cx),
             (SettingsPage::About, _) => about::render(cx),
             (SettingsPage::Keyboard, _) => keyboard::render(self, cx),
+            (SettingsPage::Appearance(section), snapshot) => {
+                match appearance::render(self, section, snapshot, cx) {
+                    Some(page) => page,
+                    None => return reading_configuration(cx),
+                }
+            }
             (SettingsPage::Updates, None) => v_flex().gap_3().child(self.changelog_section(cx)),
             (SettingsPage::General, None) => v_flex()
                 .gap_3()
@@ -55,7 +61,6 @@ impl SettingsView {
                 ),
             (_, None) => return reading_configuration(cx),
             (SettingsPage::General, Some(snapshot)) => general::render(self, snapshot, cx),
-            (SettingsPage::Appearance, Some(snapshot)) => appearance::render(self, snapshot, cx),
             (SettingsPage::Agents, Some(snapshot)) => agents::render(self, snapshot, cx),
             (SettingsPage::Models, Some(snapshot)) => models::render(self, snapshot, cx),
             (SettingsPage::Integrations, Some(snapshot)) => {
