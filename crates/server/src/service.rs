@@ -227,7 +227,10 @@ fn install_systemd(paths: &Paths, exe: &Path, options: &Options) -> Result<()> {
     std::fs::write(&unit, unit_text(exe, &options.args(), &paths.log))
         .with_context(|| format!("could not write {}", unit.display()))?;
     systemctl(&["daemon-reload"])?;
-    systemctl(&["enable", "--now", UNIT])?;
+    // `enable --now` leaves a running server as it was: restart it, so a new
+    // binary or new options apply, as launchd's bootout and bootstrap do.
+    systemctl(&["enable", UNIT])?;
+    systemctl(&["restart", UNIT])?;
     println!(
         "installed {}; the server runs now and at boot",
         unit.display()
@@ -400,6 +403,9 @@ fn install_run_key(paths: &Paths, exe: &Path, options: &Options) -> Result<()> {
             "add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &line, "/f",
         ],
     )?;
+    // A running server keeps its old binary and options: replace it, as
+    // systemd's restart and launchd's bootout and bootstrap do.
+    stop(paths)?;
     start(paths, options)?;
     println!("installed; the server runs now and when you sign in to Windows");
     Ok(())
