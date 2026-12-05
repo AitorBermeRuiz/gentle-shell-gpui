@@ -333,3 +333,68 @@ fn round_corners(webview: &wry::WebView) {
         layer.setMasksToBounds(true);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, NSObject};
+    use objc2::{AllocAnyThread as _, DefinedClass as _, class, define_class, msg_send};
+
+    use super::after_full_screen;
+
+    define_class!(
+        /// Stands for a web view: answers `fullscreenState` with what the
+        /// test sets.
+        #[unsafe(super(NSObject))]
+        #[ivars = Cell<isize>]
+        struct Page;
+
+        impl Page {
+            #[unsafe(method(fullscreenState))]
+            fn full_screen_state(&self) -> isize {
+                self.ivars().get()
+            }
+        }
+    );
+
+    /// Let this thread's run loop (and the timers on it) run for a while.
+    fn run_for(seconds: f64) {
+        // SAFETY: plain Foundation calls on the calling thread's run loop.
+        unsafe {
+            let run_loop: Retained<AnyObject> = msg_send![class!(NSRunLoop), currentRunLoop];
+            let until: Retained<AnyObject> =
+                msg_send![class!(NSDate), dateWithTimeIntervalSinceNow: seconds];
+            let _: () = msg_send![&*run_loop, runUntilDate: &*until];
+        }
+    }
+
+    /// A page dropped in full screen is kept while WebKit has it, however
+    /// long that takes (past fifty checks, where it used to be given up),
+    /// and goes once, when WebKit is done: dropped sooner, the app aborts
+    /// inside WebKit.
+    #[test]
+    fn a_page_goes_only_once_webkit_is_done_with_it() {
+        const EXITING: isize = 3;
+        let page: Retained<Page> = {
+            let page = Page::alloc().set_ivars(Cell::new(EXITING));
+            // SAFETY: NSObject's plain initializer.
+            unsafe { msg_send![super(page), init] }
+        };
+        let gone = Rc::new(Cell::new(0));
+        let count = gone.clone();
+        after_full_screen(page.clone(), move || count.set(count.get() + 1));
+
+        run_for(5.3);
+        assert_eq!(gone.get(), 0, "WebKit still has the page");
+
+        page.ivars().set(0);
+        run_for(0.3);
+        assert_eq!(gone.get(), 1, "WebKit is done: the page goes");
+
+        run_for(0.3);
+        assert_eq!(gone.get(), 1, "and only once");
+    }
+}
