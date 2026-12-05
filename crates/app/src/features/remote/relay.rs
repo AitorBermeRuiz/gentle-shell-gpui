@@ -386,6 +386,13 @@ fn act(number: u64, message: DeviceMessage, cx: &mut App) -> Result<Option<Value
                 .map(|()| None)
                 .map_err(str::to_string)
         }
+        // The window's tabs are the person's: devices follow them, and
+        // open or close only sessions of a headless server.
+        DeviceMessage::Open { .. } | DeviceMessage::Close { .. } => Err(
+            "this machine's sessions open and close in its window; a headless server's open \
+             from here"
+                .into(),
+        ),
     }
 }
 

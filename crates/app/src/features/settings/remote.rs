@@ -87,6 +87,14 @@ pub(super) struct RemoteUi {
     renaming: Option<String>,
     /// Why the name typed was refused.
     name_refused: Option<&'static str>,
+    /// An SSH or tailnet address of a machine running `gentle-shell-server`.
+    machine_server: Entity<InputState>,
+    /// The folder a new session starts in, on the machine whose key is
+    /// `opening_on`.
+    session_folder: Entity<InputState>,
+    opening_on: Option<String>,
+    /// Why the session could not be asked for.
+    open_refused: Option<String>,
     _inputs: Vec<Subscription>,
 }
 
@@ -122,6 +130,24 @@ impl RemoteUi {
             state
         });
         let machine_name = cx.new(|cx| InputState::new(window, cx));
+        let machine_server = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("ssh://user@build-box or tailscale://build-box")
+        });
+        let session_folder = cx.new(|cx| InputState::new(window, cx).placeholder("~/code/project"));
+        subscriptions.push(
+            cx.subscribe(&machine_server, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.add_server_machine(cx);
+                }
+            }),
+        );
+        subscriptions.push(
+            cx.subscribe(&session_folder, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.open_remote_session(cx);
+                }
+            }),
+        );
         subscriptions.push(
             cx.subscribe(&machine_link, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
@@ -144,6 +170,10 @@ impl RemoteUi {
             machine_name,
             renaming: None,
             name_refused: None,
+            machine_server,
+            session_folder,
+            opening_on: None,
+            open_refused: None,
             _inputs: subscriptions,
         }
     }
@@ -419,6 +449,23 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Add the server whose SSH or tailnet address was typed.
+    fn add_server_machine(&mut self, cx: &mut Context<Self>) {
+        let address = self.remote.machine_server.read(cx).value().to_string();
+        remote::add_server(&address, cx);
+        cx.notify();
+    }
+
+    /// Start a session in the folder typed, on the machine it is typed for.
+    fn open_remote_session(&mut self, cx: &mut Context<Self>) {
+        let Some(fingerprint) = self.remote.opening_on.clone() else {
+            return;
+        };
+        let folder = self.remote.session_folder.read(cx).value().to_string();
+        self.remote.open_refused = remote::open_session(&fingerprint, &folder, cx).err();
+        cx.notify();
+    }
+
     /// Rename the machine being renamed to what was typed; an empty name is
     /// refused and the field stays.
     fn apply_machine_name(&mut self, cx: &mut Context<Self>) {
@@ -443,7 +490,13 @@ impl SettingsView {
             .iter()
             .map(|machine| {
                 let sessions = machine.sessions.clone();
-                (machine.saved.clone(), machine.state.clone(), sessions)
+                let open_error = machine.open_error.clone();
+                (
+                    machine.saved.clone(),
+                    machine.state.clone(),
+                    sessions,
+                    open_error,
+                )
             })
             .collect();
         let adding = state.adding_machine();
@@ -452,9 +505,10 @@ impl SettingsView {
         let rows: Vec<Div> = machines
             .iter()
             .enumerate()
-            .map(|(ix, (saved, connection, sessions))| {
+            .map(|(ix, (saved, connection, sessions, open_error))| {
                 v_flex()
                     .child(self.machine_row(ix, saved, connection, cx))
+                    .children(self.new_session_row(ix, saved, open_error.as_deref(), cx))
                     .children(
                         sessions
                             .iter()
@@ -466,7 +520,10 @@ impl SettingsView {
         section
             .child(div().text_xs().text_color(ui::muted()).child(
                 "Other machines this computer reaches. Create a pairing code on the \
-                 other machine and paste its link here.",
+                 other machine and paste its link here, or add a machine running \
+                 gentle-shell-server by its SSH address (this computer's ssh logs in with \
+                 your keys) or its tailnet address (tailscale://, when it runs with \
+                 --tailnet). Sessions you start there keep running when you disconnect.",
             ))
             .children(
                 list_error.map(|error| status_line(IconName::CircleAlert, ui::danger(), error)),
@@ -489,6 +546,83 @@ impl SettingsView {
             .children(
                 add_error.map(|error| status_line(IconName::CircleAlert, ui::danger(), error)),
             )
+            .child(self.machine_input("Server address", &self.remote.machine_server))
+            .child(
+                h_flex().pt_2().child(
+                    Button::new("remote-add-server")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::Plus))
+                        .label("Add server")
+                        .loading(adding)
+                        .disabled(adding)
+                        .on_click(cx.listener(|this, _, _, cx| this.add_server_machine(cx))),
+                ),
+            )
+    }
+
+    /// Under a connected machine running `gentle-shell-server`: New session,
+    /// or the folder field it opens, with why it didn't start.
+    fn new_session_row(
+        &self,
+        ix: usize,
+        saved: &remote::SavedMachine,
+        open_error: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if !saved.is_server() {
+            return None;
+        }
+        let fingerprint = saved.fingerprint.clone();
+        let asking = self.remote.opening_on.as_deref() == Some(fingerprint.as_str());
+        let opening = remote::opening_session(&fingerprint, cx);
+        let refused = asking
+            .then(|| self.remote.open_refused.clone())
+            .flatten()
+            .or_else(|| open_error.map(str::to_string));
+        let row = if asking {
+            h_flex()
+                .pl_4()
+                .gap_2()
+                .child(
+                    ui::field().flex_1().min_w_0().h(rems(30. / 16.)).child(
+                        Input::new(&self.remote.session_folder)
+                            .appearance(false)
+                            .small(),
+                    ),
+                )
+                .child(
+                    Button::new(("remote-start-session", ix))
+                        .ghost()
+                        .xsmall()
+                        .flex_none()
+                        .icon(Icon::new(IconName::Play))
+                        .label("Start")
+                        .loading(opening)
+                        .disabled(opening)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_remote_session(cx))),
+                )
+        } else {
+            h_flex().pl_4().child(
+                Button::new(("remote-new-session", ix))
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Plus))
+                    .label("New session")
+                    .tooltip("Start an agent in a folder of that machine; it keeps running there")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.remote.opening_on = Some(fingerprint.clone());
+                        this.remote.open_refused = None;
+                        this.remote
+                            .session_folder
+                            .update(cx, |state, cx| state.focus(window, cx));
+                        cx.notify();
+                    })),
+            )
+        };
+        Some(v_flex().py_0p5().child(row).children(
+            refused.map(|why| div().pl_4().text_xs().text_color(ui::danger()).child(why)),
+        ))
     }
 
     fn machine_input(&self, label: &'static str, input: &Entity<InputState>) -> Div {
@@ -565,13 +699,13 @@ impl SettingsView {
                     .flex_1()
                     .min_w_0()
                     .child(name)
-                    .child(
-                        div()
-                            .truncate()
-                            .text_xs()
-                            .text_color(ui::faint())
-                            .child(format!("{}:{}", saved.host, saved.port)),
-                    )
+                    .child(div().truncate().text_xs().text_color(ui::faint()).child(
+                        match (saved.ssh(), saved.tailnet()) {
+                            (Some(ssh), _) => ssh.to_url(),
+                            (_, Some(tailnet)) => tailnet.to_url(),
+                            _ => format!("{}:{}", saved.host, saved.port),
+                        },
+                    ))
                     .children(
                         reason
                             .map(|why| div().text_xs().text_color(ui::muted()).child(why.clone())),
@@ -595,18 +729,24 @@ impl SettingsView {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Trash))
-                            .tooltip("Remove: forget this machine here; pair again to add it back")
+                            .tooltip(if saved.is_server() {
+                                "Remove: forget this machine here; its server keeps running"
+                            } else {
+                                "Remove: forget this machine here; pair again to add it back"
+                            })
                             .on_click(move |_, _, cx| remote::remove_machine(&fingerprint, cx)),
                     ),
             )
     }
 }
 
-/// A saved machine, how its connection stands and its sessions.
+/// A saved machine, how its connection stands, its sessions and why the
+/// last one it was asked to start didn't.
 type Listed = (
     remote::SavedMachine,
     remote::MachineState,
     Vec<(String, String)>,
+    Option<String>,
 );
 
 /// One of a connected machine's sessions: its title, and Open, which never

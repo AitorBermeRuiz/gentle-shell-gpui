@@ -36,8 +36,8 @@ mod tests;
 
 pub use gentle_core::remote_machines::Machine as SavedMachine;
 pub use machines::{
-    Machine, State as MachineState, add as add_machine, follow, remove as remove_machine,
-    rename as rename_machine,
+    Machine, State as MachineState, add as add_machine, add_server, follow, open_session,
+    opening as opening_session, remove as remove_machine, rename as rename_machine,
 };
 
 /// One of a machine's sessions, as a tab follows it.

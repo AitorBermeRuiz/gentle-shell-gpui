@@ -18,11 +18,19 @@
 //! - `{"type":"answer","session":"…","id":"…","confirmed":true}` (or
 //!   `"value":"…"`, or `"cancelled":true`): answers the attached session's
 //!   question `id`. The first answer wins, from the window or any device.
+//! - `{"type":"open","id":"…","cwd":"…"}`: start a session in the host's
+//!   folder `cwd`; the host answers `opened` with the device's `id`. Only a
+//!   headless server (`gentle-shell-server`) opens sessions; the app's
+//!   window refuses it with an `error`.
+//! - `{"type":"close","session":"…"}`: stop the session's agent; every
+//!   device attached to it gets `detached`. Also a server's alone.
 //!
 //! The host sends:
 //!
 //! - `{"type":"sessions","sessions":[{"id":"…","title":"…"}]}`: on `list`,
 //!   and whenever a session opens, closes or is renamed.
+//! - `{"type":"opened","id":"…","session":"…"}`: the session `open` `id`
+//!   started, listed before this.
 //! - `{"type":"snapshot","session":"…","messages":[…],"state":{…},"questions":[…]}`:
 //!   the backend's `get_messages` and `get_state` data and the open
 //!   questions (`extension_ui_request` records).
@@ -46,6 +54,9 @@ use serde_json::{Map, Value, json};
 
 /// The longest session or request id a device may send.
 const ID_LIMIT: usize = 256;
+
+/// The longest folder a device may ask a session to start in.
+const PATH_LIMIT: usize = 4096;
 
 /// Prompts a device may not send, because their answers reach the window by
 /// a channel of its own: the Desktop channel's requests, and the generative
@@ -75,6 +86,14 @@ pub enum DeviceMessage {
         id: String,
         answer: UiAnswer,
     },
+    /// `cwd` is not empty; the host checks it is a folder.
+    Open {
+        id: String,
+        cwd: String,
+    },
+    Close {
+        session: String,
+    },
 }
 
 impl DeviceMessage {
@@ -99,6 +118,18 @@ impl DeviceMessage {
                 session: id(message, "session")?,
                 id: id(message, "id")?,
                 answer: answer(message)?,
+            },
+            "open" => Self::Open {
+                id: id(message, "id")?,
+                cwd: match message["cwd"].as_str() {
+                    Some(cwd) if !cwd.trim().is_empty() && cwd.len() <= PATH_LIMIT => {
+                        cwd.to_string()
+                    }
+                    _ => return Err(format!("cwd must be a folder of 1 to {PATH_LIMIT} bytes")),
+                },
+            },
+            "close" => Self::Close {
+                session: id(message, "session")?,
             },
             other => return Err(format!("unknown message type {other:?}")),
         })
@@ -170,6 +201,22 @@ pub fn sessions(list: &[(String, String)]) -> Value {
         .map(|(id, title)| json!({"id": id, "title": title}))
         .collect();
     json!({"type": "sessions", "sessions": list})
+}
+
+/// `opened`: the session a device's `open` (its `id`) started.
+pub fn opened(id: &str, session: &str) -> Value {
+    json!({"type": "opened", "id": id, "session": session})
+}
+
+/// `open`, from a device: a new session in the host's folder `cwd`, which
+/// the host answers `opened` under `id`.
+pub fn open(id: &str, cwd: &str) -> Value {
+    json!({"type": "open", "id": id, "cwd": cwd})
+}
+
+/// `close`, from a device: stop the session's agent.
+pub fn close(session: &str) -> Value {
+    json!({"type": "close", "session": session})
 }
 
 pub fn snapshot(session: &str, messages: Value, state: Value, questions: Vec<Value>) -> Value {

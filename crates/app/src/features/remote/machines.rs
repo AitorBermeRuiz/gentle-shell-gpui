@@ -3,9 +3,13 @@
 //! computer pairs with it under the name the person gives, pins its key and
 //! saves it in `<remote>/machines.json` (`gentle_core::remote_machines`),
 //! next to `identity.key`, the key this computer is known by as a host and
-//! as a device alike. While the app is open each machine is kept connected:
-//! a connection that drops, fails or is refused is tried again every
-//! [`RETRY`].
+//! as a device alike. Or it is added by its SSH or tailnet address, when it
+//! runs `gentle-shell-server`: this computer's `ssh` reaches it
+//! (`pi_rpc::remote::ssh`), or a TCP connection over Tailscale
+//! (`pi_rpc::remote::tailnet`), and sessions can be started there too
+//! ([`open_session`]). While the app is open each machine is kept
+//! connected: a connection that drops, fails or is refused is tried again
+//! every [`RETRY`].
 //!
 //! A connected machine lists its sessions, and a tab follows one through
 //! the machine's connection ([`follow`]): what the host sends for a session
@@ -17,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use gentle_core::remote_machines::{self, Machine as Saved};
+use gentle_core::remote_machines::{self, Machine as Saved, ServerAddress};
 use gpui_kit::*;
 use pi_rpc::Incoming;
 use pi_rpc::remote::{Connection, Identity, PairingLink, RemoteSession};
@@ -56,6 +60,10 @@ pub struct Machine {
     pub state: State,
     /// Its sessions (id, title) as it last listed them, while connected.
     pub sessions: Vec<(String, String)>,
+    /// The id of the `open` sent and not answered yet.
+    opening: Option<String>,
+    /// Why the last session it was asked to start didn't.
+    pub open_error: Option<String>,
     connection: Option<Arc<Connection>>,
     /// The tabs following its sessions.
     followers: Vec<Weak<RemoteSession>>,
@@ -73,6 +81,8 @@ pub(super) struct Machines {
     pub(super) add_error: Option<String>,
     /// This computer's key, read on first use.
     identity: Option<Identity>,
+    /// Numbers `open` requests.
+    opens: u64,
     _adding: Task<()>,
 }
 
@@ -86,6 +96,7 @@ impl Machines {
             adding: false,
             add_error: None,
             identity: None,
+            opens: 0,
             _adding: Task::ready(()),
         };
         let saved = match machines.dir.as_deref().map(read) {
@@ -152,15 +163,7 @@ impl Machine {
                     Some(connection) => Ok(connection),
                     None => {
                         let (target, identity) = (target.clone(), identity.clone());
-                        on_own_thread(move || {
-                            pi_rpc::remote::connect(
-                                &target.host,
-                                target.port,
-                                &target.fingerprint,
-                                &identity,
-                            )
-                        })
-                        .await
+                        on_own_thread(move || reach(&target, &identity)).await
                     }
                 };
                 let state = match connected {
@@ -191,6 +194,8 @@ impl Machine {
             saved,
             state,
             sessions: Vec::new(),
+            opening: None,
+            open_error: None,
             connection: None,
             followers: Vec::new(),
             _follow: follow,
@@ -266,21 +271,98 @@ fn route(fingerprint: &str, message: &Value, cx: &mut App) {
     let Some(machine) = machine(fingerprint, cx) else {
         return;
     };
-    if message["type"] == "sessions" {
-        machine.sessions = message["sessions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|s| Some((s["id"].as_str()?.into(), s["title"].as_str()?.into())))
-            .collect();
-        cx.refresh_windows();
-    } else if let Some(session) = message["session"].as_str() {
+    match message["type"].as_str() {
+        Some("sessions") => {
+            machine.sessions = message["sessions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| Some((s["id"].as_str()?.into(), s["title"].as_str()?.into())))
+                .collect();
+            cx.refresh_windows();
+            return;
+        }
+        Some("opened") if machine.opening.is_some() && message["id"] == json!(machine.opening) => {
+            machine.opening = None;
+            let session = message["session"].as_str().unwrap_or_default();
+            let title = machine
+                .sessions
+                .iter()
+                .find(|(id, _)| id == session)
+                .map_or_else(|| session.to_string(), |(_, title)| title.clone());
+            let at = SessionRef {
+                machine: machine.saved.fingerprint.clone(),
+                machine_name: machine.saved.name.clone(),
+                session: session.to_string(),
+                title,
+            };
+            // Where the person asked for it: the window in front.
+            if let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) {
+                let _ = window.update(cx, |_, window, cx| {
+                    window.dispatch_action(Box::new(super::OpenSession(at)), cx)
+                });
+            }
+            cx.refresh_windows();
+            return;
+        }
+        Some("error") if machine.opening.is_some() && message["id"] == json!(machine.opening) => {
+            machine.opening = None;
+            machine.open_error = message["message"].as_str().map(str::to_string);
+            cx.refresh_windows();
+            return;
+        }
+        _ => {}
+    }
+    if let Some(session) = message["session"].as_str() {
         for follower in machine.followers() {
             if follower.session() == session {
                 follower.deliver(message);
             }
         }
     }
+}
+
+/// Start a session in `folder` on the machine whose key is `fingerprint`
+/// (one running `gentle-shell-server`); it opens as a tab once started.
+/// Why not, when it can't be asked.
+pub fn open_session(fingerprint: &str, folder: &str, cx: &mut App) -> Result<(), String> {
+    let folder = folder.trim();
+    if folder.is_empty() {
+        return Err("Enter a folder on that machine, like ~/code/app.".into());
+    }
+    if !cx.has_global::<Remote>() {
+        return Ok(());
+    }
+    let machines = &mut cx.global_mut::<Remote>().machines;
+    machines.opens += 1;
+    let id = format!("open-{}", machines.opens);
+    let machine = machines
+        .list
+        .iter_mut()
+        .find(|machine| machine.saved.fingerprint == fingerprint)
+        .ok_or(GONE)?;
+    let connection = machine
+        .connection
+        .as_ref()
+        .ok_or("That machine isn't connected right now.")?;
+    connection
+        .send(&pi_rpc::remote::relay::open(&id, folder))
+        .map_err(|err| format!("{err:#}"))?;
+    machine.opening = Some(id);
+    machine.open_error = None;
+    cx.refresh_windows();
+    Ok(())
+}
+
+/// Whether the machine whose key is `fingerprint` is starting a session.
+pub fn opening(fingerprint: &str, cx: &App) -> bool {
+    cx.try_global::<Remote>().is_some_and(|remote| {
+        remote
+            .machines
+            .list
+            .iter()
+            .any(|machine| machine.saved.fingerprint == fingerprint && machine.opening.is_some())
+    })
 }
 
 /// The connection to the machine is gone: its tabs show they reconnect.
@@ -316,6 +398,18 @@ pub fn follow(
     Ok((follower, incoming))
 }
 
+/// Connect to `target` the way it was added: over SSH, over the tailnet,
+/// or as a paired host with its pinned key.
+fn reach(target: &Saved, identity: &Identity) -> anyhow::Result<Connection> {
+    if let Some(ssh) = target.ssh() {
+        pi_rpc::remote::ssh::connect(&ssh.destination, ssh.port)
+    } else if let Some(tailnet) = target.tailnet() {
+        pi_rpc::remote::tailnet::connect(&tailnet.host, tailnet.port)
+    } else {
+        pi_rpc::remote::connect(&target.host, target.port, &target.fingerprint, identity)
+    }
+}
+
 fn refused_by_host(reason: &str) -> State {
     let reason = reason.trim_end_matches('.');
     State::Refused(format!("The other machine refused: {reason}."))
@@ -324,6 +418,15 @@ fn refused_by_host(reason: &str) -> State {
 /// Why reaching `target` failed, in plain words. `pairing`: it was being
 /// added, so nothing was saved.
 pub(super) fn failure(error: &anyhow::Error, target: &Saved, pairing: bool) -> State {
+    // A server's failures (ssh's, the tailnet's) are already in plain
+    // words, and name the address.
+    if target.is_server() {
+        return if error.is::<pi_rpc::remote::Unreachable>() {
+            State::Unreachable(format!("{error:#}."))
+        } else {
+            State::Refused(format!("{error:#}."))
+        };
+    }
     if error.is::<pi_rpc::remote::Unreachable>() {
         return State::Unreachable(format!(
             "Couldn't reach {}:{}. Check that the other machine is on, hosting and \
@@ -390,29 +493,62 @@ pub fn add(link: &str, device: &str, cx: &mut App) {
             let (link, identity) = (link.clone(), identity.clone());
             on_own_thread(move || pi_rpc::remote::pair(&link, &device, &identity)).await
         };
-        cx.update(|cx| paired_with(link, identity, paired, cx));
+        let new = Saved {
+            name: link.host.clone(),
+            host: link.host,
+            port: link.port,
+            fingerprint: link.fingerprint,
+        };
+        cx.update(|cx| added(new, identity, paired, cx));
     });
     cx.global_mut::<Remote>().machines._adding = pairing;
     cx.refresh_windows();
 }
 
-/// Pairing with `link` ended: save the machine and keep it connected, or
-/// say why not.
-fn paired_with(
-    link: PairingLink,
-    identity: Identity,
-    paired: anyhow::Result<Connection>,
-    cx: &mut App,
-) {
+/// Add the machine at `address` (SSH, or `tailscale://`), which runs
+/// `gentle-shell-server`, once this computer reaches it.
+pub fn add_server(address: &str, cx: &mut App) {
+    if !cx.has_global::<Remote>() {
+        return;
+    }
+    let machines = &mut cx.global_mut::<Remote>().machines;
+    if machines.adding {
+        return;
+    }
+    let checked = ServerAddress::parse(address)
+        .map_err(|_| {
+            "Enter an SSH address like ssh://user@host, or a tailnet one like \
+             tailscale://build-box."
+                .to_string()
+        })
+        .and_then(|address| Ok((address.machine(), machines.identity()?)));
+    let (new, identity) = match checked {
+        Ok(checked) => checked,
+        Err(error) => {
+            machines.add_error = Some(error);
+            cx.refresh_windows();
+            return;
+        }
+    };
+    machines.adding = true;
+    machines.add_error = None;
+    let reaching = cx.spawn(async move |cx| {
+        let reached = {
+            let (new, identity) = (new.clone(), identity.clone());
+            on_own_thread(move || reach(&new, &identity)).await
+        };
+        cx.update(|cx| added(new, identity, reached, cx));
+    });
+    cx.global_mut::<Remote>().machines._adding = reaching;
+    cx.refresh_windows();
+}
+
+/// Reaching `new` to add it ended: save the machine and keep it connected,
+/// or say why not.
+fn added(new: Saved, identity: Identity, reached: anyhow::Result<Connection>, cx: &mut App) {
     let machines = &mut cx.global_mut::<Remote>().machines;
     machines.adding = false;
-    let new = Saved {
-        name: link.host.clone(),
-        host: link.host,
-        port: link.port,
-        fingerprint: link.fingerprint,
-    };
-    let connection = match paired {
+    let connection = match reached {
         Ok(connection) => connection,
         Err(error) => {
             machines.add_error = Some(match failure(&error, &new, true) {
@@ -431,7 +567,7 @@ fn paired_with(
             .unwrap_or(new),
         Err(error) => {
             machines.add_error = Some(format!(
-                "Paired, but the machine list couldn't be saved: {error}"
+                "Added, but the machine list couldn't be saved: {error}"
             ));
             cx.refresh_windows();
             return;
