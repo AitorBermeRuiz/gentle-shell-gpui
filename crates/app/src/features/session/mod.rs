@@ -109,7 +109,8 @@ pub enum SessionEvent {
     /// A shell tool drove a device (adb, simctl, Maestro…): the tray shows it
     /// as what the agent is doing with that device.
     DeviceCommand(gentle_core::devices::DeviceCommand),
-    /// The user asked for a page (`/web`): the window shows it in a card.
+    /// The user asked for a page (`/web`, a web link clicked in an answer):
+    /// the window shows it in a card.
     OpenWeb(String),
     /// A tool printed a local web app's URL: the window keeps it in its
     /// instance tray until the user looks.

@@ -475,7 +475,7 @@
   "settings.devices.install_ffmpeg": "Install ffmpeg",
   "settings.devices.configure_maestro": "Configure Maestro UI testing",
   "settings.devices.browser.section": "Browser",
-  "settings.devices.browser.description": "Where the pages agents open go: a dev server, a preview, the design canvas. Pages agents drive (gentle-browser) always stay inside the app.",
+  "settings.devices.browser.description": "Where the pages agents open go (a dev server, a preview, the design canvas), and the web links you click in an answer. Pages agents drive (gentle-browser) always stay inside the app.",
   "settings.devices.browser.open_pages": "Open pages",
   "settings.devices.browser.choice_in_app": "Inside the app",
   "settings.devices.browser.choice_in_browser": "In my browser",

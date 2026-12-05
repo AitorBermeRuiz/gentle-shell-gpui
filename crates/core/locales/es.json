@@ -475,7 +475,7 @@
   "settings.devices.install_ffmpeg": "Instalar ffmpeg",
   "settings.devices.configure_maestro": "Configurar las pruebas de UI con Maestro",
   "settings.devices.browser.section": "Navegador",
-  "settings.devices.browser.description": "A dónde van las páginas que abren los agentes: un servidor de desarrollo, una vista previa, el canvas de diseño. Las páginas que manejan los agentes (gentle-browser) siempre quedan dentro de la app.",
+  "settings.devices.browser.description": "A dónde van las páginas que abren los agentes (un servidor de desarrollo, una vista previa, el canvas de diseño) y los enlaces web en los que haces clic en una respuesta. Las páginas que manejan los agentes (gentle-browser) siempre quedan dentro de la app.",
   "settings.devices.browser.open_pages": "Abrir páginas",
   "settings.devices.browser.choice_in_app": "Dentro de la app",
   "settings.devices.browser.choice_in_browser": "En mi navegador",
