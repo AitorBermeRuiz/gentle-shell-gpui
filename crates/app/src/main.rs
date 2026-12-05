@@ -32,7 +32,8 @@ impl TestDir {
 #[cfg(test)]
 impl Drop for TestDir {
     fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
+        // Best effort: a panic here while a failed test unwinds would abort the run.
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
