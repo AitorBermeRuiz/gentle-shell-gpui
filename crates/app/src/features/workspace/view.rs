@@ -1439,6 +1439,59 @@ pub(super) mod tests {
 
     #[cfg(unix)]
     #[gpui::test]
+    fn floating_terminal_retries_a_failed_shell(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        if isolated_with_shell(
+            "features::workspace::view::tests::floating_terminal_retries_a_failed_shell",
+            true,
+        ) {
+            return;
+        }
+        let shell = std::env::temp_dir().join("bash"); // fixture, never the user's shell
+        let permissions = std::fs::metadata(&shell).unwrap().permissions();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o600)).unwrap();
+        cx.executor().allow_parking();
+        let (ws, mut cx) = workspace_window(cx);
+        cx.update(|window, cx| {
+            crate::app::bind_keys(cx);
+            ws.update(cx, |ws, cx| ws.focus_active(window, cx));
+            let _ = window.draw(cx);
+        });
+        let toggle = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.simulate_keystrokes("ctrl-`");
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        toggle(&mut cx);
+        assert!(cx.debug_bounds("terminal-spawn-error").is_some());
+        std::fs::set_permissions(&shell, permissions).unwrap();
+        toggle(&mut cx);
+        assert!(cx.debug_bounds("floating-terminal").is_none());
+        toggle(&mut cx);
+        assert!(cx.debug_bounds("floating-terminal").is_some());
+        assert!(
+            cx.debug_bounds("terminal-spawn-error").is_none(),
+            "reopened the failed view"
+        );
+        cx.simulate_input("printf ready > \"$TMPDIR/retried-shell\"");
+        cx.simulate_keystrokes("enter");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::fs::read_to_string(std::env::temp_dir().join("retried-shell"))
+            .as_deref()
+            .ok()
+            != Some("ready")
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "retry did not run the command"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
     fn floating_terminal_keeps_the_shell_and_underlying_screen(cx: &mut TestAppContext) {
         if isolated_with_shell(
             "features::workspace::view::tests::floating_terminal_keeps_the_shell_and_underlying_screen",

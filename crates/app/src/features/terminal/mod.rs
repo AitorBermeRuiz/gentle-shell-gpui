@@ -350,6 +350,10 @@ impl TerminalView {
         }
     }
 
+    pub(crate) fn has_pty(&self) -> bool {
+        self.pty.is_some()
+    }
+
     /// Whether a command runs at the shell's prompt, which closing the
     /// terminal (or quitting) stops. A shell this machine can't follow (a
     /// backend's) counts as idle: nothing tells.
@@ -1198,6 +1202,7 @@ impl Render for TerminalView {
             .when_some(self.error.clone(), |this, error| {
                 this.child(
                     div()
+                        .debug_selector(|| "terminal-spawn-error".into())
                         .absolute()
                         .top(rems(PADDING / 16.))
                         .left(rems(PADDING / 16.))

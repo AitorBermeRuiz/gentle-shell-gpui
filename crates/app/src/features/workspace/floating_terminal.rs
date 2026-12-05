@@ -25,6 +25,10 @@ impl Workspace {
         if let Some(float) = self.floating_terminal.as_mut()
             && float.return_to.take().is_some()
         {
+            // A spawn error has no session to keep. Retry on the next open.
+            if !float.view.read(cx).has_pty() {
+                self.floating_terminal = None;
+            }
             cx.notify();
         }
     }
