@@ -36,9 +36,11 @@ pub(super) fn host(window: &Window) -> Result<Host, String> {
 }
 
 pub(super) struct NativeView {
-    /// Dropped by hand (see `Drop`): a page in full screen is dropped once
-    /// WebKit has taken it out.
-    webview: std::mem::ManuallyDrop<wry::WebView>,
+    /// Shared with what waits for WebKit to be done with a page in full
+    /// screen: its drop, and showing it where it was asked meanwhile.
+    webview: std::rc::Rc<wry::WebView>,
+    /// Where the page was asked to show while WebKit had it.
+    wanted: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// GPUI's view, which gets the keyboard back when this view goes.
     host: NonNull<std::ffi::c_void>,
     /// Where it was last placed, and whether it showed.
@@ -80,7 +82,8 @@ impl NativeView {
         .map_err(|error| format!("The browser could not start: {error}"))?;
         round_corners(&webview);
         Ok(Self {
-            webview: std::mem::ManuallyDrop::new(webview),
+            webview: std::rc::Rc::new(webview),
+            wanted: Default::default(),
             host: host.0,
             placed: None,
         })
@@ -96,13 +99,13 @@ impl NativeView {
 
     /// Put the page back in the app's window: WebKit leaves a page it was
     /// asked to take out of full screen (`conceal`) in no window at all.
-    fn attach(&self) {
+    fn attach(webview: &wry::WebView, host: NonNull<std::ffi::c_void>) {
         use wry::WebViewExtMacOS as _;
-        let page = self.webview.webview();
+        let page = webview.webview();
         // SAFETY: on the main thread; GPUI's content view outlives the page.
         unsafe {
             if page.superview().is_none() {
-                let host: &objc2_app_kit::NSView = self.host.cast().as_ref();
+                let host: &objc2_app_kit::NSView = host.cast().as_ref();
                 host.addSubview(&page);
             }
         }
@@ -111,10 +114,21 @@ impl NativeView {
     pub(super) fn place(&mut self, _window: &Window, bounds: Bounds<Pixels>, visible: bool) {
         // In full screen the page fills WebKit's window: sizing it here would
         // shrink it there. A call that hides it takes it out, as `conceal`
-        // does; the first call after it left places it.
+        // does; the last one that shows it is applied when WebKit is done.
         if self.in_full_screen() {
             if !visible {
                 self.conceal();
+            } else if self.wanted.replace(Some(bounds)).is_none() {
+                use wry::WebViewExtMacOS as _;
+                let (webview, host) = (std::rc::Rc::downgrade(&self.webview), self.host);
+                let page = self.webview.webview();
+                show_after_full_screen(page, self.wanted.clone(), move |bounds| {
+                    if let Some(webview) = webview.upgrade() {
+                        Self::attach(&webview, host);
+                        let _ = webview.set_bounds(super::logical_rect(bounds));
+                        let _ = webview.set_visible(true);
+                    }
+                });
             }
             self.placed = None;
             return;
@@ -122,7 +136,8 @@ impl NativeView {
         if self.placed == Some((bounds, visible)) {
             return;
         }
-        self.attach();
+        self.wanted.set(None);
+        Self::attach(&self.webview, self.host);
         let _ = self.webview.set_bounds(super::logical_rect(bounds));
         let _ = self.webview.set_visible(visible);
         if !visible {
@@ -187,6 +202,7 @@ impl NativeView {
 
     /// Hide the view now; the next `place` shows it again.
     pub(super) fn conceal(&mut self) {
+        self.wanted.set(None);
         if self.in_full_screen() {
             // Its placeholder would stay over whatever covers the page.
             use wry::WebViewExtMacOS as _;
@@ -219,20 +235,33 @@ impl Drop for NativeView {
         // A page that had the keyboard would take it with it: keys would go
         // nowhere until the window is recreated.
         give_keyboard_to(self.host);
-        // SAFETY: nothing reads `webview` after this; it is dropped below, or
-        // once WebKit is done with it.
-        let webview = unsafe { std::mem::ManuallyDrop::take(&mut self.webview) };
+        self.wanted.set(None);
         use wry::WebViewExtMacOS as _;
-        let page = webview.webview();
+        let page = self.webview.webview();
         if full_screen_state(&*page) != 0 {
             // Dropped now, the page would leave its placeholder in the app's
             // window for good: nothing else removes it. So it leaves full
             // screen first, and goes once WebKit is done (dropped while
             // WebKit is still leaving, the app aborts inside WebKit).
             leave_full_screen(&*page);
+            let webview = self.webview.clone();
             after_full_screen(page, move || drop(webview));
         }
     }
+}
+
+/// Show the page at the last of `wanted` once WebKit is done with it, unless
+/// that was withdrawn meanwhile (the page was hidden, or dropped).
+fn show_after_full_screen<T: objc2::Message + 'static>(
+    page: objc2::rc::Retained<T>,
+    wanted: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    show: impl FnOnce(Bounds<Pixels>) + 'static,
+) {
+    after_full_screen(page, move || {
+        if let Some(bounds) = wanted.take() {
+            show(bounds);
+        }
+    });
 }
 
 /// `WKFullscreenState`: 0 while the page is in the app's window, anything
@@ -343,7 +372,9 @@ mod tests {
     use objc2::runtime::{AnyObject, NSObject};
     use objc2::{AllocAnyThread as _, DefinedClass as _, class, define_class, msg_send};
 
-    use super::after_full_screen;
+    use gpui_kit::{Bounds, Pixels, point, px, size};
+
+    use super::{after_full_screen, show_after_full_screen};
 
     define_class!(
         /// Stands for a web view: answers `fullscreenState` with what the
@@ -369,6 +400,31 @@ mod tests {
                 msg_send![class!(NSDate), dateWithTimeIntervalSinceNow: seconds];
             let _: () = msg_send![&*run_loop, runUntilDate: &*until];
         }
+    }
+
+    /// Hidden and shown again at once, a page is asked to show while WebKit
+    /// is still taking it out of full screen: it shows where it was last
+    /// asked once WebKit is done, with no further layout, unless it was
+    /// hidden again meanwhile.
+    #[test]
+    fn a_page_shown_during_the_exit_shows_once_webkit_is_done() {
+        let at = |x: f32| Bounds::new(point(px(x), px(0.)), size(px(400.), px(300.)));
+        let run = |last: Option<Bounds<Pixels>>| {
+            let page = Page::alloc().set_ivars(Cell::new(3));
+            // SAFETY: NSObject's plain initializer.
+            let page: Retained<Page> = unsafe { msg_send![super(page), init] };
+            let (wanted, shown) = (Rc::new(Cell::new(Some(at(1.)))), Rc::new(Cell::new(None)));
+            let seen = shown.clone();
+            show_after_full_screen(page.clone(), wanted.clone(), move |b| seen.set(Some(b)));
+            run_for(0.3);
+            assert_eq!(shown.get(), None, "WebKit still has the page");
+            wanted.set(last);
+            page.ivars().set(0);
+            run_for(0.3);
+            shown.get()
+        };
+        assert_eq!(run(Some(at(2.))), Some(at(2.)));
+        assert_eq!(run(None), None);
     }
 
     /// A page dropped in full screen is kept while WebKit has it, however
