@@ -137,11 +137,11 @@ pub fn step_open_by_default(item: &Item) -> Option<bool> {
 }
 
 /// Whether an assistant message shows anything to the user: text beyond
-/// whitespace, thinking (kept as today), an error — or it is still
+/// whitespace, thinking while `thinking` shows, an error — or it is still
 /// streaming ("Working…"). A finished message that only announced tool
-/// calls shows nothing: it renders no row, and a run of steps flows
-/// across it as if it weren't there.
-pub fn assistant_visible(item: &Item) -> bool {
+/// calls (or only thought, with thinking hidden) shows nothing: it renders
+/// no row, and a run of steps flows across it as if it weren't there.
+pub fn assistant_visible(item: &Item, thinking: bool) -> bool {
     match item {
         Item::Assistant {
             blocks,
@@ -151,7 +151,8 @@ pub fn assistant_visible(item: &Item) -> bool {
             *streaming
                 || error.is_some()
                 || blocks.iter().any(|b| match b {
-                    Block::Text(text) | Block::Thinking(text) => !text.trim().is_empty(),
+                    Block::Text(text) => !text.trim().is_empty(),
+                    Block::Thinking(text) => thinking && !text.trim().is_empty(),
                     Block::ToolCall => false,
                 })
         }
@@ -235,6 +236,12 @@ impl Transcript {
 
     pub fn take_dirty(&mut self) -> Option<Dirty> {
         self.dirty.take()
+    }
+
+    /// Report every item changed, without replacing them: what the view
+    /// derives from them must be derived again (thinking shown or hidden).
+    pub fn touch_all(&mut self) {
+        self.touch(0);
     }
 
     /// Whether a `!command` shell is still running.
@@ -775,35 +782,47 @@ mod tests {
                 error: error.map(String::from),
             };
         // A message that only announced tool calls shows nothing.
-        assert!(!assistant_visible(&assistant(
-            vec![Block::ToolCall, Block::ToolCall],
-            false,
-            None
-        )));
+        assert!(!assistant_visible(
+            &assistant(vec![Block::ToolCall, Block::ToolCall], false, None),
+            true
+        ));
         // Whitespace text alone is no content either.
-        assert!(!assistant_visible(&assistant(
-            vec![Block::Text("  \n\t".into())],
-            false,
-            None
-        )));
+        assert!(!assistant_visible(
+            &assistant(vec![Block::Text("  \n\t".into())], false, None),
+            true
+        ));
         // Text, thinking, an error and a live message all show.
-        assert!(assistant_visible(&assistant(
-            vec![Block::Text("hi".into())],
-            false,
-            None
-        )));
-        assert!(assistant_visible(&assistant(
-            vec![Block::Thinking("hmm".into())],
-            false,
-            None
-        )));
-        assert!(assistant_visible(&assistant(vec![], false, Some("boom"))));
-        assert!(assistant_visible(&assistant(vec![], true, None)));
+        assert!(assistant_visible(
+            &assistant(vec![Block::Text("hi".into())], false, None),
+            true
+        ));
+        assert!(assistant_visible(
+            &assistant(vec![Block::Thinking("hmm".into())], false, None),
+            true
+        ));
+        // With thinking hidden, a message that only thought shows nothing;
+        // one still streaming shows its working line.
+        assert!(!assistant_visible(
+            &assistant(vec![Block::Thinking("hmm".into())], false, None),
+            false
+        ));
+        assert!(assistant_visible(
+            &assistant(vec![Block::Thinking("hmm".into())], true, None),
+            false
+        ));
+        assert!(assistant_visible(
+            &assistant(vec![], false, Some("boom")),
+            true
+        ));
+        assert!(assistant_visible(&assistant(vec![], true, None), true));
         // Anything else always shows.
-        assert!(assistant_visible(&Item::User {
-            text: "hi".into(),
-            images: vec![],
-        }));
+        assert!(assistant_visible(
+            &Item::User {
+                text: "hi".into(),
+                images: vec![],
+            },
+            true
+        ));
     }
 
     #[test]

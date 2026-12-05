@@ -36,6 +36,7 @@ mod reads;
 mod rpc;
 mod state;
 mod submit;
+pub mod thinking_view;
 pub mod todo_style;
 mod view;
 pub use view::todo_styles::{TodoBrief, tab_ring};
@@ -467,6 +468,8 @@ impl SessionView {
             input_style::follow(cx),
             // Configuration › Appearance › Task list changed: show it so.
             todo_style::follow(cx),
+            // Thinking shown or hidden (the effort card): every tab follows.
+            thinking_view::follow(cx),
             // A language chosen later: the composer and the two pickers keep
             // the prompt they were made with until they are given the new one.
             cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
