@@ -103,7 +103,8 @@ impl Palette {
         let clear = glass.transparency.clamp(0., 1.);
         let opacity = glass.opacity.clamp(0., 1.);
         let fade = |solid: f32, floor: f32| solid - (solid - floor) * clear;
-        let opaque = t.solid || t.oled;
+        let opaque =
+            gentle_core::glass::opaque(t.solid || t.oled, clear, cfg!(target_os = "windows"));
         // Cards lean toward the text color with a hint of the accent.
         let tint = mix(t.fg, t.accent, 0.6);
         let tinted = |amount: f32| mix(t.bg, tint, amount);
@@ -557,6 +558,19 @@ pub fn apply_theme(cx: &mut App) {
         theme.radius = px(8. * scale);
         theme.radius_lg = px(12. * scale);
     });
+    // Windows only: the acrylic blur comes and goes with what shows through
+    // (`themes::window_background`). After this update, so a window being
+    // updated now (Configuration's) is reached too.
+    if cfg!(target_os = "windows") {
+        let background = themes::window_background();
+        cx.defer(move |cx| {
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, _| {
+                    window.set_background_appearance(background)
+                });
+            }
+        });
+    }
 }
 
 // ── Building blocks ────────────────────────────────────────────────────────
