@@ -285,6 +285,7 @@ impl Workspace {
             SessionEvent::OpenProviders => self.open_providers(window, cx),
             // A double Ctrl+C on the idle agent closes its pane as ⌘W does.
             SessionEvent::CloseRequested => self.close_pane(id, window, cx),
+            SessionEvent::Reveal => self.reveal_pane(id, window, cx),
             SessionEvent::NewInWorkspace => {
                 let root = self
                     .spaces
