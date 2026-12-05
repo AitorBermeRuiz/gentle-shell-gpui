@@ -1236,6 +1236,8 @@ mod tests {
                     current: 0,
                     panes: HashMap::new(),
                     next_id: 1,
+                    tab_stamps: HashMap::new(),
+                    last_stamp: 0,
                     overlay: None,
                     web_shown: Default::default(),
                     sidebar: None,

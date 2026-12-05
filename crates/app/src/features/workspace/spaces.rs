@@ -841,6 +841,7 @@ mod tests {
             id,
             pinned: false,
             state: TabState::Unbuilt(SavedTab {
+                stamps: Default::default(),
                 layout,
                 pinned: false,
                 focused,

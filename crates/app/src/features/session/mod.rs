@@ -77,6 +77,10 @@ pub enum SessionEvent {
     /// [`SessionView::model_choices`]. Streaming
     /// output does not emit it, so the window need not redraw per token.
     ChromeChanged,
+    /// A message was sent to the agent (and taken), or its reply finished:
+    /// the tab moves to the front when tabs are ordered by activity.
+    /// Streaming output, failed sends and stopped turns don't emit it.
+    Activity,
     /// The session's Agents window was opened or closed.
     AgentsPanelChanged,
     /// A helper was picked in the composer's Helpers card: show its

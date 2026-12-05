@@ -191,6 +191,9 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::shared::diagnostics::render("Workspace");
+        // Tabs opened since the last frame get their opening stamp.
+        self.sync_tab_stamps();
+        self.expire_tab_anchor();
         // Follow keyboard focus into panes (a terminal focused by its own click).
         if let Some(tab) = self.tab()
             && let Some(inside) = tab.leaves().into_iter().find(|id| {

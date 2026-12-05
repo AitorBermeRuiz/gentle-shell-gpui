@@ -407,6 +407,7 @@ mod tests {
             }
         };
         let saved = |kind, cwd, path| SavedTab {
+            stamps: Default::default(),
             layout: PaneTree::Leaf(SavedPane {
                 kind,
                 cwd,
@@ -471,6 +472,8 @@ mod tests {
                     current: 0,
                     panes: HashMap::new(),
                     next_id: 3,
+                    tab_stamps: HashMap::new(),
+                    last_stamp: 0,
                     overlay: None,
                     web_shown: Default::default(),
                     sidebar: None,
