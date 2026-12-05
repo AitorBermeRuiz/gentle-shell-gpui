@@ -22,7 +22,7 @@ pub fn install() {
     };
     if let Some(bin) = terminal_bin() {
         let name = if cfg!(windows) { "gsd.cmd" } else { "gsd" };
-        let _ = super::gsd::write_shim(&bin.join(name), &exe);
+        let _ = super::gsd::write_terminal_shim(&bin.join(name), &exe);
     }
 
     // The following commands, unlike gsd, are on every agent child's PATH.

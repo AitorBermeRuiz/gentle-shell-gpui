@@ -1603,6 +1603,43 @@ pub(super) mod tests {
             cx.simulate_input(&format!("command -v gsd > \"$TMPDIR/{marker}\""));
             cx.simulate_keystrokes("enter");
             wait_for_shell_output(marker, &format!("{}\n", expected.display()));
+            if marker == "ordinary" {
+                let bin = root.join("user-bin");
+                std::fs::create_dir(&bin).unwrap();
+                let foreign = bin.join("gsd");
+                std::fs::write(
+                    &foreign,
+                    "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$TMPDIR/foreign-args\"\n",
+                )
+                .unwrap();
+                std::fs::set_permissions(
+                    &foreign,
+                    std::fs::metadata(&expected).unwrap().permissions(),
+                )
+                .unwrap();
+                std::fs::write(
+                    root.join("profile"),
+                    "export PATH=\"$PATH:$TMPDIR/user-bin\"\n",
+                )
+                .unwrap();
+                cx.simulate_input(". \"$TMPDIR/profile\"; hash -r; gsd t; printf '%s' \"$?\" > \"$TMPDIR/gsd-status\"");
+                cx.simulate_keystrokes("enter");
+                wait_for_shell_output("gsd-status", "0");
+                assert_eq!(
+                    std::fs::read_to_string(root.join("foreign-args")).unwrap(),
+                    "t\n"
+                );
+                cx.run_until_parked();
+                ws.read_with(&cx, |ws, _| {
+                    assert_eq!(
+                        ws.spaces
+                            .iter()
+                            .map(|space| space.tabs.len())
+                            .sum::<usize>(),
+                        1
+                    );
+                });
+            }
         }
     }
 

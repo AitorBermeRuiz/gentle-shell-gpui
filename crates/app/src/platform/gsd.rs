@@ -51,8 +51,38 @@ fn is_ours(path: &Path) -> bool {
     std::fs::read_to_string(path).is_ok_and(|body| body.contains(MARKER))
 }
 
-pub(super) fn write_shim(path: &Path, exe: &Path) -> std::io::Result<()> {
+/// The local shell may append to PATH in its profile, after our fallback.
+/// Only that fallback yields to a foreign gsd; never change the user's shim.
+pub(super) fn write_terminal_shim(path: &Path, exe: &Path) -> std::io::Result<()> {
     let body = shim_body(exe);
+    #[cfg(unix)]
+    let body = body.replacen(
+        "#!/bin/sh\n",
+        &format!(
+            r#"#!/bin/sh
+remaining=$PATH:
+while [ -n "$remaining" ]; do
+    dir=${{remaining%%:*}}
+    remaining=${{remaining#*:}}
+    case $dir in /*) ;; *) dir=./$dir ;; esac
+    candidate=$dir/gsd
+    [ -f "$candidate" ] && [ -x "$candidate" ] || continue
+    [ "$candidate" -ef "$0" ] && continue
+    command -p grep -Fqx '# {MARKER}' 2>/dev/null < "$candidate" && break
+    exec "$candidate" "$@"
+done
+"#
+        ),
+        1,
+    );
+    write_shim_body(path, body)
+}
+
+fn write_shim(path: &Path, exe: &Path) -> std::io::Result<()> {
+    write_shim_body(path, shim_body(exe))
+}
+
+fn write_shim_body(path: &Path, body: String) -> std::io::Result<()> {
     if std::fs::read_to_string(path).ok().as_deref() == Some(body.as_str()) {
         return Ok(());
     }
@@ -249,6 +279,53 @@ mod tests {
                 if synchronous { "err\n" } else { "" }.as_bytes()
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_gsd_yields_to_the_first_foreign_executable() {
+        use super::write_terminal_shim;
+        use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+        let scratch = crate::TestDir::new();
+        let fallback = scratch.0.join("terminal bin/gsd");
+        let desktop = scratch.0.join("Desktop");
+        let executable = |path: &std::path::Path, body: &str| {
+            fs::write(path, body).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        executable(&desktop, "#!/bin/sh\nprintf 'Desktop:<%s>\\n' \"$@\"\n");
+        write_terminal_shim(&fallback, &desktop).unwrap();
+        // A trailing empty PATH entry denotes the current directory.
+        let run = || {
+            Command::new(&fallback)
+                .env("PATH", format!("{}:", fallback.parent().unwrap().display()))
+                .current_dir(&scratch.0)
+                .args(["t", "two words", ""])
+                .output()
+                .unwrap()
+        };
+        let assert_desktop = || {
+            let out = run();
+            assert_eq!(out.status.code(), Some(0));
+            assert_eq!(
+                out.stdout,
+                b"Desktop:<--tab>\nDesktop:<t>\nDesktop:<two words>\nDesktop:<>\n"
+            );
+            assert!(out.stderr.is_empty());
+        };
+        assert_desktop();
+        let other = scratch.0.join("gsd");
+        write_shim(&other, &scratch.0.join("missing Desktop")).unwrap();
+        assert_desktop();
+        executable(
+            &other,
+            "#!/bin/sh\nprintf '<%s>\\n' \"$@\"\nprintf 'foreign\\n' >&2\nexit 23\n",
+        );
+        let out = run();
+        assert_eq!(out.status.code(), Some(23));
+        assert_eq!(out.stdout, b"<t>\n<two words>\n<>\n");
+        assert_eq!(out.stderr, b"foreign\n");
     }
 
     #[test]
