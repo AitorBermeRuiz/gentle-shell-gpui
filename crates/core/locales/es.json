@@ -1731,8 +1731,6 @@
   "workspace.sidebar.no_match": "Ningún workspace o sesión coincide",
   "workspace.sidebar.no_sessions": "Todavía no hay sesiones",
   "workspace.sidebar.resize": "Arrastra para redimensionar · doble clic para restablecer",
-  "workspace.sidebar.running": "corriendo",
-  "workspace.sidebar.waiting": "esperando",
   "workspace.sidebar.workspaces": "Workspaces",
   "workspace.tabs.close": "Cerrar la pestaña",
   "workspace.tabs.close_count.prefix": "Cerrar",
