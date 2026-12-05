@@ -166,220 +166,260 @@ impl Workspace {
             .space()
             .map_or((&[][..], 0), |space| (&space.tabs[..], space.active));
         let weak = cx.entity().downgrade();
+        // Drawn in the chosen order; `i` stays the tab's own position, which
+        // clicks, drops and closing act on.
+        let order = self.tab_display_order(self.current, cx);
+        let strip = h_flex()
+            .id("horizontal-tab-scroll")
+            .track_scroll(&self.tab_list.strip)
+            .gap(px(2.))
+            .min_w_0()
+            .overflow_x_scroll()
+            .children(
+                order
+                    .into_iter()
+                    .filter_map(|i| tabs.get(i).map(|tab| (i, tab)))
+                    .map(|(i, tab)| {
+                        let active = i == shown;
+                        let running = self.tab_running(tab);
+                        let needs_you = tab
+                            .leaves()
+                            .iter()
+                            .any(|id| self.panes.get(id).is_some_and(|pane| pane.needs_you));
+                        let focused = tab.focused();
+                        let saved = tab.state.saved_focused();
+                        let kind = match (&focused, &saved) {
+                            (Some(id), _) => self.panes.get(id).map(|p| p.item.kind),
+                            (None, Some(saved)) => Some(saved.kind),
+                            _ => None,
+                        }
+                        .unwrap_or(PaneKind::Agent);
+                        let count = tab.state.len();
+                        let title = match (&focused, &saved) {
+                            (Some(id), _) => self.pane_title(*id),
+                            (None, Some(saved)) => sidebars::saved_title(saved, cx),
+                            _ => SharedString::default(),
+                        };
+                        let icon_color = if active { ui::petal() } else { ui::faint() };
+                        let is_tab_selected = self.is_tab_selected(self.current, tab.id);
+                        let drag = TabDrag {
+                            tab: tab.id,
+                            title: title.clone(),
+                        };
+                        let tab_menu = TabMenu {
+                            space: self.current,
+                            id: tab.id,
+                            can_rename: kind == PaneKind::Agent && tab.is_built(),
+                            pinned: tab.pinned,
+                            can_up: false,
+                            can_down: false,
+                            compact: true,
+                        };
+                        let item = h_flex()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .id(("tab", tab.id))
+                            .group("tab")
+                            .child(self.track_tab_row(tab.id, sidebars::TabListKind::Strip))
+                            .when(active, |d| d.child(self.reveal_strip_tab()))
+                            .h(rems(TITLE_ITEM / 16.))
+                            .pl(rems(10. / 16.))
+                            .pr(rems(4. / 16.))
+                            .gap(rems(7. / 16.))
+                            .rounded(rems(8. / 16.))
+                            .text_size(rems(12.5 / 16.))
+                            .cursor_pointer()
+                            .relative()
+                            // The fill marks the active tab, like Tern; the petal icon
+                            // carries the accent. The fill is the opaque popover layer
+                            // with a hairline, so it reads over a see-through window
+                            // and a busy backdrop alike; every tab keeps the border's
+                            // width so none shifts when another is picked. A selected
+                            // tab, the active one included, is ringed in petal.
+                            .border_1()
+                            .when(active, |this| {
+                                this.bg(ui::popover_bg().opacity(0.92))
+                                    .border_color(ui::border())
+                                    .shadow_sm()
+                                    .text_color(ui::fg())
+                            })
+                            .when(!active && is_tab_selected, |this| {
+                                this.bg(ui::raised()).text_color(ui::fg())
+                            })
+                            .when(!active && !is_tab_selected, |this| {
+                                this.border_color(gpui_kit::transparent_black())
+                                    .text_color(ui::muted())
+                                    .hover(|s| {
+                                        s.bg(ui::surface_hover().opacity(0.6)).text_color(ui::fg())
+                                    })
+                            })
+                            .when(is_tab_selected, |this| {
+                                this.border_color(ui::petal().opacity(0.45))
+                            })
+                            // Keep clicks on tabs from turning into window drags (see the
+                            // workspace chip).
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_tab_menu(tab_menu, event.position, window, cx);
+                                }),
+                            )
+                            // A double-click on an agent tab renames its session.
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                let visible = this.drawn_tab_ids(cx);
+                                this.on_tab_click(i, event, Some(visible), window, cx);
+                            }))
+                            // Drag a tab onto another to put it there.
+                            .on_drag(drag, |drag, _, _, cx| {
+                                cx.new(|_| DragChip(drag.title.clone()))
+                            })
+                            .drag_over::<TabDrag>(|style, _, _, _| {
+                                style.bg(ui::petal().opacity(0.18))
+                            })
+                            .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
+                                this.move_tab(drag.tab, i, cx)
+                            }))
+                            .drag_over::<PaneDrag>(|style, _, _, _| {
+                                style.bg(ui::petal().opacity(0.18))
+                            })
+                            .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| {
+                                this.drop_pane_on_tab_list(drag.pane, i, window, cx)
+                            }))
+                            .child(
+                                div()
+                                    .size(rems(14. / 16.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(if running {
+                                        ui::pulse(
+                                            div()
+                                                .size(rems(7. / 16.))
+                                                .rounded_full()
+                                                .bg(ui::accent()),
+                                        )
+                                        .into_any_element()
+                                    } else if kind == PaneKind::Agent {
+                                        div()
+                                            .text_size(rems(13. / 16.))
+                                            .line_height(relative(1.))
+                                            .text_color(icon_color)
+                                            .child("❀")
+                                            .into_any_element()
+                                    } else {
+                                        Icon::new(kind.icon())
+                                            .small()
+                                            .text_color(icon_color)
+                                            .into_any_element()
+                                    }),
+                            )
+                            .child(
+                                match self.renaming.as_ref().filter(|r| Some(r.pane) == focused) {
+                                    Some(rename) => div()
+                                        .w(rems(160. / 16.))
+                                        .h(rems(20. / 16.))
+                                        .px_1()
+                                        .flex()
+                                        .items_center()
+                                        .rounded(rems(5. / 16.))
+                                        .bg(ui::well())
+                                        // Clicks in the field edit it rather than the tab.
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_action(cx.listener(Self::cancel_tab_rename))
+                                        .child(Input::new(&rename.input).appearance(false).xsmall())
+                                        .into_any_element(),
+                                    None => {
+                                        let title = title.clone();
+                                        div()
+                                            .id(("tab-title", tab.id))
+                                            .min_w_0()
+                                            .max_w(rems(180. / 16.))
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .when(active, |d| d.font_weight(FontWeight::MEDIUM))
+                                            .when(!self.popups_open(), |d| {
+                                                let title = title.clone();
+                                                d.tooltip(move |window, cx| {
+                                                    Tooltip::new(title.clone()).build(window, cx)
+                                                })
+                                            })
+                                            .child(title)
+                                            .into_any_element()
+                                    }
+                                },
+                            )
+                            .when_some(
+                                crate::features::session::todo_style::tab_progress(cx)
+                                    .then(|| self.tab_todo(tab))
+                                    .flatten(),
+                                |d, brief| {
+                                    d.child(tab_todo_ring(("tab-todo", tab.id), &brief, 14.))
+                                },
+                            )
+                            .when(count > 1, |d| {
+                                d.child(
+                                    div()
+                                        .h(rems(1.))
+                                        .min_w(rems(1.))
+                                        .px(rems(4. / 16.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(rems(5. / 16.))
+                                        .bg(ui::surface_hover().opacity(0.7))
+                                        .text_size(rems(10. / 16.))
+                                        .line_height(relative(1.))
+                                        .text_color(ui::muted())
+                                        .child(count.to_string()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(("close-tab", tab.id))
+                                    .size(rems(18. / 16.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(rems(5. / 16.))
+                                    .text_color(ui::faint())
+                                    .invisible()
+                                    .group_hover("tab", |s| s.visible())
+                                    .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.close_tab(i, window, cx);
+                                    }))
+                                    .child(Icon::new(IconName::X).xsmall()),
+                            )
+                            .when(running && !needs_you, |d| {
+                                d.child(ui::tab_work_orbit(rems(8. / 16.), cx.reduce_motion()))
+                            });
+                        // Tabs keep a readable width (long titles end in …) and the
+                        // strip scrolls sideways when they don't all fit, so every tab
+                        // stays reachable and the title bar's buttons keep their place.
+                        ui::appear(
+                            ("tab-in", tab.id),
+                            div()
+                                .flex()
+                                .flex_none()
+                                .max_w(rems(TAB_MAX_WIDTH / 16.))
+                                .child(item),
+                        )
+                    }),
+            );
         h_flex()
             .id("horizontal-tab-strip")
             .gap(px(2.))
+            .flex_1()
             .min_w_0()
-            .children(tabs.iter().enumerate().map(|(i, tab)| {
-                let active = i == shown;
-                let running = self.tab_running(tab);
-                let needs_you = tab
-                    .leaves()
-                    .iter()
-                    .any(|id| self.panes.get(id).is_some_and(|pane| pane.needs_you));
-                let focused = tab.focused();
-                let saved = tab.state.saved_focused();
-                let kind = match (&focused, &saved) {
-                    (Some(id), _) => self.panes.get(id).map(|p| p.item.kind),
-                    (None, Some(saved)) => Some(saved.kind),
-                    _ => None,
-                }
-                .unwrap_or(PaneKind::Agent);
-                let count = tab.state.len();
-                let title = match (&focused, &saved) {
-                    (Some(id), _) => self.pane_title(*id),
-                    (None, Some(saved)) => sidebars::saved_title(saved, cx),
-                    _ => SharedString::default(),
-                };
-                let icon_color = if active { ui::petal() } else { ui::faint() };
-                let is_tab_selected = self.is_tab_selected(self.current, tab.id);
-                let drag = TabDrag {
-                    tab: tab.id,
-                    title: title.clone(),
-                };
-                let tab_menu = TabMenu {
-                    space: self.current,
-                    id: tab.id,
-                    can_rename: kind == PaneKind::Agent && tab.is_built(),
-                    pinned: tab.pinned,
-                    can_up: false,
-                    can_down: false,
-                    compact: true,
-                };
-                let item = h_flex()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .id(("tab", tab.id))
-                    .group("tab")
-                    .h(rems(TITLE_ITEM / 16.))
-                    .pl(rems(10. / 16.))
-                    .pr(rems(4. / 16.))
-                    .gap(rems(7. / 16.))
-                    .rounded(rems(8. / 16.))
-                    .text_size(rems(12.5 / 16.))
-                    .cursor_pointer()
-                    .relative()
-                    // The fill marks the active tab, like Tern; the petal icon
-                    // carries the accent. The fill is the opaque popover layer
-                    // with a hairline, so it reads over a see-through window
-                    // and a busy backdrop alike; every tab keeps the border's
-                    // width so none shifts when another is picked. A selected
-                    // tab, the active one included, is ringed in petal.
-                    .border_1()
-                    .when(active, |this| {
-                        this.bg(ui::popover_bg().opacity(0.92))
-                            .border_color(ui::border())
-                            .shadow_sm()
-                            .text_color(ui::fg())
-                    })
-                    .when(!active && is_tab_selected, |this| {
-                        this.bg(ui::raised()).text_color(ui::fg())
-                    })
-                    .when(!active && !is_tab_selected, |this| {
-                        this.border_color(gpui_kit::transparent_black())
-                            .text_color(ui::muted())
-                            .hover(|s| s.bg(ui::surface_hover().opacity(0.6)).text_color(ui::fg()))
-                    })
-                    .when(is_tab_selected, |this| {
-                        this.border_color(ui::petal().opacity(0.45))
-                    })
-                    // Keep clicks on tabs from turning into window drags (see the
-                    // workspace chip).
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.open_tab_menu(tab_menu, event.position, window, cx);
-                        }),
-                    )
-                    // A double-click on an agent tab renames its session.
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        this.on_tab_click(i, event, None, window, cx);
-                    }))
-                    // Drag a tab onto another to put it there.
-                    .on_drag(drag, |drag, _, _, cx| {
-                        cx.new(|_| DragChip(drag.title.clone()))
-                    })
-                    .drag_over::<TabDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
-                    .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
-                        this.move_tab(drag.tab, i, cx)
-                    }))
-                    .drag_over::<PaneDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
-                    .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| {
-                        this.drop_pane_on_tab_list(drag.pane, i, window, cx)
-                    }))
-                    .child(
-                        div()
-                            .size(rems(14. / 16.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(if running {
-                                ui::pulse(
-                                    div().size(rems(7. / 16.)).rounded_full().bg(ui::accent()),
-                                )
-                                .into_any_element()
-                            } else if kind == PaneKind::Agent {
-                                div()
-                                    .text_size(rems(13. / 16.))
-                                    .line_height(relative(1.))
-                                    .text_color(icon_color)
-                                    .child("❀")
-                                    .into_any_element()
-                            } else {
-                                Icon::new(kind.icon())
-                                    .small()
-                                    .text_color(icon_color)
-                                    .into_any_element()
-                            }),
-                    )
-                    .child(
-                        match self.renaming.as_ref().filter(|r| Some(r.pane) == focused) {
-                            Some(rename) => div()
-                                .w(rems(160. / 16.))
-                                .h(rems(20. / 16.))
-                                .px_1()
-                                .flex()
-                                .items_center()
-                                .rounded(rems(5. / 16.))
-                                .bg(ui::well())
-                                // Clicks in the field edit it rather than the tab.
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_action(cx.listener(Self::cancel_tab_rename))
-                                .child(Input::new(&rename.input).appearance(false).xsmall())
-                                .into_any_element(),
-                            None => {
-                                let title = title.clone();
-                                div()
-                                    .id(("tab-title", tab.id))
-                                    .min_w_0()
-                                    .max_w(rems(180. / 16.))
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .when(active, |d| d.font_weight(FontWeight::MEDIUM))
-                                    .when(!self.popups_open(), |d| {
-                                        let title = title.clone();
-                                        d.tooltip(move |window, cx| {
-                                            Tooltip::new(title.clone()).build(window, cx)
-                                        })
-                                    })
-                                    .child(title)
-                                    .into_any_element()
-                            }
-                        },
-                    )
-                    .when_some(
-                        crate::features::session::todo_style::tab_progress(cx)
-                            .then(|| self.tab_todo(tab))
-                            .flatten(),
-                        |d, brief| d.child(tab_todo_ring(("tab-todo", tab.id), &brief, 14.)),
-                    )
-                    .when(count > 1, |d| {
-                        d.child(
-                            div()
-                                .h(rems(1.))
-                                .min_w(rems(1.))
-                                .px(rems(4. / 16.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(rems(5. / 16.))
-                                .bg(ui::surface_hover().opacity(0.7))
-                                .text_size(rems(10. / 16.))
-                                .line_height(relative(1.))
-                                .text_color(ui::muted())
-                                .child(count.to_string()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id(("close-tab", tab.id))
-                            .size(rems(18. / 16.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(rems(5. / 16.))
-                            .text_color(ui::faint())
-                            .invisible()
-                            .group_hover("tab", |s| s.visible())
-                            .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close_tab(i, window, cx);
-                            }))
-                            .child(Icon::new(IconName::X).xsmall()),
-                    )
-                    .when(running && !needs_you, |d| {
-                        d.child(ui::tab_work_orbit(rems(8. / 16.), cx.reduce_motion()))
-                    });
-                // Tabs shrink (titles end in …) so the title bar's buttons
-                // keep their place in a narrow window.
-                ui::appear(("tab-in", tab.id), div().flex().min_w_0().child(item))
-            }))
+            .child(strip)
             .child(
                 div()
                     .flex_none()
@@ -1052,6 +1092,8 @@ impl Workspace {
 
 /// Height of the title bar's pills, tabs and buttons.
 pub(super) const TITLE_ITEM: f32 = 28.;
+/// Widest a horizontal tab grows (at 100%); longer titles end in …
+const TAB_MAX_WIDTH: f32 = 200.;
 
 /// A quiet square icon button for the title bar.
 pub(super) fn title_button(id: &'static str, icon: IconName) -> ActionButton {
@@ -1237,6 +1279,8 @@ pub(super) mod tests {
                         current: 0,
                         panes: HashMap::new(),
                         next_id: 0,
+                        tab_stamps: HashMap::new(),
+                        last_stamp: 0,
                         overlay: None,
                         web_shown: Default::default(),
                         sidebar: None,
@@ -1355,6 +1399,7 @@ pub(super) mod tests {
                     id: 1,
                     pinned: false,
                     state: TabState::Unbuilt(SavedTab {
+                        stamps: Default::default(),
                         layout: PaneTree::Leaf(SavedPane {
                             kind: PaneKind::Terminal,
                             cwd: std::env::temp_dir(),
@@ -1708,6 +1753,8 @@ pub(super) mod tests {
                             current: 0,
                             panes: HashMap::new(),
                             next_id: 1,
+                            tab_stamps: HashMap::new(),
+                            last_stamp: 0,
                             overlay: None,
                             web_shown: Default::default(),
                             sidebar: Some(tree),
@@ -1881,6 +1928,154 @@ pub(super) mod tests {
                 .expect("a new agent tab");
             assert_eq!(resumed.session_file.as_ref(), Some(&file));
             assert_eq!(resumed.cwd, root);
+        });
+    }
+
+    /// One toast drawn alone, so a test can find it and click it.
+    struct ToastHost(gpui_kit::Entity<gpui_kit::component::notification::Notification>);
+
+    impl gpui_kit::Render for ToastHost {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            _: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            use gpui_kit::{InteractiveElement as _, ParentElement as _};
+            gpui_kit::div().child(
+                gpui_kit::div()
+                    .debug_selector(|| "agent-toast".into())
+                    .child(self.0.clone()),
+            )
+        }
+    }
+
+    /// Workspace A shows a terminal tab over an agent tab, workspace B is
+    /// shown, and that agent finishes a task: its "Task done" toast and the
+    /// agent's pane.
+    fn agent_toast_elsewhere(
+        workspace: &gpui_kit::Entity<Workspace>,
+        cx: &mut gpui_kit::VisualTestContext,
+    ) -> (
+        gpui_kit::Entity<gpui_kit::component::notification::Notification>,
+        super::super::PaneId,
+        gpui_kit::Entity<crate::features::session::SessionView>,
+    ) {
+        use gentle_core::tools::TodoTask;
+        use gpui_kit::component::WindowExt as _;
+
+        let task = |status: &str| TodoTask {
+            title: "Wire the toast".into(),
+            status: status.into(),
+            note: None,
+        };
+        let (agent, session) = cx.update(|window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            crate::features::session::todo_style::set_test_toasts(true, cx);
+            cx.set_global(PaneFactories {
+                terminal: Some(Rc::new(|_, _, cx| PaneItem {
+                    kind: PaneKind::Terminal,
+                    view: cx.new(|_| Invisible).into(),
+                    focus: cx.focus_handle(),
+                    title: Rc::new(|_| "Terminal".into()),
+                    unsaved: None,
+                })),
+                ..Default::default()
+            });
+            workspace.update(cx, |ws, cx| {
+                let root = ws.root();
+                ws.open_tab(PaneKind::Agent, root.clone(), None, None, window, cx);
+                let agent = ws.focused_pane().unwrap();
+                let session = ws.active_session().unwrap();
+                ws.open_tab(PaneKind::Terminal, root.clone(), None, None, window, cx);
+                ws.switch_workspace(1, window, cx);
+                ws.open_tab(PaneKind::Terminal, root, None, None, window, cx);
+                (agent, session)
+            })
+        });
+        cx.run_until_parked();
+        session.update(cx, |session, cx| {
+            session.apply_todo(vec![task("pending")], cx);
+            session.apply_todo(vec![task("done")], cx);
+        });
+        cx.run_until_parked();
+        let toast = cx.update(|window, cx| window.notifications(cx).last().cloned());
+        (toast.expect("the agent's toast"), agent, session)
+    }
+
+    /// Click `toast`, drawn in a window of its own (without its slide-in, so
+    /// it is where it lands).
+    fn click_toast(
+        cx: &mut TestAppContext,
+        toast: gpui_kit::Entity<gpui_kit::component::notification::Notification>,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, cx) = cx.add_window_view(|_, _| ToastHost(toast));
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let at = cx.debug_bounds("agent-toast").expect("the toast").center();
+        cx.simulate_click(at, gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// A toast an agent raised, clicked while another workspace shows: the
+    /// window shows that agent (its workspace, its tab, its pane, focused)
+    /// and its task list unfolds, as the toast did before.
+    #[gpui::test]
+    fn toast_opens_agent_in_another_workspace(cx: &mut TestAppContext) {
+        if isolated("features::workspace::view::tests::toast_opens_agent_in_another_workspace") {
+            return;
+        }
+        let (workspace, mut wcx) = workspace_window(cx);
+        let (toast, agent, session) = agent_toast_elsewhere(&workspace, &mut wcx);
+        workspace.read_with(&wcx, |ws, _| {
+            assert_eq!(ws.current, 1);
+            assert_ne!(ws.focused_pane(), Some(agent));
+        });
+        assert!(!session.read_with(&wcx, |s, _| s.todo_open()));
+
+        click_toast(cx, toast);
+        wcx.run_until_parked();
+
+        assert!(session.read_with(&wcx, |s, _| s.todo_open()));
+        wcx.update(|window, cx| {
+            let ws = workspace.read(cx);
+            assert_eq!(ws.current, 0, "the agent's workspace");
+            assert_eq!(ws.spaces[0].active, 0, "the agent's tab");
+            assert_eq!(ws.focused_pane(), Some(agent), "the agent's pane");
+            assert!(ws.panes[&agent].item.focus.contains_focused(window, cx));
+        });
+    }
+
+    /// The agent behind a toast was closed: a click on it changes nothing.
+    #[gpui::test]
+    fn toast_opens_agent_noop_once_closed(cx: &mut TestAppContext) {
+        if isolated("features::workspace::view::tests::toast_opens_agent_noop_once_closed") {
+            return;
+        }
+        let (workspace, mut wcx) = workspace_window(cx);
+        let (toast, agent, session) = agent_toast_elsewhere(&workspace, &mut wcx);
+        let shown = wcx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.switch_workspace(0, window, cx);
+                ws.close_pane_now(agent, window, cx);
+                ws.switch_workspace(1, window, cx);
+                ws.focused_pane()
+            })
+        });
+        drop(session);
+        wcx.run_until_parked();
+
+        click_toast(cx, toast);
+        wcx.run_until_parked();
+
+        workspace.read_with(&wcx, |ws, _| {
+            assert_eq!(ws.current, 1);
+            assert_eq!(ws.focused_pane(), shown);
+            assert!(!ws.panes.contains_key(&agent));
+            assert_eq!(ws.spaces[0].tabs.len(), 1);
         });
     }
 }

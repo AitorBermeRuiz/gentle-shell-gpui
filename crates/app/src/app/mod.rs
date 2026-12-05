@@ -147,6 +147,7 @@ pub fn run(
         crate::shared::vim_keys::init(cx);
         crate::features::backend::init(cx);
         workspace::last_tab::init(cx);
+        workspace::tab_order::init(cx);
         crate::features::diagnostics::start(cx);
 
         let key_messages = bind_keys(cx);

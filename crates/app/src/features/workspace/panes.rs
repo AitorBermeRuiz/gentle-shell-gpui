@@ -279,6 +279,7 @@ impl Workspace {
                     cx.notify();
                 }
             }
+            SessionEvent::Activity => self.record_tab_activity(id, cx),
             SessionEvent::AgentsPanelChanged => cx.notify(),
             SessionEvent::OpenAgentActivity(helper) => {
                 self.open_agent_activity(id, session, helper.clone(), window, cx);
@@ -286,6 +287,7 @@ impl Workspace {
             SessionEvent::OpenProviders => self.open_providers(window, cx),
             // A double Ctrl+C on the idle agent closes its pane as ⌘W does.
             SessionEvent::CloseRequested => self.close_pane(id, window, cx),
+            SessionEvent::Reveal => self.reveal_pane(id, window, cx),
             SessionEvent::NewInWorkspace => {
                 let root = self
                     .spaces
@@ -1714,6 +1716,7 @@ mod tests {
             id: 7,
             pinned: false,
             state: TabState::Unbuilt(SavedTab {
+                stamps: Default::default(),
                 layout: PaneTree::Leaf(SavedPane {
                     kind: PaneKind::Terminal,
                     cwd: root.clone(),

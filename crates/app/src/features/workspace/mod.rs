@@ -70,6 +70,7 @@ mod sidebar_motion;
 pub mod sidebars;
 mod spaces;
 mod stages;
+pub(crate) mod tab_order;
 mod tab_panel;
 mod tabs;
 mod view;
@@ -650,6 +651,10 @@ pub struct Workspace {
     /// hiding it can hand focus back to the active pane whatever view inside
     /// it held the keyboard.
     right_sidebar_focus: gpui_kit::FocusHandle,
+    /// Each tab's opening and activity stamps, by tab id ([`tab_order`]).
+    tab_stamps: HashMap<usize, workspaces::TabStamps>,
+    /// The latest stamp given, so the next is always later.
+    last_stamp: u64,
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -716,6 +721,8 @@ impl Workspace {
             cx.observe_global::<crate::features::app_update::AppUpdate>(|_, cx| cx.notify()),
             // The water reminder paints over the window while it shows.
             cx.observe_global::<crate::features::hydration::Hydration>(|_, cx| cx.notify()),
+            // The tab order chosen in Configuration redraws the tab lists.
+            cx.observe_global::<tab_order::Choice>(|_, cx| cx.notify()),
             // A language chosen later is read again where the tab bar kept what
             // it last read (a title, a brief, the tab search's prompt): the
             // title poll would get to the titles a second later, and the
@@ -776,6 +783,8 @@ impl Workspace {
             spaces,
             panes: HashMap::new(),
             next_id: 0,
+            tab_stamps: HashMap::new(),
+            last_stamp: 0,
             overlay: None,
             web_shown: Default::default(),
             sidebar: None,
@@ -847,10 +856,14 @@ impl Workspace {
         for (index, (tabs, active)) in restored.into_iter().enumerate() {
             let tabs: Vec<Tab> = tabs
                 .into_iter()
-                .map(|saved| Tab {
-                    id: this.alloc_id(),
-                    pinned: saved.pinned,
-                    state: TabState::Unbuilt(saved),
+                .map(|saved| {
+                    let id = this.alloc_id();
+                    this.restore_tab_stamps(id, saved.stamps);
+                    Tab {
+                        id,
+                        pinned: saved.pinned,
+                        state: TabState::Unbuilt(saved),
+                    }
                 })
                 .collect();
             let space = &mut this.spaces[index];

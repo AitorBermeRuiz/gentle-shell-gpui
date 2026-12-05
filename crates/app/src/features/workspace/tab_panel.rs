@@ -952,6 +952,7 @@ pub(super) mod tests {
             id,
             pinned,
             state: TabState::Unbuilt(SavedTab {
+                stamps: Default::default(),
                 layout: PaneTree::Leaf(SavedPane {
                     kind: PaneKind::Terminal,
                     cwd: PathBuf::from("/x"),
@@ -1390,6 +1391,8 @@ pub(super) mod tests {
                         current,
                         panes: HashMap::new(),
                         next_id: 100,
+                        tab_stamps: HashMap::new(),
+                        last_stamp: 0,
                         overlay: None,
                         web_shown: Default::default(),
                         sidebar: None,
@@ -1607,6 +1610,7 @@ pub(super) mod tests {
             id,
             pinned: false,
             state: TabState::Unbuilt(SavedTab {
+                stamps: Default::default(),
                 layout: PaneTree::Leaf(SavedPane {
                     kind: PaneKind::Terminal,
                     cwd: folder,
