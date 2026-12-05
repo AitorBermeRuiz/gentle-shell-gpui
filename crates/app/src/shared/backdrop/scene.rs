@@ -677,8 +677,9 @@ mod tests {
         let turns = scene.shared.turns.load(Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(scene.shared.turns.load(Ordering::Relaxed), turns);
+        // Shown, it lets the scene draw the next one (which may already be
+        // fresh again by the time this thread looks).
         let shown = scene.frame().unwrap();
-        assert!(!fresh());
         wait_until("the next frame", || {
             let latest = scene.shared.latest.lock().unwrap();
             latest.fresh
