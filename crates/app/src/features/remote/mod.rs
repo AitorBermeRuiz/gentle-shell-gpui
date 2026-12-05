@@ -41,7 +41,7 @@ pub use machines::{
 };
 
 /// One of a machine's sessions, as a tab follows it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionRef {
     /// The machine's key fingerprint.
     pub machine: String,

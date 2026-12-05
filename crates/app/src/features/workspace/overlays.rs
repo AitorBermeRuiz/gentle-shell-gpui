@@ -326,6 +326,16 @@ impl Workspace {
                 self.create_workspace(Some(name), root, window, cx);
             }
             PaletteAction::OpenFolder(folder) => self.show_folder(folder, window, cx),
+            PaletteAction::SelectMachine(fingerprint) => {
+                self.selected_machine = Some(fingerprint);
+                cx.notify();
+            }
+            PaletteAction::OpenRemoteSession(at) => {
+                self.on_open_remote_session(&crate::features::remote::OpenSession(at), window, cx)
+            }
+            PaletteAction::NewRemoteSession(fingerprint) => {
+                self.open_remote_explorer(fingerprint, window, cx)
+            }
             PaletteAction::OpenFile(path) => self.open_file(path, window, cx),
             PaletteAction::SwitchBranch(branch) => self.confirm_switch_branch(branch, window, cx),
             PaletteAction::OpenWorktree(folder) => self.open_agent_tab(folder, window, cx),
