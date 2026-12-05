@@ -1566,6 +1566,64 @@ pub(super) mod tests {
 
     #[cfg(unix)]
     #[gpui::test]
+    fn floating_terminal_gsd_lookup_in_local_shells(cx: &mut TestAppContext) {
+        if isolated_with_shell(
+            "features::workspace::view::tests::floating_terminal_gsd_lookup_in_local_shells",
+            true,
+        ) {
+            return;
+        }
+        crate::platform::shims::install();
+        cx.executor().allow_parking();
+        let (ws, mut cx) = workspace_window(cx);
+        let root = std::env::temp_dir();
+        cx.update(|window, cx| {
+            crate::app::integration::register(cx);
+            crate::app::bind_keys(cx);
+            ws.update(cx, |ws, cx| {
+                ws.open_tab(PaneKind::Terminal, root.clone(), None, None, window, cx);
+            });
+            let _ = window.draw(cx);
+        });
+        let data =
+            std::path::PathBuf::from(std::env::var_os("GENTLE_SHELL_GPUI_DATA_DIR").unwrap());
+        assert!(!data.join("toolchain/bin/gsd").exists());
+        for (marker, expected) in [
+            ("ordinary", data.join("terminal/bin/gsd")),
+            ("floating", root.join("gsd")),
+        ] {
+            if marker == "floating" {
+                std::fs::copy(root.join("launcher"), &expected).unwrap();
+                cx.simulate_keystrokes("ctrl-`");
+                cx.update(|window, cx| {
+                    let _ = window.draw(cx);
+                });
+                assert!(cx.debug_bounds("floating-terminal").is_some());
+            }
+            cx.simulate_input(&format!("command -v gsd > \"$TMPDIR/{marker}\""));
+            cx.simulate_keystrokes("enter");
+            wait_for_shell_output(marker, &format!("{}\n", expected.display()));
+        }
+    }
+
+    #[cfg(unix)]
+    fn wait_for_shell_output(marker: &str, expected: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let actual = std::fs::read_to_string(std::env::temp_dir().join(marker));
+            if actual.as_deref().ok() == Some(expected) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{marker}: expected {expected:?}, got {actual:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
     fn floating_terminal_preserves_backend_panes_and_protects_hidden_jobs(cx: &mut TestAppContext) {
         if isolated_with_shell(
             "features::workspace::view::tests::floating_terminal_preserves_backend_panes_and_protects_hidden_jobs",
@@ -1578,7 +1636,7 @@ pub(super) mod tests {
             prefix: vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf pane > \"$TMPDIR/pane-backend\"".into(),
+                "printf %s \"$PATH\" > \"$TMPDIR/pane-backend\"".into(),
             ],
         })
         .unwrap();
@@ -1612,24 +1670,12 @@ pub(super) mod tests {
                 );
             });
         });
-        let wait_for = |marker: &str, expected: &str| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while std::fs::read_to_string(std::env::temp_dir().join(marker))
-                .as_deref()
-                .ok()
-                != Some(expected)
-            {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "missing shell output: {marker}"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-        };
-        cx.simulate_input("printf ready > \"$TMPDIR/shell-ready\"");
+        cx.simulate_input("printf %s \"$PATH\" > \"$TMPDIR/shell-ready\"");
         cx.simulate_keystrokes("enter");
-        wait_for("shell-ready", "ready");
-        wait_for("pane-backend", "pane");
+        let inherited = std::env::var("PATH").unwrap();
+        wait_for_shell_output("pane-backend", &inherited);
+        let data = std::env::var("GENTLE_SHELL_GPUI_DATA_DIR").unwrap();
+        wait_for_shell_output("shell-ready", &format!("{inherited}:{data}/terminal/bin"));
         cx.update(|window, cx| {
             ws.update(cx, |ws, cx| {
                 assert!(
@@ -1640,7 +1686,7 @@ pub(super) mod tests {
         });
         cx.simulate_input("/bin/sh -c 'printf busy > \"$TMPDIR/job-ready\"; read answer'");
         cx.simulate_keystrokes("enter");
-        wait_for("job-ready", "busy");
+        wait_for_shell_output("job-ready", "busy");
         cx.simulate_keystrokes("ctrl-`");
         cx.update(|window, cx| {
             let _ = window.draw(cx);

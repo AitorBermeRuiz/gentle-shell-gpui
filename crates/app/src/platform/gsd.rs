@@ -51,7 +51,7 @@ fn is_ours(path: &Path) -> bool {
     std::fs::read_to_string(path).is_ok_and(|body| body.contains(MARKER))
 }
 
-fn write_shim(path: &Path, exe: &Path) -> std::io::Result<()> {
+pub(super) fn write_shim(path: &Path, exe: &Path) -> std::io::Result<()> {
     let body = shim_body(exe);
     if std::fs::read_to_string(path).ok().as_deref() == Some(body.as_str()) {
         return Ok(());

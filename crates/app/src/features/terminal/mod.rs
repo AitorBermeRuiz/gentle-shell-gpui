@@ -219,11 +219,22 @@ fn spawn_pty(
             )
         }
     };
-    let env = HashMap::from([
+    let mut env = HashMap::from([
         ("TERM".to_string(), "xterm-256color".to_string()),
         ("COLORTERM".to_string(), "truecolor".to_string()),
         ("TERM_PROGRAM".to_string(), "GentleShell".to_string()),
     ]);
+    if local.is_some()
+        && let Some(bin) = crate::platform::shims::terminal_bin()
+    {
+        let inherited = std::env::var_os("PATH");
+        let entries = inherited.iter().flat_map(std::env::split_paths);
+        if let Ok(path) = std::env::join_paths(entries.chain([bin]))
+            && let Ok(path) = path.into_string()
+        {
+            env.insert("PATH".into(), path);
+        }
+    }
     // Windows has extra fields (`escape_args`): the update fills them.
     #[allow(clippy::needless_update)]
     #[cfg_attr(not(windows), allow(unused_mut))]
