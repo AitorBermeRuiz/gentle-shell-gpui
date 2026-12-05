@@ -1235,6 +1235,7 @@ pub(super) mod tests {
                         tab_stamps: HashMap::new(),
                         last_stamp: 0,
                         overlay: None,
+                        floating_terminal: None,
                         web_shown: Default::default(),
                         sidebar: None,
                         sidebar_cwd: None,
@@ -1401,20 +1402,16 @@ pub(super) mod tests {
     // Each interaction runs in its own process: SessionView reads its homes and
     // starts a launcher, neither of which may point at the user's installation.
     fn isolated(name: &str) -> bool {
+        isolated_with_shell(name, false)
+    }
+
+    pub(crate) fn isolated_with_shell(name: &str, interactive: bool) -> bool {
         const MARKER: &str = "GPUI_LAYOUT_MENU_TEST_CHILD";
         if std::env::var(MARKER).ok().as_deref() == Some(name) {
             return false;
         }
-        let leaf = name.rsplit("::").next().unwrap();
-        let root = std::env::temp_dir().join(format!("gpui-menu-{}-{leaf}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
+        let scratch = crate::TestDir::new();
+        let root = &scratch.0;
         let launcher = root.join(if cfg!(windows) {
             "launcher.cmd"
         } else {
@@ -1435,6 +1432,15 @@ pub(super) mod tests {
             std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        let mut shell = launcher.clone();
+        if interactive {
+            // No personal profiles; all executable fixtures belong to this temp root.
+            // Name the final binary for ShellIdle's process-identity check.
+            shell = root.join("bash");
+            std::fs::write(&shell, "#!/bin/sh\nunset ENV BASH_ENV\nexport INPUTRC=/dev/null HISTFILE=/dev/null\nexec /bin/bash --noprofile --norc -i\n").unwrap();
+            std::fs::set_permissions(&shell, std::fs::metadata(&launcher).unwrap().permissions())
+                .unwrap();
+        }
         command.arg(name).arg("--exact").arg("--nocapture");
         for key in [
             "HOME",
@@ -1455,17 +1461,348 @@ pub(super) mod tests {
         command
             .env("GENTLE_SHELL_CONFIG", root.join("config.json"))
             .env("GENTLE_SHELL_BIN", &launcher)
-            .env("SHELL", &launcher)
-            .env("PATH", &root)
-            .env("TEMP", &root)
-            .env("TMP", &root)
-            .env("TMPDIR", &root)
+            .env("SHELL", &shell)
+            .env("PATH", root)
+            .env("TEMP", root)
+            .env("TMP", root)
+            .env("TMPDIR", root)
             .env("GENTLE_SHELL_ARGS", "")
             .env(MARKER, name)
-            .current_dir(&root);
+            .current_dir(root);
         let status = command.status().expect("run isolated menu test");
         assert!(status.success(), "isolated menu test failed: {status}");
         true
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn floating_terminal_retries_a_failed_shell(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        if isolated_with_shell(
+            "features::workspace::view::tests::floating_terminal_retries_a_failed_shell",
+            true,
+        ) {
+            return;
+        }
+        let shell = std::env::temp_dir().join("bash"); // fixture, never the user's shell
+        let permissions = std::fs::metadata(&shell).unwrap().permissions();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o600)).unwrap();
+        cx.executor().allow_parking();
+        let (ws, mut cx) = workspace_window(cx);
+        cx.update(|window, cx| {
+            crate::app::bind_keys(cx);
+            ws.update(cx, |ws, cx| ws.focus_active(window, cx));
+            let _ = window.draw(cx);
+        });
+        let toggle = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.simulate_keystrokes("ctrl-`");
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        toggle(&mut cx);
+        assert!(cx.debug_bounds("terminal-spawn-error").is_some());
+        std::fs::set_permissions(&shell, permissions).unwrap();
+        toggle(&mut cx);
+        assert!(cx.debug_bounds("floating-terminal").is_none());
+        toggle(&mut cx);
+        assert!(cx.debug_bounds("floating-terminal").is_some());
+        assert!(
+            cx.debug_bounds("terminal-spawn-error").is_none(),
+            "reopened the failed view"
+        );
+        cx.simulate_input("printf ready > \"$TMPDIR/retried-shell\"");
+        cx.simulate_keystrokes("enter");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::fs::read_to_string(std::env::temp_dir().join("retried-shell"))
+            .as_deref()
+            .ok()
+            != Some("ready")
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "retry did not run the command"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn floating_terminal_keeps_the_shell_and_underlying_screen(cx: &mut TestAppContext) {
+        if isolated_with_shell(
+            "features::workspace::view::tests::floating_terminal_keeps_the_shell_and_underlying_screen",
+            true,
+        ) {
+            return;
+        }
+        cx.executor().allow_parking();
+        let (ws, mut cx) = workspace_window(cx);
+        cx.update(|window, cx| {
+            crate::app::bind_keys(cx);
+            ws.update(cx, |ws, cx| ws.open_docs(window, cx));
+            let _ = window.draw(cx);
+        });
+        let origin = cx.update(|window, cx| window.focused(cx).unwrap());
+        assert!(cx.debug_bounds("floating-terminal").is_none());
+        cx.simulate_keystrokes("ctrl-`");
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert!(
+            cx.debug_bounds("floating-terminal").is_some(),
+            "toggle opens the PTY"
+        );
+        let shell_focus = cx.update(|window, cx| window.focused(cx).unwrap());
+        assert_ne!(shell_focus, origin);
+        // Escape belongs to the shell. Submit that line separately so its
+        // escape byte cannot prefix the next shell command.
+        cx.simulate_keystrokes("escape enter");
+        cx.simulate_input("cd / && printf ");
+        cx.simulate_keystrokes("ctrl-`");
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            assert!(origin.is_focused(window));
+            assert!(matches!(
+                ws.read(cx).overlay,
+                Some((super::super::Overlay::Docs(_), _))
+            ));
+        });
+        assert!(cx.debug_bounds("floating-terminal").is_none());
+        cx.simulate_keystrokes("ctrl-`");
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            assert!(
+                shell_focus.is_focused(window),
+                "same terminal, not a second view"
+            );
+        });
+        let marker = std::env::temp_dir().join("floating-result");
+        cx.simulate_input(&format!("'%s' \"$PWD\" > '{}'", marker.display()));
+        cx.simulate_keystrokes("enter");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::fs::read_to_string(&marker).as_deref().ok() != Some("/") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "shell did not complete the retained input"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        cx.simulate_input("exit");
+        cx.simulate_keystrokes("enter");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while cx.debug_bounds("floating-terminal").is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "shell exit did not dismiss the view"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        }
+        cx.update(|window, cx| {
+            assert!(origin.is_focused(window));
+            assert_eq!(ws.read(cx).spaces.len(), 2);
+            assert!(ws.read(cx).spaces.iter().all(|space| space.tabs.is_empty()));
+        });
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn floating_terminal_gsd_lookup_in_local_shells(cx: &mut TestAppContext) {
+        if isolated_with_shell(
+            "features::workspace::view::tests::floating_terminal_gsd_lookup_in_local_shells",
+            true,
+        ) {
+            return;
+        }
+        crate::platform::shims::install();
+        cx.executor().allow_parking();
+        let (ws, mut cx) = workspace_window(cx);
+        let root = std::env::temp_dir();
+        cx.update(|window, cx| {
+            crate::app::integration::register(cx);
+            crate::app::bind_keys(cx);
+            ws.update(cx, |ws, cx| {
+                ws.open_tab(PaneKind::Terminal, root.clone(), None, None, window, cx);
+            });
+            let _ = window.draw(cx);
+        });
+        let data =
+            std::path::PathBuf::from(std::env::var_os("GENTLE_SHELL_GPUI_DATA_DIR").unwrap());
+        assert!(!data.join("toolchain/bin/gsd").exists());
+        for (marker, expected) in [
+            ("ordinary", data.join("terminal/bin/gsd")),
+            ("floating", root.join("gsd")),
+        ] {
+            if marker == "floating" {
+                std::fs::copy(root.join("launcher"), &expected).unwrap();
+                cx.simulate_keystrokes("ctrl-`");
+                cx.update(|window, cx| {
+                    let _ = window.draw(cx);
+                });
+                assert!(cx.debug_bounds("floating-terminal").is_some());
+            }
+            cx.simulate_input(&format!("command -v gsd > \"$TMPDIR/{marker}\""));
+            cx.simulate_keystrokes("enter");
+            wait_for_shell_output(marker, &format!("{}\n", expected.display()));
+            if marker == "ordinary" {
+                let bin = root.join("user-bin");
+                std::fs::create_dir(&bin).unwrap();
+                let foreign = bin.join("gsd");
+                std::fs::write(
+                    &foreign,
+                    "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$TMPDIR/foreign-args\"\n",
+                )
+                .unwrap();
+                std::fs::set_permissions(
+                    &foreign,
+                    std::fs::metadata(&expected).unwrap().permissions(),
+                )
+                .unwrap();
+                std::fs::write(
+                    root.join("profile"),
+                    "export PATH=\"$PATH:$TMPDIR/user-bin\"\n",
+                )
+                .unwrap();
+                cx.simulate_input(". \"$TMPDIR/profile\"; hash -r; gsd t; printf '%s' \"$?\" > \"$TMPDIR/gsd-status\"");
+                cx.simulate_keystrokes("enter");
+                wait_for_shell_output("gsd-status", "0");
+                assert_eq!(
+                    std::fs::read_to_string(root.join("foreign-args")).unwrap(),
+                    "t\n"
+                );
+                cx.run_until_parked();
+                ws.read_with(&cx, |ws, _| {
+                    assert_eq!(
+                        ws.spaces
+                            .iter()
+                            .map(|space| space.tabs.len())
+                            .sum::<usize>(),
+                        1
+                    );
+                });
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn wait_for_shell_output(marker: &str, expected: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let actual = std::fs::read_to_string(std::env::temp_dir().join(marker));
+            if actual.as_deref().ok() == Some(expected) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{marker}: expected {expected:?}, got {actual:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn floating_terminal_preserves_backend_panes_and_protects_hidden_jobs(cx: &mut TestAppContext) {
+        if isolated_with_shell(
+            "features::workspace::view::tests::floating_terminal_preserves_backend_panes_and_protects_hidden_jobs",
+            true,
+        ) {
+            return;
+        }
+        // A harmless local stand-in for a workspace backend; no remote process.
+        crate::features::backend::save(&gentle_core::backend::Backend::Command {
+            prefix: vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "printf %s \"$PATH\" > \"$TMPDIR/pane-backend\"".into(),
+            ],
+        })
+        .unwrap();
+        cx.executor().allow_parking();
+        let (ws, mut cx) = workspace_window(cx);
+        let _pane = cx.update(|window, cx| {
+            crate::app::bind_keys(cx);
+            let pane = cx.new(|cx| {
+                crate::features::terminal::TerminalView::new(std::env::temp_dir(), window, cx)
+            });
+            ws.update(cx, |ws, cx| {
+                assert!(ws.may_close(window, cx));
+                ws.focus_active(window, cx);
+            });
+            let _ = window.draw(cx);
+            pane
+        });
+        cx.simulate_keystrokes("ctrl-`");
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let focus = window.focused(cx).unwrap();
+            ws.update(cx, |ws, cx| {
+                ws.leader_key(
+                    &gpui_kit::Keystroke::parse("ctrl-space").unwrap(),
+                    window,
+                    cx,
+                );
+                assert!(
+                    focus.is_focused(window),
+                    "leader must not take focus from the floating PTY"
+                );
+            });
+        });
+        cx.simulate_input("printf %s \"$PATH\" > \"$TMPDIR/shell-ready\"");
+        cx.simulate_keystrokes("enter");
+        let inherited = std::env::var("PATH").unwrap();
+        wait_for_shell_output("pane-backend", &inherited);
+        let data = std::env::var("GENTLE_SHELL_GPUI_DATA_DIR").unwrap();
+        wait_for_shell_output("shell-ready", &format!("{inherited}:{data}/terminal/bin"));
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                assert!(
+                    ws.may_close(window, cx),
+                    "an idle floating shell does not warn"
+                )
+            })
+        });
+        cx.simulate_input("/bin/sh -c 'printf busy > \"$TMPDIR/job-ready\"; read answer'");
+        cx.simulate_keystrokes("enter");
+        wait_for_shell_output("job-ready", "busy");
+        cx.simulate_keystrokes("ctrl-`");
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            ws.update(cx, |ws, cx| {
+                assert!(
+                    !ws.may_close(window, cx),
+                    "a hidden foreground job must warn"
+                )
+            });
+        });
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn settings_capture_window(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui_kit::Entity<super::super::SettingsView>,
+        gpui_kit::VisualTestContext,
+    ) {
+        // The real PTY reader wakes GPUI from its I/O thread.
+        cx.executor().allow_parking();
+        let (ws, mut cx) = workspace_window(cx);
+        let settings = cx.update(|window, cx| {
+            cx.set_global(crate::features::settings::InertSettingsProbes);
+            crate::app::bind_keys(cx);
+            ws.update(cx, |ws, cx| {
+                ws.open_settings(window, cx);
+                let Some((super::super::Overlay::Settings(view), _)) = &ws.overlay else {
+                    panic!("no settings view")
+                };
+                view.clone()
+            })
+        });
+        (settings, cx)
     }
 
     fn activate_split(
@@ -1592,6 +1929,7 @@ pub(super) mod tests {
                             tab_stamps: HashMap::new(),
                             last_stamp: 0,
                             overlay: None,
+                            floating_terminal: None,
                             web_shown: Default::default(),
                             sidebar: Some(tree),
                             sidebar_cwd: None,

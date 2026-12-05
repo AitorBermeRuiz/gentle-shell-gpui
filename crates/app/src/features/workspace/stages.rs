@@ -1239,6 +1239,7 @@ mod tests {
                     tab_stamps: HashMap::new(),
                     last_stamp: 0,
                     overlay: None,
+                    floating_terminal: None,
                     web_shown: Default::default(),
                     sidebar: None,
                     sidebar_cwd: None,

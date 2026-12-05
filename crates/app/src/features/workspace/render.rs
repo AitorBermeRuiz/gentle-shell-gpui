@@ -47,7 +47,8 @@ impl Workspace {
     /// screen, the agents panel, a dialog or sheet, a drag or a browser
     /// popover. `agents_session` is whether the agents panel is open.
     pub(super) fn covered(&self, agents_session: bool, window: &mut Window, cx: &mut App) -> bool {
-        self.overlay.is_some()
+        self.floating_terminal_visible()
+            || self.overlay.is_some()
             || agents_session
             || window.has_active_dialog(cx)
             || window.has_active_sheet(cx)
@@ -333,7 +334,7 @@ impl Render for Workspace {
             }
             None => (0., 0.),
         };
-        v_flex()
+        let workspace = v_flex()
             .size_full()
             .text_color(ui::fg())
             // Only an empty workspace and an overlay without a focusable root
@@ -613,6 +614,29 @@ impl Render for Workspace {
                                     .when(profile_has_title, |d| {
                                         d.child(self.render_title_shortcuts(cx))
                                     })
+                                    .child(
+                                        ActionButton::new("open-floating-terminal")
+                                            .debug_selector(|| "title-floating-terminal".into())
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::SquareTerminal))
+                                            .tooltip(ui::with_action_keys(
+                                                &language::text(
+                                                    cx,
+                                                    "workspace.floating_terminal.open",
+                                                ),
+                                                &ToggleFloatingTerminal,
+                                                None,
+                                                cx,
+                                            ))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.on_toggle_floating_terminal(
+                                                    &ToggleFloatingTerminal,
+                                                    window,
+                                                    cx,
+                                                )
+                                            })),
+                                    )
                                     .child(
                                         ActionButton::new("open-palette")
                                             .ghost()
@@ -956,7 +980,15 @@ impl Render for Workspace {
             })
             .when_some(crate::features::hydration::playing(cx), |root, run| {
                 root.child(crate::features::hydration::overlay(run, cx))
-            })
+            });
+        // Siblings: keys typed in the floating PTY never dispatch into the
+        // screens, panes or workspace shortcuts underneath it.
+        div()
+            .relative()
+            .size_full()
+            .on_action(cx.listener(Self::on_toggle_floating_terminal))
+            .child(workspace)
+            .children(self.render_floating_terminal(cx))
     }
 }
 
