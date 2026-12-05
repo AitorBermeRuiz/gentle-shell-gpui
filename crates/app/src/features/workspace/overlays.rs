@@ -335,11 +335,25 @@ impl Workspace {
         }
     }
 
-    /// The folder explorer (⌘O / Ctrl+O), from the focused pane's folder.
+    /// The folder explorer (⌘O / Ctrl+O), from the focused pane's folder; on
+    /// the machine selected in the sidebar's Machines instead, when it is.
     pub(super) fn open_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((Overlay::Explorer(_), _)) = &self.overlay {
             self.close_overlay(window, cx);
             return;
+        }
+        if let Some(fingerprint) = self.selected_machine.clone() {
+            if crate::features::remote::get(cx).is_some_and(|state| {
+                state
+                    .machines()
+                    .iter()
+                    .any(|m| m.saved.fingerprint == fingerprint)
+            }) {
+                self.open_remote_explorer(fingerprint, window, cx);
+                return;
+            }
+            // Removed since: back to this computer.
+            self.selected_machine = None;
         }
         let dir = self.active_cwd(cx);
         let recent = self.recent_folders();
@@ -364,6 +378,69 @@ impl Workspace {
             },
         );
         self.show_overlay(Overlay::Explorer(view), subscription, window, cx);
+    }
+
+    /// The folder explorer on the machine whose key is `fingerprint`: its
+    /// folders, read through its connection; opening one starts a session
+    /// there, which opens as a tab once it has started. Why not, when the
+    /// machine can't.
+    pub(super) fn open_remote_explorer(
+        &mut self,
+        fingerprint: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let machine = crate::features::remote::get(cx).and_then(|state| {
+            let machine = state
+                .machines()
+                .iter()
+                .find(|m| m.saved.fingerprint == fingerprint)?;
+            Some((
+                machine.saved.name.clone(),
+                machine.saved.is_server(),
+                machine.state == crate::features::remote::MachineState::Connected,
+            ))
+        });
+        let why = match machine {
+            None => return,
+            Some((name, false, _)) => Some(format!(
+                "{name} shares its own window's sessions; new ones start on a machine running \
+                 gentle-shell-server."
+            )),
+            Some((name, true, false)) => Some(format!("{name} isn't connected right now.")),
+            Some((name, true, true)) => {
+                let view = cx.new(|cx| ExplorerView::remote(fingerprint.clone(), name, window, cx));
+                let subscription = cx.subscribe_in(
+                    &view,
+                    window,
+                    move |this, _, event: &ExplorerEvent, window, cx| {
+                        this.close_overlay(window, cx);
+                        if let ExplorerEvent::OpenAgent(folder) = event {
+                            let folder = crate::features::explorer::remote_path(folder);
+                            if let Err(why) =
+                                crate::features::remote::open_session(&fingerprint, &folder, cx)
+                            {
+                                window.push_notification(Notification::warning(why), cx);
+                            }
+                        }
+                    },
+                );
+                self.show_overlay(Overlay::Explorer(view), subscription, window, cx);
+                None
+            }
+        };
+        if let Some(why) = why {
+            window.push_notification(Notification::warning(why), cx);
+        }
+    }
+
+    pub(super) fn on_browse_machine(
+        &mut self,
+        action: &crate::features::remote::BrowseMachine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_remote_explorer(action.0.clone(), window, cx);
     }
 
     /// Show the workspace rooted at `folder`, creating it (a new workspace
@@ -803,20 +880,11 @@ impl Workspace {
         }
     }
 
-    /// Configuration on Remote access; with `new_session_on`, the folder
-    /// field to start a session on the machine whose key it is.
-    pub(super) fn open_remote_access(
-        &mut self,
-        new_session_on: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Configuration on Remote access.
+    pub(super) fn open_remote_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(window, cx);
         if let Some((Overlay::Settings(view), _)) = &self.overlay {
-            view.update(cx, |view, cx| match new_session_on {
-                Some(fingerprint) => view.ask_remote_session(fingerprint, window, cx),
-                None => view.show_remote_access(cx),
-            });
+            view.update(cx, |view, cx| view.show_remote_access(cx));
         }
     }
 

@@ -92,8 +92,9 @@ impl Workspace {
     }
 
     /// A machine as a 26 px row: its icon, name, connection dot and session
-    /// count; a click opens it in Remote access. A connected server gets a
-    /// `+` that starts a session there.
+    /// count. A click selects it (⌘O then browses its folders) or, selected,
+    /// unselects it; a right click opens it in Remote access. A connected
+    /// server gets a `+` that starts a session there.
     fn machine_sidebar_row(
         &self,
         ix: usize,
@@ -113,6 +114,7 @@ impl Workspace {
             MachineState::Unreachable(why) => ("Unreachable", Some(why.as_str())),
             MachineState::Refused(why) => ("Refused", Some(why.as_str())),
         };
+        let selected = self.selected_machine.as_deref() == Some(saved.fingerprint.as_str());
         let tip: SharedString = match why {
             Some(why) => format!("{} · {status} · {address}\n{why}", saved.name),
             None => format!("{} · {status} · {address}", saved.name),
@@ -133,6 +135,7 @@ impl Workspace {
                 .into_any_element(),
         };
         let can_start = saved.is_server() && *connection == MachineState::Connected;
+        let fingerprint = saved.fingerprint.clone();
         h_flex()
             .id(("sidebar-machine", ix))
             .flex_none()
@@ -143,11 +146,22 @@ impl Workspace {
             .gap_1p5()
             .rounded_md()
             .cursor_pointer()
-            .hover(|d| d.bg(ui::surface_hover()))
+            .when(selected, |d| d.bg(ui::raised()))
+            .when(!selected, |d| d.hover(|d| d.bg(ui::surface_hover())))
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
-            .on_click(cx.listener(|this, _, window, cx| this.open_remote_access(None, window, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.selected_machine = match this.selected_machine.take() {
+                    Some(was) if was == fingerprint => None,
+                    _ => Some(fingerprint.clone()),
+                };
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| this.open_remote_access(window, cx)),
+            )
             .child(
                 Icon::new(if saved.is_server() {
                     IconName::Server
@@ -193,8 +207,9 @@ impl Workspace {
             })
     }
 
-    /// A `+`: with `new_session_on`, a folder to start a session on that
-    /// machine; without, Remote access to add a machine.
+    /// A `+`: with `new_session_on`, the folder explorer on that machine, to
+    /// start a session in one of its folders; without, Remote access to add
+    /// a machine.
     fn machine_action(
         &self,
         id: impl Into<ElementId>,
@@ -216,7 +231,10 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.open_remote_access(new_session_on.clone(), window, cx);
+                match new_session_on.clone() {
+                    Some(fingerprint) => this.open_remote_explorer(fingerprint, window, cx),
+                    None => this.open_remote_access(window, cx),
+                }
             }))
             .child(Icon::new(IconName::Plus).xsmall().text_color(ui::muted()))
     }

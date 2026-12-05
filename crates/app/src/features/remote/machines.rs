@@ -17,11 +17,14 @@
 //! are reconnecting, and once it is back they attach again and get a fresh
 //! snapshot.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use gentle_core::remote_machines::{self, Machine as Saved, ServerAddress};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use pi_rpc::Incoming;
 use pi_rpc::remote::{Connection, Identity, PairingLink, RemoteSession};
@@ -43,6 +46,10 @@ const NO_DIR: &str = "This system has no data folder for the machine list.";
 const GONE: &str = "This machine is no longer in the list of machines.";
 const OPEN: &str = "This session is already open in a tab.";
 
+/// What a machine's folder holds, from `browse`: its absolute path (`/`
+/// between parts) and entries; why not, otherwise.
+pub type Browsed = Result<(String, Vec<pi_rpc::remote::relay::FolderEntry>), String>;
+
 /// How a machine's connection stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
@@ -62,6 +69,8 @@ pub struct Machine {
     pub sessions: Vec<(String, String)>,
     /// The id of the `open` sent and not answered yet.
     opening: Option<String>,
+    /// The `browse` requests sent and not answered yet, by id.
+    browsing: HashMap<String, async_channel::Sender<Browsed>>,
     /// Why the last session it was asked to start didn't.
     pub open_error: Option<String>,
     connection: Option<Arc<Connection>>,
@@ -211,6 +220,7 @@ impl Machine {
             state,
             sessions: Vec::new(),
             opening: None,
+            browsing: HashMap::new(),
             open_error: None,
             connection: None,
             followers: Vec::new(),
@@ -287,6 +297,27 @@ fn route(fingerprint: &str, message: &Value, cx: &mut App) {
     let Some(machine) = machine(fingerprint, cx) else {
         return;
     };
+    // A folder explorer's answer, or why there is none.
+    if matches!(message["type"].as_str(), Some("folder" | "error"))
+        && let Some(id) = message["id"].as_str()
+        && let Some(answer) = machine.browsing.remove(id)
+    {
+        let browsed = match message["type"].as_str() {
+            Some("folder") => pi_rpc::remote::relay::parse_folder(message)
+                .ok_or_else(|| "The machine's answer had no folder.".to_string()),
+            _ => match message["message"].as_str() {
+                // A server from before folders could be browsed.
+                Some(why) if why.starts_with("unknown message type") => Err(format!(
+                    "{}'s gentle-shell-server can't list folders yet: update it there.",
+                    machine.saved.name
+                )),
+                Some(why) => Err(why.to_string()),
+                None => Err("The machine couldn't read that folder.".into()),
+            },
+        };
+        let _ = answer.try_send(browsed);
+        return;
+    }
     match message["type"].as_str() {
         Some("sessions") => {
             machine.sessions = message["sessions"]
@@ -324,6 +355,19 @@ fn route(fingerprint: &str, message: &Value, cx: &mut App) {
         Some("error") if machine.opening.is_some() && message["id"] == json!(machine.opening) => {
             machine.opening = None;
             machine.open_error = message["message"].as_str().map(str::to_string);
+            // Said where the person asked for it too: it may have been
+            // asked from the folder explorer, which is gone by now.
+            let said = machine
+                .open_error
+                .as_ref()
+                .map(|why| format!("{} couldn't start a session: {why}", machine.saved.name));
+            if let Some(why) = said
+                && let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied())
+            {
+                let _ = window.update(cx, |_, window, cx| {
+                    window.push_notification(Notification::warning(why), cx)
+                });
+            }
             cx.refresh_windows();
             return;
         }
@@ -370,6 +414,38 @@ pub fn open_session(fingerprint: &str, folder: &str, cx: &mut App) -> Result<(),
     Ok(())
 }
 
+/// List the folder `path` (empty or `~`: the home) on the machine whose key
+/// is `fingerprint`, one running `gentle-shell-server`. The answer comes on
+/// the receiver; it closes unanswered when the connection drops. Why not,
+/// when it can't be asked.
+pub fn browse(
+    fingerprint: &str,
+    path: &str,
+    cx: &mut App,
+) -> Result<async_channel::Receiver<Browsed>, String> {
+    if !cx.has_global::<Remote>() {
+        return Err(GONE.into());
+    }
+    let machines = &mut cx.global_mut::<Remote>().machines;
+    machines.opens += 1;
+    let id = format!("browse-{}", machines.opens);
+    let machine = machines
+        .list
+        .iter_mut()
+        .find(|machine| machine.saved.fingerprint == fingerprint)
+        .ok_or(GONE)?;
+    let connection = machine
+        .connection
+        .as_ref()
+        .ok_or("That machine isn't connected right now.")?;
+    connection
+        .send(&pi_rpc::remote::relay::browse(&id, path))
+        .map_err(|err| format!("{err:#}"))?;
+    let (answer, answered) = async_channel::bounded(1);
+    machine.browsing.insert(id, answer);
+    Ok(answered)
+}
+
 /// Whether the machine whose key is `fingerprint` is starting a session.
 pub fn opening(fingerprint: &str, cx: &App) -> bool {
     cx.try_global::<Remote>().is_some_and(|remote| {
@@ -388,6 +464,8 @@ fn lost(fingerprint: &str, cx: &mut App) {
     };
     machine.connection = None;
     machine.sessions.clear();
+    // Their answers won't come: the explorers waiting on them say so.
+    machine.browsing.clear();
     for follower in machine.followers() {
         follower.lost();
     }

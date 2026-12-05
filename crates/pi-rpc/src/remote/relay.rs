@@ -24,6 +24,10 @@
 //!   window refuses it with an `error`.
 //! - `{"type":"close","session":"…"}`: stop the session's agent; every
 //!   device attached to it gets `detached`. Also a server's alone.
+//! - `{"type":"browse","id":"…","path":"…"}`: list the host's folder `path`
+//!   (`~` or empty is the account's home); the host answers `folder` with
+//!   the device's `id`, so a device can pick where to `open`. A server's
+//!   alone too.
 //!
 //! The host sends:
 //!
@@ -31,6 +35,10 @@
 //!   and whenever a session opens, closes or is renamed.
 //! - `{"type":"opened","id":"…","session":"…"}`: the session `open` `id`
 //!   started, listed before this.
+//! - `{"type":"folder","id":"…","path":"…","entries":[{"name":"…","dir":true,"repo":false}]}`:
+//!   what `browse` `id` found: the folder's absolute path (with `/`
+//!   between its parts, on any system) and its entries, at most
+//!   [`FOLDER_LIMIT`].
 //! - `{"type":"snapshot","session":"…","messages":[…],"state":{…},"questions":[…]}`:
 //!   the backend's `get_messages` and `get_state` data and the open
 //!   questions (`extension_ui_request` records).
@@ -57,6 +65,9 @@ const ID_LIMIT: usize = 256;
 
 /// The longest folder a device may ask a session to start in.
 const PATH_LIMIT: usize = 4096;
+
+/// The most entries a `folder` lists.
+pub const FOLDER_LIMIT: usize = 5_000;
 
 /// Prompts a device may not send, because their answers reach the window by
 /// a channel of its own: the Desktop channel's requests, and the generative
@@ -90,6 +101,11 @@ pub enum DeviceMessage {
     Open {
         id: String,
         cwd: String,
+    },
+    /// `path` may be empty: the home.
+    Browse {
+        id: String,
+        path: String,
     },
     Close {
         session: String,
@@ -126,6 +142,16 @@ impl DeviceMessage {
                         cwd.to_string()
                     }
                     _ => return Err(format!("cwd must be a folder of 1 to {PATH_LIMIT} bytes")),
+                },
+            },
+            "browse" => Self::Browse {
+                id: id(message, "id")?,
+                path: match message.get("path").filter(|path| !path.is_null()) {
+                    None => String::new(),
+                    Some(Value::String(path)) if path.len() <= PATH_LIMIT => path.clone(),
+                    Some(_) => {
+                        return Err(format!("path must be text of up to {PATH_LIMIT} bytes"));
+                    }
                 },
             },
             "close" => Self::Close {
@@ -219,6 +245,51 @@ pub fn close(session: &str) -> Value {
     json!({"type": "close", "session": session})
 }
 
+/// `browse`, from a device: list the host's folder `path` (empty or `~`:
+/// the home), which the host answers `folder` under `id`.
+pub fn browse(id: &str, path: &str) -> Value {
+    json!({"type": "browse", "id": id, "path": path})
+}
+
+/// One entry of a `folder`: its name, whether it is a folder (links
+/// followed) and, for a folder, whether it holds a git repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderEntry {
+    pub name: String,
+    pub dir: bool,
+    pub repo: bool,
+}
+
+/// `folder`: what `browse` `id` found in `path`.
+pub fn folder(id: &str, path: &str, entries: &[FolderEntry]) -> Value {
+    let entries: Vec<Value> = entries
+        .iter()
+        .take(FOLDER_LIMIT)
+        .map(|e| json!({"name": e.name, "dir": e.dir, "repo": e.repo}))
+        .collect();
+    json!({"type": "folder", "id": id, "path": path, "entries": entries})
+}
+
+/// A `folder` message's path and entries; entries without a name are
+/// skipped. `None` when it has no path.
+pub fn parse_folder(message: &Value) -> Option<(String, Vec<FolderEntry>)> {
+    let path = message["path"].as_str()?.to_string();
+    let entries = message["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(FOLDER_LIMIT)
+        .filter_map(|e| {
+            Some(FolderEntry {
+                name: e["name"].as_str().filter(|n| !n.is_empty())?.to_string(),
+                dir: e["dir"].as_bool().unwrap_or(false),
+                repo: e["repo"].as_bool().unwrap_or(false),
+            })
+        })
+        .collect();
+    Some((path, entries))
+}
+
 pub fn snapshot(session: &str, messages: Value, state: Value, questions: Vec<Value>) -> Value {
     json!({"type": "snapshot", "session": session, "messages": messages, "state": state,
         "questions": questions})
@@ -288,6 +359,27 @@ pub fn error(message: &Value, reason: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browse_takes_an_optional_path_and_folder_round_trips() {
+        let Ok(DeviceMessage::Browse { id, path }) =
+            DeviceMessage::parse(&json!({"type": "browse", "id": "b"}))
+        else {
+            panic!("a browse without a path is the home");
+        };
+        assert_eq!((id.as_str(), path.as_str()), ("b", ""));
+        assert!(DeviceMessage::parse(&json!({"type": "browse", "id": "b", "path": 3})).is_err());
+        let entries = [FolderEntry {
+            name: "app".into(),
+            dir: true,
+            repo: true,
+        }];
+        let sent = folder("b", "/home/me", &entries);
+        assert_eq!(
+            parse_folder(&sent),
+            Some(("/home/me".to_string(), entries.to_vec()))
+        );
+    }
 
     #[test]
     fn valid_messages_parse_and_commands_lose_their_id() {

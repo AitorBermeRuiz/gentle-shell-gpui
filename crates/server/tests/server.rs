@@ -178,6 +178,46 @@ fn a_session_started_over_stdio_outlives_its_client_and_answers_the_next() {
 }
 
 #[test]
+fn browsing_lists_a_folder_and_says_why_it_cant() {
+    let scratch = Scratch::new("browse");
+    let project = scratch.project().join("project");
+    std::fs::create_dir_all(project.join("app/.git")).unwrap();
+    std::fs::create_dir_all(project.join("notes")).unwrap();
+    std::fs::write(project.join("readme.md"), "hi").unwrap();
+    let client = scratch.client();
+    client
+        .send(&relay::browse("b1", project.to_str().unwrap()))
+        .unwrap();
+    let folder = next(&client, "folder");
+    assert_eq!(folder["id"], "b1");
+    let (path, mut entries) = relay::parse_folder(&folder).unwrap();
+    assert_eq!(
+        Path::new(&path),
+        project.canonicalize().unwrap(),
+        "the absolute path"
+    );
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let seen: Vec<(&str, bool, bool)> = entries
+        .iter()
+        .map(|e| (e.name.as_str(), e.dir, e.repo))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("app", true, true),
+            ("notes", true, false),
+            ("readme.md", false, false)
+        ]
+    );
+
+    client
+        .send(&relay::browse("b2", "/definitely/not/here/gentle"))
+        .unwrap();
+    let error = next(&client, "error");
+    assert_eq!(error["id"], "b2");
+}
+
+#[test]
 fn opening_a_folder_that_is_not_there_says_why() {
     let scratch = Scratch::new("missing");
     let client = scratch.client();

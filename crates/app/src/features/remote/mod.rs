@@ -36,8 +36,8 @@ mod tests;
 
 pub use gentle_core::remote_machines::Machine as SavedMachine;
 pub use machines::{
-    AddVia, Machine, State as MachineState, add as add_machine, add_server, follow, open_session,
-    opening as opening_session, remove as remove_machine, rename as rename_machine,
+    AddVia, Machine, State as MachineState, add as add_machine, add_server, browse, follow,
+    open_session, opening as opening_session, remove as remove_machine, rename as rename_machine,
 };
 
 /// One of a machine's sessions, as a tab follows it.
@@ -55,6 +55,12 @@ pub struct SessionRef {
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = remote, no_json)]
 pub struct OpenSession(pub SessionRef);
+
+/// Browse the folders of the machine whose key it is, to start a session in
+/// one (the folder explorer, on that machine).
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = remote, no_json)]
+pub struct BrowseMachine(pub String);
 
 /// Why a remote tab's Files, Git, Terminal and Browser show nothing: they
 /// read this computer, and its agent runs on `machine`.

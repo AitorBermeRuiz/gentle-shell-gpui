@@ -56,9 +56,7 @@ impl Workspace {
                 .hover(|s| s.opacity(0.8))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.open_remote_access(None, window, cx)),
-                )
+                .on_click(cx.listener(|this, _, window, cx| this.open_remote_access(window, cx)))
                 .child(ui::chip("Host", ui::info()))
                 .into_any_element(),
         )
@@ -357,6 +355,7 @@ impl Render for Workspace {
             })
             .on_action(cx.listener(Self::on_new_tab))
             .on_action(cx.listener(Self::on_open_remote_session))
+            .on_action(cx.listener(Self::on_browse_machine))
             .on_action(cx.listener(Self::on_show_in_pane))
             .on_action(cx.listener(Self::on_close_viewer))
             .on_action(cx.listener(Self::on_open_commit_diff))

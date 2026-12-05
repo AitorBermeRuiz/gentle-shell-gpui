@@ -39,12 +39,7 @@ pub fn visible(entries: &[Entry], filter: &str) -> Vec<Entry> {
 /// in `backend`'s WSL distro (`/mnt/c/a` is `C:\a`), and names nothing on
 /// another backend. `windows` is whether this computer runs Windows.
 pub fn typed_path(typed: &str, backend: &Backend, windows: bool) -> Option<String> {
-    let typed = typed.trim();
-    let typed = ['"', '\'']
-        .iter()
-        .find_map(|q| typed.strip_prefix(*q)?.strip_suffix(*q))
-        .unwrap_or(typed)
-        .trim();
+    let typed = unquoted(typed);
     if !windows {
         return typed.starts_with('/').then(|| typed.to_string());
     }
@@ -65,6 +60,30 @@ pub fn typed_path(typed: &str, backend: &Backend, windows: bool) -> Option<Strin
     let path = typed.replace('/', r"\");
     // `C:` alone is the drive's current folder; its root is meant.
     Some(if path.len() == 2 { path + r"\" } else { path })
+}
+
+/// The folder `typed` names on a remote machine when it is a path rather
+/// than a filter: `/a`, `~` or `~/a` (the machine's home), or a Windows
+/// server's `C:\a`; with `/` between its parts, as the machine reads it.
+pub fn typed_remote_path(typed: &str) -> Option<String> {
+    let typed = unquoted(typed);
+    let mut chars = typed.chars();
+    let drive = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars
+            .as_str()
+            .strip_prefix(':')
+            .is_some_and(|rest| rest.starts_with(['\\', '/']));
+    (typed.starts_with(['/', '~']) || drive).then(|| typed.replace('\\', "/"))
+}
+
+/// `typed` trimmed, without the quotes "Copy as path" puts around it.
+fn unquoted(typed: &str) -> &str {
+    let typed = typed.trim();
+    ['"', '\'']
+        .iter()
+        .find_map(|q| typed.strip_prefix(*q)?.strip_suffix(*q))
+        .unwrap_or(typed)
+        .trim()
 }
 
 /// One segment of the path the explorer shows: its label, and the folder
@@ -102,7 +121,7 @@ pub fn distro_crumbs(dir: &str, backend: &Backend) -> Option<Vec<Crumb>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Crumb, Entry, distro_crumbs, typed_path, visible};
+    use super::{Crumb, Entry, distro_crumbs, typed_path, typed_remote_path, visible};
     use crate::backend::Backend;
 
     fn entry(name: &str, is_dir: bool) -> Entry {
@@ -114,6 +133,20 @@ mod tests {
 
     fn names(entries: &[Entry]) -> Vec<&str> {
         entries.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_remote_path_is_absolute_or_from_home_and_reads_with_slashes() {
+        assert_eq!(typed_remote_path("/srv/app").as_deref(), Some("/srv/app"));
+        assert_eq!(typed_remote_path(" ~/code ").as_deref(), Some("~/code"));
+        assert_eq!(typed_remote_path("'~'").as_deref(), Some("~"));
+        assert_eq!(
+            typed_remote_path(r"C:\Users\me").as_deref(),
+            Some("C:/Users/me")
+        );
+        // A filter, not a path.
+        assert_eq!(typed_remote_path("src"), None);
+        assert_eq!(typed_remote_path("c:"), None);
     }
 
     #[test]

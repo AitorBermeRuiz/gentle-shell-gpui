@@ -89,12 +89,6 @@ pub(super) struct RemoteUi {
     name_refused: Option<&'static str>,
     /// An SSH or tailnet address of a machine running `gentle-shell-server`.
     machine_server: Entity<InputState>,
-    /// The folder a new session starts in, on the machine whose key is
-    /// `opening_on`.
-    session_folder: Entity<InputState>,
-    opening_on: Option<String>,
-    /// Why the session could not be asked for.
-    open_refused: Option<String>,
     /// The add count last seen: a newer one clears the field it came from.
     seen_adds: u64,
     _inputs: Vec<Subscription>,
@@ -135,18 +129,10 @@ impl RemoteUi {
         let machine_server = cx.new(|cx| {
             InputState::new(window, cx).placeholder("ssh://user@build-box or tailscale://build-box")
         });
-        let session_folder = cx.new(|cx| InputState::new(window, cx).placeholder("~/code/project"));
         subscriptions.push(
             cx.subscribe(&machine_server, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.add_server_machine(cx);
-                }
-            }),
-        );
-        subscriptions.push(
-            cx.subscribe(&session_folder, |this, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.open_remote_session(cx);
                 }
             }),
         );
@@ -178,9 +164,6 @@ impl RemoteUi {
             renaming: None,
             name_refused: None,
             machine_server,
-            session_folder,
-            opening_on: None,
-            open_refused: None,
             seen_adds: remote::get(cx).map_or(0, |state| state.adds()),
             _inputs: subscriptions,
         }
@@ -191,34 +174,6 @@ impl SettingsView {
     /// Open on Remote access (the title bar's Host chip, the sidebar).
     pub(crate) fn show_remote_access(&mut self, cx: &mut Context<Self>) {
         self.navigate_to(super::navigation::SettingsPage::RemoteAccess, cx);
-    }
-
-    /// Remote access with the folder field for a new session on the machine
-    /// whose key is `fingerprint`, scrolled into view and focused.
-    pub(crate) fn ask_remote_session(
-        &mut self,
-        fingerprint: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.show_remote_access(cx);
-        self.ask_session_folder(fingerprint, window, cx);
-        // Machines is the page's last section; scroll once it is laid out.
-        let view = cx.entity().downgrade();
-        window.on_next_frame(move |_, cx| {
-            let _ = view.update(cx, |view, cx| {
-                view.body_scroll.scroll_to_bottom();
-                cx.notify();
-            });
-        });
-    }
-
-    fn ask_session_folder(&mut self, fingerprint: String, window: &mut Window, cx: &mut App) {
-        self.remote.opening_on = Some(fingerprint);
-        self.remote.open_refused = None;
-        self.remote
-            .session_folder
-            .update(cx, |state, cx| state.focus(window, cx));
     }
 
     /// A machine added: empty the field it was added from.
@@ -510,16 +465,6 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Start a session in the folder typed, on the machine it is typed for.
-    fn open_remote_session(&mut self, cx: &mut Context<Self>) {
-        let Some(fingerprint) = self.remote.opening_on.clone() else {
-            return;
-        };
-        let folder = self.remote.session_folder.read(cx).value().to_string();
-        self.remote.open_refused = remote::open_session(&fingerprint, &folder, cx).err();
-        cx.notify();
-    }
-
     /// Rename the machine being renamed to what was typed; an empty name is
     /// refused and the field stays.
     fn apply_machine_name(&mut self, cx: &mut Context<Self>) {
@@ -628,7 +573,8 @@ impl SettingsView {
     }
 
     /// Under a connected machine running `gentle-shell-server`: New session,
-    /// or the folder field it opens, with why it didn't start.
+    /// which opens the folder explorer on that machine, and why the last one
+    /// didn't start.
     fn new_session_row(
         &self,
         ix: usize,
@@ -640,51 +586,29 @@ impl SettingsView {
             return None;
         }
         let fingerprint = saved.fingerprint.clone();
-        let asking = self.remote.opening_on.as_deref() == Some(fingerprint.as_str());
         let opening = remote::opening_session(&fingerprint, cx);
-        let refused = asking
-            .then(|| self.remote.open_refused.clone())
-            .flatten()
-            .or_else(|| open_error.map(str::to_string));
-        let row = if asking {
-            h_flex()
+        let row = h_flex().pl_4().child(
+            Button::new(("remote-new-session", ix))
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::Plus))
+                .label("New session")
+                .loading(opening)
+                .disabled(opening)
+                .tooltip(
+                    "Pick a folder of that machine to start an agent in; it keeps running there",
+                )
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    window.dispatch_action(Box::new(remote::BrowseMachine(fingerprint.clone())), cx)
+                })),
+        );
+        Some(v_flex().py_0p5().child(row).children(open_error.map(|why| {
+            div()
                 .pl_4()
-                .gap_2()
-                .child(
-                    ui::field().flex_1().min_w_0().h(rems(30. / 16.)).child(
-                        Input::new(&self.remote.session_folder)
-                            .appearance(false)
-                            .small(),
-                    ),
-                )
-                .child(
-                    Button::new(("remote-start-session", ix))
-                        .ghost()
-                        .xsmall()
-                        .flex_none()
-                        .icon(Icon::new(IconName::Play))
-                        .label("Start")
-                        .loading(opening)
-                        .disabled(opening)
-                        .on_click(cx.listener(|this, _, _, cx| this.open_remote_session(cx))),
-                )
-        } else {
-            h_flex().pl_4().child(
-                Button::new(("remote-new-session", ix))
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::Plus))
-                    .label("New session")
-                    .tooltip("Start an agent in a folder of that machine; it keeps running there")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.ask_session_folder(fingerprint.clone(), window, cx);
-                        cx.notify();
-                    })),
-            )
-        };
-        Some(v_flex().py_0p5().child(row).children(
-            refused.map(|why| div().pl_4().text_xs().text_color(ui::danger()).child(why)),
-        ))
+                .text_xs()
+                .text_color(ui::danger())
+                .child(why.to_string())
+        })))
     }
 
     fn machine_input(&self, label: &'static str, input: &Entity<InputState>) -> Div {
