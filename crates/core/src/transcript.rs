@@ -568,6 +568,9 @@ impl Transcript {
                     ),
                     _ => (String::new(), Vec::new()),
                 };
+                if images.is_empty() && is_agent_wake(&text) {
+                    return;
+                }
                 self.push(Item::User { text, images });
             }
             Some("assistant") => {
@@ -726,6 +729,30 @@ fn trim_shell_output(output: &mut String) {
     output.replace_range(..cut, SHELL_TRIMMED);
 }
 
+/// The prompt Gentle Agents sends to wake an idle parent once a background
+/// helper's answer is in the session (Claude Bridge only takes user turns).
+/// Gentle Shell's own UI hides it; it was never written by the person.
+const AGENT_WAKE: &str = "[System-generated Gentle Agents notification, not written by the user] Subagent output was delivered to this session above. Review it and continue.";
+
+/// Whether a user message is that wake: [`AGENT_WAKE`] alone, or followed by
+/// its session's identity, ` [gentle-agents wake: <uuid>]`.
+fn is_agent_wake(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix(AGENT_WAKE) else {
+        return false;
+    };
+    rest.is_empty()
+        || rest
+            .strip_prefix(" [gentle-agents wake: ")
+            .and_then(|r| r.strip_suffix(']'))
+            .is_some_and(|nonce| {
+                nonce.len() == 36
+                    && nonce.char_indices().all(|(i, c)| match i {
+                        8 | 13 | 18 | 23 => c == '-',
+                        _ => c.is_ascii_hexdigit(),
+                    })
+            })
+}
+
 /// Concatenate the text blocks of a tool result or user message.
 pub fn content_text(content: &Value) -> String {
     match content {
@@ -765,6 +792,33 @@ pub fn format_tokens(tokens: u64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_agent_wake_is_not_a_user_message() {
+        let wake =
+            format!("{AGENT_WAKE} [gentle-agents wake: 44edcc0e-0c33-4c24-92ee-0bd7363ce726]");
+        let mut t = Transcript::default();
+        // Live, as the parent resumes.
+        t.apply(&json!({"type":"message_start","message":{"role":"user","content":[{"type":"text","text":wake}]}}));
+        t.apply(&json!({"type":"message_start","message":{"role":"user","content":AGENT_WAKE}}));
+        assert!(t.items.is_empty());
+        // Reloaded, around the helper's answer, which stays.
+        t.load_messages(&[
+            json!({"role":"custom","customType":"gentle-agents.result","content":"found 3 files","display":true}),
+            json!({"role":"user","content":[{"type":"text","text":wake}]}),
+        ]);
+        assert!(matches!(&t.items[..], [Item::Custom { .. }]));
+        // What a person writes, even quoting the wake, is theirs.
+        for text in [
+            format!("{AGENT_WAKE} why did this show up?"),
+            format!("{AGENT_WAKE} [gentle-agents wake: not-a-nonce]"),
+            format!("see: {wake}"),
+        ] {
+            let mut t = Transcript::default();
+            t.apply(&json!({"type":"message_start","message":{"role":"user","content":text}}));
+            assert_eq!(t.items.len(), 1, "{text}");
+        }
+    }
 
     #[test]
     fn a_textless_assistant_message_shows_nothing() {
