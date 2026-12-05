@@ -453,6 +453,55 @@ fn a_short_table_keeps_its_card_height(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_expanded_table_wraps_long_text_instead_of_cutting_it(cx: &mut TestAppContext) {
+    let long = "A description that runs well past its column. ".repeat(12);
+    let rows: Vec<Value> = (0..40)
+        .map(|r| json!({"id": format!("r{r}"), "name": format!("Item {r}"), "about": long, "n": r}))
+        .collect();
+    let (host, cx) = open(
+        cx,
+        "table",
+        json!({
+            "columns": [
+                {"key": "name", "label": "Name"},
+                {"key": "about", "label": "Description"},
+                {"key": "n", "label": "N", "type": "number"}
+            ],
+            "rows": rows
+        }),
+    );
+    let card_row = bounds(cx, "genui-row-r0").size.height;
+    assert_eq!(card_row, px(32.), "the card keeps one line per row");
+
+    let view = view(&host, cx);
+    cx.update(|_, cx| view.update(cx, |view, cx| view.set_expanded(true, cx)));
+    let wrapped = bounds(cx, "genui-row-r0").size.height;
+    assert!(
+        wrapped > px(64.),
+        "the whole description shows: {wrapped:?}"
+    );
+
+    // Sorted, the rows are measured again in their new order, from the top.
+    click(cx, "genui-th-n");
+    click(cx, "genui-th-n");
+    assert!(row_at(cx, 39).is_some_and(|b| b.size.height > px(64.)));
+    assert!(row_at(cx, 0).is_none(), "the first row is far below now");
+
+    // Scrolled to the end as a wheel does, a little at a time (rows are
+    // measured as they come into view), the last rows are drawn whole too.
+    let at = bounds(cx, "genui-row-r39").center();
+    for _ in 0..40 {
+        cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-400.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    assert!(row_at(cx, 0).is_some_and(|b| b.size.height > px(64.)));
+}
+
+#[gpui::test]
 fn form_validates_then_submits_every_answer(cx: &mut TestAppContext) {
     let (host, cx) = open(
         cx,
