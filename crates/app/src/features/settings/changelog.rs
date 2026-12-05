@@ -10,8 +10,9 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::layout::{Tone, actions, note, section_described};
 use super::services::changelog::{self, Note, Project, Texts};
-use super::{SettingsView, layout::section, navigation::SettingsPage};
+use super::{SettingsView, navigation::SettingsPage};
 use crate::shared::{language, ui};
 
 #[derive(Default)]
@@ -107,11 +108,7 @@ impl SettingsView {
                     .text_color(ui::muted())
                     .child(language::text(cx, "settings.updates.notes.load"))
                     .into_any_element(),
-                Some(Err(error)) => div()
-                    .text_xs()
-                    .text_color(ui::warning())
-                    .child(error.clone())
-                    .into_any_element(),
+                Some(Err(error)) => note(Tone::Warning, error.clone()).into_any_element(),
                 Some(Ok(notes)) if notes.is_empty() => div()
                     .text_xs()
                     .text_color(ui::muted())
@@ -176,21 +173,16 @@ impl SettingsView {
                     .into_any_element(),
             }
         };
-        section(
+        section_described(
             IconName::FileText,
             language::text(cx, "settings.updates.notes.section"),
+            language::text(cx, "settings.updates.notes.description"),
         )
         .child(header)
+        .child(div().pt_3().child(body))
         .child(
-            div()
-                .text_xs()
-                .text_color(ui::muted())
-                .child(language::text(cx, "settings.updates.notes.description")),
-        )
-        .child(
-            h_flex()
-                .gap_2()
-                .flex_wrap()
+            actions()
+                .mt_3()
                 .child(
                     Button::new("changelog-refresh")
                         .ghost()
@@ -209,7 +201,6 @@ impl SettingsView {
                         .on_click(move |_, _, cx| cx.open_url(&source)),
                 ),
         )
-        .child(body)
     }
 }
 

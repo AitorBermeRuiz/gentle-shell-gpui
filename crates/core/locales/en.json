@@ -232,6 +232,7 @@
   "settings.general.bug_report.copy": "Copy report",
   "settings.general.bug_report.copied": "Copied",
   "settings.general.bug_report.open_tracker": "Open issue tracker",
+  "settings.general.bug_report.project": "Affected project",
   "settings.keyboard.section": "Keyboard",
   "settings.keyboard.search": "Search shortcuts…",
   "settings.keyboard.vim_keys": "Vim keys",

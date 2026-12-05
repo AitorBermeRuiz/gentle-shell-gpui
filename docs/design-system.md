@@ -77,7 +77,7 @@ All are argument-less functions in `crate::shared::ui` that return `Hsla`.
 | `accent()` | `accent` | Interactive things: links, focus, selection, the current session, running jobs. |
 | `petal()` | `accent` (the same color) | The brand: live dot, `✿`, focused panel, glows, effects. |
 | `petal_active()` | `accent_active` | Stronger variant of `petal`. |
-| `champagne()` | `heading` | Tool card titles, Settings section icons, highlighted code. |
+| `champagne()` | `heading` | Tool card titles, highlighted code. |
 | `info()` | `info` | Models, tool chips, "running" state. |
 | `success()` / `danger()` / `warning()` | same names | States; also on card borders with `.opacity(0.35)`. |
 | `panel()` | background tinted 4.5 % | Panels, sidebar. |
@@ -213,7 +213,7 @@ Recurring sizes:
 | Screen body | `p_4`, or `px_4 pt_4` with sections in `gap_3` |
 | Screen footer | `px_4`, `py_3`, `gap_2` |
 | Card header | `px_3`, `py_2`, `gap_2`; body `px_3 pb_2` |
-| Settings section | `card().p_4()` (`features/settings/layout.rs`) |
+| Settings section | `card().p_5()` headed by the icon on an `accent` tile (`features/settings/layout.rs`) |
 | Fields | `field` is 34 px tall; 30 px in compact bars |
 | Chip card | 360 px wide, `p_3`, at most 60 % of the window tall; list with `max_h` 380 (Jobs: the composer's width, list `max_h` 200) |
 
@@ -423,7 +423,7 @@ To use a Lucide icon that does not show up:
 
 A custom SVG, outside Lucide, would need one more branch in `AppAssets::load`; none exists today.
 
-Icon color: `muted` in screen headers and neutral cards, `faint` inside fields and in empty states, the tone color in states and extension cards, `champagne` in Settings sections.
+Icon color: `muted` in screen headers and neutral cards, `faint` inside fields and in empty states, the tone color in states and extension cards, `accent` on a soft `accent` tile in Settings section headers.
 
 ## Patterns
 
@@ -610,7 +610,7 @@ Typical screen footer: `h_flex().px_4().py_3().gap_2().border_t_1().border_color
 1. The view lives in its feature (`features/<name>/`); anything generic used by more than one feature goes to `shared/ui.rs`, not to the view.
 2. `ui::screen(Some(width))` (640–820) or `None`, wrapped in `ui::pop_in("<name>-screen", ..)` and with `.occlude()` on the veil.
 3. Header with `screen_header`: `muted` icon, `text_base SEMIBOLD` title, truncated subtitle, `ghost().xsmall()` actions with tooltip, and the close X; the view emits `Close` and the `Workspace` handles it.
-4. Scrollable body with an id and the window's scrollbar (`ui::ScrollArea::scroll_y`); groups in `card()` with `section_label`; fields with `field()` + `Input::appearance(false)`; toggles with `segmented`.
+4. Scrollable body with an id and the window's scrollbar (`ui::ScrollArea::scroll_y`); groups in `card()` with `section_label`; fields with `field()` + `Input::appearance(false)`; choices with `segmented`. Configuration's pages use their own kit in `features/settings/layout.rs` so every page reads alike: `section`/`section_described` (icon tile, title, optional description), `setting` (name and hint left, control right) or `stacked` (wide control below), `switch` for every on/off, `row`/`status_row` for read-only facts, `note` for hints, warnings and errors, and `actions` for a group's buttons.
 5. Loading, empty and error states with the shapes above; nothing stays blank while reading.
 6. Footer with secondary `ghost` buttons on the left and a single `primary` on the right; `.loading` and `.disabled` reflect work in progress.
 7. New icons added to `ExtraIcons`.

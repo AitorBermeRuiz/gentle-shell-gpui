@@ -7,12 +7,12 @@ use std::sync::LazyLock;
 use gentle_core::credits::{self, Group};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::*;
 
 use super::super::{
     app,
-    layout::{row, section},
+    layout::{actions, row, section, section_described, stacked},
 };
 use crate::shared::{language, ui};
 
@@ -47,10 +47,8 @@ pub(super) fn about_section(cx: &App) -> Div {
         ))
         .child(row(language::text(cx, "settings.about.license"), "MIT"))
         .child(
-            h_flex()
-                .pt_2()
-                .gap_2()
-                .flex_wrap()
+            actions()
+                .mt_2()
                 .child(link(
                     "about-repository",
                     language::text(cx, "settings.about.repository"),
@@ -78,52 +76,43 @@ pub(super) fn credits_section(cx: &App) -> Div {
         language::text(cx, "settings.about.credits"),
     )
     .children(CREDITS.iter().enumerate().map(|(ix, group)| {
-        v_flex()
-            .id(("about-credits", ix))
-            .pt_2()
-            .gap_1()
-            .child(ui::section_label(group.title.clone()))
-            .child(
-                h_flex()
-                    .gap_1()
-                    .flex_wrap()
-                    .children(group.people.iter().enumerate().map(|(ix, person)| {
-                        match person.login.as_ref().zip(person.profile_url()) {
-                            Some((login, url)) => Button::new(("about-credit", ix))
-                                .ghost()
-                                .small()
-                                .label(person.name.clone())
-                                .tooltip(format!("@{login} {on_github}"))
-                                .on_click(move |_, _, cx| cx.open_url(&url))
-                                .into_any_element(),
-                            None => div()
-                                .px_2()
-                                .text_sm()
-                                .text_color(ui::fg())
-                                .child(person.name.clone())
-                                .into_any_element(),
-                        }
-                    })),
-            )
+        stacked(
+            group.title.clone(),
+            None,
+            h_flex()
+                .gap_1()
+                .flex_wrap()
+                .children(group.people.iter().enumerate().map(|(ix, person)| {
+                    match person.login.as_ref().zip(person.profile_url()) {
+                        Some((login, url)) => Button::new(("about-credit", ix))
+                            .ghost()
+                            .small()
+                            .label(person.name.clone())
+                            .tooltip(format!("@{login} {on_github}"))
+                            .on_click(move |_, _, cx| cx.open_url(&url))
+                            .into_any_element(),
+                        None => div()
+                            .px_2()
+                            .text_sm()
+                            .text_color(ui::fg())
+                            .child(person.name.clone())
+                            .into_any_element(),
+                    }
+                })),
+        )
+        .id(("about-credits", ix))
     }))
 }
 
 pub(super) fn third_party_section(cx: &App) -> Div {
-    section(
+    section_described(
         IconName::FileText,
         language::text(cx, "settings.about.third_party.section"),
+        language::text(cx, "settings.about.third_party.description"),
     )
     .child(
-        div()
-            .text_xs()
-            .text_color(ui::muted())
-            .child(language::text(cx, "settings.about.third_party.description")),
-    )
-    .child(
-        h_flex()
-            .pt_2()
-            .gap_2()
-            .flex_wrap()
+        actions()
+            .mt_2()
             .child(link(
                 "about-scenes-license",
                 language::text(cx, "settings.about.scenes_license"),

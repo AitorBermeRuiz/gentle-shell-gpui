@@ -4,7 +4,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -15,7 +15,7 @@ use crate::shared::language;
 
 use super::super::{
     SettingsView,
-    layout::{pending_row, row, section},
+    layout::{actions, pending_row, row, section},
     snapshot::Snapshot,
     upgrade,
 };
@@ -67,7 +67,7 @@ pub(super) fn backend_updates_section(
     )
     .when_some(view.shell_reports_updates(), |card, checking| {
         card.child(
-            h_flex().pt_2().child(
+            actions().mt_2().child(
                 Button::new("shell-update-check")
                     .small()
                     .ghost()

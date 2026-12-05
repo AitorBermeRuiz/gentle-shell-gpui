@@ -8,11 +8,11 @@ use gpui_kit::*;
 
 use super::super::{
     SettingsView,
-    layout::{row, section},
+    layout::{Tone, note, row, section},
     navigation::SettingsPage,
     snapshot::Snapshot,
 };
-use crate::shared::{language, ui};
+use crate::shared::language;
 
 pub(super) fn mcp(snapshot: &Snapshot, cx: &mut Context<SettingsView>) -> Div {
     section(
@@ -27,13 +27,10 @@ pub(super) fn mcp(snapshot: &Snapshot, cx: &mut Context<SettingsView>) -> Div {
             snapshot.mcp_servers.join(", ")
         },
     ))
-    .child(
-        div()
-            .pt_2()
-            .text_xs()
-            .text_color(ui::faint())
-            .child(language::text(cx, "settings.integrations.mcp.note")),
-    )
+    .child(div().pt_2().child(note(
+        Tone::Info,
+        language::text(cx, "settings.integrations.mcp.note"),
+    )))
 }
 
 pub(super) fn maestro(view: &SettingsView, cx: &mut Context<SettingsView>) -> Div {

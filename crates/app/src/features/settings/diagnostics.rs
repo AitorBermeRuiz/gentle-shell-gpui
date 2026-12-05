@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::SettingsView;
-use super::layout::section;
+use super::layout::{actions, section_described};
 use crate::{
     features::diagnostics,
     shared::{language, ui},
@@ -71,50 +71,61 @@ impl SettingsView {
                     cx.notify();
                 }))
         };
-        section(
+        section_described(
             IconName::Activity,
             language::text(cx, "settings.general.diagnostics.section"),
+            language::text(cx, "settings.general.diagnostics.description"),
         )
         .child(
-            v_flex()
-                .gap_2()
+            div()
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .bg(ui::well())
                 .text_xs()
-                .child(div().text_color(ui::faint()).child(language::text(
-                    cx,
-                    "settings.general.diagnostics.description",
-                )))
-                .child(status)
-                .child(h_flex().gap_2().flex_wrap().child(primary).when_some(
-                    latest.filter(|_| running.is_none()),
-                    |row, path| {
-                        row.child(
-                            Button::new("diagnostics-show")
+                .child(status),
+        )
+        .child(
+            actions()
+                .mt_3()
+                .when_some(latest.filter(|_| running.is_none()), |row, path| {
+                    row.child(
+                        Button::new("diagnostics-show")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::FolderOpen))
+                            .label(language::text(cx, "settings.general.diagnostics.show_last"))
+                            .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                    )
+                })
+                .child(primary),
+        )
+        .when_some(crash_log, |column, path| {
+            column.child(
+                v_flex()
+                    .mt_3()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(ui::warning().opacity(0.08))
+                    .text_xs()
+                    .child(div().text_color(ui::muted()).child(
+                        "If the app closed by itself, its crash log says what failed: \
+                         attach it too. Read it first, the error may quote text from \
+                         the app.",
+                    ))
+                    .child(
+                        h_flex().child(
+                            Button::new("diagnostics-crash-log")
                                 .ghost()
                                 .small()
-                                .icon(Icon::new(IconName::FolderOpen))
-                                .label(language::text(cx, "settings.general.diagnostics.show_last"))
+                                .icon(Icon::new(IconName::FileText))
+                                .label("Show crash log")
                                 .on_click(move |_, _, cx| cx.reveal_path(&path)),
-                        )
-                    },
-                ))
-                .when_some(crash_log, |column, path| {
-                    column
-                        .child(div().text_color(ui::faint()).child(
-                            "If the app closed by itself, its crash log says what failed: \
-                             attach it too. Read it first, the error may quote text from \
-                             the app.",
-                        ))
-                        .child(
-                            h_flex().child(
-                                Button::new("diagnostics-crash-log")
-                                    .ghost()
-                                    .small()
-                                    .icon(Icon::new(IconName::FileText))
-                                    .label("Show crash log")
-                                    .on_click(move |_, _, cx| cx.reveal_path(&path)),
-                            ),
-                        )
-                }),
-        )
+                        ),
+                    ),
+            )
+        })
     }
 }

@@ -10,7 +10,7 @@ use pi_rpc::desktop_rpc::ShellStatus;
 
 use super::super::{
     SettingsView,
-    layout::{pending_row, row, section},
+    layout::{actions, pending_row, row, section},
     shell_status::{status_rows, warns},
     snapshot::Snapshot,
 };
@@ -87,10 +87,8 @@ fn gentle_shell_section(
         })
         .children(status.map(|status| status_block(status, cx)))
         .child(
-            h_flex()
-                .pt_2()
-                .gap_2()
-                .flex_wrap()
+            actions()
+                .mt_2()
                 .child({
                     let dir = snapshot.agent.clone();
                     Button::new("open-agent-dir")

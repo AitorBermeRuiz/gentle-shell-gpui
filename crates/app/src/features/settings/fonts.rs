@@ -18,6 +18,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::SettingsView;
+use super::layout::setting;
 use crate::platform::font_metadata;
 use crate::shared::themes::{self, FontSlot, Fonts};
 use crate::shared::{language, ui};
@@ -591,18 +592,16 @@ impl SettingsView {
                         FontSlot::Terminal => "settings.appearance.fonts.terminal",
                     },
                 );
-                h_flex()
-                    .pb_2()
-                    .gap_3()
-                    .child(
-                        div()
-                            .w(rems(120. / 16.))
-                            .text_sm()
-                            .text_color(ui::muted())
-                            .child(name),
-                    )
-                    .child(div().flex_1().min_w_0().child(self.font_picker(slot, cx)))
-                    .child(self.size_field(slot))
+                setting(
+                    name,
+                    None,
+                    h_flex()
+                        .w(rems(340. / 16.))
+                        .max_w_full()
+                        .gap_3()
+                        .child(div().flex_1().min_w_0().child(self.font_picker(slot, cx)))
+                        .child(self.size_field(slot)),
+                )
             })
             .collect()
     }

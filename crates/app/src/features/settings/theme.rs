@@ -21,7 +21,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::SettingsView;
-use super::layout::section;
+use super::layout::{Tone, note, section, setting};
 use crate::shared::backdrop::{self, SHARE_EXTENSION};
 use crate::shared::{language, themes, ui};
 
@@ -344,36 +344,19 @@ impl SettingsView {
                 .iter()
                 .map(|choice| language::text(cx, decorations_key(*choice)))
                 .collect();
-            d.child(
-                h_flex()
-                    .pb_2()
-                    .gap_3()
-                    .items_start()
-                    .child(
-                        div()
-                            .w(rems(120. / 16.))
-                            .text_sm()
-                            .text_color(ui::muted())
-                            .child(language::text(cx, "settings.appearance.theme.decorations")),
-                    )
-                    .child(ui::segmented(
-                        "theme-decorations",
-                        &labels,
-                        ThemeDecorations::ALL.iter().position(|c| *c == decorations),
-                        cx.listener(|_, index: &usize, _, cx| {
-                            backdrop::set_decorations(ThemeDecorations::ALL[*index], cx);
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(ui::faint())
-                            .child(language::text(cx, decorations_summary_key(decorations))),
-                    ),
-            )
+            d.child(setting(
+                language::text(cx, "settings.appearance.theme.decorations"),
+                Some(language::text(cx, decorations_summary_key(decorations)).into()),
+                ui::segmented(
+                    "theme-decorations",
+                    &labels,
+                    ThemeDecorations::ALL.iter().position(|c| *c == decorations),
+                    cx.listener(|_, index: &usize, _, cx| {
+                        backdrop::set_decorations(ThemeDecorations::ALL[*index], cx);
+                        cx.notify();
+                    }),
+                ),
+            ))
         })
         .when(moves, |d| {
             let motion = backdrop::motion(cx);
@@ -389,17 +372,11 @@ impl SettingsView {
                 cx,
                 backdrop::power_note_key(cx).unwrap_or_else(|| motion.summary_key()),
             );
-            d.child(
+            d.child(setting(
+                language::text(cx, "settings.appearance.theme.scene_motion"),
+                Some(note.into()),
                 h_flex()
-                    .pb_2()
-                    .gap_3()
-                    .child(
-                        div()
-                            .w(rems(120. / 16.))
-                            .text_sm()
-                            .text_color(ui::muted())
-                            .child(language::text(cx, "settings.appearance.theme.scene_motion")),
-                    )
+                    .gap_2()
                     .child(ui::segmented(
                         "backdrop-motion",
                         &labels,
@@ -410,33 +387,17 @@ impl SettingsView {
                         }),
                     ))
                     .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_start()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .text_color(ui::faint())
-                                    .child(note),
-                            )
-                            .child(
-                                // Informational only: no click, just the tooltip.
-                                div()
-                                    .id("backdrop-motion-info")
-                                    .flex_none()
-                                    .child(
-                                        Icon::new(IconName::Info).xsmall().text_color(ui::faint()),
-                                    )
-                                    // Three short lines: the tooltip has no width of its own.
-                                    .tooltip(move |window, cx| {
-                                        ui::tooltip(motion_tooltip.clone()).build(window, cx)
-                                    }),
-                            ),
+                        // Informational only: no click, just the tooltip.
+                        div()
+                            .id("backdrop-motion-info")
+                            .flex_none()
+                            .child(Icon::new(IconName::Info).xsmall().text_color(ui::faint()))
+                            // Three short lines: the tooltip has no width of its own.
+                            .tooltip(move |window, cx| {
+                                ui::tooltip(motion_tooltip.clone()).build(window, cx)
+                            }),
                     ),
-            )
+            ))
         })
         .child({
             let choice = crate::shared::kisses::typing(cx);
@@ -444,21 +405,10 @@ impl SettingsView {
                 .iter()
                 .map(|choice| language::text(cx, kisses_key(*choice)))
                 .collect();
-            h_flex()
-                .pb_2()
-                .gap_3()
-                .items_start()
-                .child(
-                    div()
-                        .w(rems(120. / 16.))
-                        .text_sm()
-                        .text_color(ui::muted())
-                        .child(language::text(
-                            cx,
-                            "settings.appearance.theme.typing_kisses",
-                        )),
-                )
-                .child(ui::segmented(
+            setting(
+                language::text(cx, "settings.appearance.theme.typing_kisses"),
+                Some(language::text(cx, kisses_summary_key(choice)).into()),
+                ui::segmented(
                     "typing-kisses",
                     &labels,
                     TypingKisses::ALL.iter().position(|c| *c == choice),
@@ -466,15 +416,8 @@ impl SettingsView {
                         crate::shared::kisses::set_typing(TypingKisses::ALL[*index], cx);
                         cx.notify();
                     }),
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(ui::faint())
-                        .child(language::text(cx, kisses_summary_key(choice))),
-                )
+                ),
+            )
         })
         .child({
             let choice = crate::shared::panel_borders::choice(cx);
@@ -482,64 +425,43 @@ impl SettingsView {
                 .iter()
                 .map(|choice| language::text(cx, borders_key(*choice)))
                 .collect();
-            h_flex()
-                .pb_2()
-                .gap_3()
-                .items_start()
-                .child(
-                    div()
-                        .w(rems(120. / 16.))
-                        .text_sm()
-                        .text_color(ui::muted())
-                        .child(language::text(
-                            cx,
-                            "settings.appearance.theme.panel_borders",
-                        )),
-                )
-                .child(ui::segmented(
-                    "panel-borders",
-                    &labels,
-                    PanelBorders::ALL.iter().position(|c| *c == choice),
-                    cx.listener(|_, index: &usize, _, cx| {
-                        crate::shared::panel_borders::set(PanelBorders::ALL[*index], cx);
-                        cx.notify();
+            setting(
+                language::text(cx, "settings.appearance.theme.panel_borders"),
+                Some(language::text(cx, borders_summary_key(choice)).into()),
+                h_flex()
+                    .gap_2()
+                    .child(ui::segmented(
+                        "panel-borders",
+                        &labels,
+                        PanelBorders::ALL.iter().position(|c| *c == choice),
+                        cx.listener(|_, index: &usize, _, cx| {
+                            crate::shared::panel_borders::set(PanelBorders::ALL[*index], cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .when(choice == PanelBorders::Custom, |row| {
+                        row.child(
+                            ColorPicker::new(&self.panel_border_color.picker)
+                                .small()
+                                .accessibility_label(language::text(
+                                    cx,
+                                    "settings.appearance.theme.panel_border_color",
+                                )),
+                        )
                     }),
-                ))
-                .when(choice == PanelBorders::Custom, |row| {
-                    row.child(
-                        ColorPicker::new(&self.panel_border_color.picker)
-                            .small()
-                            .accessibility_label(language::text(
-                                cx,
-                                "settings.appearance.theme.panel_border_color",
-                            )),
-                    )
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(ui::faint())
-                        .child(language::text(cx, borders_summary_key(choice))),
-                )
+            )
         })
         .when(active.oled, |d| {
-            d.child(
-                div()
-                    .pb_2()
-                    .text_xs()
-                    .text_color(ui::muted())
-                    .child(language::text(cx, "settings.appearance.theme.oled")),
-            )
+            d.child(div().pt_2().child(note(
+                Tone::Info,
+                language::text(cx, "settings.appearance.theme.oled"),
+            )))
         })
         .when_some(backdrop::scene_error(&active.name), |d, error| {
             d.child(
                 div()
-                    .pb_2()
-                    .text_xs()
-                    .text_color(ui::danger())
-                    .child(format!("{scene_stopped}: {error}")),
+                    .pt_2()
+                    .child(note(Tone::Danger, format!("{scene_stopped}: {error}"))),
             )
         })
     }
@@ -841,47 +763,32 @@ fn glass_row(
     enabled: bool,
 ) -> Div {
     let label = label.into();
-    let note = note.into();
     let percent = (value * 100.).round();
-    v_flex()
-        .pb_2()
-        .gap_0p5()
-        .child(
-            h_flex()
-                .gap_3()
-                .child(
-                    div()
-                        .w(rems(120. / 16.))
-                        .text_sm()
-                        .text_color(ui::muted())
-                        .child(label.clone()),
-                )
-                .child(
-                    div().flex_1().child(
-                        Slider::new(slider)
-                            .horizontal()
-                            .disabled(!enabled)
-                            .accessibility_label(label),
-                    ),
-                )
-                .child(
-                    div()
-                        .w(rems(44. / 16.))
-                        .text_right()
-                        .text_size(ui::code_rems(14.))
-                        .font_family(ui::mono())
-                        .text_color(if enabled { ui::fg() } else { ui::faint() })
-                        .child(format!("{percent:.0}%")),
+    setting(
+        label.clone(),
+        Some(note.into()),
+        h_flex()
+            .w(rems(260. / 16.))
+            .max_w_full()
+            .gap_3()
+            .child(
+                div().flex_1().min_w_0().child(
+                    Slider::new(slider)
+                        .horizontal()
+                        .disabled(!enabled)
+                        .accessibility_label(label),
                 ),
-        )
-        .child(
-            div()
-                // Under the slider, past the label column and its gap.
-                .pl(rems(132. / 16.))
-                .text_xs()
-                .text_color(ui::faint())
-                .child(note),
-        )
+            )
+            .child(
+                div()
+                    .w(rems(44. / 16.))
+                    .text_right()
+                    .text_size(ui::code_rems(13.))
+                    .font_family(ui::mono())
+                    .text_color(if enabled { ui::fg() } else { ui::faint() })
+                    .child(format!("{percent:.0}%")),
+            ),
+    )
 }
 
 /// Interface size: smaller and bigger a step at a time (also via the
@@ -896,74 +803,63 @@ fn interface_size_row(size: u16, cx: &App) -> Div {
         ui::shortcut("0"),
         language::text(cx, "settings.appearance.theme.size_keys_resets")
     );
-    h_flex()
-        .pb_2()
-        .gap_3()
-        .child(
-            div()
-                .w(rems(120. / 16.))
-                .text_sm()
-                .text_color(ui::muted())
-                .child(language::text(
-                    cx,
-                    "settings.appearance.theme.interface_size",
-                )),
-        )
-        .child(
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .child(
-                    Button::new("interface-smaller")
+    setting(
+        language::text(cx, "settings.appearance.theme.interface_size"),
+        Some(keys.into()),
+        h_flex()
+            .gap_2()
+            .when(size != interface_size::DEFAULT, |d| {
+                d.child(
+                    Button::new("interface-reset")
                         .small()
-                        .icon(Icon::new(IconName::Minus))
-                        .tooltip(language::text(cx, "settings.appearance.theme.size_smaller"))
-                        .disabled(size <= interface_size::MIN)
-                        .on_click(move |_, _, cx| {
-                            themes::set_interface_size(interface_size::smaller(size), cx)
+                        .ghost()
+                        .label(language::text(cx, "settings.appearance.theme.size_reset"))
+                        .on_click(|_, _, cx| {
+                            themes::set_interface_size(interface_size::DEFAULT, cx)
                         }),
                 )
-                .child(
-                    Button::new("interface-bigger")
-                        .small()
-                        .icon(Icon::new(IconName::Plus))
-                        .tooltip(language::text(cx, "settings.appearance.theme.size_bigger"))
-                        .disabled(size >= interface_size::MAX)
-                        .on_click(move |_, _, cx| {
-                            themes::set_interface_size(interface_size::bigger(size), cx)
-                        }),
-                )
-                .when(size != interface_size::DEFAULT, |d| {
-                    d.child(
-                        Button::new("interface-reset")
-                            .small()
+            })
+            .child(
+                h_flex()
+                    .gap_1()
+                    .p_0p5()
+                    .rounded_lg()
+                    .bg(ui::well())
+                    .border_1()
+                    .border_color(ui::border())
+                    .child(
+                        Button::new("interface-smaller")
+                            .xsmall()
                             .ghost()
-                            .label(language::text(cx, "settings.appearance.theme.size_reset"))
-                            .on_click(|_, _, cx| {
-                                themes::set_interface_size(interface_size::DEFAULT, cx)
+                            .icon(Icon::new(IconName::Minus))
+                            .tooltip(language::text(cx, "settings.appearance.theme.size_smaller"))
+                            .disabled(size <= interface_size::MIN)
+                            .on_click(move |_, _, cx| {
+                                themes::set_interface_size(interface_size::smaller(size), cx)
                             }),
                     )
-                })
-                .child(
-                    div()
-                        .pl_2()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(ui::faint())
-                        .child(keys),
-                ),
-        )
-        .child(
-            div()
-                .w(rems(44. / 16.))
-                .text_right()
-                .text_size(ui::code_rems(14.))
-                .font_family(ui::mono())
-                .text_color(ui::fg())
-                .child(format!("{size}%")),
-        )
+                    .child(
+                        div()
+                            .w(rems(48. / 16.))
+                            .text_center()
+                            .text_size(ui::code_rems(13.))
+                            .font_family(ui::mono())
+                            .text_color(ui::fg())
+                            .child(format!("{size}%")),
+                    )
+                    .child(
+                        Button::new("interface-bigger")
+                            .xsmall()
+                            .ghost()
+                            .icon(Icon::new(IconName::Plus))
+                            .tooltip(language::text(cx, "settings.appearance.theme.size_bigger"))
+                            .disabled(size >= interface_size::MAX)
+                            .on_click(move |_, _, cx| {
+                                themes::set_interface_size(interface_size::bigger(size), cx)
+                            }),
+                    ),
+            ),
+    )
 }
 
 fn theme_card(

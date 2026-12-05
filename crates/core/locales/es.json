@@ -232,6 +232,7 @@
   "settings.general.bug_report.copy": "Copiar reporte",
   "settings.general.bug_report.copied": "Copiado",
   "settings.general.bug_report.open_tracker": "Abrir el gestor de issues",
+  "settings.general.bug_report.project": "Proyecto afectado",
   "settings.keyboard.section": "Teclado",
   "settings.keyboard.search": "Buscar atajos…",
   "settings.keyboard.vim_keys": "Teclas de Vim",

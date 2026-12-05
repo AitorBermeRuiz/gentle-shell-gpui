@@ -5,11 +5,10 @@
 use gentle_core::chat_width::ChatWidth;
 use gentle_core::input_style::InputStyle;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
 use super::SettingsView;
-use super::layout::section;
+use super::layout::{section, setting};
 use crate::features::session::{chat_width, input_style};
 use crate::shared::{language, ui};
 
@@ -46,39 +45,19 @@ impl SettingsView {
             IconName::MessageSquare,
             language::text(cx, "settings.appearance.composer.section"),
         )
-        .child(
-            h_flex()
-                .pt_2()
-                .gap_3()
-                .items_center()
-                .child(
-                    div()
-                        .w(rems(120. / 16.))
-                        .flex_shrink_0()
-                        .text_xs()
-                        .text_color(ui::muted())
-                        .child(language::text(
-                            cx,
-                            "settings.appearance.composer.input_style",
-                        )),
-                )
-                .child(ui::segmented(
-                    "input-style",
-                    &labels,
-                    InputStyle::ALL.iter().position(|s| *s == current),
-                    cx.listener(|_, index: &usize, _, cx| {
-                        input_style::set_style(InputStyle::ALL[*index], cx);
-                        cx.notify();
-                    }),
-                )),
-        )
-        .child(
-            div()
-                .pt_2()
-                .text_xs()
-                .text_color(ui::faint())
-                .child(language::text(cx, summary_key(current))),
-        )
+        .child(setting(
+            language::text(cx, "settings.appearance.composer.input_style"),
+            Some(language::text(cx, summary_key(current)).into()),
+            ui::segmented(
+                "input-style",
+                &labels,
+                InputStyle::ALL.iter().position(|s| *s == current),
+                cx.listener(|_, index: &usize, _, cx| {
+                    input_style::set_style(InputStyle::ALL[*index], cx);
+                    cx.notify();
+                }),
+            ),
+        ))
         .child(self.chat_width_row(cx))
     }
 
@@ -93,36 +72,18 @@ impl SettingsView {
             ChatWidth::Reading => "settings.appearance.composer.width_summary_reading",
             ChatWidth::Full => "settings.appearance.composer.width_summary_full",
         };
-        v_flex()
-            .child(
-                h_flex()
-                    .pt_3()
-                    .gap_3()
-                    .items_center()
-                    .child(
-                        div()
-                            .w(rems(120. / 16.))
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(ui::muted())
-                            .child(language::text(cx, "settings.appearance.composer.width")),
-                    )
-                    .child(ui::segmented(
-                        "chat-width",
-                        &labels,
-                        ChatWidth::ALL.iter().position(|w| *w == current),
-                        cx.listener(|_, index: &usize, _, cx| {
-                            chat_width::set_width(ChatWidth::ALL[*index], cx);
-                            cx.notify();
-                        }),
-                    )),
-            )
-            .child(
-                div()
-                    .pt_2()
-                    .text_xs()
-                    .text_color(ui::faint())
-                    .child(language::text(cx, summary)),
-            )
+        setting(
+            language::text(cx, "settings.appearance.composer.width"),
+            Some(language::text(cx, summary).into()),
+            ui::segmented(
+                "chat-width",
+                &labels,
+                ChatWidth::ALL.iter().position(|w| *w == current),
+                cx.listener(|_, index: &usize, _, cx| {
+                    chat_width::set_width(ChatWidth::ALL[*index], cx);
+                    cx.notify();
+                }),
+            ),
+        )
     }
 }

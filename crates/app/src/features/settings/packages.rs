@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::claude::forget_claude_auth;
-use super::layout::{row, section};
+use super::layout::{Tone, note, row, section, setting};
 use super::snapshot::Snapshot;
 use super::{SettingsEvent, SettingsView};
 use crate::features::updates::status::Words;
@@ -122,55 +122,38 @@ impl SettingsView {
             language::text(cx, "settings.extensions.section"),
         )
         .when(available > 0, |d| {
-            d.child(
-                h_flex()
-                    .gap_2()
-                    .px_2()
-                    .pb_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(ui::accent())
-                            .child(if available == 1 {
-                                language::text(cx, "settings.extensions.one_update")
-                            } else {
-                                format!(
-                                    "{available} {}",
-                                    language::text(cx, "settings.extensions.updates")
-                                )
-                            }),
+            d.child(setting(
+                if available == 1 {
+                    language::text(cx, "settings.extensions.one_update")
+                } else {
+                    format!(
+                        "{available} {}",
+                        language::text(cx, "settings.extensions.updates")
                     )
-                    .when(offer_update, |d| {
-                        d.child(
-                            Button::new("update-packages")
-                                .xsmall()
-                                .ghost()
-                                .icon(Icon::new(IconName::ArrowUp))
-                                .label(language::text(cx, "settings.extensions.update_packages"))
-                                .tooltip("gentle-shell update --extensions")
-                                .disabled(self.package.running.is_some() || updating_shell)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.run_package("update", "--extensions".into(), cx)
-                                })),
-                        )
-                    }),
-            )
+                },
+                None,
+                h_flex().when(offer_update, |d| {
+                    d.child(
+                        Button::new("update-packages")
+                            .small()
+                            .ghost()
+                            .icon(Icon::new(IconName::ArrowUp))
+                            .label(language::text(cx, "settings.extensions.update_packages"))
+                            .tooltip("gentle-shell update --extensions")
+                            .disabled(self.package.running.is_some() || updating_shell)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.run_package("update", "--extensions".into(), cx)
+                            })),
+                    )
+                }),
+            ))
         })
         .children(
             updates
                 .and_then(|status| {
                     crate::features::updates::status::packages_note(status, available, &words)
                 })
-                .map(|note| {
-                    div()
-                        .px_2()
-                        .pb_1()
-                        .text_xs()
-                        .text_color(ui::muted())
-                        .child(note)
-                }),
+                .map(|text| div().pb_2().child(note(Tone::Info, text))),
         )
         .children(s.packages.iter().enumerate().map(|(i, p)| {
             let source = p.source.clone();

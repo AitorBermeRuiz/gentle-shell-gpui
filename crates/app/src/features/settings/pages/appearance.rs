@@ -8,7 +8,7 @@ use gpui_kit::*;
 
 use super::super::{
     SettingsView,
-    layout::{or_dash, row, section},
+    layout::{Tone, note, or_dash, row, section},
     navigation::SettingsPage,
     snapshot::Snapshot,
 };
@@ -66,11 +66,8 @@ fn terminal(snapshot: &Snapshot, cx: &mut Context<SettingsView>) -> Div {
         language::text(cx, "settings.appearance.terminal.banner"),
         banner,
     ))
-    .child(
-        div()
-            .pt_2()
-            .text_xs()
-            .text_color(ui::faint())
-            .child(language::text(cx, "settings.appearance.terminal.note")),
-    )
+    .child(div().pt_2().child(note(
+        Tone::Info,
+        language::text(cx, "settings.appearance.terminal.note"),
+    )))
 }

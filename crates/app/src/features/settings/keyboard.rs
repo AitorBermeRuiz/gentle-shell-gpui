@@ -9,7 +9,7 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::layout::section;
+use super::layout::{Tone, actions, note, row, section, section_described, setting, switch};
 use super::{SettingsEvent, SettingsView};
 use crate::shared::{keymap, language, ui, vim_keys};
 
@@ -185,68 +185,40 @@ impl SettingsView {
         let path = keymap::path()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| language::text(cx, "settings.keyboard.no_data_folder"));
-        let toggle = vec![
-            language::text(cx, "settings.toggle.off"),
-            language::text(cx, "settings.toggle.on"),
-        ];
         section(
             IconName::Keyboard,
             language::text(cx, "settings.keyboard.section"),
         )
+        .child(setting(
+            language::text(cx, "settings.keyboard.vim_keys"),
+            Some(language::text(cx, "settings.keyboard.vim_hint").into()),
+            switch(
+                "vim-keys",
+                enabled,
+                cx.listener(|_, on: &bool, _, cx| vim_keys::set_enabled(*on, cx)),
+            ),
+        ))
+        .child(row(
+            language::text(cx, "settings.keyboard.keymap_file"),
+            path,
+        ))
         .child(
-            h_flex()
-                .pt_2()
-                .gap_3()
-                .items_center()
-                .child(
-                    div()
-                        .w(rems(120. / 16.))
-                        .flex_shrink_0()
-                        .text_xs()
-                        .text_color(ui::muted())
-                        .child(language::text(cx, "settings.keyboard.vim_keys")),
-                )
-                .child(ui::segmented(
-                    "vim-keys",
-                    &toggle,
-                    Some(usize::from(enabled)),
-                    cx.listener(|_, index: &usize, _, cx| {
-                        vim_keys::set_enabled(*index == 1, cx);
-                    }),
-                )),
-        )
-        .child(
-            div()
-                .pt_2()
-                .text_xs()
-                .text_color(ui::faint())
-                .child(language::text(cx, "settings.keyboard.vim_hint")),
-        )
-        .child(
-            div()
-                .pt_3()
-                .text_xs()
-                .text_color(ui::muted())
-                .child(language::text(cx, "settings.keyboard.keymap_file")),
-        )
-        .child(div().text_xs().text_color(ui::faint()).child(path))
-        .child(
-            h_flex()
-                .pt_2()
-                .gap_2()
-                .child(
-                    Button::new("settings-open-keymap")
-                        .ghost()
-                        .small()
-                        .label(language::text(cx, "settings.keyboard.open_keymap"))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenKeymap))),
-                )
+            actions()
                 .child(
                     Button::new("settings-reload-keymap")
                         .ghost()
                         .small()
+                        .icon(Icon::new(IconName::RefreshCw))
                         .label(language::text(cx, "settings.keyboard.reload_keymap"))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ReloadKeymap))),
+                )
+                .child(
+                    Button::new("settings-open-keymap")
+                        .primary()
+                        .small()
+                        .icon(Icon::new(IconName::ExternalLink))
+                        .label(language::text(cx, "settings.keyboard.open_keymap"))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenKeymap))),
                 ),
         )
     }
@@ -267,15 +239,10 @@ impl SettingsView {
                     .matches(&self.keymap.query)
             })
             .collect();
-        let mut body = section(
+        let mut body = section_described(
             IconName::Command,
             language::text(cx, "settings.keyboard.shortcuts.section"),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(ui::faint())
-                .child(language::text(cx, "settings.keyboard.shortcuts.note")),
+            language::text(cx, "settings.keyboard.shortcuts.note"),
         )
         .child(
             div().pt_2().child(
@@ -286,32 +253,19 @@ impl SettingsView {
         );
         if let Some(error) = &self.keymap.error {
             body = body.child(
-                h_flex()
+                v_flex()
                     .pt_2()
-                    .gap_2()
-                    .items_start()
+                    .child(note(Tone::Danger, error.clone()))
                     .child(
-                        Icon::new(IconName::CircleAlert)
-                            .xsmall()
-                            .text_color(ui::danger()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(ui::danger())
-                            .child(error.clone()),
-                    )
-                    .child(
-                        Button::new("shortcuts-open-keymap")
-                            .ghost()
-                            .xsmall()
-                            .flex_none()
-                            .label(language::text(cx, "settings.keyboard.open_keymap"))
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenKeymap)),
-                            ),
+                        actions().mt_2().child(
+                            Button::new("shortcuts-open-keymap")
+                                .ghost()
+                                .small()
+                                .label(language::text(cx, "settings.keyboard.open_keymap"))
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenKeymap)),
+                                ),
+                        ),
                     ),
             );
         }
@@ -319,13 +273,10 @@ impl SettingsView {
             body = body.child(self.capture_panel(capture, cx));
         }
         if rows.is_empty() {
-            return body.child(
-                div()
-                    .py_4()
-                    .text_sm()
-                    .text_color(ui::muted())
-                    .child(language::text(cx, "settings.keyboard.no_match")),
-            );
+            return body.child(div().pt_2().child(note(
+                Tone::Info,
+                language::text(cx, "settings.keyboard.no_match"),
+            )));
         }
         body.child(
             v_flex()
@@ -359,24 +310,7 @@ impl SettingsView {
                 }),
             )
             .when_some(capture.conflict.clone(), |panel, conflict| {
-                panel.child(
-                    h_flex()
-                        .gap_2()
-                        .items_start()
-                        .child(
-                            Icon::new(IconName::TriangleAlert)
-                                .xsmall()
-                                .text_color(ui::warning()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_xs()
-                                .text_color(ui::warning())
-                                .child(conflict),
-                        ),
-                )
+                panel.child(note(Tone::Warning, conflict))
             })
             .child(
                 h_flex()
