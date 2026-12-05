@@ -721,6 +721,7 @@
   "session.view.copied": "Copiado al portapapeles.",
   "session.view.copy": "Copiar",
   "session.view.copy_answer": "Copiar la respuesta",
+  "session.view.copy_link": "Copiar la dirección del enlace",
   "session.view.copy_message": "Copiar el mensaje",
   "session.view.could_not_start": "No se pudo iniciar gentle-shell",
   "session.view.done": "Listo",

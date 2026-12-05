@@ -34,6 +34,7 @@ mod composer;
 mod dialogs;
 mod effort;
 mod history_picker;
+mod links;
 mod live;
 mod model_picker;
 mod path_menu;
@@ -493,6 +494,7 @@ impl SessionView {
                         source,
                     )
                     .selectable(true)
+                    .on_link_click(links::on_link_click(cx.entity().downgrade()))
                     .style(ui::prose_style())
                     .list_style(ui::prose_list_style())
                     .image_source(move |uri| {
@@ -653,6 +655,7 @@ impl SessionView {
                 column = column.child(
                     TextView::new(state)
                         .selectable(true)
+                        .on_link_click(links::on_link_click(cx.entity().downgrade()))
                         .style(ui::prose_style())
                         .list_style(ui::prose_list_style())
                         .code_block_actions(|block, _, cx| native_code_header(block, cx))
@@ -2765,6 +2768,7 @@ impl Render for SessionView {
                 d.children(self.render_todo_panel(rem_size, false, cx))
             })
             .children(self.genui.render_pinned(cx))
+            .children(self.render_link_menu())
     }
 }
 

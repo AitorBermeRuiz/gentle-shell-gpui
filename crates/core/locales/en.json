@@ -721,6 +721,7 @@
   "session.view.copied": "Copied to the clipboard.",
   "session.view.copy": "Copy",
   "session.view.copy_answer": "Copy answer",
+  "session.view.copy_link": "Copy link address",
   "session.view.copy_message": "Copy message",
   "session.view.could_not_start": "Could not start gentle-shell",
   "session.view.done": "Done",
