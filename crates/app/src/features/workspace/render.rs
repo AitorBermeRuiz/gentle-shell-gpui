@@ -449,8 +449,6 @@ impl Render for Workspace {
             .relative()
             .left(px(shake_x))
             .top(px(shake_y))
-            // The theme's backdrop, first so everything draws over it.
-            .children(crate::shared::backdrop::layer(window, cx))
             .child(
                 TitleBar::new()
                     // Linux draws its own close button, which would remove
