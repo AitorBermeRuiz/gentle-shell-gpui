@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gentle_core::fonts::{self, MAX_SIZE, MIN_SIZE};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
@@ -609,21 +609,34 @@ impl SettingsView {
     /// has no size of its own (Interface size, the zoom, sets it), so its row
     /// keeps the column empty to line the pickers up.
     fn size_field(&self, slot: FontSlot) -> Div {
-        let column = h_flex()
-            .w(rems(72. / 16.))
-            .flex_shrink_0()
-            .gap_1()
-            .items_center();
+        let column = h_flex().w(rems(80. / 16.)).flex_shrink_0().items_center();
         if !slot.has_size() {
             return column;
         }
         let input = &self.fonts.sizes[slot_index(slot)];
         let invalid = parse_size(&self.fonts.texts[slot_index(slot)]) == SizeInput::Invalid;
-        column
-            .child(div().w(rems(56. / 16.)).child(
-                super::layout::field(Input::new(input).appearance(false).small(), invalid).px_2(),
-            ))
-            .child(div().text_xs().text_color(ui::muted()).child("px"))
+        // The unit sits inside the field, so the digits keep its width.
+        column.child(
+            super::layout::field(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(rems(28. / 16.))
+                            .child(Input::new(input).appearance(false).small()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(ui::faint())
+                            .child("px"),
+                    ),
+                invalid,
+            )
+            .px_2(),
+        )
     }
 
     fn font_picker(&self, slot: FontSlot, cx: &mut Context<Self>) -> impl IntoElement {
@@ -637,7 +650,8 @@ impl SettingsView {
         let label = current.clone().unwrap_or_else(|| default_label(slot, cx));
         let trigger = Button::new(SharedString::from(format!("font-{}", slot.key())))
             .small()
-            .ghost()
+            .outline()
+            .w_full()
             .label(label)
             .text_color(if current.is_some() {
                 ui::fg()
