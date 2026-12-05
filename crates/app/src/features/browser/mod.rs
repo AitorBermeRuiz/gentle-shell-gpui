@@ -228,7 +228,7 @@ pub fn popovers_open(cx: &App) -> bool {
 // The native web view, one module per system with the same interface:
 // `host` (the window to build in, taken during a frame), `NativeView::{new,
 // place, load_url, reload}`, plus `pump` for a toolkit loop GPUI doesn't run
-// (`NEEDS_PUMP`).
+// (`NEEDS_PUMP`) and `page_focused` for how often it runs.
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod native;
@@ -244,6 +244,17 @@ mod native;
 /// alive while it is in the background.
 const PUMP_EVERY: Duration = Duration::from_millis(16);
 const PUMP_IDLE: Duration = Duration::from_millis(100);
+
+/// The wait before the next pump: the app is in front while one of its
+/// windows is active or a page holds the keyboard (GPUI counts a window as
+/// inactive once its page takes the keyboard, so scrolling would crawl).
+fn pump_interval(app_active: bool, page_focused: bool) -> Duration {
+    if app_active || page_focused {
+        PUMP_EVERY
+    } else {
+        PUMP_IDLE
+    }
+}
 
 /// `bounds` (window coordinates) as `wry` takes them.
 #[cfg(target_os = "macos")]
@@ -1236,8 +1247,20 @@ mod tests {
     use gpui_kit::{KeyBinding, TestAppContext};
 
     use super::{
-        BrowserPanel, CONTEXT, CanvasNotice, RestoreCard, canvas_notice, design_slug, host_label,
+        BrowserPanel, CONTEXT, CanvasNotice, PUMP_EVERY, PUMP_IDLE, RestoreCard, canvas_notice,
+        design_slug, host_label, pump_interval,
     };
+
+    /// A page holding the keyboard keeps the pump at a display frame even
+    /// though GPUI reports no active window; only an app in the background
+    /// (no active window, no focused page) idles.
+    #[test]
+    fn pump_stays_fast_while_a_page_has_the_keyboard() {
+        assert_eq!(pump_interval(false, true), PUMP_EVERY);
+        assert_eq!(pump_interval(true, false), PUMP_EVERY);
+        assert_eq!(pump_interval(true, true), PUMP_EVERY);
+        assert_eq!(pump_interval(false, false), PUMP_IDLE);
+    }
 
     /// Esc on a maximized card restores it and goes no further; on a card
     /// at its size it goes on to the window (whose Esc closes a screen).
