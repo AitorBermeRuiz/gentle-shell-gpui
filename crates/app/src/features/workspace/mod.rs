@@ -53,6 +53,7 @@ mod actions;
 mod badge;
 mod closed;
 mod commands;
+mod floating_terminal;
 pub(crate) mod last_tab;
 mod layout;
 mod leader;
@@ -73,6 +74,8 @@ mod tab_panel;
 mod tabs;
 mod view;
 mod which_key;
+#[cfg(all(test, unix))]
+pub(crate) use view::tests::{isolated_with_shell, settings_capture_window};
 
 use menu::{OpenMenu, WorkspaceRename};
 
@@ -88,6 +91,7 @@ actions!(
     [
         NewTab,
         NewTerminalTab,
+        ToggleFloatingTerminal,
         NewCanvasTab,
         CloseTab,
         NextTab,
@@ -506,6 +510,7 @@ pub struct Workspace {
     panes: HashMap<PaneId, Pane>,
     next_id: usize,
     overlay: Option<(Overlay, Subscription)>,
+    floating_terminal: Option<floating_terminal::FloatingTerminal>,
     /// Agent panes last told their web views may show (see
     /// `sync_web_views`).
     web_shown: std::collections::HashSet<PaneId>,
@@ -745,6 +750,7 @@ impl Workspace {
             panes: HashMap::new(),
             next_id: 0,
             overlay: None,
+            floating_terminal: None,
             web_shown: Default::default(),
             sidebar: None,
             sidebar_cwd: None,

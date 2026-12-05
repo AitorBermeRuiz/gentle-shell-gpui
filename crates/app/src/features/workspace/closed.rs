@@ -472,6 +472,7 @@ mod tests {
                     panes: HashMap::new(),
                     next_id: 3,
                     overlay: None,
+                    floating_terminal: None,
                     web_shown: Default::default(),
                     sidebar: None,
                     sidebar_cwd: None,

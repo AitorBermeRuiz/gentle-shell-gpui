@@ -140,7 +140,11 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.pane_mode || self.overlay.is_some() || window.has_pending_keystrokes() {
+        if self.pane_mode
+            || self.overlay.is_some()
+            || self.floating_terminal_visible()
+            || window.has_pending_keystrokes()
+        {
             return;
         }
         // `"leader": null`: the keystroke reaches the focused view untouched.
