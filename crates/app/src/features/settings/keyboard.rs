@@ -289,6 +289,7 @@ impl SettingsView {
         let keys = capture.keys.clone();
         let action = capture.action.clone();
         v_flex()
+            .debug_selector(|| "shortcut-capture".into())
             .mt_2()
             .p_3()
             .gap_2()
@@ -346,7 +347,7 @@ impl SettingsView {
             )
     }
 
-    fn shortcut_row(&self, row: ActionRow, cx: &mut Context<Self>) -> Div {
+    fn shortcut_row(&self, row: ActionRow, cx: &mut Context<Self>) -> Stateful<Div> {
         let action = row.action.clone();
         let id = move |what: &str| ElementId::Name(format!("shortcut-{what}-{action}").into());
         let capturing = self
@@ -386,18 +387,30 @@ impl SettingsView {
         };
         let reset_row = row.clone();
         let unbind_row = row.clone();
+        let change_row = row.clone();
         let customized = row.customized;
         let bound = !row.keys.is_empty();
         // One line per action: its name (and the id under it), its keys, and
         // its tools as quiet icons; the row lights up under the mouse, and
-        // the one waiting for keys is edged with the accent.
+        // a click anywhere on it (as on the pencil) waits for new keys, edged
+        // with the accent while it does.
         h_flex()
+            .id(id("row"))
+            .debug_selector({
+                let action = row.action.clone();
+                move || format!("shortcut-row-{action}")
+            })
             .px_3()
             .py_2()
             .gap_4()
             .items_center()
             .rounded_lg()
             .border_1()
+            .cursor_pointer()
+            .on_click(cx.listener({
+                let row = row.clone();
+                move |this, _, _, cx| this.start_capture(&row, cx)
+            }))
             .map(|r| {
                 if capturing {
                     r.bg(ui::accent().opacity(0.08))
@@ -465,11 +478,16 @@ impl SettingsView {
                             .icon(Icon::new(IconName::Pencil))
                             .tooltip(language::text(cx, "settings.keyboard.shortcuts.change"))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.start_capture(&row, cx);
+                                cx.stop_propagation();
+                                this.start_capture(&change_row, cx);
                             })),
                     )
                     .child(
                         ActionButton::new(id("reset"))
+                            .debug_selector({
+                                let action = row.action.clone();
+                                move || format!("shortcut-reset-{action}")
+                            })
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Undo2))
@@ -480,6 +498,7 @@ impl SettingsView {
                                 language::text(cx, "settings.keyboard.shortcuts.reset_tooltip")
                             ))
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
                                 this.save_keymap_edit(&reset_row.action, Edit::Reset, cx);
                             })),
                     )
@@ -495,6 +514,7 @@ impl SettingsView {
                                 language::text(cx, "settings.keyboard.shortcuts.unbind_tooltip")
                             ))
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
                                 this.save_keymap_edit(&unbind_row.action, Edit::Unbind, cx);
                             })),
                     ),

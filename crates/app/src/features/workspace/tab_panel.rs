@@ -1239,6 +1239,48 @@ pub(super) mod tests {
         assert!(!drawn(cx, "settings-breadcrumb"));
     }
 
+    /// A click anywhere on a shortcut's row waits for its new keys, as the
+    /// pencil does; a disabled tool in the row keeps its click.
+    #[gpui::test]
+    fn clicking_a_shortcut_row_starts_changing_it(cx: &mut TestAppContext) {
+        let captured = Rc::new(RefCell::new(None));
+        let out = captured.clone();
+        with_workspace(cx, vec![space_with("A", &[1])], 0, move |ws, window, cx| {
+            crate::shared::themes::init(cx);
+            ws.open_settings(window, cx);
+            let Some((Overlay::Settings(view), _)) = &ws.overlay else {
+                panic!("Configuration must open from the workspace");
+            };
+            *out.borrow_mut() = Some(view.clone());
+        });
+        let view = captured.borrow_mut().take().unwrap();
+        let shown = view.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Shown(shown));
+        cx.simulate_resize(size(px(1200.), px(800.)));
+        draw(cx);
+        let click = |cx: &mut VisualTestContext, selector: &'static str| {
+            let at = cx.debug_bounds(selector).expect(selector).center();
+            cx.simulate_click(at, Modifiers::default());
+            draw(cx);
+        };
+        click(cx, "settings-nav-keyboard");
+        click(cx, "settings-nav-keyboard-shortcuts");
+        assert!(cx.debug_bounds("shortcut-capture").is_none());
+
+        // Reset is off for a shortcut nobody changed: its click goes nowhere.
+        click(cx, "shortcut-reset-gentle::ActivateTab1");
+        assert!(
+            cx.debug_bounds("shortcut-capture").is_none(),
+            "a disabled tool's click must not reach the row"
+        );
+
+        click(cx, "shortcut-row-gentle::ActivateTab1");
+        assert!(
+            cx.debug_bounds("shortcut-capture").is_some(),
+            "the row waits for keys"
+        );
+    }
+
     /// Showing another tab remembers the one shown before; showing the same
     /// tab again changes nothing.
     #[test]

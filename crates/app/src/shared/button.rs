@@ -346,6 +346,11 @@ impl RenderOnce for ActionButton {
                         d.on_click(move |event, window, cx| handler(event, window, cx))
                     })
             })
+            // A button that can't act still owns its clicks: they don't
+            // fall through to a clickable row or card behind it.
+            .when(!interactive, |d| {
+                d.on_click(|_, _, cx| cx.stop_propagation())
+            })
             .when(self.disabled, |d| d.opacity(0.45))
             .when_some(tooltip, |d, text| {
                 d.tooltip(move |window, cx| ui::tooltip(text.clone()).build(window, cx))
