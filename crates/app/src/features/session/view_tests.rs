@@ -6331,6 +6331,51 @@ fn copying_an_answer_selection_says_so(cx: &mut TestAppContext) {
     assert_eq!(warnings(cx), 2);
 }
 
+/// A link in an answer copies its address from its right-click menu, with
+/// nothing selected and without opening it; a click still opens it.
+#[gpui::test]
+fn a_link_in_an_answer_copies_its_address(cx: &mut TestAppContext) {
+    use gentle_core::transcript::{Block, Item};
+
+    let (view, cx) = rooted_tab(cx);
+    view.update_in(cx, |view, _, cx| {
+        view.transcript.items.push(Item::Assistant {
+            blocks: vec![Block::Text(
+                "[Read the guide](https://example.com/guide) first".into(),
+            )],
+            streaming: false,
+            error: None,
+        });
+        view.sync_view(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    let answer = cx.debug_bounds("answer-0-0").expect("the answer is drawn");
+    let link = point(answer.left() + px(12.), answer.top() + px(8.));
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("before".into()));
+
+    cx.simulate_mouse_down(link, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(link, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("https://example.com/guide"));
+    assert_eq!(cx.opened_url(), None, "the menu doesn't open the link");
+    assert!(view.read_with(cx, |view, _| view.live.link_menu.is_none()));
+
+    cx.simulate_click(link, Modifiers::none());
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://example.com/guide")
+    );
+}
+
 /// A path in an answer keeps its own right-click menu while text is
 /// selected: the click on it opens the path's menu, not the answer's Copy.
 #[gpui::test]
