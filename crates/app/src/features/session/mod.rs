@@ -20,6 +20,7 @@ mod agents;
 mod agents_dock;
 mod attachments;
 pub(crate) mod builtins;
+pub mod chat_width;
 mod events;
 mod fork;
 pub mod input_style;
@@ -466,6 +467,8 @@ impl SessionView {
             cx.observe_global::<crate::shared::themes::Themes>(|this, cx| this.redraw_diagrams(cx)),
             // Configuration › Appearance › Input style changed: draw in it.
             input_style::follow(cx),
+            // Configuration › Appearance › Conversation width changed.
+            chat_width::follow(cx),
             // Configuration › Appearance › Task list changed: show it so.
             todo_style::follow(cx),
             // Thinking shown or hidden (the effort card): every tab follows.

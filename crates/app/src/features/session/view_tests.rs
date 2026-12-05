@@ -6267,6 +6267,55 @@ fn a_path_the_agent_just_wrote_shows_in_its_answer(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// At full width the conversation and the composer take the pane's room
+/// instead of the reading column's; back at reading width they narrow again.
+#[gpui::test]
+fn full_width_gives_the_conversation_the_pane(cx: &mut TestAppContext) {
+    use gentle_core::chat_width::ChatWidth;
+    use gentle_core::transcript::{Block, Item};
+
+    let (view, cx) = rooted_tab(cx);
+    cx.simulate_resize(gpui_kit::size(px(1600.), px(900.)));
+    view.update_in(cx, |view, _, cx| {
+        view.transcript.items.push(Item::Assistant {
+            blocks: vec![Block::Text("a long answer ".repeat(80))],
+            streaming: false,
+            error: None,
+        });
+        view.transcript.touch_all();
+        view.sync_view(cx);
+    });
+    let widths = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let answer = cx
+            .debug_bounds("answer-0-0")
+            .expect("the answer")
+            .size
+            .width;
+        let pane = cx
+            .debug_bounds(super::view::DROP_TARGET)
+            .expect("the tab")
+            .size
+            .width;
+        (answer, pane)
+    };
+    let (reading, pane) = widths(cx);
+    assert!(reading <= px(760.), "the reading column: {reading:?}");
+
+    cx.update(|_, cx| super::chat_width::set_test_width(ChatWidth::Full, cx));
+    let (full, _) = widths(cx);
+    assert!(
+        full > px(1400.) && full < pane,
+        "the pane less its margins: {full:?}"
+    );
+
+    cx.update(|_, cx| super::chat_width::set_test_width(ChatWidth::Reading, cx));
+    assert_eq!(widths(cx).0, reading);
+}
+
 /// Hidden, thinking leaves no header in the conversation, the answer stays,
 /// and the choice applies at once to what is already shown.
 #[gpui::test]

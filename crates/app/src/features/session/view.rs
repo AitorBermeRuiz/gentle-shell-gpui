@@ -115,11 +115,12 @@ fn composer_gutter(narrow: bool) -> Rems {
 }
 
 /// The composer's width in a pane `pane` px wide: the pane less its gutters
-/// (see [`composer_gutter`]), up to `COMPOSER_MAX`.
-fn composer_width(pane: f32, rem_size: Pixels) -> Pixels {
+/// (see [`composer_gutter`]), up to `max` (the reading width's
+/// `COMPOSER_MAX`, or none at full width: [`super::chat_width`]).
+fn composer_width(pane: f32, rem_size: Pixels, max: Option<Rems>) -> Pixels {
     let narrow = pane < f32::from(rems(NARROW / 16.).to_pixels(rem_size));
     let gutter = f32::from(composer_gutter(narrow).to_pixels(rem_size));
-    let max = f32::from(rems(COMPOSER_MAX / 16.).to_pixels(rem_size));
+    let max = max.map_or(f32::INFINITY, |max| f32::from(max.to_pixels(rem_size)));
     px((pane - 2. * gutter).min(max).max(0.))
 }
 
@@ -2499,7 +2500,9 @@ impl SessionView {
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .max_w(rems(760. / 16.))
+                    // The reading width, or the pane's (Configuration ›
+                    // Appearance › Conversation width).
+                    .when_some(super::chat_width::cap(760., cx), |d, max| d.max_w(max))
                     .map(|d| if narrow { d.px_3() } else { d.px_6() })
                     // The column's top padding before each row.
                     .when(!tight, |d| d.pt(rems(24. / 16.)))
@@ -2725,7 +2728,9 @@ impl Render for SessionView {
                                 .relative()
                                 .flex_1()
                                 .min_w_0()
-                                .max_w(rems(COMPOSER_MAX / 16.))
+                                .when_some(super::chat_width::cap(COMPOSER_MAX, cx), |d, max| {
+                                    d.max_w(max)
+                                })
                                 .gap_1p5()
                                 .when(todo_look == TodoStyle::Card && !surface_open, |d| {
                                     d.children(self.render_todo_card(cx))

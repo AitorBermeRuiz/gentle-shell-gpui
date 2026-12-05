@@ -299,6 +299,8 @@ Ctrl+C also stops a running turn or `!command` at once, as ⌘. does, and never 
 
 The composer comes in five input styles, in **Configuration → Appearance → Composer**, for every tab at once: **Card** (a floating card with its controls inside, folder and branch below), **Bar** (docked across the pane on a hairline: flat model and effort chips, the folder and branch in one row under the text, a ↵ keycap or a **Stop · esc** button at its end), **Prompt** (a framed `❯` line in the code font over a terminal status strip along the pane's bottom edge: the rose, model, effort, folder, branch, cost and `↵ send` / `esc stop` in segments), **Pill** (one rounded pill with attach, text and send on the same line) and **Soft** (a soft rounded box: the text on top, then a row with a round **+**, the model and a filled send button; folder and branch below).
 
+Beside it, **Conversation width** keeps the conversation and the composer in a centered **Reading** column (the default) or lets them take the **Full** pane, less a small margin: opening a side panel narrows them and closing it gives the room back; the text size stays the same. Saved as `chatWidth`.
+
 <details>
 <summary><kbd>More</kbd> <strong>Slash commands, context and effort</strong></summary>
 

@@ -951,7 +951,9 @@ impl SessionView {
         let main = v_flex()
             .w_full()
             .min_w_0()
-            .max_w(rems(COMPOSER_MAX / 16.))
+            .when_some(super::super::chat_width::cap(COMPOSER_MAX, cx), |d, max| {
+                d.max_w(max)
+            })
             .gap_1p5()
             .children(self.render_history_picker(cx))
             .children(self.render_slash_menu(cx))

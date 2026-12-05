@@ -239,7 +239,9 @@ impl SessionView {
             ui::card()
                 .debug_selector(|| "todo-board".into())
                 .w_full()
-                .max_w(rems(720. / 16.))
+                .when_some(super::super::chat_width::cap(720., cx), |d, max| {
+                    d.max_w(max)
+                })
                 .mb_2()
                 .child(self.board_header(cx))
                 .children(body)
@@ -358,7 +360,8 @@ impl SessionView {
         let agents = self.board_agents(cx);
         let jobs = self.board_jobs(cx);
         let files = self.board_files(cx);
-        let two = f32::from(super::composer_width(self.pane_width.get(), rem_size))
+        let max = super::super::chat_width::cap(super::COMPOSER_MAX, cx);
+        let two = f32::from(super::composer_width(self.pane_width.get(), rem_size, max))
             >= f32::from(rems(TWO_COLUMNS / 16.).to_pixels(rem_size));
         let split = two
             && (todos.is_some() || agents.is_some())
