@@ -158,6 +158,7 @@ impl Workspace {
         if self.leader.is_some()
             || self.pane_mode
             || self.overlay.is_some()
+            || self.floating_terminal_visible()
             || window.has_pending_keystrokes()
         {
             return false;

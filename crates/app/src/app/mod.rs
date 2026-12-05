@@ -533,6 +533,7 @@ pub fn keymap_template(leader: &Option<String>, cx: &App) -> String {
 crate::app::shortcuts::define_shortcuts! {
     bind_app_shortcuts, shortcut_catalog;
     ("Workspaces & tabs", "New agent tab", if cfg!(target_os = "macos") { "cmd-t" } else { "ctrl-t" }, NewTab, None),
+    ("Workspaces & tabs", "Toggle floating terminal", "ctrl-`", workspace::ToggleFloatingTerminal, None),
     ("Workspaces & tabs", "New terminal tab", if cfg!(target_os = "macos") { "cmd-shift-t" } else { "ctrl-shift-t" }, NewTerminalTab, None),
     ("Workspaces & tabs", "New canvas tab", if cfg!(target_os = "macos") { "cmd-shift-e" } else { "ctrl-alt-shift-e" }, NewCanvasTab, None),
     ("Workspaces & tabs", "Close pane", if cfg!(target_os = "macos") { "cmd-w" } else { "ctrl-w" }, ClosePane, None),
@@ -682,6 +683,24 @@ mod tests {
     use gpui_kit::{KeyBinding, OperatingSystem, TestAppContext};
 
     gpui_kit::actions!(keymap_test, [Probe]);
+
+    #[gpui::test]
+    fn floating_terminal_toggle_uses_the_live_shortcut_table(cx: &mut TestAppContext) {
+        let action = "gentle::ToggleFloatingTerminal";
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            for (file, keys) in [
+                ("{}", "ctrl-`"),
+                (r#"{"bindings":[{"keys":"ctrl-`","action":null},{"keys":"ctrl-alt-y","action":"gentle::ToggleFloatingTerminal"}]}"#, "ctrl-alt-y"),
+            ] {
+                assert!(bind_keys_from(keymap::parse(file), cx).is_empty());
+                let live = super::live_keymap(cx);
+                let row = keymap::rows(&live.actions, &live.defaults, &live.user)
+                    .into_iter().find(|row| row.action == action).expect("configurable floating terminal");
+                assert_eq!(row.keys.iter().map(|k| k.keys.as_str()).collect::<Vec<_>>(), [keys]);
+            }
+        });
+    }
 
     fn count(cx: &mut TestAppContext) -> usize {
         cx.update(|cx| cx.key_bindings().borrow().bindings().count())

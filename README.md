@@ -145,7 +145,9 @@ Each project's badge shows its initials or an icon you choose, in a color from t
 
 ### `gsd` and the folder explorer (⌘O) — Open any folder, fast
 
-`gsd` in a terminal opens the folder you're in as a workspace, like `gs` opens Gentle Shell there; `gsd <folder>` opens that folder. In the app, ⌘O (Ctrl+O elsewhere) opens an explorer in the style of [oil.nvim](https://github.com/stevearc/oil.nvim) to pick a folder from the keyboard and open Gentle Shell in it.
+`gsd` in a terminal opens the folder you're in as a workspace, like `gs` opens Gentle Shell there; `gsd <folder>` opens that folder. To add a tab instead, type `gsd t` for a terminal or `gsd a` for an agent. Both use the current folder’s workspace, creating it with just that tab if needed. They start Desktop if it isn’t running and wait until the tab opens, so your shell receives any error. To open a folder literally named `t`, `a`, or `workspace`, use `gsd ./t`, `gsd ./a`, or `gsd ./workspace`.
+
+In the app, ⌘O (Ctrl+O elsewhere) opens an explorer in the style of [oil.nvim](https://github.com/stevearc/oil.nvim) to pick a folder from the keyboard and open Gentle Shell in it.
 
 <details>
 <summary><kbd>More</kbd> <strong>The <code>gsd</code> command and the explorer's keys</strong></summary>
