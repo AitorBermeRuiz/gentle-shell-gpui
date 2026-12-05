@@ -36,7 +36,9 @@ pub(super) fn host(window: &Window) -> Result<Host, String> {
 }
 
 pub(super) struct NativeView {
-    webview: wry::WebView,
+    /// Dropped by hand (see `Drop`): a page in full screen is dropped once
+    /// WebKit has taken it out.
+    webview: std::mem::ManuallyDrop<wry::WebView>,
     /// GPUI's view, which gets the keyboard back when this view goes.
     host: NonNull<std::ffi::c_void>,
     /// Where it was last placed, and whether it showed.
@@ -78,16 +80,45 @@ impl NativeView {
         .map_err(|error| format!("The browser could not start: {error}"))?;
         round_corners(&webview);
         Ok(Self {
-            webview,
+            webview: std::mem::ManuallyDrop::new(webview),
             host: host.0,
             placed: None,
         })
     }
 
+    /// WebKit has the page: an element went full screen (a video's own
+    /// button), so the page is in a window of WebKit's and a placeholder sits
+    /// where it was in the app's, until the page leaves full screen.
+    fn in_full_screen(&self) -> bool {
+        use wry::WebViewExtMacOS as _;
+        full_screen_state(&*self.webview.webview()) != 0
+    }
+
+    /// Put the page back in the app's window: WebKit leaves a page it was
+    /// asked to take out of full screen (`conceal`) in no window at all.
+    fn attach(&self) {
+        use wry::WebViewExtMacOS as _;
+        let page = self.webview.webview();
+        // SAFETY: on the main thread; GPUI's content view outlives the page.
+        unsafe {
+            if page.superview().is_none() {
+                let host: &objc2_app_kit::NSView = self.host.cast().as_ref();
+                host.addSubview(&page);
+            }
+        }
+    }
+
     pub(super) fn place(&mut self, _window: &Window, bounds: Bounds<Pixels>, visible: bool) {
+        // In full screen the page fills WebKit's window: sizing it here would
+        // shrink it there. The first call after it left places it.
+        if self.in_full_screen() {
+            self.placed = None;
+            return;
+        }
         if self.placed == Some((bounds, visible)) {
             return;
         }
+        self.attach();
         let _ = self.webview.set_bounds(super::logical_rect(bounds));
         let _ = self.webview.set_visible(visible);
         if !visible {
@@ -152,6 +183,11 @@ impl NativeView {
 
     /// Hide the view now; the next `place` shows it again.
     pub(super) fn conceal(&mut self) {
+        if self.in_full_screen() {
+            // Its placeholder would stay over whatever covers the page.
+            use wry::WebViewExtMacOS as _;
+            leave_full_screen(&*self.webview.webview());
+        }
         let _ = self.webview.set_visible(false);
         give_keyboard_to(self.host);
         self.placed = None;
@@ -179,6 +215,89 @@ impl Drop for NativeView {
         // A page that had the keyboard would take it with it: keys would go
         // nowhere until the window is recreated.
         give_keyboard_to(self.host);
+        // SAFETY: nothing reads `webview` after this; it is dropped below, or
+        // once WebKit is done with it.
+        let webview = unsafe { std::mem::ManuallyDrop::take(&mut self.webview) };
+        use wry::WebViewExtMacOS as _;
+        let page = webview.webview();
+        if full_screen_state(&*page) != 0 {
+            // Dropped now, the page would leave its placeholder in the app's
+            // window for good: nothing else removes it. So it leaves full
+            // screen first, and goes once WebKit is done (dropped while
+            // WebKit is still leaving, the app aborts inside WebKit).
+            leave_full_screen(&*page);
+            after_full_screen(page, move |left| {
+                if left {
+                    drop(webview);
+                } else {
+                    std::mem::forget(webview);
+                }
+            });
+        }
+    }
+}
+
+/// `WKFullscreenState`: 0 while the page is in the app's window, anything
+/// else while WebKit has it. Always 0 before macOS 13, which can't tell.
+fn full_screen_state<T: objc2::Message>(page: &T) -> isize {
+    use objc2::{msg_send, sel};
+    // SAFETY: `page` is a live WKWebView, asked on the main thread.
+    unsafe {
+        let known: bool = msg_send![page, respondsToSelector: sel!(fullscreenState)];
+        if known {
+            msg_send![page, fullscreenState]
+        } else {
+            0
+        }
+    }
+}
+
+/// Ask WebKit to take `page` out of full screen (its picture in picture
+/// closes too). The placeholder goes; the page ends up in no window.
+fn leave_full_screen<T: objc2::Message>(page: &T) {
+    // SAFETY: `page` is a live WKWebView (macOS 13 or later, as it is in
+    // full screen); the completion handler may be nil.
+    unsafe {
+        let _: () = objc2::msg_send![
+            page,
+            closeAllMediaPresentationsWithCompletionHandler: None::<&block2::Block<dyn Fn()>>
+        ];
+    }
+}
+
+/// Run `then` once WebKit is done taking `page` out of full screen: asked
+/// ten times a second, for five seconds at most (`then(false)` after that).
+fn after_full_screen<T: objc2::Message + 'static>(
+    page: objc2::rc::Retained<T>,
+    then: impl FnOnce(bool) + 'static,
+) {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    let then = std::cell::RefCell::new(Some(then));
+    let asked = std::cell::Cell::new(0);
+    let check = block2::RcBlock::new(move |timer: *mut AnyObject| {
+        asked.set(asked.get() + 1);
+        let left = full_screen_state(&*page) == 0;
+        if !left && asked.get() < 50 {
+            return;
+        }
+        // SAFETY: the timer that is calling this block.
+        unsafe {
+            let _: () = msg_send![&*timer, invalidate];
+        }
+        if let Some(then) = then.borrow_mut().take() {
+            then(left);
+        }
+    });
+    // SAFETY: the main run loop keeps the timer, and the timer the block,
+    // until it is invalidated.
+    unsafe {
+        let _: *mut AnyObject = msg_send![
+            class!(NSTimer),
+            scheduledTimerWithTimeInterval: 0.1f64,
+            repeats: true,
+            block: &*check
+        ];
     }
 }
 
