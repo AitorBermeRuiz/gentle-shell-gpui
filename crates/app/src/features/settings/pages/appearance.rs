@@ -9,7 +9,7 @@ use gpui_kit::*;
 use super::super::{
     SettingsView,
     layout::{or_dash, row, section},
-    navigation::AppearanceSection,
+    navigation::SettingsPage,
     snapshot::Snapshot,
 };
 use crate::shared::{language, ui};
@@ -17,20 +17,15 @@ use crate::shared::{language, ui};
 /// Every section but Terminal draws without the configuration snapshot.
 pub(super) fn render(
     view: &SettingsView,
-    section: AppearanceSection,
+    page: SettingsPage,
     snapshot: Option<&Snapshot>,
     cx: &mut Context<SettingsView>,
 ) -> Option<Div> {
-    let page = v_flex().gap_3();
-    Some(match section {
-        AppearanceSection::Workspace => page
-            .child(view.layout_section(cx))
-            .child(view.input_style_section(cx))
-            .child(view.todo_style_section(cx))
-            .child(view.language_section(cx)),
-        AppearanceSection::Tools => page.child(view.tool_placement_section(cx)),
-        AppearanceSection::Typography => page.child(view.typography_section(cx)),
-        AppearanceSection::Themes => page.child(
+    let stack = v_flex().gap_3();
+    Some(match page {
+        SettingsPage::AppearanceTools => stack.child(view.tool_placement_section(cx)),
+        SettingsPage::AppearanceTypography => stack.child(view.typography_section(cx)),
+        SettingsPage::AppearanceThemes => stack.child(
             // A `.gentletheme` file dropped anywhere on the library imports it.
             div()
                 .id("theme-drop")
@@ -41,8 +36,14 @@ pub(super) fn render(
                 )
                 .child(view.theme_library_section(cx)),
         ),
-        AppearanceSection::Effects => page.child(view.effects_section(cx)),
-        AppearanceSection::Terminal => page.child(terminal(snapshot?, cx)),
+        SettingsPage::AppearanceEffects => stack.child(view.effects_section(cx)),
+        SettingsPage::AppearanceTerminal => stack.child(terminal(snapshot?, cx)),
+        // Workspace (`render_page` only sends Appearance's pages here).
+        _ => stack
+            .child(view.layout_section(cx))
+            .child(view.input_style_section(cx))
+            .child(view.todo_style_section(cx))
+            .child(view.language_section(cx)),
     })
 }
 

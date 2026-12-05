@@ -1218,21 +1218,23 @@ pub(super) mod tests {
             cx.simulate_click(at, Modifiers::default());
             draw(cx);
         };
-        assert!(drawn(cx, "settings-nav-appearance"));
+        // It opens on General, unfolded: its first page under a breadcrumb.
+        assert!(drawn(cx, "settings-nav-general-shell"));
+        assert!(drawn(cx, "settings-breadcrumb"), "General / Gentle Shell");
         assert!(
             !drawn(cx, "settings-nav-appearance-themes"),
-            "folded at first"
+            "Appearance folded"
         );
-        assert!(!drawn(cx, "settings-breadcrumb"));
 
         click(cx, "settings-nav-appearance");
         assert!(drawn(cx, "settings-nav-appearance-themes"), "unfolded");
-        assert!(drawn(cx, "settings-breadcrumb"), "Appearance / Workspace");
+        assert!(!drawn(cx, "settings-nav-general-shell"), "General folded");
 
         click(cx, "settings-nav-appearance-themes");
         assert!(drawn(cx, "settings-active-theme"), "the Themes page");
 
-        click(cx, "settings-nav-keyboard");
+        // A category of one page is a page itself: no breadcrumb.
+        click(cx, "settings-nav-extensions");
         assert!(!drawn(cx, "settings-nav-appearance-themes"), "folded again");
         assert!(!drawn(cx, "settings-breadcrumb"));
     }

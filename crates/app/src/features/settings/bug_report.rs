@@ -70,7 +70,7 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.navigate_to(SettingsPage::General, cx);
+        self.navigate_to(SettingsPage::GeneralFeedback, cx);
         self.bug_report.description.update(cx, |state, cx| {
             state.set_value(hint, window, cx);
             state.focus(window, cx);

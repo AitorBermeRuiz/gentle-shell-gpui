@@ -1,5 +1,5 @@
-//! Environment details, Gentle Shell's own status, the anonymous-usage-
-//! telemetry consent and the existing onboarding checklist.
+//! General's Gentle Shell page: the homes and launcher, Gentle Shell's own
+//! status and the setup checklist. Its other pages are single sections.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -16,24 +16,19 @@ use super::super::{
 };
 use crate::shared::{language, ui};
 
-pub(super) fn render(
+pub(super) fn shell(
     view: &SettingsView,
     snapshot: &Snapshot,
     cx: &mut Context<SettingsView>,
 ) -> Div {
     v_flex()
         .gap_3()
-        .child(view.bug_report_section(cx))
-        .child(view.diagnostics_section(cx))
         .child(gentle_shell_section(
             snapshot,
             view.load.probed(),
             view.shell_status.status.as_ref(),
             cx,
         ))
-        .child(view.telemetry_section(cx))
-        .child(view.runs_on_section(cx))
-        .child(view.workspaces_section(cx))
         .child(
             section(
                 IconName::CircleCheck,

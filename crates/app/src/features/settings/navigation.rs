@@ -1,9 +1,10 @@
 //! Category navigation for Configuration. Existing settings retain their own
 //! state and persistence; this module owns only navigation and search metadata.
 //!
-//! Appearance unfolds into sections of its own (Workspace, Tool placement,
-//! Typography, Themes, Visual effects, Terminal), as an editor's settings
-//! tree does: each is a page, found by the search like any category.
+//! The rail is a tree, as an editor's settings are: each category unfolds
+//! into its pages (General into Gentle Shell, Where agents run, …), and the
+//! search finds a page by its title, its category or the names of the
+//! settings on it. A category with one page is a page itself.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -16,35 +17,11 @@ use super::SettingsView;
 use crate::shared::ui::ScrollArea as _;
 use crate::shared::{language, ui};
 
-/// The pages Appearance unfolds into.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) enum AppearanceSection {
-    #[default]
-    Workspace,
-    Tools,
-    Typography,
-    Themes,
-    Effects,
-    Terminal,
-}
-
-#[cfg(test)]
-impl AppearanceSection {
-    pub const ALL: [Self; 6] = [
-        Self::Workspace,
-        Self::Tools,
-        Self::Typography,
-        Self::Themes,
-        Self::Effects,
-        Self::Terminal,
-    ];
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) enum SettingsPage {
-    #[default]
+/// A row of the rail's first level.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Category {
     General,
-    Appearance(AppearanceSection),
+    Appearance,
     Keyboard,
     Agents,
     Models,
@@ -56,16 +33,10 @@ pub(super) enum SettingsPage {
     About,
 }
 
-impl SettingsPage {
-    /// Every page, in the rail's order: Appearance's sections in its place.
-    pub const ALL: [Self; 16] = [
+impl Category {
+    pub const ALL: [Self; 11] = [
         Self::General,
-        Self::Appearance(AppearanceSection::Workspace),
-        Self::Appearance(AppearanceSection::Tools),
-        Self::Appearance(AppearanceSection::Typography),
-        Self::Appearance(AppearanceSection::Themes),
-        Self::Appearance(AppearanceSection::Effects),
-        Self::Appearance(AppearanceSection::Terminal),
+        Self::Appearance,
         Self::Keyboard,
         Self::Agents,
         Self::Models,
@@ -80,168 +51,424 @@ impl SettingsPage {
     pub fn id(self) -> &'static str {
         match self {
             Self::General => "settings-nav-general",
-            Self::Appearance(AppearanceSection::Workspace) => "settings-nav-appearance-workspace",
-            Self::Appearance(AppearanceSection::Tools) => "settings-nav-appearance-tools",
-            Self::Appearance(AppearanceSection::Typography) => "settings-nav-appearance-typography",
-            Self::Appearance(AppearanceSection::Themes) => "settings-nav-appearance-themes",
-            Self::Appearance(AppearanceSection::Effects) => "settings-nav-appearance-effects",
-            Self::Appearance(AppearanceSection::Terminal) => "settings-nav-appearance-terminal",
+            Self::Appearance => "settings-nav-appearance",
             Self::Keyboard => "settings-nav-keyboard",
             Self::Agents => "settings-nav-agents",
             Self::Models => "settings-nav-models",
             Self::Devices => "settings-nav-devices",
             Self::Integrations => "settings-nav-integrations",
             Self::Notifications => "settings-nav-notifications",
-            Self::Updates => "settings-nav-updates",
             Self::Extensions => "settings-nav-extensions",
+            Self::Updates => "settings-nav-updates",
             Self::About => "settings-nav-about",
         }
     }
 
-    /// The catalog key of the page's title.
+    /// The catalog key of the category's title.
     pub fn label(self) -> &'static str {
         match self {
             Self::General => "settings.nav.general",
-            Self::Appearance(AppearanceSection::Workspace) => "settings.nav.appearance.workspace",
-            Self::Appearance(AppearanceSection::Tools) => "settings.nav.appearance.tools",
-            Self::Appearance(AppearanceSection::Typography) => "settings.nav.appearance.typography",
-            Self::Appearance(AppearanceSection::Themes) => "settings.nav.appearance.themes",
-            Self::Appearance(AppearanceSection::Effects) => "settings.nav.appearance.effects",
-            Self::Appearance(AppearanceSection::Terminal) => "settings.nav.appearance.terminal",
+            Self::Appearance => "settings.nav.appearance",
             Self::Keyboard => "settings.nav.keyboard",
             Self::Agents => "settings.nav.agents",
             Self::Models => "settings.nav.models",
             Self::Devices => "settings.nav.devices",
             Self::Integrations => "settings.nav.integrations",
             Self::Notifications => "settings.nav.notifications",
-            Self::Updates => "settings.nav.updates",
             Self::Extensions => "settings.nav.extensions",
+            Self::Updates => "settings.nav.updates",
             Self::About => "settings.nav.about",
-        }
-    }
-
-    /// The catalog key of the page's one-line description.
-    pub fn description(self) -> &'static str {
-        match self {
-            Self::General => "settings.nav.general.description",
-            Self::Appearance(AppearanceSection::Workspace) => {
-                "settings.nav.appearance.workspace.description"
-            }
-            Self::Appearance(AppearanceSection::Tools) => {
-                "settings.nav.appearance.tools.description"
-            }
-            Self::Appearance(AppearanceSection::Typography) => {
-                "settings.nav.appearance.typography.description"
-            }
-            Self::Appearance(AppearanceSection::Themes) => {
-                "settings.nav.appearance.themes.description"
-            }
-            Self::Appearance(AppearanceSection::Effects) => {
-                "settings.nav.appearance.effects.description"
-            }
-            Self::Appearance(AppearanceSection::Terminal) => {
-                "settings.nav.appearance.terminal.description"
-            }
-            Self::Keyboard => "settings.nav.keyboard.description",
-            Self::Agents => "settings.nav.agents.description",
-            Self::Models => "settings.nav.models.description",
-            Self::Devices => "settings.nav.devices.description",
-            Self::Integrations => "settings.nav.integrations.description",
-            Self::Notifications => "settings.nav.notifications.description",
-            Self::Updates => "settings.nav.updates.description",
-            Self::Extensions => "settings.nav.extensions.description",
-            Self::About => "settings.nav.about.description",
         }
     }
 
     pub fn icon(self) -> IconName {
         match self {
             Self::General => IconName::Settings,
-            Self::Appearance(_) => IconName::Sparkles,
+            Self::Appearance => IconName::Sparkles,
             Self::Keyboard => IconName::Keyboard,
             Self::Agents => IconName::ShieldCheck,
             Self::Models => IconName::Cpu,
             Self::Devices => IconName::Smartphone,
             Self::Integrations => IconName::Bot,
             Self::Notifications => IconName::Bell,
-            Self::Updates => IconName::RefreshCw,
             Self::Extensions => IconName::Layers,
+            Self::Updates => IconName::RefreshCw,
             Self::About => IconName::Info,
         }
     }
 
-    /// The category a section belongs to, as the catalog key of its title:
-    /// the header's breadcrumb. `None` for a category of its own.
-    pub fn parent_label(self) -> Option<&'static str> {
-        matches!(self, Self::Appearance(_)).then_some("settings.nav.appearance")
+    /// The category's pages, in the rail's order.
+    pub fn pages(self) -> impl Iterator<Item = SettingsPage> {
+        SettingsPage::ALL
+            .into_iter()
+            .filter(move |page| page.category() == self)
     }
 
-    /// Search covers the visible page and commonly used setting names.
-    /// It only locates a page; it never changes a setting or its storage.
-    fn keywords(self) -> &'static str {
-        match self {
-            Self::General => {
-                "home setup requirements agent directory configuration launcher path environment initial diagnostics performance cpu memory slow record recording report bug feedback backend wsl linux distro remote vm orbstack lima docker container where agents run status doctor dev binary assets routing workspace workspaces close closing last tab keep ask"
-            }
-            Self::Appearance(AppearanceSection::Workspace) => {
-                "window layout presets minimal expanded custom reset tabs vertical horizontal sidebar panels navigator icon rail expand compact right panel title bar utilities original controls composer input style card bar prompt pill soft conversation width full reading task tasks todo todos list checklist plan island chip line panel corner drawer board progress ring tab notices toasts language idioma"
-            }
-            Self::Appearance(AppearanceSection::Tools) => {
-                "tool tools placement place reorder drag rail left right title bar commands hidden show hide visibility shortcuts files agents engram git history devices tower docs usage stats profiles sessions providers"
-            }
-            Self::Appearance(AppearanceSection::Typography) => {
-                "font fonts family typeface nerd monospace code terminal interface zoom size scale text reading desk"
-            }
-            Self::Appearance(AppearanceSection::Themes) => {
-                "theme themes color colors dark light import share link library animated background picture wallpaper gentle pi popular"
-            }
-            Self::Appearance(AppearanceSection::Effects) => {
-                "transparency window opacity blur glass contrast readable readability accessibility scene motion decorations typing kisses hearts particles panel borders border outline edge lines oled"
-            }
-            Self::Appearance(AppearanceSection::Terminal) => {
-                "terminal theme banner rose text shell"
-            }
-            Self::Keyboard => {
-                "keyboard shortcuts shortcut keys keymap keybindings key bindings hotkeys commands leader ctrl space reload vim keys navigation lists changes change rebind unbind reset actions"
-            }
-            Self::Agents => {
-                "background subagents gentle ai persona permissions helpers agent ui generative proactive when asked"
-            }
-            Self::Models => {
-                "model models provider providers thinking effort profile profiles routing default scoped sign-ins authentication claude bridge pro max code manage"
-            }
-            Self::Devices => {
-                "devices device discovery phone android emulator ios simulator switches node ffmpeg sdk agent access browser browsers web page pages link links url open external default system safari chrome chromium canary arc dia firefox zen librewolf brave edge opera vivaldi orion inside app"
-            }
-            Self::Integrations => {
-                "mcp servers maestro ui testing music gentle stream player instruments soundfont external tools integrations"
-            }
-            Self::Notifications => {
-                "notification notifications sounds alert alerts toggle status turn ended needs you context threshold water hydration reminder frequency preview"
-            }
-            Self::Updates => {
-                "update upgrade versions app gentle shell engram release install notes changelog history what's new check github restart desktop rpc"
-            }
-            Self::Extensions => {
-                "package packages extension extensions install remove npm git local updates version management advanced"
-            }
-            Self::About => {
-                "about credits authors contributors thanks people license licenses mit third-party third party open source repository repo github issues bug feedback"
-            }
+    /// Whether it unfolds into more than one page.
+    pub fn unfolds(self) -> bool {
+        self.pages().nth(1).is_some()
+    }
+}
+
+/// One page of Configuration: what the body shows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum SettingsPage {
+    #[default]
+    GeneralShell,
+    GeneralBackend,
+    GeneralWorkspaces,
+    GeneralDiagnostics,
+    GeneralFeedback,
+    AppearanceWorkspace,
+    AppearanceTools,
+    AppearanceTypography,
+    AppearanceThemes,
+    AppearanceEffects,
+    AppearanceTerminal,
+    KeyboardKeymap,
+    KeyboardShortcuts,
+    AgentsGentleAi,
+    AgentsAgentUi,
+    ModelsDefaults,
+    ModelsProviders,
+    DevicesDevices,
+    DevicesBrowser,
+    IntegrationsMcp,
+    IntegrationsMaestro,
+    IntegrationsMusic,
+    IntegrationsTower,
+    NotificationsAlerts,
+    NotificationsWater,
+    Extensions,
+    UpdatesNews,
+    UpdatesApp,
+    UpdatesTools,
+    AboutApp,
+    AboutCredits,
+    AboutThirdParty,
+}
+
+/// A page's id, the catalog keys of its title and description, and the
+/// names people search it by.
+struct PageInfo {
+    category: Category,
+    id: &'static str,
+    label: &'static str,
+    description: &'static str,
+    keywords: &'static str,
+}
+
+impl SettingsPage {
+    /// Every page, in the rail's order.
+    pub const ALL: [Self; 32] = [
+        Self::GeneralShell,
+        Self::GeneralBackend,
+        Self::GeneralWorkspaces,
+        Self::GeneralDiagnostics,
+        Self::GeneralFeedback,
+        Self::AppearanceWorkspace,
+        Self::AppearanceTools,
+        Self::AppearanceTypography,
+        Self::AppearanceThemes,
+        Self::AppearanceEffects,
+        Self::AppearanceTerminal,
+        Self::KeyboardKeymap,
+        Self::KeyboardShortcuts,
+        Self::AgentsGentleAi,
+        Self::AgentsAgentUi,
+        Self::ModelsDefaults,
+        Self::ModelsProviders,
+        Self::DevicesDevices,
+        Self::DevicesBrowser,
+        Self::IntegrationsMcp,
+        Self::IntegrationsMaestro,
+        Self::IntegrationsMusic,
+        Self::IntegrationsTower,
+        Self::NotificationsAlerts,
+        Self::NotificationsWater,
+        Self::Extensions,
+        Self::UpdatesNews,
+        Self::UpdatesApp,
+        Self::UpdatesTools,
+        Self::AboutApp,
+        Self::AboutCredits,
+        Self::AboutThirdParty,
+    ];
+
+    fn info(self) -> PageInfo {
+        use Category as C;
+        let (category, id, label, description, keywords) = match self {
+            Self::GeneralShell => (
+                C::General,
+                "settings-nav-general-shell",
+                "settings.nav.general.shell",
+                "settings.nav.general.shell.description",
+                "gentle shell home setup requirements agent directory configuration launcher path environment initial status doctor dev binary assets routing",
+            ),
+            Self::GeneralBackend => (
+                C::General,
+                "settings-nav-general-backend",
+                "settings.nav.general.backend",
+                "settings.nav.general.backend.description",
+                "backend wsl linux distro remote vm orbstack lima docker container where agents run",
+            ),
+            Self::GeneralWorkspaces => (
+                C::General,
+                "settings-nav-general-workspaces",
+                "settings.nav.general.workspaces",
+                "settings.nav.general.workspaces.description",
+                "workspace workspaces close closing last tab keep ask",
+            ),
+            Self::GeneralDiagnostics => (
+                C::General,
+                "settings-nav-general-diagnostics",
+                "settings.nav.general.diagnostics",
+                "settings.nav.general.diagnostics.description",
+                "diagnostics performance cpu memory slow record recording telemetry usage anonymous",
+            ),
+            Self::GeneralFeedback => (
+                C::General,
+                "settings-nav-general-feedback",
+                "settings.nav.general.feedback",
+                "settings.nav.general.feedback.description",
+                "report bug feedback issue",
+            ),
+            Self::AppearanceWorkspace => (
+                C::Appearance,
+                "settings-nav-appearance-workspace",
+                "settings.nav.appearance.workspace",
+                "settings.nav.appearance.workspace.description",
+                "window layout presets minimal expanded custom reset tabs vertical horizontal sidebar panels navigator icon rail expand compact right panel title bar utilities original controls composer input style card bar prompt pill soft conversation width full reading task tasks todo todos list checklist plan island chip line panel corner drawer board progress ring tab notices toasts language idioma",
+            ),
+            Self::AppearanceTools => (
+                C::Appearance,
+                "settings-nav-appearance-tools",
+                "settings.nav.appearance.tools",
+                "settings.nav.appearance.tools.description",
+                "tool tools placement place reorder drag rail left right title bar commands hidden show hide visibility shortcuts files agents engram git history devices tower docs usage stats profiles sessions providers",
+            ),
+            Self::AppearanceTypography => (
+                C::Appearance,
+                "settings-nav-appearance-typography",
+                "settings.nav.appearance.typography",
+                "settings.nav.appearance.typography.description",
+                "font fonts family typeface nerd monospace code terminal interface zoom size scale text reading desk",
+            ),
+            Self::AppearanceThemes => (
+                C::Appearance,
+                "settings-nav-appearance-themes",
+                "settings.nav.appearance.themes",
+                "settings.nav.appearance.themes.description",
+                "theme themes color colors dark light import share link library animated background picture wallpaper gentle pi popular",
+            ),
+            Self::AppearanceEffects => (
+                C::Appearance,
+                "settings-nav-appearance-effects",
+                "settings.nav.appearance.effects",
+                "settings.nav.appearance.effects.description",
+                "transparency window opacity blur glass contrast readable readability accessibility scene motion decorations typing kisses hearts particles panel borders border outline edge lines oled",
+            ),
+            Self::AppearanceTerminal => (
+                C::Appearance,
+                "settings-nav-appearance-terminal",
+                "settings.nav.appearance.terminal",
+                "settings.nav.appearance.terminal.description",
+                "terminal theme banner rose text shell",
+            ),
+            Self::KeyboardKeymap => (
+                C::Keyboard,
+                "settings-nav-keyboard-keymap",
+                "settings.nav.keyboard.keymap",
+                "settings.nav.keyboard.keymap.description",
+                "keyboard keymap keybindings key bindings leader ctrl space reload vim keys navigation lists file",
+            ),
+            Self::KeyboardShortcuts => (
+                C::Keyboard,
+                "settings-nav-keyboard-shortcuts",
+                "settings.nav.keyboard.shortcuts",
+                "settings.nav.keyboard.shortcuts.description",
+                "keyboard shortcuts shortcut keys hotkeys commands changes change rebind unbind reset actions reference defaults",
+            ),
+            Self::AgentsGentleAi => (
+                C::Agents,
+                "settings-nav-agents-gentle-ai",
+                "settings.nav.agents.gentle_ai",
+                "settings.nav.agents.gentle_ai.description",
+                "background subagents gentle ai persona permissions helpers",
+            ),
+            Self::AgentsAgentUi => (
+                C::Agents,
+                "settings-nav-agents-agent-ui",
+                "settings.nav.agents.agent_ui",
+                "settings.nav.agents.agent_ui.description",
+                "agent ui generative proactive when asked surfaces",
+            ),
+            Self::ModelsDefaults => (
+                C::Models,
+                "settings-nav-models-defaults",
+                "settings.nav.models.defaults",
+                "settings.nav.models.defaults.description",
+                "model models thinking effort default scoped",
+            ),
+            Self::ModelsProviders => (
+                C::Models,
+                "settings-nav-models-providers",
+                "settings.nav.models.providers",
+                "settings.nav.models.providers.description",
+                "provider providers profile profiles routing sign-ins authentication claude bridge pro max code manage",
+            ),
+            Self::DevicesDevices => (
+                C::Devices,
+                "settings-nav-devices-devices",
+                "settings.nav.devices.devices",
+                "settings.nav.devices.devices.description",
+                "devices device discovery phone android emulator ios simulator switches node ffmpeg sdk agent access",
+            ),
+            Self::DevicesBrowser => (
+                C::Devices,
+                "settings-nav-devices-browser",
+                "settings.nav.devices.browser",
+                "settings.nav.devices.browser.description",
+                "browser browsers web page pages link links url open external default system safari chrome chromium canary arc dia firefox zen librewolf brave edge opera vivaldi orion inside app",
+            ),
+            Self::IntegrationsMcp => (
+                C::Integrations,
+                "settings-nav-integrations-mcp",
+                "settings.nav.integrations.mcp",
+                "settings.nav.integrations.mcp.description",
+                "mcp servers external tools",
+            ),
+            Self::IntegrationsMaestro => (
+                C::Integrations,
+                "settings-nav-integrations-maestro",
+                "settings.nav.integrations.maestro",
+                "settings.nav.integrations.maestro.description",
+                "maestro ui testing flows",
+            ),
+            Self::IntegrationsMusic => (
+                C::Integrations,
+                "settings-nav-integrations-music",
+                "settings.nav.integrations.music",
+                "settings.nav.integrations.music.description",
+                "music gentle stream player instruments soundfont",
+            ),
+            Self::IntegrationsTower => (
+                C::Integrations,
+                "settings-nav-integrations-tower",
+                "settings.nav.integrations.tower",
+                "settings.nav.integrations.tower.description",
+                "tower gentle tower sessions building floors",
+            ),
+            Self::NotificationsAlerts => (
+                C::Notifications,
+                "settings-nav-notifications-alerts",
+                "settings.nav.notifications.alerts",
+                "settings.nav.notifications.alerts.description",
+                "notification notifications sounds alert alerts toggle status turn ended needs you context threshold preview",
+            ),
+            Self::NotificationsWater => (
+                C::Notifications,
+                "settings-nav-notifications-water",
+                "settings.nav.notifications.water",
+                "settings.nav.notifications.water.description",
+                "water hydration reminder frequency",
+            ),
+            Self::Extensions => (
+                C::Extensions,
+                "settings-nav-extensions-packages",
+                "settings.nav.extensions",
+                "settings.nav.extensions.description",
+                "package packages extension extensions install remove npm git local updates version management advanced",
+            ),
+            Self::UpdatesNews => (
+                C::Updates,
+                "settings-nav-updates-news",
+                "settings.nav.updates.news",
+                "settings.nav.updates.news.description",
+                "release notes changelog history what's new",
+            ),
+            Self::UpdatesApp => (
+                C::Updates,
+                "settings-nav-updates-app",
+                "settings.nav.updates.app",
+                "settings.nav.updates.app.description",
+                "update upgrade app version install check github restart",
+            ),
+            Self::UpdatesTools => (
+                C::Updates,
+                "settings-nav-updates-tools",
+                "settings.nav.updates.tools",
+                "settings.nav.updates.tools.description",
+                "update upgrade versions gentle shell engram pi release install desktop rpc",
+            ),
+            Self::AboutApp => (
+                C::About,
+                "settings-nav-about-app",
+                "settings.nav.about.app",
+                "settings.nav.about.app.description",
+                "about version license licenses mit repository repo github issues bug feedback",
+            ),
+            Self::AboutCredits => (
+                C::About,
+                "settings-nav-about-credits",
+                "settings.nav.about.credits",
+                "settings.nav.about.credits.description",
+                "credits authors contributors thanks people",
+            ),
+            Self::AboutThirdParty => (
+                C::About,
+                "settings-nav-about-third-party",
+                "settings.nav.about.third_party",
+                "settings.nav.about.third_party.description",
+                "third-party third party open source licenses dependencies",
+            ),
+        };
+        PageInfo {
+            category,
+            id,
+            label,
+            description,
+            keywords,
         }
     }
 
-    /// `text` is the interface language's text for a key, so a page is
-    /// found by its title and description (and a section by its category's
-    /// too) in the language it is drawn in, and by the names people use for
-    /// it.
+    pub fn category(self) -> Category {
+        self.info().category
+    }
+
+    pub fn id(self) -> &'static str {
+        self.info().id
+    }
+
+    /// The catalog key of the page's title.
+    pub fn label(self) -> &'static str {
+        self.info().label
+    }
+
+    /// The catalog key of the page's one-line description.
+    pub fn description(self) -> &'static str {
+        self.info().description
+    }
+
+    /// The category above the page's title (the header's breadcrumb), as
+    /// the catalog key of its title. `None` for a category of one page.
+    pub fn parent_label(self) -> Option<&'static str> {
+        let category = self.category();
+        category.unfolds().then_some(category.label())
+    }
+
+    /// Search covers the page's title and description, its category's title
+    /// and commonly used setting names. It only locates a page; it never
+    /// changes a setting or its storage. `text` is the interface language's
+    /// text for a key, so a page is found in the language it is drawn in.
     pub fn matches_query(self, query: &str, text: &dyn Fn(&'static str) -> String) -> bool {
-        let parent = self.parent_label().map(text).unwrap_or_default();
+        let info = self.info();
         let searchable = format!(
-            "{parent} {} {} {}",
-            text(self.label()),
-            text(self.description()),
-            self.keywords()
+            "{} {} {} {}",
+            text(info.category.label()),
+            text(info.label),
+            text(info.description),
+            info.keywords
         )
         .to_lowercase();
 
@@ -278,8 +505,8 @@ fn search_field(filter: &Entity<InputState>, query: &str, cx: &mut Context<Setti
         })
 }
 
-/// One row of the rail: a category, or (`nested`) one of Appearance's
-/// sections under it. `chevron` marks a category that unfolds.
+/// One row of the rail: a category (`icon`), or one of its pages under it.
+/// `chevron` marks a category that unfolds, open or not.
 fn nav_row(
     id: &'static str,
     icon: Option<IconName>,
@@ -358,7 +585,6 @@ fn navigation_items(selected: SettingsPage, query: &str, cx: &mut Context<Settin
         .filter(|page| page.matches_query(query, &text))
         .collect();
     let searching = !query.trim().is_empty();
-    let in_appearance = matches!(selected, SettingsPage::Appearance(_));
 
     let mut list = v_flex().gap_0p5().when(matches.is_empty(), |list| {
         list.child(
@@ -369,47 +595,42 @@ fn navigation_items(selected: SettingsPage, query: &str, cx: &mut Context<Settin
                 .child(language::text(cx, "settings.nav.no_match")),
         )
     });
-    let mut appearance_drawn = false;
-    for page in matches.iter().copied() {
-        let SettingsPage::Appearance(section) = page else {
-            list = list.child(nav_row(
-                page.id(),
-                Some(page.icon()),
-                language::text(cx, page.label()),
-                page == selected,
-                None,
-                cx.listener(move |this, _, _, cx| this.navigate_to(page, cx)),
-            ));
+    for category in Category::ALL {
+        let pages: Vec<_> = matches
+            .iter()
+            .copied()
+            .filter(|page| page.category() == category)
+            .collect();
+        let Some(&first) = pages.first() else {
             continue;
         };
-        // The category's own row, once, above its first section shown.
-        if !appearance_drawn {
-            appearance_drawn = true;
-            let open = in_appearance || searching;
-            let target = match selected {
-                SettingsPage::Appearance(_) => selected,
-                _ => SettingsPage::Appearance(section),
-            };
-            list = list.child(nav_row(
-                "settings-nav-appearance",
-                Some(page.icon()),
-                language::text(cx, "settings.nav.appearance"),
-                in_appearance && !open,
-                Some(open),
-                cx.listener(move |this, _, _, cx| this.navigate_to(target, cx)),
-            ));
-        }
-        // Unfolded while one of its sections is shown, or while searching
-        // (then only the sections that match).
-        if in_appearance || searching {
-            list = list.child(nav_row(
-                page.id(),
-                None,
-                language::text(cx, page.label()),
-                page == selected,
-                None,
-                cx.listener(move |this, _, _, cx| this.navigate_to(page, cx)),
-            ));
+        let current = selected.category() == category;
+        let unfolds = category.unfolds();
+        // Unfolded while one of its pages is shown, or while searching (then
+        // only the pages that match).
+        let open = unfolds && (current || searching);
+        // Its own page when it has one; otherwise stay on the page shown, or
+        // go to its first.
+        let target = if current { selected } else { first };
+        list = list.child(nav_row(
+            category.id(),
+            Some(category.icon()),
+            language::text(cx, category.label()),
+            current && !open,
+            unfolds.then_some(open),
+            cx.listener(move |this, _, _, cx| this.navigate_to(target, cx)),
+        ));
+        if open {
+            for page in pages {
+                list = list.child(nav_row(
+                    page.id(),
+                    None,
+                    language::text(cx, page.label()),
+                    page == selected,
+                    None,
+                    cx.listener(move |this, _, _, cx| this.navigate_to(page, cx)),
+                ));
+            }
         }
     }
     list
@@ -505,17 +726,13 @@ pub(super) fn compact(
 
 #[cfg(test)]
 mod tests {
-    use super::{AppearanceSection, SettingsPage};
+    use super::{Category, SettingsPage};
 
     /// The text every page is drawn with in English: what the search sees
     /// when the interface language is the default one.
     fn english() -> impl Fn(&'static str) -> String {
         let catalog = gentle_core::locale::Catalog::builtin();
         move |key| catalog.text("en", key).to_string()
-    }
-
-    fn appearance(section: AppearanceSection) -> SettingsPage {
-        SettingsPage::Appearance(section)
     }
 
     /// The first page the search lands on (Enter's), as the rail orders them.
@@ -529,14 +746,12 @@ mod tests {
     fn pages_have_unique_ids_and_a_title_and_description_in_every_language() {
         let mut ids = std::collections::HashSet::new();
         let catalog = gentle_core::locale::Catalog::builtin();
-
+        for category in Category::ALL {
+            assert!(ids.insert(category.id()), "duplicate category id");
+        }
         for page in SettingsPage::ALL {
             assert!(ids.insert(page.id()), "duplicate settings page id");
-            for key in [page.label(), page.description()]
-                .into_iter()
-                .chain(page.parent_label())
-            {
-                assert!(!key.is_empty(), "settings page without text key");
+            for key in [page.label(), page.description(), page.category().label()] {
                 for language in ["en", "es"] {
                     assert_ne!(
                         catalog.text(language, key),
@@ -546,31 +761,42 @@ mod tests {
                 }
             }
         }
-        assert_eq!(ids.len(), 16);
-        // Appearance's sections sit in its place, in the proposal's order.
-        let sections: Vec<_> = AppearanceSection::ALL.into_iter().map(appearance).collect();
-        assert_eq!(SettingsPage::ALL[1..7], sections[..]);
-        assert_eq!(SettingsPage::ALL[7], SettingsPage::Keyboard);
-        assert_eq!(SettingsPage::ALL[15], SettingsPage::About);
-        assert!(SettingsPage::Keyboard.matches_query("hotkeys", &english()));
-    }
-
-    #[test]
-    fn searching_appearance_finds_every_one_of_its_sections() {
-        for section in AppearanceSection::ALL {
-            assert!(appearance(section).matches_query("appearance", &english()));
+        // Every category has a page; the rail keeps their order.
+        let mut order = Vec::new();
+        for page in SettingsPage::ALL {
+            if order.last() != Some(&page.category()) {
+                order.push(page.category());
+            }
         }
+        assert_eq!(order, Category::ALL, "a category's pages sit together");
+        // Extensions is its own page; the others unfold.
+        let leaves: Vec<_> = Category::ALL.into_iter().filter(|c| !c.unfolds()).collect();
+        assert_eq!(leaves, [Category::Extensions]);
+        assert_eq!(SettingsPage::Extensions.parent_label(), None);
         assert_eq!(
-            first("appearance"),
-            Some(appearance(AppearanceSection::Workspace))
+            SettingsPage::AppearanceThemes.parent_label(),
+            Some("settings.nav.appearance")
         );
     }
 
     #[test]
-    fn searching_for_credits_or_licenses_lands_on_about() {
-        for query in ["about", "credits", "contributors", "license", "third-party"] {
-            assert_eq!(first(query), Some(SettingsPage::About), "{query:?}");
+    fn searching_a_category_finds_every_one_of_its_pages() {
+        for category in Category::ALL {
+            let label = english()(category.label());
+            for page in category.pages() {
+                assert!(page.matches_query(&label, &english()), "{label} → {page:?}");
+            }
         }
+        assert_eq!(first("appearance"), Some(SettingsPage::AppearanceWorkspace));
+    }
+
+    #[test]
+    fn searching_for_credits_or_licenses_lands_on_about() {
+        assert_eq!(first("credits"), Some(SettingsPage::AboutCredits));
+        assert_eq!(first("contributors"), Some(SettingsPage::AboutCredits));
+        assert_eq!(first("third-party"), Some(SettingsPage::AboutThirdParty));
+        assert_eq!(first("license"), Some(SettingsPage::AboutApp));
+        assert_eq!(first("about"), Some(SettingsPage::AboutApp));
     }
 
     #[test]
@@ -591,17 +817,17 @@ mod tests {
     #[test]
     fn search_requires_all_terms_and_ignores_whitespace_and_case() {
         let text = english();
-        let effects = appearance(AppearanceSection::Effects);
+        let effects = SettingsPage::AppearanceEffects;
         assert!(effects.matches_query("  WiNdOw   TRANSPARENCY  ", &text));
-        assert!(SettingsPage::Notifications.matches_query("HYDRATION water", &text));
-        assert!(SettingsPage::Models.matches_query("thinking provider", &text));
+        assert!(SettingsPage::NotificationsWater.matches_query("HYDRATION water", &text));
+        assert!(SettingsPage::ModelsDefaults.matches_query("thinking effort", &text));
         assert!(!effects.matches_query("blur no-such-option", &text));
         assert!(!SettingsPage::Extensions.matches_query("theme", &text));
-        for section in AppearanceSection::ALL {
-            assert!(!appearance(section).matches_query("vim keys", &text));
-            assert!(!appearance(section).matches_query("keymap", &text));
+        for page in Category::Appearance.pages() {
+            assert!(!page.matches_query("vim keys", &text));
+            assert!(!page.matches_query("keymap", &text));
         }
-        assert!(!SettingsPage::General.matches_query("this-setting-does-not-exist", &text));
+        assert_eq!(first("this-setting-does-not-exist"), None);
 
         // Empty search returns every page, so clearing it restores the rail.
         for page in SettingsPage::ALL {
@@ -611,56 +837,71 @@ mod tests {
     }
 
     #[test]
-    fn settings_are_found_in_the_section_that_shows_them() {
+    fn settings_are_found_on_the_page_that_shows_them() {
         let locations = [
-            ("water reminder", SettingsPage::Notifications),
-            ("hydration", SettingsPage::Notifications),
-            ("claude bridge", SettingsPage::Models),
-            ("profiles", SettingsPage::Models),
-            ("mcp servers", SettingsPage::Integrations),
-            ("maestro", SettingsPage::Integrations),
-            ("terminal theme", appearance(AppearanceSection::Terminal)),
-            ("banner", appearance(AppearanceSection::Terminal)),
-            ("scene motion", appearance(AppearanceSection::Effects)),
-            ("transparency", appearance(AppearanceSection::Effects)),
-            ("panel borders", appearance(AppearanceSection::Effects)),
-            ("theme library", appearance(AppearanceSection::Themes)),
-            ("import theme", appearance(AppearanceSection::Themes)),
-            ("font", appearance(AppearanceSection::Typography)),
-            ("reading desk", appearance(AppearanceSection::Typography)),
-            ("interface size", appearance(AppearanceSection::Typography)),
-            ("placement", appearance(AppearanceSection::Tools)),
-            ("vertical tabs", appearance(AppearanceSection::Workspace)),
-            ("composer", appearance(AppearanceSection::Workspace)),
-            ("task list", appearance(AppearanceSection::Workspace)),
-            ("ffmpeg", SettingsPage::Devices),
-            ("agent ui", SettingsPage::Agents),
+            ("water reminder", SettingsPage::NotificationsWater),
+            ("hydration", SettingsPage::NotificationsWater),
+            ("sounds", SettingsPage::NotificationsAlerts),
+            ("claude bridge", SettingsPage::ModelsProviders),
+            ("sign-ins", SettingsPage::ModelsProviders),
+            ("mcp servers", SettingsPage::IntegrationsMcp),
+            ("maestro", SettingsPage::IntegrationsMaestro),
+            ("soundfont", SettingsPage::IntegrationsMusic),
+            ("tower", SettingsPage::IntegrationsTower),
+            ("terminal theme", SettingsPage::AppearanceTerminal),
+            ("banner", SettingsPage::AppearanceTerminal),
+            ("scene motion", SettingsPage::AppearanceEffects),
+            ("blur", SettingsPage::AppearanceEffects),
+            ("theme library", SettingsPage::AppearanceThemes),
+            ("import theme", SettingsPage::AppearanceThemes),
+            ("font", SettingsPage::AppearanceTypography),
+            ("reading desk", SettingsPage::AppearanceTypography),
+            ("placement", SettingsPage::AppearanceTools),
+            ("vertical tabs", SettingsPage::AppearanceWorkspace),
+            ("composer", SettingsPage::AppearanceWorkspace),
+            ("ffmpeg", SettingsPage::DevicesDevices),
+            ("firefox", SettingsPage::DevicesBrowser),
+            ("persona", SettingsPage::AgentsGentleAi),
+            ("agent ui", SettingsPage::AgentsAgentUi),
             ("packages npm", SettingsPage::Extensions),
-            ("engram", SettingsPage::Updates),
-            ("vim keys", SettingsPage::Keyboard),
-            ("keymap", SettingsPage::Keyboard),
-            ("leader", SettingsPage::Keyboard),
+            ("engram", SettingsPage::UpdatesTools),
+            ("changelog", SettingsPage::UpdatesNews),
+            ("vim keys", SettingsPage::KeyboardKeymap),
+            ("leader", SettingsPage::KeyboardKeymap),
+            ("rebind", SettingsPage::KeyboardShortcuts),
+            ("wsl", SettingsPage::GeneralBackend),
+            ("telemetry", SettingsPage::GeneralDiagnostics),
+            ("report bug", SettingsPage::GeneralFeedback),
+            ("setup", SettingsPage::GeneralShell),
         ];
         for (query, owner) in locations {
             assert!(
                 owner.matches_query(query, &english()),
-                "{query:?} must locate {}",
-                english()(owner.label())
+                "{query:?} must find {owner:?}"
             );
         }
-        assert_eq!(first("blur"), Some(appearance(AppearanceSection::Effects)));
-        assert_eq!(
-            first("font"),
-            Some(appearance(AppearanceSection::Typography))
-        );
-        assert!(!SettingsPage::Agents.matches_query("hydration", &english()));
-        assert!(!SettingsPage::Integrations.matches_query("claude bridge", &english()));
+        // Enter lands on the page that owns the setting, not on one that
+        // only names it (Tool placement names every tool).
+        for (query, owner) in [
+            ("blur", SettingsPage::AppearanceEffects),
+            ("font", SettingsPage::AppearanceTypography),
+            ("hydration", SettingsPage::NotificationsWater),
+            ("vim keys", SettingsPage::KeyboardKeymap),
+            ("wsl", SettingsPage::GeneralBackend),
+            ("engram version", SettingsPage::UpdatesTools),
+        ] {
+            assert_eq!(first(query), Some(owner), "{query:?}");
+        }
     }
 
     #[test]
     fn the_browser_choice_is_found_under_devices_first() {
         for query in ["browser", "open pages", "firefox", "inside app", "safari"] {
-            assert_eq!(first(query), Some(SettingsPage::Devices), "{query:?}");
+            assert_eq!(
+                first(query),
+                Some(SettingsPage::DevicesBrowser),
+                "{query:?}"
+            );
         }
     }
 }

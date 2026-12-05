@@ -32,7 +32,7 @@ impl Changelog {
 
 impl SettingsView {
     pub(crate) fn show_changelog(&mut self, cx: &mut Context<Self>) {
-        self.navigate_to(SettingsPage::Updates, cx);
+        self.navigate_to(SettingsPage::UpdatesNews, cx);
     }
 
     pub(super) fn load_changelog(&mut self, cx: &mut Context<Self>) {

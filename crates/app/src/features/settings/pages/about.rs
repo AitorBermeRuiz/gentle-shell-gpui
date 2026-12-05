@@ -30,14 +30,6 @@ const DEPENDENCIES: &str =
 static CREDITS: LazyLock<Vec<Group>> =
     LazyLock::new(|| credits::parse(include_str!("../../../../../../CREDITS.md")));
 
-pub(super) fn render(cx: &App) -> Div {
-    v_flex()
-        .gap_3()
-        .child(about_section(cx))
-        .child(credits_section(cx))
-        .child(third_party_section(cx))
-}
-
 fn link(id: &'static str, label: String, url: &'static str) -> Button {
     Button::new(id)
         .ghost()
@@ -47,7 +39,7 @@ fn link(id: &'static str, label: String, url: &'static str) -> Button {
         .on_click(move |_, _, cx| cx.open_url(url))
 }
 
-fn about_section(cx: &App) -> Div {
+pub(super) fn about_section(cx: &App) -> Div {
     section(IconName::Info, "Gentle Shell")
         .child(row(
             language::text(cx, "settings.about.version"),
@@ -79,7 +71,7 @@ fn about_section(cx: &App) -> Div {
 
 /// One labelled group per heading in `CREDITS.md`; a name links to the
 /// person's GitHub profile when the file names their account.
-fn credits_section(cx: &App) -> Div {
+pub(super) fn credits_section(cx: &App) -> Div {
     let on_github = language::text(cx, "settings.about.on_github");
     section(
         IconName::Heart,
@@ -116,7 +108,7 @@ fn credits_section(cx: &App) -> Div {
     }))
 }
 
-fn third_party_section(cx: &App) -> Div {
+pub(super) fn third_party_section(cx: &App) -> Div {
     section(
         IconName::FileText,
         language::text(cx, "settings.about.third_party.section"),
