@@ -574,12 +574,10 @@ impl Render for Workspace {
                                             cx,
                                         ))
                                     })
-                                    .when(title_utilities, |d| {
-                                        d.when(original_controls, |d| {
-                                            d.children(self.render_devices_button(cx))
-                                        })
-                                        .children(self.render_tray(cx))
+                                    .when(title_utilities && original_controls, |d| {
+                                        d.children(self.render_devices_button(cx))
                                     })
+                                    .children(self.render_tray(cx))
                                     .when(title_utilities, |d| {
                                         d.child({
                                             let weak = cx.entity().downgrade();

@@ -74,7 +74,7 @@ impl Stage {
     /// What the tray shows for it: title and address.
     fn summary(panel: &Entity<BrowserPanel>, cx: &App) -> (String, String) {
         let panel = panel.read(cx);
-        (panel.title(), address(panel.url()))
+        (panel.title(cx), address(panel.url()))
     }
 }
 
@@ -211,6 +211,11 @@ impl Workspace {
         }
     }
 
+    fn new_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = cx.new(|cx| BrowserPanel::blank(window, cx));
+        self.add_stage(panel, None, true, window, cx);
+    }
+
     fn add_stage(
         &mut self,
         panel: Entity<BrowserPanel>,
@@ -227,7 +232,15 @@ impl Workspace {
             cx.subscribe_in(
                 &panel,
                 window,
-                move |this, _, event: &BrowserEvent, window, cx| match event {
+                move |this, panel, event: &BrowserEvent, window, cx| match event {
+                    BrowserEvent::OpenAddress(url) => {
+                        if let Some((existing, _)) = this.stage_for(url, cx) {
+                            this.remove_stage(id, window, cx);
+                            this.set_stage_shown(existing, true, window, cx);
+                        } else {
+                            panel.update(cx, |panel, cx| panel.navigate(url.clone(), None, cx));
+                        }
+                    }
                     BrowserEvent::Hide => this.set_stage_shown(id, false, window, cx),
                     BrowserEvent::Close => this.remove_stage(id, window, cx),
                     BrowserEvent::Layout => {
@@ -321,7 +334,7 @@ impl Workspace {
         let panel = stage.panel.read(cx);
         Some(BrowserCard {
             stage: stage.id,
-            title: panel.title(),
+            title: panel.title(cx),
             maximized: panel.is_maximized(),
             docked: stage.docked(cx),
         })
@@ -542,7 +555,7 @@ impl Workspace {
                 serde_json::json!({
                     "tab": self.tab_label(stage.id, cx),
                     "url": panel.url(),
-                    "title": panel.title(),
+                    "title": panel.title(cx),
                     "shown": stage.shown,
                     "driven": panel.is_driven(),
                     "profile": panel.profile(cx).key(),
@@ -842,13 +855,8 @@ impl Workspace {
 
     // ── The tray ────────────────────────────────────────────────────────────
 
-    /// The title bar's circle: how many instances are open, colored by the
-    /// one that most needs a look, and the list of them in a popover. Nothing
-    /// while there are none.
+    /// The title bar's Pages button: open a new page or manage existing cards.
     pub(super) fn render_tray(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.stages.is_empty() {
-            return None;
-        }
         let rows: Vec<TrayRow> = self
             .stages
             .iter()
@@ -964,6 +972,27 @@ fn tray_panel(
                     }),
             )
         });
+    let pick = {
+        let workspace = workspace.clone();
+        move |id: Option<u64>,
+              state: &mut PopoverState,
+              window: &mut Window,
+              cx: &mut Context<PopoverState>| {
+            state.dismiss(window, cx);
+            let _ = workspace.update(cx, |this, cx| match id {
+                Some(id) => this.set_stage_shown(id, true, window, cx),
+                None => this.new_page(window, cx),
+            });
+        }
+    };
+    let new_page = ui::option_row("instances-new", cursor == 0)
+        .debug_selector(|| "new-page".into())
+        .child(Icon::new(IconName::Plus).xsmall())
+        .child(language::text(cx, "browser.new_page"))
+        .on_click(cx.listener({
+            let pick = pick.clone();
+            move |state, _, window, cx| pick(None, state, window, cx)
+        }));
     let rows = rows.into_iter().enumerate().map(|(i, row)| {
         let id = row.id;
         let icon = if row.design {
@@ -976,7 +1005,7 @@ fn tray_panel(
             meta.push_str("  ·  ");
         }
         meta.push_str(&row.status);
-        let open = workspace.clone();
+        let open = pick.clone();
         let toggle = workspace.clone();
         let close = workspace.clone();
         let shown = row.shown;
@@ -989,7 +1018,7 @@ fn tray_panel(
             .py_2()
             .rounded(rems(8. / 16.))
             .hover(|s| s.bg(ui::surface_hover()))
-            .when(i == cursor, |d| d.bg(ui::surface_hover()))
+            .when(i + 1 == cursor, |d| d.bg(ui::surface_hover()))
             .child(
                 div()
                     .mt(px(1.))
@@ -1007,14 +1036,13 @@ fn tray_panel(
                 // The row's text opens the card and closes the list.
                 v_flex()
                     .id(("instance-open", id as usize))
+                    .debug_selector(move || format!("page-row-{id}"))
                     .flex_1()
                     .min_w_0()
                     .gap_0p5()
                     .cursor_pointer()
                     .on_click(cx.listener(move |state: &mut PopoverState, _, window, cx| {
-                        state.dismiss(window, cx);
-                        let _ =
-                            open.update(cx, |this, cx| this.set_stage_shown(id, true, window, cx));
+                        open(Some(id), state, window, cx);
                     }))
                     .child(
                         div()
@@ -1085,14 +1113,13 @@ fn tray_panel(
                         .track_scroll(&scroll)
                         .px_1()
                         .py_1()
+                        .child(new_page)
                         .children(rows),
                 )
                 .vertical_scrollbar(&scroll),
         );
-    keys.list(panel, ids.len(), move |i, state, window, cx| {
-        state.dismiss(window, cx);
-        let id = ids[i];
-        let _ = workspace.update(cx, |this, cx| this.set_stage_shown(id, true, window, cx));
+    keys.list(panel, ids.len() + 1, move |i, state, window, cx| {
+        pick(i.checked_sub(1).map(|row| ids[row]), state, window, cx)
     })
 }
 
@@ -1118,6 +1145,7 @@ impl RenderOnce for TrayTrigger {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         div()
             .id("instances-tray")
+            .debug_selector(|| "pages-tray".into())
             .relative()
             .size(rems(28. / 16.))
             .flex()
@@ -1135,25 +1163,28 @@ impl RenderOnce for TrayTrigger {
                 })
             })
             .child(Icon::new(IconName::Globe).small())
-            .child(
-                div()
-                    .absolute()
-                    .top(px(2.))
-                    .right(px(1.))
-                    .h(rems(13. / 16.))
-                    .min_w(rems(13. / 16.))
-                    .px(rems(3. / 16.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(ui::petal())
-                    .text_color(ui::well().opacity(1.))
-                    .text_size(rems(9. / 16.))
-                    .font_weight(FontWeight::BOLD)
-                    .line_height(relative(1.))
-                    .child(self.count.to_string()),
-            )
+            .when(self.count > 0, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .debug_selector(|| "pages-count".into())
+                        .top(px(2.))
+                        .right(px(1.))
+                        .h(rems(13. / 16.))
+                        .min_w(rems(13. / 16.))
+                        .px(rems(3. / 16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(ui::petal())
+                        .text_color(ui::well().opacity(1.))
+                        .text_size(rems(9. / 16.))
+                        .font_weight(FontWeight::BOLD)
+                        .line_height(relative(1.))
+                        .child(self.count.to_string()),
+                )
+            })
     }
 }
 
@@ -1178,6 +1209,7 @@ mod tests {
     use gpui_kit::component::input::InputState;
     use gpui_kit::{App, AppContext as _, Entity, Task, TestAppContext, Window, WindowOptions};
 
+    use super::super::view::tests::workspace_window;
     use super::super::{DevicePanel, Invisible, Music, Notices, Space, Workspace};
     use crate::features::browser::CanvasNotice;
     use crate::features::workspaces::TabLayout;
@@ -1266,6 +1298,151 @@ mod tests {
             })
         })
         .unwrap();
+    }
+
+    #[gpui::test]
+    fn pages_is_available_before_any_page_has_opened(cx: &mut TestAppContext) {
+        with_workspace(cx, |workspace, _, cx| {
+            workspace.update(cx, |this, cx| {
+                assert!(this.stages.is_empty());
+                assert!(this.render_tray(cx).is_some());
+            });
+        });
+    }
+
+    fn click(cx: &mut gpui_kit::VisualTestContext, selector: &'static str) {
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        cx.simulate_click(bounds.center(), gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    fn open_blank(cx: &mut gpui_kit::VisualTestContext) {
+        click(cx, "pages-tray");
+        click(cx, "new-page");
+    }
+
+    #[gpui::test]
+    fn new_page_row_works_with_mouse_and_keyboard(cx: &mut TestAppContext) {
+        let (ws, mut cx) = workspace_window(cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("pages-count").is_none());
+        open_blank(&mut cx);
+        assert!(cx.debug_bounds("pages-count").is_some());
+        click(&mut cx, "pages-tray");
+        cx.simulate_keystrokes("down up enter");
+        assert_eq!(ws.read_with(&cx, |w, _| w.stages.len()), 2);
+    }
+
+    #[gpui::test]
+    fn new_page_is_docked_and_accepts_typing_after_dismissal(cx: &mut TestAppContext) {
+        let (ws, mut cx) = workspace_window(cx);
+        open_blank(&mut cx);
+        assert!(cx.debug_bounds("new-page").is_none());
+        ws.read_with(&cx, |w, cx| {
+            assert!(w.stages[0].docked_element(cx).is_some())
+        });
+        cx.simulate_input(CANVAS);
+        cx.simulate_keystrokes("enter");
+        ws.read_with(&cx, |w, cx| {
+            assert_eq!(w.stages[0].panel.read(cx).url(), CANVAS)
+        });
+    }
+
+    #[gpui::test]
+    fn address_field_requires_a_whole_web_address_with_a_host(cx: &mut TestAppContext) {
+        let (ws, mut cx) = workspace_window(cx);
+        open_blank(&mut cx);
+        for bad in [
+            "see https://example.com",
+            "https://example.com more",
+            "file:///tmp/a",
+            "https://",
+            "http:///path",
+            "http://:8080",
+        ] {
+            cx.simulate_input(bad);
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("address-error").is_some(), "{bad}");
+            ws.read_with(&cx, |w, cx| {
+                assert_eq!(w.stages[0].panel.read(cx).url(), "")
+            });
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            });
+        }
+        let url = "https://example.com/page?q=1#test";
+        cx.simulate_input(url);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("address-error").is_none());
+        ws.read_with(&cx, |w, cx| {
+            assert_eq!(w.stages[0].panel.read(cx).url(), url)
+        });
+    }
+
+    #[gpui::test]
+    fn matching_address_shows_existing_page_and_closes_only_its_blank(cx: &mut TestAppContext) {
+        let (ws, mut cx) = workspace_window(cx);
+        ws.update_in(&mut cx, |w, window, cx| {
+            w.open_web(CANVAS.into(), None, false, window, cx)
+        });
+        open_blank(&mut cx);
+        open_blank(&mut cx);
+        assert_eq!(ws.read_with(&cx, |w, _| w.stages.len()), 3);
+        cx.simulate_input(CANVAS.trim_end_matches('/'));
+        cx.simulate_keystrokes("enter");
+        ws.read_with(&cx, |w, cx| {
+            assert_eq!(w.stages.len(), 2);
+            assert!(w.stages[0].shown);
+            assert_eq!(w.stages[0].panel.read(cx).url(), CANVAS);
+            assert_eq!(w.stages[1].panel.read(cx).url(), "");
+        });
+    }
+
+    #[gpui::test]
+    fn new_page_keeps_layout_and_agent_destination(cx: &mut TestAppContext) {
+        let (ws, mut cx) = workspace_window(cx);
+        let before = cx.update(|_, cx| {
+            super::set_card_layout(super::CardLayout::default(), false, cx);
+            super::external::set_test_agent_pages(
+                gentle_core::web_browsers::AgentPages::Browser,
+                cx,
+            );
+            (super::card_layout(cx), super::external::agent_pages(cx))
+        });
+        open_blank(&mut cx);
+        ws.read_with(&cx, |w, cx| {
+            assert!(w.stages[0].docked_element(cx).is_some())
+        });
+        let after = cx.update(|_, cx| (super::card_layout(cx), super::external::agent_pages(cx)));
+        assert_eq!(before, after);
+    }
+
+    #[gpui::test]
+    fn existing_tray_rows_still_show_their_page(cx: &mut TestAppContext) {
+        let (ws, mut cx) = workspace_window(cx);
+        ws.update_in(&mut cx, |w, window, cx| {
+            w.open_web(CANVAS.into(), None, false, window, cx);
+            w.open_web("http://localhost:3000/".into(), None, false, window, cx);
+        });
+        click(&mut cx, "pages-tray");
+        cx.simulate_keystrokes("down down enter");
+        ws.read_with(&cx, |w, _| {
+            assert!(!w.stages[0].shown);
+            assert!(w.stages[1].shown);
+        });
+        click(&mut cx, "pages-tray");
+        click(&mut cx, "page-row-1");
+        ws.read_with(&cx, |w, _| {
+            assert!(w.stages[0].shown);
+            assert_eq!(w.stages.len(), 2);
+        });
     }
 
     fn canvas_opened(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
