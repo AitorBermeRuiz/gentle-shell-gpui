@@ -563,7 +563,7 @@ impl Workspace {
             let tab = self.spaces[space].tabs.remove(idx);
             if tab.is_built() {
                 for pane in tab.leaves() {
-                    self.panes.remove(&pane);
+                    self.drop_pane(pane);
                 }
             }
         }

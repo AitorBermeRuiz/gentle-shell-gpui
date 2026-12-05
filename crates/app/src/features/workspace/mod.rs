@@ -51,6 +51,7 @@ use gentle_core::commands::Screen;
 
 mod actions;
 mod badge;
+mod browser_pane;
 mod closed;
 mod commands;
 pub(crate) mod last_tab;
@@ -94,6 +95,7 @@ actions!(
         PrevTab,
         SplitRight,
         TilePane,
+        TogglePaneZoom,
         SplitDown,
         NewAgentPane,
         NewTerminalPane,
@@ -242,6 +244,8 @@ pub(super) enum TabState {
     Built {
         tree: PaneTree<PaneId>,
         focused: PaneId,
+        // Presentation only; the tree and all of its live panes stay in place.
+        zoomed: bool,
     },
 }
 
@@ -271,6 +275,17 @@ impl TabState {
         match self {
             TabState::Built { focused, .. } => Some(*focused),
             TabState::Unbuilt(_) => None,
+        }
+    }
+
+    fn zoomed_pane(&self) -> Option<PaneId> {
+        match self {
+            Self::Built {
+                zoomed: true,
+                focused,
+                ..
+            } => Some(*focused),
+            _ => None,
         }
     }
 
@@ -305,11 +320,20 @@ impl TabState {
     }
 
     pub(super) fn set_built(&mut self, tree: PaneTree<PaneId>, focused: PaneId) {
-        *self = TabState::Built { tree, focused };
+        *self = TabState::Built {
+            tree,
+            focused,
+            zoomed: false,
+        };
     }
 
     pub(super) fn set_focused(&mut self, pane: PaneId) {
-        if let TabState::Built { focused, .. } = self {
+        if let TabState::Built {
+            focused, zoomed, ..
+        } = self
+            && *focused != pane
+        {
+            *zoomed = false;
             *focused = pane;
         }
     }
@@ -318,13 +342,21 @@ impl TabState {
     /// goes to the pane before it when it had focus. `false` when it isn't
     /// here or is the only pane.
     pub(super) fn remove_pane(&mut self, pane: &PaneId) -> bool {
-        let TabState::Built { tree, focused } = self else {
+        let TabState::Built {
+            tree,
+            focused,
+            zoomed,
+        } = self
+        else {
             return false;
         };
         let next = tree.focus_after_close(pane);
         let Some(rest) = tree.clone().without(pane).filter(|_| tree.contains(pane)) else {
             return false;
         };
+        if *focused == *pane || matches!(rest, PaneTree::Leaf(_)) {
+            *zoomed = false;
+        }
         *tree = rest;
         if *focused == *pane
             && let Some(next) = next
@@ -574,14 +606,14 @@ pub struct Workspace {
     browser_dock_drag: Option<(f32, f32, f32)>,
     /// The conversation's width as last laid out, and the docked browser
     /// column's as last drawn: together, the room the column may take from.
-    browser_dock_room: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    browser_dock_room: Rc<stages::BrowserDockRoom>,
     /// The welcome screen, kept while its "Sign in" shows Providers so closing
     /// Providers returns to it.
     resume_welcome: Option<Entity<WelcomeView>>,
     /// While a pane is dragged: the pane under the pointer and where it would
     /// land there.
     drop_hint: Option<(PaneId, DropZone)>,
-    /// Sticky pane mode: hjkl/HJKL/v/s/x act on panes and other keys are
+    /// Sticky pane mode: hjkl/HJKL/v/s/x/z act on panes and other keys are
     /// swallowed until Esc or Enter.
     pane_mode: bool,
     /// Holds keyboard focus during pane mode: it has no input handler (no IME)
