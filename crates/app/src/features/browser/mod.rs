@@ -422,6 +422,8 @@ pub const CONTEXT: &str = "BrowserCard";
 actions!(browser, [RestoreCard]);
 
 pub enum BrowserEvent {
+    /// A blank card submitted a web address; the workspace resolves duplicates.
+    OpenAddress(String),
     /// The card's − button: send it to the instance tray.
     Hide,
     /// The card's X button: close it, page and all (as the tray's X).
@@ -477,8 +479,15 @@ fn add_named_profile(name: &str, cx: &mut App) {
     cx.set_global(NamedProfiles(names));
 }
 
+struct AddressField {
+    input: Entity<InputState>,
+    invalid: bool,
+    _enter: Subscription,
+}
+
 pub struct BrowserPanel {
     url: String,
+    address_field: Option<AddressField>,
     /// What the header calls this page. `None` derives it from the URL (the
     /// host), so any web app can use the card, not only Gentle Design.
     label: Option<String>,
@@ -533,6 +542,7 @@ impl BrowserPanel {
             driven: false,
             repository: None,
             choosing: None,
+            address_field: None,
             screen_covered: false,
             mode: if card_layout(cx).docked {
                 Mode::Docked
@@ -547,6 +557,42 @@ impl BrowserPanel {
             focus: cx.focus_handle(),
             _escapes: escaped,
         }
+    }
+
+    /// A user-requested card starts beside the chat, independently of the
+    /// saved placement. Its native view is not laid out until it has a URL.
+    pub fn blank(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut panel = Self::new(String::new(), None, cx);
+        panel.mode = Mode::Docked;
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "browser.address_placeholder"))
+        });
+        let focus = input.read(cx).focus_handle(cx);
+        window.defer(cx, move |window, cx| focus.focus(window, cx));
+        let enter = cx.subscribe(&input, |this, input, event, cx| {
+            if this.driven || !matches!(event, InputEvent::PressEnter { .. }) {
+                return;
+            }
+            let url = input.read(cx).value();
+            if gentle_core::web_browsers::is_web_url(&url)
+                && url
+                    .parse::<wry::http::Uri>()
+                    .ok()
+                    .is_some_and(|uri| uri.host().is_some_and(|host| !host.is_empty()))
+            {
+                cx.emit(BrowserEvent::OpenAddress(url.to_string()));
+            } else if let Some(field) = &mut this.address_field {
+                field.invalid = true;
+                cx.notify();
+            }
+        });
+        panel.address_field = Some(AddressField {
+            input,
+            invalid: false,
+            _enter: enter,
+        });
+        panel
     }
 
     pub fn url(&self) -> &str {
@@ -686,6 +732,7 @@ impl BrowserPanel {
             .update(cx, |surface, cx| surface.navigate(url.clone(), cx));
         self.url = url;
         self.label = label;
+        self.address_field = None;
         cx.notify();
     }
 
@@ -773,7 +820,10 @@ impl BrowserPanel {
     }
 
     /// What the header and the tray call this page.
-    pub fn title(&self) -> String {
+    pub fn title(&self, cx: &App) -> String {
+        if self.address_field.is_some() {
+            return language::text(cx, "browser.new_page");
+        }
         match (&self.label, design_slug(&self.url)) {
             (Some(_), Some(slug)) => format!("Design · {slug}"),
             (Some(label), None) => label.clone(),
@@ -857,7 +907,7 @@ impl BrowserPanel {
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = self.title();
+        let title = self.title(cx);
         let icon = if self.label.is_some() {
             IconName::Palette
         } else {
@@ -936,6 +986,7 @@ impl BrowserPanel {
                     })
                     .child(
                         ActionButton::new("browser-profile")
+                            .disabled(self.address_field.is_some())
                             .secondary()
                             .xsmall()
                             .icon(Icon::new(IconName::User))
@@ -952,6 +1003,7 @@ impl BrowserPanel {
                     )
                     .child(
                         ActionButton::new("browser-reload")
+                            .disabled(self.address_field.is_some())
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::RotateCw))
@@ -960,6 +1012,7 @@ impl BrowserPanel {
                     )
                     .child(
                         ActionButton::new("browser-external")
+                            .disabled(self.address_field.is_some())
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::ArrowUpRight))
@@ -1048,9 +1101,29 @@ impl BrowserPanel {
             .rounded(px(floating::BODY_RADIUS))
             .bg(ui::well())
             .overflow_hidden()
-            .map(|body| match &self.choosing {
-                Some(choosing) => body.child(self.chooser(choosing, cx)),
-                None => body.child(self.surface.clone()),
+            .map(|body| match (&self.address_field, &self.choosing) {
+                (Some(field), _) => body.child(
+                    v_flex()
+                        .p_3()
+                        .gap_1()
+                        .child(
+                            ui::field()
+                                .w_full()
+                                .child(Input::new(&field.input).appearance(false).small()),
+                        )
+                        .when(field.invalid, |col| {
+                            col.child(
+                                div()
+                                    .debug_selector(|| "address-error".into())
+                                    .whitespace_nowrap()
+                                    .text_xs()
+                                    .text_color(ui::danger())
+                                    .child(language::text(cx, "browser.address_error")),
+                            )
+                        }),
+                ),
+                (_, Some(choosing)) => body.child(self.chooser(choosing, cx)),
+                _ => body.child(self.surface.clone()),
             })
     }
 
