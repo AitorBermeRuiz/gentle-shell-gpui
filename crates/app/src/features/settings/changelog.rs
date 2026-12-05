@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -75,7 +75,7 @@ impl SettingsView {
                 .flex_wrap()
                 .gap_1()
                 .children(Project::ALL.into_iter().enumerate().map(|(index, target)| {
-                    Button::new(("changelog-project", index))
+                    ActionButton::new(("changelog-project", index))
                         .small()
                         .map(|button| {
                             if target == project {
@@ -184,7 +184,7 @@ impl SettingsView {
             actions()
                 .mt_3()
                 .child(
-                    Button::new("changelog-refresh")
+                    ActionButton::new("changelog-refresh")
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::RefreshCw))
@@ -193,7 +193,7 @@ impl SettingsView {
                         .on_click(cx.listener(|this, _, _, cx| this.load_changelog(cx))),
                 )
                 .child(
-                    Button::new("changelog-source")
+                    ActionButton::new("changelog-source")
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::ExternalLink))

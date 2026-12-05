@@ -1,11 +1,11 @@
 //! Keyboard section for Configuration → Keyboard: Vim keys, the keymap file,
 //! and every action with its keys, changed through `keymap.json`.
 
+use crate::shared::button::ActionButton;
 use gentle_core::keymap::{self as core_keymap, ActionRow, Edit, Source};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -205,7 +205,7 @@ impl SettingsView {
         .child(
             actions()
                 .child(
-                    Button::new("settings-reload-keymap")
+                    ActionButton::new("settings-reload-keymap")
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::RefreshCw))
@@ -213,7 +213,7 @@ impl SettingsView {
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ReloadKeymap))),
                 )
                 .child(
-                    Button::new("settings-open-keymap")
+                    ActionButton::new("settings-open-keymap")
                         .primary()
                         .small()
                         .icon(Icon::new(IconName::ExternalLink))
@@ -258,7 +258,7 @@ impl SettingsView {
                     .child(note(Tone::Danger, error.clone()))
                     .child(
                         actions().mt_2().child(
-                            Button::new("shortcuts-open-keymap")
+                            ActionButton::new("shortcuts-open-keymap")
                                 .ghost()
                                 .small()
                                 .label(language::text(cx, "settings.keyboard.open_keymap"))
@@ -332,7 +332,7 @@ impl SettingsView {
                     )
                     .child(div().flex_1())
                     .child(
-                        Button::new("shortcut-capture-save")
+                        ActionButton::new("shortcut-capture-save")
                             .primary()
                             .small()
                             .label(language::text(cx, "settings.keyboard.shortcuts.save"))
@@ -434,7 +434,7 @@ impl SettingsView {
                     .flex_none()
                     .gap_1()
                     .child(
-                        Button::new(id("change"))
+                        ActionButton::new(id("change"))
                             .ghost()
                             .xsmall()
                             .label(language::text(cx, "settings.keyboard.shortcuts.change"))
@@ -443,7 +443,7 @@ impl SettingsView {
                             })),
                     )
                     .child(
-                        Button::new(id("reset"))
+                        ActionButton::new(id("reset"))
                             .ghost()
                             .xsmall()
                             .label(language::text(cx, "settings.keyboard.shortcuts.reset"))
@@ -457,7 +457,7 @@ impl SettingsView {
                             })),
                     )
                     .child(
-                        Button::new(id("unbind"))
+                        ActionButton::new(id("unbind"))
                             .ghost()
                             .xsmall()
                             .label(language::text(cx, "settings.keyboard.shortcuts.unbind"))

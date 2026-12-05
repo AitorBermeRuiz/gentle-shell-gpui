@@ -2,11 +2,11 @@
 //! against the resolved home. Update badges come from the active agent
 //! tab's Desktop RPC when available.
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -134,7 +134,7 @@ impl SettingsView {
                 None,
                 h_flex().when(offer_update, |d| {
                     d.child(
-                        Button::new("update-packages")
+                        ActionButton::new("update-packages")
                             .small()
                             .ghost()
                             .icon(Icon::new(IconName::ArrowUp))
@@ -198,7 +198,7 @@ impl SettingsView {
                         }),
                 )
                 .child(
-                    Button::new(("remove-package", i))
+                    ActionButton::new(("remove-package", i))
                         .xsmall()
                         .ghost()
                         .icon(Icon::new(IconName::Trash))
@@ -227,7 +227,7 @@ impl SettingsView {
                         .child(Input::new(&self.package.input).appearance(false).small()),
                 )
                 .child(
-                    Button::new("install-package")
+                    ActionButton::new("install-package")
                         .primary()
                         .icon(Icon::new(IconName::ArrowDown))
                         .label(language::text(cx, "settings.extensions.install"))

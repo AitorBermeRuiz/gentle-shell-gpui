@@ -1,9 +1,9 @@
 //! The Water reminder section: on or off, how often, and a preview.
 
+use crate::shared::button::ActionButton;
 use gentle_core::hydration::{INTERVALS, Reminder};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::component::Icon;
 use gpui_kit::*;
 
 use super::SettingsView;
@@ -65,7 +65,7 @@ impl SettingsView {
         ))
         .child(
             actions().child(
-                Button::new("hydration-preview")
+                ActionButton::new("hydration-preview")
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::Droplets))

@@ -1,9 +1,8 @@
 //! Model defaults and provider/profile inventory; actual profile routing
 //! remains in the application's dedicated Profiles editor.
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::*;
 
 use super::layout::{Tone, actions, note, or_dash, row, section};
@@ -81,7 +80,7 @@ pub(super) fn providers_section(s: &Snapshot, cx: &mut Context<SettingsView>) ->
     )))
     .child(
         actions().mt_2().child(
-            Button::new("settings-manage-profiles")
+            ActionButton::new("settings-manage-profiles")
                 .ghost()
                 .small()
                 .label(language::text(cx, "settings.models.manage_profiles"))

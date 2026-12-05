@@ -2,9 +2,9 @@
 //! update controls. What's new and the app's own update are sections of
 //! their own.
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -68,7 +68,7 @@ pub(super) fn backend_updates_section(
     .when_some(view.shell_reports_updates(), |card, checking| {
         card.child(
             actions().mt_2().child(
-                Button::new("shell-update-check")
+                ActionButton::new("shell-update-check")
                     .small()
                     .ghost()
                     .icon(Icon::new(IconName::RefreshCw))

@@ -7,8 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -391,7 +391,7 @@ impl SettingsView {
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("background-confirm")
+                        ActionButton::new("background-confirm")
                             .primary()
                             .small()
                             .icon(Icon::new(IconName::Check))
@@ -401,7 +401,7 @@ impl SettingsView {
                             ),
                     )
                     .child(
-                        Button::new("background-cancel")
+                        ActionButton::new("background-cancel")
                             .ghost()
                             .small()
                             .label(language::text(cx, "settings.agents.background.cancel"))
@@ -451,7 +451,7 @@ impl SettingsView {
             })
             .when(!writable && self.session.is_some(), |d| {
                 d.child(
-                    Button::new("persona-legacy-picker")
+                    ActionButton::new("persona-legacy-picker")
                         .ghost()
                         .small()
                         .label(language::text(

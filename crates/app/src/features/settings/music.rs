@@ -2,10 +2,10 @@
 //! and the player in the app's own folder), the sampled instruments, and
 //! Remove. The work itself is `setup::music`; playing is the title bar's ♪.
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -142,7 +142,7 @@ impl SettingsView {
             )
         };
         let action = |id: &'static str, icon: IconName, label: String| {
-            Button::new(id)
+            ActionButton::new(id)
                 .small()
                 .ghost()
                 .icon(Icon::new(icon))
@@ -228,7 +228,7 @@ impl SettingsView {
                     )
                     .when(!status.usable(), |d| {
                         d.child(
-                            Button::new("music-install")
+                            ActionButton::new("music-install")
                                 .small()
                                 .primary()
                                 .icon(Icon::new(IconName::ArrowDown))

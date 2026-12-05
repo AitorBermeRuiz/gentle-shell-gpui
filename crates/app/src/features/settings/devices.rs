@@ -3,8 +3,8 @@
 //! device hub, agent-device) into the app's folder; the work itself is
 //! `setup::devices`, the panel and the hub are `features::devices`.
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -248,7 +248,7 @@ impl SettingsView {
             .when(ffmpeg_missing, |d| {
                 d.child(
                     actions().mt_2().child(
-                        Button::new("devices-ffmpeg")
+                        ActionButton::new("devices-ffmpeg")
                             .small()
                             .ghost()
                             .icon(Icon::new(IconName::SquareTerminal))

@@ -1,9 +1,9 @@
 //! Integrations' MCP servers and Maestro pages (Maestro with a way to the
 //! devices it tests on). Music and Tower are single sections.
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::*;
 
 use super::super::{
@@ -36,7 +36,7 @@ pub(super) fn mcp(snapshot: &Snapshot, cx: &mut Context<SettingsView>) -> Div {
 pub(super) fn maestro(view: &SettingsView, cx: &mut Context<SettingsView>) -> Div {
     v_flex().gap_3().child(view.maestro_section(cx)).child(
         h_flex().child(
-            Button::new("integrations-device-settings")
+            ActionButton::new("integrations-device-settings")
                 .ghost()
                 .small()
                 .icon(Icon::new(IconName::Smartphone))

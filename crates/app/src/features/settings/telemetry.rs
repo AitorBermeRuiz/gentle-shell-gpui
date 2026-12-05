@@ -6,8 +6,8 @@
 //! does not advertise the methods shows the update notice and no selector
 //! (issue #312).
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -344,7 +344,7 @@ impl SettingsView {
         })
         .child(
             actions().mt_3().child(
-                Button::new("telemetry-docs")
+                ActionButton::new("telemetry-docs")
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::ExternalLink))

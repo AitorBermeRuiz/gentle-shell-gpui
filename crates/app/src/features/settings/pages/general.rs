@@ -1,9 +1,9 @@
 //! General's Gentle Shell page: the homes and launcher, Gentle Shell's own
 //! status and the setup checklist. Its other pages are single sections.
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::*;
 
 use pi_rpc::desktop_rpc::ShellStatus;
@@ -91,7 +91,7 @@ fn gentle_shell_section(
                 .mt_2()
                 .child({
                     let dir = snapshot.agent.clone();
-                    Button::new("open-agent-dir")
+                    ActionButton::new("open-agent-dir")
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::FolderOpen))
@@ -100,7 +100,7 @@ fn gentle_shell_section(
                 })
                 .child({
                     let dir = snapshot.config.clone();
-                    Button::new("open-config-dir")
+                    ActionButton::new("open-config-dir")
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::FolderOpen))

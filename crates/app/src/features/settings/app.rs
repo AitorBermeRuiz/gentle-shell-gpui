@@ -1,10 +1,10 @@
 //! The App section: this app's own version and its updates from GitHub
 //! releases.
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -37,7 +37,7 @@ pub(super) fn app_section(cx: &App) -> Div {
     let line = |tone: Tone, text: String| div().pt_2().child(note(tone, text));
     let releases_label = language::text(cx, "settings.updates.github_releases");
     let releases_button = |id: &'static str, url: String| {
-        Button::new(id)
+        ActionButton::new(id)
             .ghost()
             .small()
             .icon(Icon::new(IconName::ExternalLink))
@@ -129,7 +129,7 @@ pub(super) fn app_section(cx: &App) -> Div {
                     actions()
                         .mt_1()
                         .child(
-                            Button::new("app-update-notes")
+                            ActionButton::new("app-update-notes")
                                 .ghost()
                                 .small()
                                 .icon(Icon::new(IconName::ExternalLink))
@@ -140,14 +140,14 @@ pub(super) fn app_section(cx: &App) -> Div {
                             d.child(releases_button("app-update-releases", url))
                         })
                         .child(
-                            Button::new("app-update-skip")
+                            ActionButton::new("app-update-skip")
                                 .ghost()
                                 .small()
                                 .label(language::text(cx, "settings.updates.card.skip"))
                                 .on_click(|_, _, cx| app_update::skip(cx)),
                         )
                         .child(
-                            Button::new("app-update-install")
+                            ActionButton::new("app-update-install")
                                 .primary()
                                 .small()
                                 .icon(Icon::new(IconName::ArrowDown))
@@ -261,7 +261,7 @@ pub(super) fn app_section(cx: &App) -> Div {
             )
             .child(
                 actions().mt_1().child(
-                    Button::new("app-update-restart")
+                    ActionButton::new("app-update-restart")
                         .primary()
                         .small()
                         .icon(Icon::new(IconName::RotateCw))
@@ -291,7 +291,7 @@ pub(super) fn app_section(cx: &App) -> Div {
     .child(state)
     .child(
         actions().mt_2().child(
-            Button::new("app-update-check")
+            ActionButton::new("app-update-check")
                 .ghost()
                 .small()
                 .icon(Icon::new(IconName::RefreshCw))

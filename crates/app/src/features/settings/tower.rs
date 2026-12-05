@@ -1,10 +1,10 @@
 //! Gentle Tower: whether the Gentle Shell the app runs has Tower's web app,
 //! and building it when its release shipped without it (`setup::tower`).
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -143,7 +143,7 @@ impl SettingsView {
                 actions()
                     .mt_3()
                     .child(
-                        Button::new("tower-refresh")
+                        ActionButton::new("tower-refresh")
                             .small()
                             .ghost()
                             .icon(Icon::new(IconName::RefreshCw))
@@ -156,7 +156,7 @@ impl SettingsView {
                     )
                     .when(status.package.is_some() && !status.built, |d| {
                         d.child(
-                            Button::new("tower-enable")
+                            ActionButton::new("tower-enable")
                                 .small()
                                 .primary()
                                 .icon(Icon::new(IconName::ArrowDown))

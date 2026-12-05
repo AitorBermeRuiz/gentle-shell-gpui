@@ -1,10 +1,10 @@
 //! Local report draft and links to the appropriate issue tracker.
 //! No session data, credentials or diagnostic files are uploaded.
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{Icon, Sizable as _, v_flex};
+use gpui_kit::component::{Icon, v_flex};
 use gpui_kit::*;
 
 use super::services::changelog::Project;
@@ -154,7 +154,7 @@ impl SettingsView {
             actions()
                 .mt_3()
                 .child(
-                    Button::new("bug-copy")
+                    ActionButton::new("bug-copy")
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::Copy))
@@ -170,7 +170,7 @@ impl SettingsView {
                         })),
                 )
                 .child(
-                    Button::new("bug-open")
+                    ActionButton::new("bug-open")
                         .primary()
                         .small()
                         .icon(Icon::new(IconName::ExternalLink))

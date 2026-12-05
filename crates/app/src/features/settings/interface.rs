@@ -1,8 +1,8 @@
 //! Presentation settings for Configuration → Appearance. The previews are
 //! native, theme-aware elements derived from each saved preset, not images.
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -486,7 +486,7 @@ impl SettingsView {
                         )),
                 )
                 .child(
-                    Button::new("layout-reset-preset")
+                    ActionButton::new("layout-reset-preset")
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::RefreshCw))
@@ -692,7 +692,7 @@ impl SettingsView {
                             .rounded_lg()
                             .bg(ui::well())
                             .children(ToolPlacement::ALL.into_iter().map(|placement| {
-                                Button::new((
+                                ActionButton::new((
                                     "layout-placement",
                                     (tool as usize) * 4 + placement as usize,
                                 ))

@@ -7,8 +7,8 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use crate::shared::button::ActionButton;
 use gentle_core::fonts::{self, MAX_SIZE, MIN_SIZE};
-use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
@@ -648,16 +648,11 @@ impl SettingsView {
             .get(slot)
             .map(|f| f.to_string());
         let label = current.clone().unwrap_or_else(|| default_label(slot, cx));
-        let trigger = Button::new(SharedString::from(format!("font-{}", slot.key())))
+        let trigger = ActionButton::new(SharedString::from(format!("font-{}", slot.key())))
             .small()
-            .outline()
             .w_full()
             .label(label)
-            .text_color(if current.is_some() {
-                ui::fg()
-            } else {
-                ui::muted()
-            })
+            .muted(current.is_none())
             .dropdown_caret(true);
         // Share the cached entries with the popover without copying the list.
         let entries = if open {

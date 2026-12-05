@@ -4,10 +4,10 @@
 
 use std::sync::LazyLock;
 
+use crate::shared::button::ActionButton;
 use gentle_core::credits::{self, Group};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Icon, Sizable as _, h_flex};
+use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::*;
 
 use super::super::{
@@ -30,8 +30,8 @@ const DEPENDENCIES: &str =
 static CREDITS: LazyLock<Vec<Group>> =
     LazyLock::new(|| credits::parse(include_str!("../../../../../../CREDITS.md")));
 
-fn link(id: &'static str, label: String, url: &'static str) -> Button {
-    Button::new(id)
+fn link(id: &'static str, label: String, url: &'static str) -> ActionButton {
+    ActionButton::new(id)
         .ghost()
         .small()
         .icon(Icon::new(IconName::ExternalLink))
@@ -84,7 +84,7 @@ pub(super) fn credits_section(cx: &App) -> Div {
                 .flex_wrap()
                 .children(group.people.iter().enumerate().map(|(ix, person)| {
                     match person.login.as_ref().zip(person.profile_url()) {
-                        Some((login, url)) => Button::new(("about-credit", ix))
+                        Some((login, url)) => ActionButton::new(("about-credit", ix))
                             .ghost()
                             .small()
                             .label(person.name.clone())

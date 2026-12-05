@@ -7,16 +7,16 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::shared::button::ActionButton;
 use gentle_core::interface_size;
 use gentle_core::panel_borders::PanelBorders;
 use gentle_core::theme_decorations::ThemeDecorations;
 use gentle_core::typing_kisses::TypingKisses;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -642,7 +642,7 @@ impl SettingsView {
                         )
                     })
                     .child(
-                        Button::new("theme-import")
+                        ActionButton::new("theme-import")
                             .small()
                             .icon(Icon::new(IconName::Download))
                             .label(language::text(cx, "settings.appearance.theme.import"))
@@ -650,7 +650,7 @@ impl SettingsView {
                     )
                     .when_some(themes::app_themes_dir(), |d, dir| {
                         d.child(
-                            Button::new("theme-folder")
+                            ActionButton::new("theme-folder")
                                 .small()
                                 .ghost()
                                 .icon(Icon::new(IconName::FolderOpen))
@@ -823,7 +823,7 @@ fn interface_size_row(size: u16, cx: &App) -> Div {
             .gap_2()
             .when(size != interface_size::DEFAULT, |d| {
                 d.child(
-                    Button::new("interface-reset")
+                    ActionButton::new("interface-reset")
                         .small()
                         .ghost()
                         .label(language::text(cx, "settings.appearance.theme.size_reset"))
@@ -841,7 +841,7 @@ fn interface_size_row(size: u16, cx: &App) -> Div {
                     .border_1()
                     .border_color(ui::border())
                     .child(
-                        Button::new("interface-smaller")
+                        ActionButton::new("interface-smaller")
                             .xsmall()
                             .ghost()
                             .icon(Icon::new(IconName::Minus))
@@ -861,7 +861,7 @@ fn interface_size_row(size: u16, cx: &App) -> Div {
                             .child(format!("{size}%")),
                     )
                     .child(
-                        Button::new("interface-bigger")
+                        ActionButton::new("interface-bigger")
                             .xsmall()
                             .ghost()
                             .icon(Icon::new(IconName::Plus))
@@ -958,7 +958,7 @@ fn theme_card(
                 })
                 .when(shareable, |d| {
                     d.child(
-                        Button::new(("theme-share", index))
+                        ActionButton::new(("theme-share", index))
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Share2))

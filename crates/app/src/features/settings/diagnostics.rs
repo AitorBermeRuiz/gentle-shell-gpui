@@ -2,10 +2,10 @@
 //! happens, then show the file to attach to an issue; and the crash log,
 //! once the app has left one.
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -46,7 +46,7 @@ impl SettingsView {
                 .child(language::text(cx, "settings.general.diagnostics.none")),
         };
         let primary = if running.is_some() {
-            Button::new("diagnostics-stop")
+            ActionButton::new("diagnostics-stop")
                 .primary()
                 .small()
                 .icon(Icon::new(IconName::Square))
@@ -59,7 +59,7 @@ impl SettingsView {
                     cx.notify();
                 }))
         } else {
-            Button::new("diagnostics-start")
+            ActionButton::new("diagnostics-start")
                 .ghost()
                 .small()
                 .icon(Icon::new(IconName::Play))
@@ -90,7 +90,7 @@ impl SettingsView {
                 .mt_3()
                 .when_some(latest.filter(|_| running.is_none()), |row, path| {
                     row.child(
-                        Button::new("diagnostics-show")
+                        ActionButton::new("diagnostics-show")
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::FolderOpen))
@@ -117,7 +117,7 @@ impl SettingsView {
                     ))
                     .child(
                         h_flex().child(
-                            Button::new("diagnostics-crash-log")
+                            ActionButton::new("diagnostics-crash-log")
                                 .ghost()
                                 .small()
                                 .icon(Icon::new(IconName::FileText))
