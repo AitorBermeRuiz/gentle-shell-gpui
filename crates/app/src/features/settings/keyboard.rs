@@ -5,7 +5,7 @@ use crate::shared::button::ActionButton;
 use gentle_core::keymap::{self as core_keymap, ActionRow, Edit, Source};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -386,16 +386,32 @@ impl SettingsView {
         };
         let reset_row = row.clone();
         let unbind_row = row.clone();
+        let customized = row.customized;
+        let bound = !row.keys.is_empty();
+        // One line per action: its name (and the id under it), its keys, and
+        // its tools as quiet icons; the row lights up under the mouse, and
+        // the one waiting for keys is edged with the accent.
         h_flex()
-            .py_1p5()
-            .gap_3()
+            .px_3()
+            .py_2()
+            .gap_4()
             .items_center()
-            .when(capturing, |r| r.bg(ui::raised()).rounded_md())
+            .rounded_lg()
+            .border_1()
+            .map(|r| {
+                if capturing {
+                    r.bg(ui::accent().opacity(0.08))
+                        .border_color(ui::accent().opacity(0.45))
+                } else {
+                    r.border_color(gpui_kit::transparent_black())
+                        .hover(|s| s.bg(ui::surface_hover()))
+                }
+            })
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap_1()
+                    .gap_0p5()
                     .child(
                         h_flex()
                             .gap_2()
@@ -408,11 +424,11 @@ impl SettingsView {
                                     .text_color(ui::fg())
                                     .child(action_title(&row, cx)),
                             )
-                            .when(row.customized, |r| {
+                            .when(customized, |r| {
                                 r.child(
                                     ui::chip(
                                         language::text(cx, "settings.keyboard.shortcuts.custom"),
-                                        ui::champagne(),
+                                        ui::accent(),
                                     )
                                     .flex_none(),
                                 )
@@ -426,31 +442,42 @@ impl SettingsView {
                             .text_size(ui::code_rems(10.5))
                             .text_color(ui::faint())
                             .child(name),
-                    )
-                    .child(h_flex().flex_wrap().gap_1().children(keys)),
+                    ),
             )
             .child(
                 h_flex()
                     .flex_none()
+                    .max_w(relative(0.45))
+                    .flex_wrap()
+                    .justify_end()
                     .gap_1()
+                    .children(keys),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_0p5()
                     .child(
                         ActionButton::new(id("change"))
-                            .secondary()
+                            .ghost()
                             .xsmall()
-                            .label(language::text(cx, "settings.keyboard.shortcuts.change"))
+                            .selected(capturing)
+                            .icon(Icon::new(IconName::Pencil))
+                            .tooltip(language::text(cx, "settings.keyboard.shortcuts.change"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.start_capture(&row, cx);
                             })),
                     )
                     .child(
                         ActionButton::new(id("reset"))
-                            .secondary()
+                            .ghost()
                             .xsmall()
-                            .label(language::text(cx, "settings.keyboard.shortcuts.reset"))
-                            .disabled(!reset_row.customized)
-                            .tooltip(language::text(
-                                cx,
-                                "settings.keyboard.shortcuts.reset_tooltip",
+                            .icon(Icon::new(IconName::Undo2))
+                            .disabled(!customized)
+                            .tooltip(format!(
+                                "{}: {}",
+                                language::text(cx, "settings.keyboard.shortcuts.reset"),
+                                language::text(cx, "settings.keyboard.shortcuts.reset_tooltip")
                             ))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.save_keymap_edit(&reset_row.action, Edit::Reset, cx);
@@ -458,13 +485,14 @@ impl SettingsView {
                     )
                     .child(
                         ActionButton::new(id("unbind"))
-                            .secondary()
+                            .ghost()
                             .xsmall()
-                            .label(language::text(cx, "settings.keyboard.shortcuts.unbind"))
-                            .disabled(unbind_row.keys.is_empty())
-                            .tooltip(language::text(
-                                cx,
-                                "settings.keyboard.shortcuts.unbind_tooltip",
+                            .icon(Icon::new(IconName::Unlink))
+                            .disabled(!bound)
+                            .tooltip(format!(
+                                "{}: {}",
+                                language::text(cx, "settings.keyboard.shortcuts.unbind"),
+                                language::text(cx, "settings.keyboard.shortcuts.unbind_tooltip")
                             ))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.save_keymap_edit(&unbind_row.action, Edit::Unbind, cx);
