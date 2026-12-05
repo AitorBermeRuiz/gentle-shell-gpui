@@ -381,7 +381,7 @@ Services, databases, queues, caches, clients and external systems in groups, wit
 
 ### Tables, forms, checklists, boards and charts — Native panels when text isn't enough
 
-The same `gentle_ui` tool shows native panels when they fit better than a diagram: a table you sort, filter, select rows in and (when the agent allows it) edit; a form whose answers go to the agent at once when you submit, then stay read-only until it asks again; a checklist you check off, rename, add to, indent and reorder by dragging; a kanban board whose cards you drag between columns, add and edit; and bar, line, area, pie, donut and scatter charts with values on hover and "Ask about this" on a click.
+The same `gentle_ui` tool shows native panels when they fit better than a diagram: a table you sort, filter, select rows in and (when the agent allows it) edit, whose long text wraps whole once you expand it; a form whose answers go to the agent at once when you submit, then stay read-only until it asks again; a checklist you check off, rename, add to, indent and reorder by dragging; a kanban board whose cards you drag between columns, add and edit; and bar, line, area, pie, donut and scatter charts with values on hover and "Ask about this" on a click.
 
 <details>
 <summary><kbd>More</kbd> <strong>What each panel does</strong></summary>
