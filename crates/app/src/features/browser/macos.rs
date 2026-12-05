@@ -110,8 +110,12 @@ impl NativeView {
 
     pub(super) fn place(&mut self, _window: &Window, bounds: Bounds<Pixels>, visible: bool) {
         // In full screen the page fills WebKit's window: sizing it here would
-        // shrink it there. The first call after it left places it.
+        // shrink it there. A call that hides it takes it out, as `conceal`
+        // does; the first call after it left places it.
         if self.in_full_screen() {
+            if !visible {
+                self.conceal();
+            }
             self.placed = None;
             return;
         }
@@ -226,13 +230,7 @@ impl Drop for NativeView {
             // screen first, and goes once WebKit is done (dropped while
             // WebKit is still leaving, the app aborts inside WebKit).
             leave_full_screen(&*page);
-            after_full_screen(page, move |left| {
-                if left {
-                    drop(webview);
-                } else {
-                    std::mem::forget(webview);
-                }
-            });
+            after_full_screen(page, move || drop(webview));
         }
     }
 }
@@ -266,19 +264,16 @@ fn leave_full_screen<T: objc2::Message>(page: &T) {
 }
 
 /// Run `then` once WebKit is done taking `page` out of full screen: asked
-/// ten times a second, for five seconds at most (`then(false)` after that).
+/// ten times a second, for as long as that takes.
 fn after_full_screen<T: objc2::Message + 'static>(
     page: objc2::rc::Retained<T>,
-    then: impl FnOnce(bool) + 'static,
+    then: impl FnOnce() + 'static,
 ) {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
     let then = std::cell::RefCell::new(Some(then));
-    let asked = std::cell::Cell::new(0);
     let check = block2::RcBlock::new(move |timer: *mut AnyObject| {
-        asked.set(asked.get() + 1);
-        let left = full_screen_state(&*page) == 0;
-        if !left && asked.get() < 50 {
+        if full_screen_state(&*page) != 0 {
             return;
         }
         // SAFETY: the timer that is calling this block.
@@ -286,7 +281,7 @@ fn after_full_screen<T: objc2::Message + 'static>(
             let _: () = msg_send![&*timer, invalidate];
         }
         if let Some(then) = then.borrow_mut().take() {
-            then(left);
+            then();
         }
     });
     // SAFETY: the main run loop keeps the timer, and the timer the block,
