@@ -1275,9 +1275,17 @@ pub(super) mod tests {
         );
 
         click(cx, "shortcut-row-gentle::ActivateTab1");
+        let row = cx
+            .debug_bounds("shortcut-row-gentle::ActivateTab1")
+            .expect("the row");
+        let panel = cx
+            .debug_bounds("shortcut-capture")
+            .expect("the row waits for keys");
+        // Right under the row it changes, not at the top of the list.
+        assert!(panel.top() >= row.bottom(), "the box opens under the row");
         assert!(
-            cx.debug_bounds("shortcut-capture").is_some(),
-            "the row waits for keys"
+            panel.top() - row.bottom() < px(24.),
+            "the box sits next to its row"
         );
     }
 

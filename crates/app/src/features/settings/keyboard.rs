@@ -269,7 +269,11 @@ impl SettingsView {
                     ),
             );
         }
-        if let Some(capture) = &self.keymap.capture {
+        // The box that waits for keys opens under the row being changed; a
+        // search that hides that row leaves it above the list.
+        let capture = self.keymap.capture.as_ref();
+        let in_list = capture.is_some_and(|c| rows.iter().any(|row| row.action == c.action));
+        if let Some(capture) = capture.filter(|_| !in_list) {
             body = body.child(self.capture_panel(capture, cx));
         }
         if rows.is_empty() {
@@ -278,11 +282,15 @@ impl SettingsView {
                 language::text(cx, "settings.keyboard.no_match"),
             )));
         }
-        body.child(
-            v_flex()
-                .pt_2()
-                .children(rows.into_iter().map(|row| self.shortcut_row(row, cx))),
-        )
+        let mut list = v_flex().pt_2();
+        for row in rows {
+            let under = capture.filter(|c| c.action == row.action);
+            list = list.child(self.shortcut_row(row, cx));
+            if let Some(capture) = under {
+                list = list.child(div().px_3().pb_2().child(self.capture_panel(capture, cx)));
+            }
+        }
+        body.child(list)
     }
 
     fn capture_panel(&self, capture: &Capture, cx: &mut Context<Self>) -> Div {
