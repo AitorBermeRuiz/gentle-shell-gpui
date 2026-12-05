@@ -278,6 +278,7 @@ impl Workspace {
                     cx.notify();
                 }
             }
+            SessionEvent::Activity => self.record_tab_activity(id, cx),
             SessionEvent::AgentsPanelChanged => cx.notify(),
             SessionEvent::OpenAgentActivity(helper) => {
                 self.open_agent_activity(id, session, helper.clone(), window, cx);
@@ -1635,6 +1636,7 @@ mod tests {
             id: 7,
             pinned: false,
             state: TabState::Unbuilt(SavedTab {
+                stamps: Default::default(),
                 layout: PaneTree::Leaf(SavedPane {
                     kind: PaneKind::Terminal,
                     cwd: root.clone(),
