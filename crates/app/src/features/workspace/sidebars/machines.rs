@@ -270,6 +270,12 @@ impl Workspace {
             format!("Open {} as a tab; its agent keeps running there", at.title).into()
         };
         let title = at.title.clone();
+        let close_tip: SharedString = format!(
+            "End \"{}\" on {}: its agent stops",
+            at.title, at.machine_name
+        )
+        .into();
+        let (machine, session) = (at.machine.clone(), at.session.clone());
         h_flex()
             .id(SharedString::from(format!(
                 "sidebar-remote-session-{}-{}",
