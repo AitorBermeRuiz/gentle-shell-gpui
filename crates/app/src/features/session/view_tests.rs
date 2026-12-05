@@ -6267,6 +6267,49 @@ fn a_path_the_agent_just_wrote_shows_in_its_answer(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Hidden, thinking leaves no header in the conversation, the answer stays,
+/// and the choice applies at once to what is already shown.
+#[gpui::test]
+fn hidden_thinking_leaves_only_the_answer(cx: &mut TestAppContext) {
+    use gentle_core::transcript::{Block, Item};
+
+    let (view, cx) = rooted_tab(cx);
+    view.update_in(cx, |view, _, cx| {
+        view.transcript.items.push(Item::Assistant {
+            blocks: vec![
+                Block::Thinking("plan it".into()),
+                Block::Text("the answer".into()),
+            ],
+            streaming: false,
+            error: None,
+        });
+        view.transcript.items.push(Item::Assistant {
+            blocks: vec![Block::Thinking("only a thought".into()), Block::ToolCall],
+            streaming: false,
+            error: None,
+        });
+        view.transcript.touch_all();
+        view.sync_view(cx);
+    });
+    let redraw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+    };
+    redraw(cx);
+    assert!(drawn(cx, "thinking-0-0") && drawn(cx, "thinking-1-0"));
+
+    cx.update(|_, cx| super::thinking_view::set_test_shown(false, cx));
+    redraw(cx);
+    assert!(!drawn(cx, "thinking-0-0") && !drawn(cx, "thinking-1-0"));
+    assert!(drawn(cx, "answer-0-1"), "the answer stays");
+
+    cx.update(|_, cx| super::thinking_view::set_test_shown(true, cx));
+    redraw(cx);
+    assert!(drawn(cx, "thinking-0-0"));
+}
+
 /// Text selected in an answer copies with the shortcut, even with the
 /// composer focused, and with Copy from its right-click menu; either way a
 /// toast says it reached the clipboard.

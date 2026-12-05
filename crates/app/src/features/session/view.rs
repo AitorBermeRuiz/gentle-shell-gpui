@@ -240,6 +240,11 @@ impl SessionView {
     /// the list's measurements. Only items from the first changed one on
     /// are revisited.
     pub(super) fn sync_view(&mut self, cx: &mut Context<Self>) {
+        // Thinking shown or hidden since: every row derives again.
+        if self.list.set_thinking(super::thinking_view::shown(cx)) {
+            self.transcript.touch_all();
+        }
+        let thinking = self.list.thinking();
         let dirty = self.transcript.take_dirty();
         if let Some(dirty) = dirty {
             if dirty.reset {
@@ -289,7 +294,7 @@ impl SessionView {
             let (lo, len) = (
                 items[..from]
                     .iter()
-                    .rposition(|item| !steps::groupable(item) && assistant_visible(item))
+                    .rposition(|item| !steps::groupable(item) && assistant_visible(item, thinking))
                     .map_or(0, |ix| ix + 1),
                 items.len(),
             );
@@ -957,7 +962,7 @@ impl SessionView {
         };
         let mut ix = range.start;
         while ix < range.end {
-            let Some(run) = steps::step_run(items, ix) else {
+            let Some(run) = steps::step_run(items, ix, self.list.thinking()) else {
                 if self.list.set_group(ix, None) {
                     mark(ix..ix + 1);
                 }
@@ -1323,6 +1328,8 @@ impl SessionView {
                 let settle = self.answer_settle(ix, *streaming);
                 let text_alpha = settle.map_or(1., |k| k * k * (3. - 2. * k));
                 let mut thinking_live = false;
+                // Hidden thinking takes no room; "Working…" shows meanwhile.
+                let show_thinking = self.list.thinking();
                 // The answer starts a step away from the thought before it,
                 // so the eye finds where to begin reading.
                 let mut after_thought = false;
@@ -1349,7 +1356,7 @@ impl SessionView {
                                 );
                             }
                         }
-                        Block::Thinking(text) if !text.trim().is_empty() => {
+                        Block::Thinking(text) if show_thinking && !text.trim().is_empty() => {
                             let live = *streaming && block_ix + 1 == blocks.len();
                             thinking_live |= live;
                             after_thought = true;
@@ -1509,6 +1516,7 @@ impl SessionView {
             .child(
                 h_flex()
                     .id(("thinking", key))
+                    .debug_selector(move || format!("thinking-{ix}-{block_ix}"))
                     .gap_1p5()
                     .cursor_pointer()
                     .text_size(rems(13. / 16.))
@@ -2286,7 +2294,7 @@ impl SessionView {
     /// and a chevron (up when `open`). A click folds or unfolds the run.
     fn run_line(&self, start: usize, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let items = &self.transcript.items;
-        let run = steps::step_run(items, start).unwrap_or(start..start + 1);
+        let run = steps::step_run(items, start, self.list.thinking()).unwrap_or(start..start + 1);
         let took: Duration = (run.clone())
             .filter_map(|ix| match &items[ix] {
                 Item::Tool {
@@ -2388,9 +2396,10 @@ impl SessionView {
                     return div().into_any_element();
                 };
                 // A finished assistant message with nothing to show (it only
-                // announced tool calls) renders no row at all: no padding, no
-                // gap, and a run of steps flows across it.
-                if !assistant_visible(item) {
+                // announced tool calls, or only thought while thinking is
+                // hidden) renders no row at all: no padding, no gap, and a
+                // run of steps flows across it.
+                if !assistant_visible(item, self.list.thinking()) {
                     return div().into_any_element();
                 }
                 let element = match group {
@@ -2463,7 +2472,7 @@ impl SessionView {
         // open step is a card: it keeps a small gap from its neighbours so
         // two cards never touch.
         let tight = matches!(row, Row::Item(i)
-            if follows_step(&self.transcript.items, i));
+            if follows_step(&self.transcript.items, i, self.list.thinking()));
         let card_gap = match row {
             Row::Item(i) if tight => {
                 let items = &self.transcript.items;
@@ -2475,7 +2484,10 @@ impl SessionView {
                 let card_bottom = |ix: usize| {
                     !matches!(group(ix), Some(GroupRow::Summary | GroupRow::Hidden)) && open(ix)
                 };
-                let previous = items[..i].iter().rposition(assistant_visible);
+                let thinking = self.list.thinking();
+                let previous = items[..i]
+                    .iter()
+                    .rposition(|item| assistant_visible(item, thinking));
                 card_top || previous.is_some_and(card_bottom)
             }
             _ => false,
@@ -3032,9 +3044,10 @@ enum StepRowStyle {
 /// Whether item `ix` renders a step row right after another step row: it
 /// is a step ([`step_open_by_default`]) and the first visible item before
 /// it is too — invisible assistant messages in between don't count (they
-/// render no row). Such rows drop their top padding; the padding stays
-/// before and after a run of steps.
-fn follows_step(items: &[Item], ix: usize) -> bool {
+/// render no row; with `thinking` hidden, nor do ones that only thought).
+/// Such rows drop their top padding; the padding stays before and after a
+/// run of steps.
+fn follows_step(items: &[Item], ix: usize, thinking: bool) -> bool {
     let is_step = |item: &Item| gentle_core::transcript::step_open_by_default(item).is_some();
     match items.get(ix) {
         Some(item) if is_step(item) => {}
@@ -3043,7 +3056,7 @@ fn follows_step(items: &[Item], ix: usize) -> bool {
     items[..ix]
         .iter()
         .rev()
-        .find(|item| assistant_visible(item))
+        .find(|item| assistant_visible(item, thinking))
         .is_some_and(is_step)
 }
 
@@ -4423,11 +4436,11 @@ mod tests {
         ];
         // The first step after text keeps its padding; the steps that follow
         // it (even across an invisible assistant message) sit close.
-        assert!(!follows_step(&items, 1));
-        assert!(follows_step(&items, 3));
-        assert!(follows_step(&items, 4));
+        assert!(!follows_step(&items, 1, true));
+        assert!(follows_step(&items, 3, true));
+        assert!(follows_step(&items, 4, true));
         // The run's end gets its padding back.
-        assert!(!follows_step(&items, 5));
+        assert!(!follows_step(&items, 5, true));
         // What you ran yourself is not a step row.
         let shell = vec![
             step("bash", ToolStatus::Done),
@@ -4438,7 +4451,7 @@ mod tests {
                 running: false,
             },
         ];
-        assert!(!follows_step(&shell, 1));
+        assert!(!follows_step(&shell, 1, true));
     }
 
     #[test]
