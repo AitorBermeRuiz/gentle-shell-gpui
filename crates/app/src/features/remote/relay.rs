@@ -223,11 +223,7 @@ pub(super) fn observe_sessions(cx: &mut App) -> Subscription {
         };
         cx.subscribe_self(|view, event, cx| {
             if matches!(event, SessionEvent::ChromeChanged) {
-                retitle(
-                    &cx.entity().entity_id().as_u64().to_string(),
-                    view.title(),
-                    cx,
-                );
+                retitle(&session_id(cx.entity().entity_id()), view.title(), cx);
             }
         })
         .detach();
