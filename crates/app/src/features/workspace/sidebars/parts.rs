@@ -117,28 +117,30 @@ impl Workspace {
             ))
     }
 
-    pub(super) fn global_activity_row(&self) -> Div {
+    /// How many agents work and how many wait on you, across workspaces:
+    /// only the counts that aren't zero, and nothing while all are idle.
+    pub(super) fn global_activity_row(&self) -> Option<Div> {
         let mut total = Activity::default();
         for space in &self.spaces {
             let activity = self.space_activity(space);
             total.working += activity.working;
             total.needs_you += activity.needs_you;
         }
-        h_flex()
-            .px_3()
-            .py_1()
-            .gap_2()
-            .text_xs()
-            .child(
-                div()
-                    .text_color(ui::accent())
-                    .child(format!("{} running", total.working)),
-            )
-            .child(
-                div()
-                    .text_color(ui::warning())
-                    .child(format!("{} waiting", total.needs_you)),
-            )
+        if total.working == 0 && total.needs_you == 0 {
+            return None;
+        }
+        let count = |n: usize, what: &str, color: Hsla| {
+            (n > 0).then(|| div().text_color(color).child(format!("{n} {what}")))
+        };
+        Some(
+            h_flex()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .text_xs()
+                .children(count(total.working, "running", ui::accent()))
+                .children(count(total.needs_you, "waiting", ui::warning())),
+        )
     }
 
     /// The row a search with no match leaves, at `indent`.

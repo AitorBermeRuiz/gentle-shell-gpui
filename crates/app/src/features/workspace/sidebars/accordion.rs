@@ -60,7 +60,7 @@ impl Workspace {
             .pt_2()
             .child(self.sidebar_search(cx))
             .child(list)
-            .child(self.global_activity_row())
+            .children(self.global_activity_row())
             .child(self.new_tab_tiles(("sidebar-add-agent", "sidebar-add-terminal"), cx))
             .into_any_element()
     }
