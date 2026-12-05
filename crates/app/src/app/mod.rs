@@ -177,7 +177,10 @@ pub fn run(
             ..TitleBar::window_options()
         };
         integration::register(cx);
-        let (handle, workspace) = gpui_kit::open_window(options, cx, |window, cx| {
+        // The window's root view is the backdrop's shell around the
+        // workspace, so a moving scene redraws the shell, not the workspace.
+        let mut built = None;
+        let (handle, _) = gpui_kit::open_window(options, cx, |window, cx| {
             let workspace = cx
                 .new(|cx| Workspace::new(folder.clone(), prompt.clone(), url.clone(), window, cx));
             integration::attach_sidebar(&workspace, window, cx);
@@ -196,9 +199,11 @@ pub fn run(
                     .update(cx, |w, cx| w.may_close(window, cx))
                     .unwrap_or(true)
             });
-            workspace
+            built = Some(workspace.clone());
+            cx.new(|_| crate::shared::backdrop::Shell::new(workspace))
         })
         .expect("failed to open the Gentle Shell window");
+        let workspace = built.expect("open_window ran its build closure");
         // ⌘Q / Ctrl+Q and the menu's Quit ask first too. A key's action
         // arrives while the window is busy dispatching it: ask after.
         let quitting = workspace.downgrade();
