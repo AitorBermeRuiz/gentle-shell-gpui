@@ -208,7 +208,7 @@ pub(super) fn panel(
                 .py_2()
                 .rounded(rems(8. / 16.))
                 .cursor_pointer()
-                .hover(|s| s.bg(ui::surface_hover()))
+                .on_hover(keys.hover(i))
                 .when(i == cursor, |d| d.bg(ui::surface_hover()))
                 .on_click(cx.listener(move |state: &mut PopoverState, _, window, cx| {
                     open_notice(id, &store, &on_select, &reach, state, window, cx)
