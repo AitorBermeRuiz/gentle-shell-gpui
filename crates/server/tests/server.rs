@@ -15,15 +15,19 @@ use serde_json::{Value, json};
 const SERVER: &str = env!("CARGO_BIN_EXE_gentle-shell-server");
 
 /// A stand-in for `gentle-shell --mode rpc`: it answers every command with
-/// success, `get_messages` with one message ("hello", or `$GREETING` when
-/// set, or "resumed <file>" when started with `--session <file>`),
-/// `get_state` naming its conversation file `conversation.jsonl` in its
-/// folder, `ask` with a confirm dialog whose id is the command's `tag`, `run`
-/// and `settle` with a run's start and end, and `crash` by exiting with 3.
+/// success, `get_messages` with one message ("hello", or `$GENTLE_UI_MODE`
+/// when set, with ` prompt=<file>` when started with
+/// `--append-system-prompt <file>`, or "resumed <file>" when started with
+/// `--session <file>`), `get_state` naming its conversation file
+/// `conversation.jsonl` in its folder, `ask` with a confirm dialog whose id
+/// is the command's `tag`, `run` and `settle` with a run's start and end,
+/// `crash` by exiting with 3, and an Agent UI event with the outcome
+/// widget, its `reply` back.
 const STAND_IN: &str = r#"#!/bin/sh
-message=${GREETING:-hello}
+message=${GENTLE_UI_MODE:-hello}
 prev=
 for arg; do
+  [ "$prev" = --append-system-prompt ] && message="$message prompt=$arg"
   [ "$prev" = --session ] && message="resumed $arg"
   prev=$arg
 done
@@ -39,6 +43,9 @@ while IFS= read -r line; do
     *'"type":"ask"'*) printf '{"type":"extension_ui_request","id":"%s","method":"confirm","title":"Go?","message":"Sure?"}\n' "$tag" ;;
     *'"type":"run"'*) printf '{"type":"agent_start"}\n' ;;
     *'"type":"settle"'*) printf '{"type":"agent_settled","aborted":false}\n' ;;
+    *gentle-ui:event*)
+      reply=$(printf '%s' "$line" | sed -n 's/.*\\"reply\\":\\"\(relay-[0-9]*-\)\\".*/\1/p')
+      printf '{"type":"extension_ui_request","id":"w","method":"setWidget","widgetKey":"gentle-ui.outcome","widgetLines":["{\\"id\\":\\"s\\",\\"ok\\":true,\\"reply\\":\\"%s\\"}"]}\n' "$reply" ;;
     *'"type":"crash"'*) exit 3 ;;
   esac
   printf '{"type":"response","id":"%s","command":"x","success":true,"data":%s}\n' "$id" "$data"
@@ -405,10 +412,8 @@ fn the_tailnet_listener_lets_in_the_machine_owner_only() {
     assert_eq!(next(&owner, "sessions")["sessions"], json!([]));
     // How an agent starts is for this machine's own programs to choose.
     let launch = relay::Launch {
-        program: "/bin/sh".into(),
-        args: Vec::new(),
-        cwd: "/".into(),
-        env: Vec::new(),
+        env: vec![("GENTLE_UI_MODE".into(), "full".into())],
+        ..relay::Launch::default()
     };
     owner
         .send(&relay::open_with(
@@ -566,15 +571,11 @@ fn a_local_client_chooses_how_an_agent_starts_and_restarts_it_under_the_same_id(
     let scratch = Scratch::new("launch");
     let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
     let client = scratch.client();
+    let prompt = scratch.0.join("instructions.md");
     let launch = relay::Launch {
-        program: scratch
-            .0
-            .join("gentle-shell")
-            .to_string_lossy()
-            .into_owned(),
-        args: vec!["--mode".into(), "rpc".into()],
-        cwd: project.to_string_lossy().into_owned(),
-        env: vec![("GREETING".into(), "chosen".into())],
+        env: vec![("GENTLE_UI_MODE".into(), "chosen".into())],
+        system_prompt: Some(prompt.to_string_lossy().into_owned()),
+        ..relay::Launch::default()
     };
     client
         .send(&relay::open_with(
@@ -589,9 +590,11 @@ fn a_local_client_chooses_how_an_agent_starts_and_restarts_it_under_the_same_id(
         .unwrap()
         .to_string();
     client.send(&relay::attach(&session)).unwrap();
+    // The server's own gentle-shell, with the tab's variable and the app's
+    // instructions.
     assert_eq!(
         next(&client, "snapshot")["messages"][0]["content"],
-        "chosen"
+        format!("chosen prompt={}", prompt.display())
     );
 
     // A server has no window: Agent UI events reach the agent.
@@ -626,7 +629,47 @@ fn a_local_client_chooses_how_an_agent_starts_and_restarts_it_under_the_same_id(
     assert_eq!(listed["sessions"][0]["state"], "idle");
     // The launch is saved, for a restart of the server.
     let saved = std::fs::read_to_string(scratch.0.join("state").join("sessions.json")).unwrap();
-    assert!(saved.contains("GREETING"), "{saved}");
+    assert!(saved.contains("GENTLE_UI_MODE"), "{saved}");
+}
+
+#[test]
+fn an_agent_ui_outcome_reaches_only_the_client_whose_event_it_answers() {
+    let scratch = Scratch::new("uievent");
+    let project = scratch.project().join("project");
+    let sender = scratch.client();
+    sender
+        .send(&relay::open("o1", project.to_str().unwrap()))
+        .unwrap();
+    let session = next(&sender, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    sender.send(&relay::attach(&session)).unwrap();
+    next(&sender, "snapshot");
+    let other = scratch.client();
+    other.send(&relay::attach(&session)).unwrap();
+    next(&other, "snapshot");
+
+    let event =
+        json!({"type": "prompt", "message": "/gentle-ui:event {\"id\":\"s\",\"version\":1}"});
+    sender.send(&relay::request(&session, "e1", event)).unwrap();
+    let outcome = next(&sender, "event");
+    assert_eq!(outcome["record"]["widgetKey"], "gentle-ui.outcome");
+    let line: Value =
+        serde_json::from_str(outcome["record"]["widgetLines"][0].as_str().unwrap()).unwrap();
+    assert_eq!(line, json!({"id": "s", "ok": true}));
+
+    // The other client gets its own answer, and never the outcome before.
+    other
+        .send(&relay::request(&session, "p1", json!({"type": "ping"})))
+        .unwrap();
+    loop {
+        let message = plain::first_message(&other, Duration::from_secs(10)).expect("no answer");
+        assert_ne!(message["type"], "event", "{message}");
+        if message["type"] == "response" {
+            break;
+        }
+    }
 }
 
 #[test]

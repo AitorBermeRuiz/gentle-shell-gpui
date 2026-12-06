@@ -94,6 +94,34 @@ fn the_relay_refuses_the_generative_ui_event_command() {
     );
 }
 
+/// The relay tags the generative UI's events and routes their outcome by
+/// the extension's own names, which it spells itself too.
+#[test]
+fn the_relay_knows_the_generative_ui_event_and_outcome_names() {
+    let command = format!("/{}", gentle_core::genui::EVENT_COMMAND);
+    assert_eq!(pi_rpc::remote::relay::UI_EVENT_COMMAND, command);
+    assert_eq!(
+        pi_rpc::remote::relay::UI_OUTCOME_WIDGET,
+        gentle_core::genui::OUTCOME_WIDGET
+    );
+}
+
+/// The variables a local tab's agent may be given through this machine's
+/// server are the ones the app sets per tab, by the app's own names.
+#[test]
+fn the_server_allows_the_variables_a_tab_sets() {
+    let mut allowed = pi_rpc::remote::relay::LAUNCH_ENV.to_vec();
+    allowed.sort_unstable();
+    let mut ours = vec![
+        gentle_core::genui::mode::ENV,
+        gentle_core::web_browsers::DESIGN_OPEN_BROWSER_ENV,
+        crate::features::canvas::AGENT_ENV,
+        crate::platform::instance::AGENT_ENV,
+    ];
+    ours.sort_unstable();
+    assert_eq!(allowed, ours);
+}
+
 #[gpui_kit::test]
 fn switching_on_listens_and_switching_off_frees_the_port(cx: &mut TestAppContext) {
     let scratch = Scratch::new("toggle");

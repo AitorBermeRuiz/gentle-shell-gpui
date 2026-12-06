@@ -129,10 +129,10 @@ mod tests {
                 cwd: "/home/me/web".into(),
                 session_file: Some("/home/me/.pi/s.jsonl".into()),
                 launch: Some(Launch {
-                    program: "/usr/bin/gentle-shell".into(),
-                    args: vec!["--mode".into(), "rpc".into()],
-                    cwd: "/home/me/web".into(),
                     env: vec![("GENTLE_UI_MODE".into(), "full".into())],
+                    system_prompt: Some("/app/agent-instructions.md".into()),
+                    extensions: vec!["/app/extensions/gentle-ui.ts".into()],
+                    path: vec!["/app/toolchain/bin".into()],
                 }),
             },
             Saved {

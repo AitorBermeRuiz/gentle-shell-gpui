@@ -735,7 +735,9 @@ impl Server {
                 session,
                 id,
                 command,
-            } => self.request(number, &session, id, |_| Ok(command)),
+            } => self.request(number, &session, id, |tag| {
+                wire::tagged_command(command, tag)
+            }),
             // Tagged with the attachment, so its answer reaches only it.
             DeviceMessage::Desktop {
                 session,
@@ -818,18 +820,28 @@ impl Server {
         Ok(id)
     }
 
-    /// Start an agent in `cwd`, by `launch` when given (else the server's
-    /// own choice), resuming the conversation in `resume`.
+    /// Start an agent in `cwd` as the server resolves `gentle-shell`, with
+    /// what a local tab's `launch` adds (its allowed variables, the app's
+    /// instructions, extensions and toolchain folders), resuming the
+    /// conversation in `resume`.
     fn spawn_agent(
         cwd: &std::path::Path,
         launch: Option<&Launch>,
         resume: Option<&str>,
     ) -> Result<(Arc<PiProcess>, async_channel::Receiver<Incoming>), String> {
         let mut spec = match launch {
-            Some(launch) => launch.to_spec(),
-            None => pi_rpc::resolve_backend(cwd).map_err(|err| format!("{err:#}"))?,
-        };
-        spec.cwd = cwd.to_path_buf();
+            Some(launch) => pi_rpc::resolve_backend_with(cwd, &launch.options()),
+            None => pi_rpc::resolve_backend(cwd),
+        }
+        .map_err(|err| format!("{err:#}"))?;
+        if let Some(launch) = launch {
+            spec.env.extend(
+                launch
+                    .env
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.into())),
+            );
+        }
         if let Some(file) = resume {
             spec.args.push("--session".into());
             spec.args.push(file.to_string());
@@ -1292,8 +1304,11 @@ impl Forwarder {
             Some("extension_ui_response") => {
                 wire::resolved(&self.session, record["id"].as_str().unwrap_or_default())
             }
-            // A Desktop answer reaches only the attachment that asked.
-            Some("extension_ui_request") => match wire::desktop_record(record, self.tag) {
+            // A Desktop answer, or an Agent UI event's outcome, reaches only
+            // the attachment that asked.
+            Some("extension_ui_request") => match wire::desktop_record(record, self.tag)
+                .and_then(|record| wire::ui_outcome_record(record, self.tag))
+            {
                 Some(record) => wire::event(&self.session, record),
                 None => return Ok(()),
             },

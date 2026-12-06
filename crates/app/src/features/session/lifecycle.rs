@@ -486,10 +486,15 @@ impl SessionView {
                         let path = path.to_string_lossy();
                         runs_on.path(&path).unwrap_or_else(|| path.into_owned())
                     });
-                    anyhow::Ok((spec, runs_on, resume, resolved))
+                    // What this machine's server adds to its own launch for
+                    // the tab. A WSL distro or a container runs its agent
+                    // from the app, as before.
+                    let launch = matches!(runs_on, gentle_core::backend::Backend::Local)
+                        .then(|| served_launch(&env, &files));
+                    anyhow::Ok((spec, runs_on, resume, resolved, launch))
                 })
                 .await;
-            let (mut spec, runs_on, resume, resolved) = match built {
+            let (mut spec, runs_on, resume, resolved, launch) = match built {
                 Ok(built) => built,
                 Err(error) => {
                     let _ = this.update(cx, |this, cx| {
@@ -500,8 +505,9 @@ impl SessionView {
                 }
             };
             let mut in_server = None;
-            if here && this_machine_up(&this, cx).await {
-                let launch = pi_rpc::remote::relay::Launch::from_spec(&spec);
+            if let Some(launch) = launch.filter(|_| here)
+                && this_machine_up(&this, cx).await
+            {
                 let asked = this.update(cx, |_, cx| {
                     crate::features::remote::start_here(
                         served.as_deref(),
@@ -788,6 +794,29 @@ async fn this_machine_up(this: &WeakEntity<SessionView>, cx: &mut AsyncWindowCon
 /// How long a tab waits for this machine's server before its agent runs in
 /// the app instead.
 const THIS_MACHINE_WAIT: Duration = Duration::from_secs(15);
+
+/// What this machine's server adds to its own launch for a local tab: the
+/// tab's variables (`env`, and its canvas in `files`), the app's instance
+/// record (as `features::backend::launch_spec` gives a local agent), and the
+/// app's toolchain, instructions and extensions.
+fn served_launch(
+    env: &[(String, String)],
+    files: &[(String, &std::path::Path)],
+) -> pi_rpc::remote::relay::Launch {
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let mut variables = env.to_vec();
+    variables.extend(files.iter().map(|(key, file)| (key.clone(), text(file))));
+    if let Some(record) = crate::platform::instance::record_path() {
+        variables.push((crate::platform::instance::AGENT_ENV.into(), text(&record)));
+    }
+    let options = pi_rpc::LaunchOptions::current();
+    pi_rpc::remote::relay::Launch {
+        env: variables,
+        system_prompt: options.system_prompt.as_deref().map(text),
+        extensions: options.extensions.iter().map(|file| text(file)).collect(),
+        path: options.extra_path.iter().map(|dir| text(dir)).collect(),
+    }
+}
 
 /// Apply what the backend sends to the tab `this`, in order, until it stops
 /// or the tab is gone.

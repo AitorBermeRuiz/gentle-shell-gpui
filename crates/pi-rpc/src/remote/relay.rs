@@ -30,9 +30,11 @@
 //!   headless server (`gentle-shell-server`) starts an agent; the app's
 //!   window opens an agent tab there, which it lists like its others. To a
 //!   server, a client on its own machine (its local endpoint) may add
-//!   `"launch":{"program":"…","args":[…],"cwd":"…","env":[["K","V"]]}`, the
-//!   command to start the agent with instead of the server's own choice
-//!   ([`Launch`]), and `"resume":"<conversation file>"` (`--session`).
+//!   `"launch":{"env":[["GENTLE_UI_MODE","full"]],"systemPrompt":"…","extensions":["…"],"path":["…"]}`
+//!   ([`Launch`]: variables from [`LAUNCH_ENV`] only, never others; the
+//!   app's instructions, Pi extensions and toolchain folders, on top of the
+//!   server's own choice of `gentle-shell`), and `"resume":"<conversation
+//!   file>"` (`--session`).
 //! - `{"type":"restart","session":"…","cwd":"…"}` (with `launch` and
 //!   `resume` as in `open`), to a server: stop the session's agent and start
 //!   it again, in `cwd`, under the same id. Attached clients get `detached`
@@ -87,16 +89,37 @@ const PATH_LIMIT: usize = 4096;
 /// The most entries a `folder` lists.
 pub const FOLDER_LIMIT: usize = 5_000;
 
-/// The longest list of arguments or environment entries a launch carries.
-const LAUNCH_LIMIT: usize = 512;
+/// The longest list of variables, extensions or folders a launch carries.
+const LAUNCH_LIMIT: usize = 64;
+
+/// The variables a local tab's agent may be given (`launch.env`), as the
+/// app sets them per tab: its Agent UI mode, where design pages open, the
+/// canvas it works on, and the app's instance record. Any other is refused:
+/// never `NODE_OPTIONS`, `LD_PRELOAD` or the like. The app's tests check
+/// they match its own names.
+pub const LAUNCH_ENV: [&str; 4] = [
+    "GENTLE_UI_MODE",
+    "GENTLE_DESIGN_OPEN_BROWSER",
+    "GENTLE_CANVAS_FILE",
+    "GENTLE_SHELL_GPUI_INSTANCE",
+];
 
 /// The Desktop channel's prompt, which a device may never send: its answers
 /// reach the window by a channel of its own (`desktop` carries it instead).
 /// The app's window also keeps the generative UI's events
-/// (`gentle_core::genui::EVENT_COMMAND`, which this crate can't depend on:
-/// the app's tests check the two match), whose outcome it takes by surface
-/// id; a server has no window, so its clients send them.
-pub const WINDOW_PROMPTS: [&str; 2] = [PROMPT_COMMAND, "/gentle-ui:event"];
+/// ([`UI_EVENT_COMMAND`]), whose outcome it takes by surface id; a server
+/// has no window, so its clients send them, tagged per attachment
+/// ([`tagged_command`], [`ui_outcome_record`]).
+pub const WINDOW_PROMPTS: [&str; 2] = [PROMPT_COMMAND, UI_EVENT_COMMAND];
+
+/// The generative UI's event prompt (`gentle_core::genui::EVENT_COMMAND`,
+/// which this crate can't depend on: the app's tests check the two match).
+pub const UI_EVENT_COMMAND: &str = "/gentle-ui:event";
+
+/// The widget the generative UI's extension answers an event with
+/// (`gentle_core::genui::OUTCOME_WIDGET`): `{"id", "version", "ok", …}`,
+/// with the event's `reply` back when it had one.
+pub const UI_OUTCOME_WIDGET: &str = "gentle-ui.outcome";
 
 /// Who reads the messages: what a device may send differs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,96 +130,81 @@ pub enum Host {
     Server,
 }
 
-/// How to start an agent: a command on the server's machine, as the app
-/// builds it for its own tabs (`LaunchSpec`, without `--session`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a local tab adds to the agent the server starts for it: variables
+/// from [`LAUNCH_ENV`], and the app's own launch options
+/// ([`crate::LaunchOptions`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Launch {
-    pub program: String,
-    pub args: Vec<String>,
-    pub cwd: String,
     pub env: Vec<(String, String)>,
+    pub system_prompt: Option<String>,
+    pub extensions: Vec<String>,
+    pub path: Vec<String>,
 }
 
 impl Launch {
-    /// `spec` as sent; text that isn't Unicode is converted lossily.
-    pub fn from_spec(spec: &crate::LaunchSpec) -> Self {
-        Self {
-            program: spec.program.to_string_lossy().into_owned(),
-            args: spec.args.clone(),
-            cwd: spec.cwd.to_string_lossy().into_owned(),
-            env: spec
-                .env
-                .iter()
-                .map(|(key, value)| (key.clone(), value.to_string_lossy().into_owned()))
-                .collect(),
-        }
-    }
-
-    /// The spec to spawn: the launcher is the program itself.
-    pub fn to_spec(&self) -> crate::LaunchSpec {
-        crate::LaunchSpec {
-            program: PathBuf::from(&self.program),
-            args: self.args.clone(),
-            cwd: PathBuf::from(&self.cwd),
-            env: self
-                .env
-                .iter()
-                .map(|(key, value)| (key.clone(), value.into()))
-                .collect(),
-            launcher: PathBuf::from(&self.program),
-            bundled: None,
+    /// The launch options to resolve `gentle-shell` with.
+    pub fn options(&self) -> crate::LaunchOptions {
+        crate::LaunchOptions {
+            extra_path: self.path.iter().map(PathBuf::from).collect(),
+            system_prompt: self.system_prompt.as_ref().map(PathBuf::from),
+            extensions: self.extensions.iter().map(PathBuf::from).collect(),
         }
     }
 
     pub fn to_json(&self) -> Value {
         json!({
-            "program": self.program,
-            "args": self.args,
-            "cwd": self.cwd,
             "env": self.env.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
+            "systemPrompt": self.system_prompt,
+            "extensions": self.extensions,
+            "path": self.path,
         })
     }
 
     /// A launch as sent; why not, otherwise.
     pub fn parse(value: &Value) -> Result<Self, String> {
         let text = |value: &Value, what: &str| match value.as_str() {
-            Some(text) if text.len() <= PATH_LIMIT => Ok(text.to_string()),
+            Some(text) if !text.is_empty() && text.len() <= PATH_LIMIT => Ok(text.to_string()),
             _ => Err(format!(
-                "a launch's {what} must be text of up to {PATH_LIMIT} bytes"
+                "a launch's {what} must be text of 1 to {PATH_LIMIT} bytes"
             )),
         };
-        let list = |field: &str| match value[field].as_array() {
-            Some(list) if list.len() <= LAUNCH_LIMIT => Ok(list),
-            _ => Err(format!(
+        let list = |field: &str| match value.get(field).filter(|list| !list.is_null()) {
+            None => Ok(&[][..]),
+            Some(Value::Array(list)) if list.len() <= LAUNCH_LIMIT => Ok(list.as_slice()),
+            Some(_) => Err(format!(
                 "a launch's {field} must be a list of up to {LAUNCH_LIMIT} entries"
             )),
         };
-        let program = text(&value["program"], "program")?;
-        if program.trim().is_empty() {
-            return Err("a launch needs a program".into());
-        }
-        let args = list("args")?
-            .iter()
-            .map(|arg| text(arg, "argument"))
-            .collect::<Result<_, _>>()?;
         let env = list("env")?
             .iter()
             .map(|pair| match pair.as_array().map(Vec::as_slice) {
                 Some([key, value]) => {
                     let key = text(key, "variable")?;
-                    if key.is_empty() || key.contains('=') || key.contains('\0') {
-                        return Err(format!("{key:?} is not a variable name"));
+                    if !LAUNCH_ENV.contains(&key.as_str()) {
+                        return Err(format!("{key} is not a variable an agent may be given"));
                     }
-                    Ok((key, text(value, "value")?))
+                    let value = value
+                        .as_str()
+                        .filter(|v| v.len() <= PATH_LIMIT)
+                        .ok_or(format!(
+                            "a launch's value must be text of up to {PATH_LIMIT} bytes"
+                        ))?;
+                    Ok((key, value.to_string()))
                 }
                 _ => Err("a launch's env entries are [name, value]".to_string()),
             })
             .collect::<Result<_, _>>()?;
+        let texts = |field: &str, what: &str| -> Result<Vec<String>, String> {
+            list(field)?.iter().map(|item| text(item, what)).collect()
+        };
         Ok(Self {
-            program,
-            args,
-            cwd: text(&value["cwd"], "cwd")?,
             env,
+            system_prompt: match value.get("systemPrompt").filter(|p| !p.is_null()) {
+                None => None,
+                Some(prompt) => Some(text(prompt, "system prompt")?),
+            },
+            extensions: texts("extensions", "extension")?,
+            path: texts("path", "folder")?,
         })
     }
 }
@@ -428,6 +436,55 @@ pub fn desktop_record(mut record: Value, tag: u64) -> Option<Value> {
     let restored = request.as_str()?.strip_prefix(&mine)?.to_string();
     document.insert("requestId".into(), Value::String(restored));
     record["widgetLines"] = json!([Value::Object(document).to_string()]);
+    Some(record)
+}
+
+/// `command` as attachment `tag` sends it: a generative UI event gets
+/// `"reply": "relay-<tag>-"`, which the extension puts back in its outcome,
+/// so only this attachment gets that outcome ([`ui_outcome_record`]).
+/// Anything else goes as it is; an event that isn't a JSON object is
+/// refused.
+pub fn tagged_command(mut command: Value, tag: u64) -> Result<Value, String> {
+    let Some(message) = command["message"].as_str() else {
+        return Ok(command);
+    };
+    let Some(event) = message.trim_start().strip_prefix(UI_EVENT_COMMAND) else {
+        return Ok(command);
+    };
+    let mut event: Map<String, Value> = serde_json::from_str(event.trim())
+        .map_err(|_| "an Agent UI event must be a JSON object".to_string())?;
+    event.insert(
+        "reply".into(),
+        Value::String(format!("{RELAYED_REQUEST}{tag}-")),
+    );
+    command["message"] = json!(format!("{UI_EVENT_COMMAND} {}", Value::Object(event)));
+    Ok(command)
+}
+
+/// What attachment `tag` gets of the backend's `record`: the outcome of one
+/// of its own generative UI events, without the `reply` tag; nothing for
+/// one sent by another attachment; anything else as it is.
+pub fn ui_outcome_record(mut record: Value, tag: u64) -> Option<Value> {
+    let widget = record["type"] == "extension_ui_request"
+        && record["method"] == "setWidget"
+        && record["widgetKey"] == UI_OUTCOME_WIDGET;
+    let line = match &record["widgetLines"] {
+        Value::Array(lines) if widget && lines.len() == 1 => lines[0].as_str(),
+        _ => None,
+    };
+    let Some(line) = line else {
+        return Some(record);
+    };
+    let Ok(Value::Object(mut outcome)) = serde_json::from_str::<Value>(line) else {
+        return Some(record);
+    };
+    let Some(reply) = outcome.remove("reply") else {
+        return Some(record);
+    };
+    if reply.as_str() != Some(format!("{RELAYED_REQUEST}{tag}-").as_str()) {
+        return None;
+    }
+    record["widgetLines"] = json!([Value::Object(outcome).to_string()]);
     Some(record)
 }
 
@@ -1027,12 +1084,42 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_round_trips_and_bad_ones_say_why() {
+    fn an_agent_ui_outcome_reaches_only_the_attachment_that_sent_the_event() {
+        let event =
+            json!({"type": "prompt", "message": "/gentle-ui:event {\"id\":\"d1\",\"version\":2}"});
+        let sent = tagged_command(event, 4).unwrap();
+        let message = sent["message"].as_str().unwrap();
+        let body: Value =
+            serde_json::from_str(message.strip_prefix("/gentle-ui:event ").unwrap()).unwrap();
+        assert_eq!(body["reply"], "relay-4-");
+        assert_eq!(body["id"], "d1");
+        // Anything else goes as it is; a broken event is refused.
+        let other = json!({"type": "prompt", "message": "hi"});
+        assert_eq!(tagged_command(other.clone(), 4).unwrap(), other);
+        let broken = json!({"type": "prompt", "message": "/gentle-ui:event nope"});
+        assert!(tagged_command(broken, 4).is_err());
+
+        let outcome = |line: Value| {
+            json!({"type": "extension_ui_request", "id": "w", "method": "setWidget",
+                "widgetKey": UI_OUTCOME_WIDGET, "widgetLines": [line.to_string()]})
+        };
+        let answered = outcome(json!({"id": "d1", "version": 2, "ok": true, "reply": "relay-4-"}));
+        let mine = ui_outcome_record(answered.clone(), 4).unwrap();
+        let line: Value = serde_json::from_str(mine["widgetLines"][0].as_str().unwrap()).unwrap();
+        assert_eq!(line, json!({"id": "d1", "version": 2, "ok": true}));
+        assert!(ui_outcome_record(answered, 14).is_none());
+        // An outcome nobody tagged (the app's own window) reaches everyone.
+        let untagged = outcome(json!({"id": "d1", "version": 2, "ok": true}));
+        assert_eq!(ui_outcome_record(untagged.clone(), 14), Some(untagged));
+    }
+
+    #[test]
+    fn a_launch_round_trips_and_only_allowed_variables_pass() {
         let launch = Launch {
-            program: "/usr/local/bin/gentle-shell".into(),
-            args: vec!["--mode".into(), "rpc".into()],
-            cwd: "/home/me/web".into(),
             env: vec![("GENTLE_UI_MODE".into(), "full".into())],
+            system_prompt: Some("/app/agent-instructions.md".into()),
+            extensions: vec!["/app/extensions/gentle-ui.ts".into()],
+            path: vec!["/app/toolchain/bin".into()],
         };
         let Ok(DeviceMessage::Open {
             launch: got,
@@ -1065,20 +1152,26 @@ mod tests {
             )
             .unwrap_err()
         };
-        assert_eq!(
-            bad(json!({"program": " ", "args": [], "cwd": "/", "env": []})),
-            "a launch needs a program"
-        );
+        for (name, value) in [
+            ("NODE_OPTIONS", "--require /x.js"),
+            ("LD_PRELOAD", "/x.so"),
+            ("PATH", "/x"),
+        ] {
+            assert_eq!(
+                bad(json!({"env": [[name, value]]})),
+                format!("{name} is not a variable an agent may be given")
+            );
+        }
+        assert!(bad(json!({"env": [["GENTLE_UI_MODE"]]})).contains("[name, value]"));
+        assert!(bad(json!({"extensions": [""]})).contains("extension"));
+        assert!(bad(json!({"path": "/x"})).contains("list"));
+        // Nothing but the server's own choice.
         assert!(
-            bad(json!({"program": "p", "args": [1], "cwd": "/", "env": []})).contains("argument")
-        );
-        assert!(
-            bad(json!({"program": "p", "args": [], "cwd": "/", "env": [["A=B", "c"]]}))
-                .contains("not a variable name")
-        );
-        assert!(
-            bad(json!({"program": "p", "args": [], "cwd": "/", "env": [["A"]]}))
-                .contains("[name, value]")
+            DeviceMessage::parse(
+                &json!({"type": "open", "id": "o", "cwd": "/x", "launch": {}}),
+                Host::Server
+            )
+            .is_ok()
         );
     }
 
