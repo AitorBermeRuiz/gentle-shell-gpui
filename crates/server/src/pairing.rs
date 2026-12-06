@@ -82,6 +82,13 @@ impl Pairing {
         Ok(host)
     }
 
+    /// Stop listening, keeping the saved setting for the next run: the port
+    /// is free when this returns, and a device asking to pair is refused.
+    pub fn close(&mut self) {
+        self.retire_code();
+        self.listener = None;
+    }
+
     /// Listen as `setting` says (saving it), or as the saved one does when
     /// `None`. A code minted before can no longer pair: it may carry an old
     /// address or port. The same setting while listening keeps the

@@ -700,6 +700,9 @@ impl Server {
     /// command) wakes that loop again each time it checks whether the server
     /// is gone.
     fn stop(&self) {
+        // Before the local endpoint closes and `stop` (the command) returns,
+        // so a server started next can listen on the same port.
+        self.pairing.lock().unwrap().close();
         let ids: Vec<String> = {
             let state = self.state.lock().unwrap();
             state.sessions.iter().map(|s| s.id.clone()).collect()
