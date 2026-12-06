@@ -536,8 +536,33 @@ fn close_port(socket: &TcpListener) {
     }
 }
 
-/// Elsewhere the port closes with the socket's last descriptor.
-#[cfg(not(target_os = "macos"))]
+/// Linux: `shutdown` on a listening socket stops it listening (TCP moves
+/// it to CLOSE), on the socket every copy shares, so connections are refused
+/// and, both bound with `SO_REUSEADDR` as `std` binds them, the port can be
+/// listened on again while a forked child still holds a copy.
+#[cfg(target_os = "linux")]
+fn close_port(socket: &TcpListener) {
+    use std::ffi::c_int;
+    use std::os::fd::AsRawFd as _;
+    unsafe extern "C" {
+        fn shutdown(socket: c_int, how: c_int) -> c_int;
+    }
+    // <sys/socket.h>
+    const SHUT_RDWR: c_int = 2;
+    // SAFETY: the descriptor stays open while `socket` is borrowed, and the
+    // call only changes the state of the socket it names.
+    if unsafe { shutdown(socket.as_raw_fd(), SHUT_RDWR) } == -1 {
+        let error = std::io::Error::last_os_error();
+        eprintln!(
+            "remote access: the listening port did not close at once ({error}); \
+             a child starting now keeps it until it execs"
+        );
+    }
+}
+
+/// Elsewhere (Windows, whose sockets `std` makes non-inheritable) the port
+/// closes with the socket's last descriptor.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn close_port(_: &TcpListener) {}
 
 /// Tell the peer why it is refused; the error for the host's side.
