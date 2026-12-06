@@ -712,7 +712,7 @@ impl Server {
         if self.state.lock().unwrap().client(number).is_none() {
             return false;
         }
-        let reply = match DeviceMessage::parse(message, wire::Host::Server) {
+        let reply = match DeviceMessage::parse(message) {
             Ok(parsed) => self.act(number, parsed),
             Err(reason) => Err(reason),
         };
