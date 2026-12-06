@@ -77,6 +77,18 @@ fn parse_commands(data: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
+/// A remote snapshot's conversation, as one hash: its session id and
+/// `messages`, so a later snapshot can tell whether it starts with them.
+fn conversation_key(session: &Value, messages: &[Value]) -> u64 {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+    let mut hasher = DefaultHasher::new();
+    session.to_string().hash(&mut hasher);
+    for message in messages {
+        message.to_string().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 /// The messages Pi's `clear_queue` took out of the queue, joined as Pi's own
 /// Esc joins them: steering first, then follow-ups, a blank line apart. Pi
 /// returns their text only; images queued with them are not returned.
@@ -947,15 +959,46 @@ impl SessionView {
     /// A remote session's snapshot, on attaching or attaching again: its
     /// conversation and state replace the tab's (its open questions follow
     /// as UI requests), and the rest is asked through the session. Its
-    /// session file is its host's, so the tab keeps none.
+    /// session file is its host's, so the tab keeps none. A snapshot that
+    /// continues the conversation the tab shows (brought up to date after it
+    /// fell behind, or reconnected: the same session, starting with the
+    /// previous snapshot's messages) continues its view: the items are
+    /// replaced without a reset, so the scroll, the cards and code opened,
+    /// and the draft stay. Any other one (compacted, another session) starts
+    /// the view over. Whether a turn runs comes from the snapshot's state:
+    /// the events that said so may never have reached the tab.
     pub(super) fn apply_snapshot(&mut self, snapshot: &Value, cx: &mut Context<Self>) {
         self.reconnecting = false;
-        self.reset_conversation();
+        let all = snapshot["messages"].as_array();
+        let messages = all.filter(|messages| !messages.is_empty());
+        let session = &snapshot["state"]["sessionId"];
+        // An empty conversation is the start of any one of the same session.
+        // The previous snapshot's last message is left out: taken mid-turn,
+        // it was still being written and comes back finished.
+        let settled = |messages: &[Value]| messages.len().saturating_sub(1);
+        let continues = !self.transcript.items.is_empty()
+            && all
+                .zip(self.remote_shown)
+                .is_some_and(|(messages, (count, key))| {
+                    messages.len() >= count && conversation_key(session, &messages[..count]) == key
+                });
+        self.remote_shown = all.map(|messages| {
+            let count = settled(messages);
+            (count, conversation_key(session, &messages[..count]))
+        });
+        if !continues {
+            self.reset_conversation();
+        }
         self.extension.dialogs.clear();
         self.apply_state(&snapshot["state"]);
-        if let Some(messages) = snapshot["messages"].as_array() {
+        if let Some(messages) = messages {
             self.apply_messages(messages);
+            if continues {
+                self.transcript.take_dirty();
+                self.transcript.touch_all();
+            }
         }
+        self.transcript.running = snapshot["state"]["isStreaming"].as_bool() == Some(true);
         self.refresh_models(cx);
         self.refresh_thinking_levels(cx);
         self.refresh_commands(cx);
