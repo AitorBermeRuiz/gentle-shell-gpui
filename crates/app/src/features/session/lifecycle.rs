@@ -3,7 +3,7 @@
 //! the conversation state a fresh start or switch resets.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::App;
 use gpui_kit::component::WindowExt as _;
@@ -879,17 +879,18 @@ async fn apply_incoming(
     cx: &mut AsyncWindowContext,
 ) {
     while let Ok(first) = rx.recv().await {
-        // One update (and one frame) for what is already queued, up to
-        // `UPDATE_EVENTS`.
-        let batch = drain_queued(first, rx, UPDATE_EVENTS);
-        let full = batch.len() == UPDATE_EVENTS;
+        // One update (and one frame) for what is already queued, as much
+        // as `UPDATE_BUDGET` allows.
+        let deadline = Instant::now() + UPDATE_BUDGET;
         if this
-            .update_in(cx, |this, window, cx| this.handle_batch(batch, window, cx))
+            .update_in(cx, |this, window, cx| {
+                this.handle_batch(queued_until(first, rx, deadline), window, cx)
+            })
             .is_err()
         {
             break;
         }
-        if full {
+        if !rx.is_empty() {
             // A burst: let the loop handle input and draw before the rest
             // (`recv` would return at once without it).
             smol::future::yield_now().await;
@@ -897,22 +898,25 @@ async fn apply_incoming(
     }
 }
 
-/// The most `Incoming` items one update applies. A burst beyond it goes on in
-/// later updates, in order, after the event loop has drawn; the backend's
-/// channel itself stays unbounded.
-const UPDATE_EVENTS: usize = 128;
+/// How long one update goes on applying queued `Incoming` items. A burst
+/// beyond it goes on in later updates, in order, after the event loop has
+/// drawn; nothing is dropped.
+const UPDATE_BUDGET: Duration = Duration::from_millis(4);
 
-/// `first` plus what is already queued behind it, in arrival order, up to
-/// `cap` items in all; the rest stays queued.
-fn drain_queued<T>(first: T, rx: &async_channel::Receiver<T>, cap: usize) -> Vec<T> {
-    let mut batch = Vec::with_capacity(rx.len().saturating_add(1).min(cap));
-    batch.push(first);
-    while batch.len() < cap
-        && let Ok(next) = rx.try_recv()
-    {
-        batch.push(next);
-    }
-    batch
+/// `first` plus what is queued behind it, in arrival order, until
+/// `deadline`: each item is taken as the one before it was applied, so the
+/// budget counts applying them. Whatever is not taken stays queued.
+fn queued_until<T>(
+    first: T,
+    rx: &async_channel::Receiver<T>,
+    deadline: Instant,
+) -> impl Iterator<Item = T> + '_ {
+    std::iter::once(first).chain(std::iter::from_fn(move || {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        rx.try_recv().ok()
+    }))
 }
 
 /// What one picker selection should do, from the permission slice's answer to
@@ -951,7 +955,9 @@ fn mode_switch(cx: &App, mode: gentle_core::gentle_state::PermissionMode) -> Str
 mod tests {
     use pi_rpc::desktop_rpc::{AuthStatus, DesktopErrorInfo, DesktopRpcError, ReloadCredentials};
 
-    use super::{ModeAction, drain_queued, mode_action};
+    use std::time::{Duration, Instant};
+
+    use super::{ModeAction, mode_action, queued_until};
     use super::{ReadFailure, ReadOutcome, Report, Settled, credentials_settled};
 
     fn reloaded(reloaded: bool, aborted: bool) -> ReadOutcome {
@@ -990,36 +996,50 @@ mod tests {
     }
 
     #[test]
-    fn batches_drain_what_is_queued_in_order_up_to_the_cap() {
+    fn an_update_takes_what_is_queued_in_order_while_its_budget_lasts() {
+        let taken = |first, rx: &async_channel::Receiver<i32>, deadline| {
+            queued_until(first, rx, deadline).collect::<Vec<_>>()
+        };
+        let later = Instant::now() + Duration::from_secs(60);
         let (tx, rx) = async_channel::unbounded();
         for n in 1..=4 {
             tx.try_send(n).unwrap();
         }
-        let first = rx.try_recv().unwrap();
-        assert_eq!(drain_queued(first, &rx, 8), vec![1, 2, 3, 4]);
+        assert_eq!(taken(rx.try_recv().unwrap(), &rx, later), vec![1, 2, 3, 4]);
         assert!(rx.is_empty());
 
-        // Later messages start the next batch.
-        tx.try_send(5).unwrap();
-        assert_eq!(drain_queued(rx.try_recv().unwrap(), &rx, 8), vec![5]);
-
-        // A burst past the cap leaves the rest queued, in order, for the
-        // next update: nothing is dropped or reordered.
-        for n in 6..=12 {
+        // A burst well past the old 128-item update: all of it, in order.
+        for n in 0..1000 {
             tx.try_send(n).unwrap();
         }
-        assert_eq!(drain_queued(rx.try_recv().unwrap(), &rx, 3), vec![6, 7, 8]);
         assert_eq!(
-            drain_queued(rx.try_recv().unwrap(), &rx, 3),
-            vec![9, 10, 11]
+            taken(rx.try_recv().unwrap(), &rx, later),
+            (0..1000).collect::<Vec<_>>()
         );
-        assert_eq!(drain_queued(rx.try_recv().unwrap(), &rx, 3), vec![12]);
+
+        // Budget spent: only the item that woke the update; the rest stays
+        // queued, in order, for the next one. Nothing is dropped.
+        for n in 5..=7 {
+            tx.try_send(n).unwrap();
+        }
+        assert_eq!(taken(rx.try_recv().unwrap(), &rx, Instant::now()), vec![5]);
+        assert_eq!(taken(rx.try_recv().unwrap(), &rx, later), vec![6, 7]);
+
+        // An update that stops partway (a restart) leaves the rest queued.
+        for n in 8..=11 {
+            tx.try_send(n).unwrap();
+        }
+        let mut update = queued_until(rx.try_recv().unwrap(), &rx, later);
+        assert_eq!((update.next(), update.next()), (Some(8), Some(9)));
+        drop(update);
+        assert_eq!(rx.len(), 2);
+        assert_eq!(taken(rx.try_recv().unwrap(), &rx, later), vec![10, 11]);
 
         // A closed channel still yields what was queued before closing.
         tx.try_send(13).unwrap();
         tx.try_send(14).unwrap();
         drop(tx);
-        assert_eq!(drain_queued(rx.try_recv().unwrap(), &rx, 8), vec![13, 14]);
+        assert_eq!(taken(rx.try_recv().unwrap(), &rx, later), vec![13, 14]);
     }
 
     #[test]

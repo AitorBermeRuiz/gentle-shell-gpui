@@ -209,6 +209,10 @@ pub struct SessionView {
     /// The next start only follows `served` again (it already runs there),
     /// instead of starting it again.
     attach_served: bool,
+    /// The last snapshot of that session: how many of its messages were
+    /// settled (all but the last, which may have been mid-turn), and a hash
+    /// of its session id and them (`rpc::conversation_key`).
+    remote_shown: Option<(usize, u64)>,
     composer: Entity<TextareaState>,
     /// The composer has the keyboard: its border takes the accent.
     composer_focused: bool,
@@ -524,6 +528,7 @@ impl SessionView {
             reconnecting: false,
             served: None,
             attach_served: false,
+            remote_shown: None,
             composer,
             composer_focused: false,
             composer_pulse: None,
