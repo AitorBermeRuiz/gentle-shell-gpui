@@ -583,6 +583,31 @@ pub fn this_machine(cx: &App) -> Option<State> {
     })
 }
 
+/// Put this machine first in the list as `state`, never reached: what local
+/// tabs do with its server in that state, without starting one.
+#[cfg(all(test, unix))]
+pub(crate) fn set_this_machine(state: State, cx: &mut App) {
+    let list = &mut cx.global_mut::<Remote>().machines.list;
+    list.retain(|machine| !machine.saved.is_this_machine());
+    list.insert(
+        0,
+        Machine {
+            saved: Saved::this_machine(),
+            state,
+            sessions: Vec::new(),
+            last_seen: None,
+            listed: false,
+            opening: None,
+            browsing: HashMap::new(),
+            starting: HashMap::new(),
+            open_error: None,
+            connection: None,
+            followers: Vec::new(),
+            _follow: Task::ready(()),
+        },
+    );
+}
+
 /// Run a local tab's agent in this machine's server, started by `launch`
 /// in `cwd`, resuming `resume`: the session `served` again when the server
 /// still has it (just followed when `attach`, else restarted), else a new
