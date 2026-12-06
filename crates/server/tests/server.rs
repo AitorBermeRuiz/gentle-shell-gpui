@@ -75,6 +75,11 @@ impl Scratch {
             .arg(arg)
             .env("GENTLE_SHELL_SERVER_DIR", self.0.join("state"))
             .env("GENTLE_SHELL_BIN", self.0.join("gentle-shell"));
+        // A run from inside an agent tab inherits the tab's launch variables
+        // (`GENTLE_UI_MODE`…), which the stand-in would answer with.
+        for key in relay::LAUNCH_ENV {
+            command.env_remove(key);
+        }
         command
     }
 
