@@ -378,6 +378,8 @@ impl Workspace {
                 state
                     .machines()
                     .iter()
+                    // This machine's sessions are the workspaces' tabs.
+                    .filter(|m| gentle_core::remote_machines::in_machines(&m.saved))
                     .map(|m| {
                         let sessions: Vec<_> = m
                             .sessions

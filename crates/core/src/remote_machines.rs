@@ -103,6 +103,61 @@ impl Machine {
 /// This machine's key in the machine list ([`Machine::this_machine`]).
 pub const THIS_MACHINE: &str = "local://this-machine";
 
+/// Whether `machine` lists under the sidebar's Machines: every machine but
+/// this one, whose sessions list under Workspaces ([`place_sessions`]).
+/// With no other machine, Machines isn't shown.
+pub fn in_machines(machine: &Machine) -> bool {
+    !machine.is_this_machine()
+}
+
+/// Where one of this machine's sessions lists in the sidebar: under
+/// Workspaces, exactly once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// A tab holds it: it lists as that tab.
+    Tab,
+    /// No tab holds it: detached, under the workspace at this index, the
+    /// one whose folder holds the session's (the deepest, when they nest).
+    Workspace(usize),
+    /// Detached, and no workspace's folder holds the session's, or its
+    /// server didn't say where it runs: in a group of its own after them.
+    Elsewhere,
+}
+
+/// Where each of this machine's `sessions` (its id and folder, as its
+/// server lists them) lists, in their order: as the tab that holds it when
+/// its id is in `open`, else detached under the workspace whose root
+/// (`roots`, by index) holds its folder. `ignore_case`: the file system
+/// doesn't tell `Repo` from `repo` apart.
+pub fn place_sessions(
+    sessions: &[(&str, Option<&str>)],
+    open: &[&str],
+    roots: &[&str],
+    ignore_case: bool,
+) -> Vec<Placement> {
+    sessions
+        .iter()
+        .map(|(id, cwd)| {
+            if open.contains(id) {
+                return Placement::Tab;
+            }
+            let Some(cwd) = cwd else {
+                return Placement::Elsewhere;
+            };
+            roots
+                .iter()
+                .enumerate()
+                .filter(|(_, root)| crate::paths::within(cwd, root, ignore_case))
+                // The deepest; the first of equal ones.
+                .rev()
+                .max_by_key(|(_, root)| crate::paths::normalize(root).len())
+                .map_or(Placement::Elsewhere, |(index, _)| {
+                    Placement::Workspace(index)
+                })
+        })
+        .collect()
+}
+
 /// What the person types to add a server: an SSH or a tailnet address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerAddress {
@@ -488,6 +543,81 @@ mod tests {
             port: 47470,
             fingerprint: fingerprint.into(),
         }
+    }
+
+    #[test]
+    fn a_session_a_tab_holds_lists_only_as_that_tab() {
+        let sessions = [("a", Some("/code/app")), ("b", Some("/code/app"))];
+        let placed = place_sessions(&sessions, &["a"], &["/code/app"], false);
+        // Each session once: the open one as its tab, the other detached.
+        assert_eq!(placed, [Placement::Tab, Placement::Workspace(0)]);
+        // And never again under Machines: this machine isn't listed there.
+        assert!(!in_machines(&Machine::this_machine()));
+    }
+
+    #[test]
+    fn a_detached_session_lists_under_the_workspace_holding_its_folder() {
+        let roots = ["/code", "/code/app", "C:\\Work\\Site"];
+        let sessions = [
+            ("inside", Some("/code/app/src")),
+            ("root", Some("/code/app/")),
+            ("parent", Some("/code/other")),
+            ("prefix", Some("/codex")),
+            ("windows", Some("c:/work/site/web")),
+            ("outside", Some("/tmp/scratch")),
+            ("unsaid", None),
+        ];
+        assert_eq!(
+            place_sessions(&sessions, &[], &roots, true),
+            [
+                // The deepest workspace that holds it.
+                Placement::Workspace(1),
+                Placement::Workspace(1),
+                Placement::Workspace(0),
+                // Whole names only: /codex isn't inside /code.
+                Placement::Elsewhere,
+                Placement::Workspace(2),
+                Placement::Elsewhere,
+                Placement::Elsewhere,
+            ]
+        );
+        // Case matters where the file system tells it apart.
+        assert_eq!(
+            place_sessions(&[("x", Some("/Code/app"))], &[], &["/code"], false),
+            [Placement::Elsewhere]
+        );
+        // Two workspaces on the same folder: the first.
+        assert_eq!(
+            place_sessions(&[("x", Some("/code"))], &[], &["/code", "/code/"], false),
+            [Placement::Workspace(0)]
+        );
+    }
+
+    #[test]
+    fn closing_its_tab_leaves_the_session_detached_where_it_can_be_stopped() {
+        let sessions = [("a", Some("/code/app")), ("b", None)];
+        let roots = ["/code/app"];
+        assert_eq!(
+            place_sessions(&sessions, &["a", "b"], &roots, false),
+            [Placement::Tab, Placement::Tab]
+        );
+        // Its tab closed: it is still listed, detached, with its ×.
+        assert_eq!(
+            place_sessions(&sessions, &[], &roots, false),
+            [Placement::Workspace(0), Placement::Elsewhere]
+        );
+    }
+
+    #[test]
+    fn machines_lists_only_the_other_machines() {
+        let alone = [Machine::this_machine()];
+        assert_eq!(alone.iter().filter(|m| in_machines(m)).count(), 0);
+        let paired = [
+            Machine::this_machine(),
+            machine("studio", "studio.local", "SHA256:a"),
+        ];
+        let listed: Vec<_> = paired.iter().filter(|m| in_machines(m)).collect();
+        assert_eq!(listed, [&paired[1]]);
     }
 
     #[test]

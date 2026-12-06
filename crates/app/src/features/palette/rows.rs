@@ -68,7 +68,11 @@ impl PaletteView {
             .map(|(_, tab)| Row {
                 icon: tab.icon,
                 title: tab.title.clone(),
-                meta: String::new(),
+                meta: if tab.detached.is_some() {
+                    language::text(cx, "workspace.sidebar.detached")
+                } else {
+                    String::new()
+                },
                 detail: if tab.current {
                     format!(
                         "{} · {}",
@@ -79,7 +83,10 @@ impl PaletteView {
                     tab.workspace.clone()
                 },
                 group: language::text(cx, "palette.group.tabs"),
-                action: PaletteAction::GoToTab(tab.id),
+                action: match &tab.detached {
+                    Some(at) => PaletteAction::OpenRemoteSession(at.clone()),
+                    None => PaletteAction::GoToTab(tab.id),
+                },
                 pending: false,
                 workspace: None,
                 current: tab.current,
@@ -206,8 +213,9 @@ impl PaletteView {
         rows
     }
 
-    /// The machines this computer reaches, each with its sessions and,
-    /// when connected, a new one: where the sidebar's Machines goes.
+    /// The other machines this computer reaches, each with its sessions
+    /// and, when connected, a new one: where the sidebar's Machines goes.
+    /// This machine's sessions are among the tabs.
     fn machine_rows(&self, cx: &App) -> Vec<Row> {
         use crate::features::remote::{self, MachineState, SessionRef};
         let Some(state) = remote::get(cx) else {
@@ -215,7 +223,11 @@ impl PaletteView {
         };
         let found = |text: &str| fuzzy_score(&self.needle.lower, text).is_some();
         let mut rows = Vec::new();
-        for machine in state.machines() {
+        for machine in state
+            .machines()
+            .iter()
+            .filter(|machine| gentle_core::remote_machines::in_machines(&machine.saved))
+        {
             let name = &machine.saved.name;
             let named = found(name);
             let sessions: Vec<_> = machine

@@ -67,7 +67,9 @@ impl Workspace {
 
     /// Remote access opened one of another machine's sessions: a tab of the
     /// shown workspace follows it, until it is closed. It is never saved.
-    /// One of this machine's opens as a local tab on its agent.
+    /// One of this machine's opens as a local tab on its agent, in the
+    /// workspace whose folder holds the session's (where the sidebar lists
+    /// it), else in a new workspace on its folder.
     pub(super) fn on_open_remote_session(
         &mut self,
         action: &crate::features::remote::OpenSession,
@@ -81,22 +83,34 @@ impl Workspace {
             self.reveal_pane(pane, window, cx);
             return;
         }
+        let at = action.0.clone();
+        let here = at.machine == gentle_core::remote_machines::THIS_MACHINE;
+        let listed_cwd = here
+            .then(|| {
+                let remote = crate::features::remote::get(cx)?;
+                let machine = remote
+                    .machines()
+                    .iter()
+                    .find(|m| m.saved.is_this_machine())?;
+                let listed = machine.sessions.iter().find(|s| s.id == at.session)?;
+                listed.cwd.clone()
+            })
+            .flatten();
+        match self.workspace_holding(listed_cwd.as_deref()) {
+            Some(index) if index != self.current => self.switch_workspace(index, window, cx),
+            Some(_) => {}
+            None => {
+                if let Some(cwd) = &listed_cwd {
+                    self.show_folder(PathBuf::from(cwd), window, cx);
+                }
+            }
+        }
         if self.ask_for_workspace(window, cx) {
             return;
         }
         let root = self.root();
-        let at = action.0.clone();
-        let (session, cwd) = if at.machine == gentle_core::remote_machines::THIS_MACHINE {
-            let cwd = crate::features::remote::get(cx)
-                .and_then(|remote| {
-                    let machine = remote
-                        .machines()
-                        .iter()
-                        .find(|m| m.saved.is_this_machine())?;
-                    let listed = machine.sessions.iter().find(|s| s.id == at.session)?;
-                    listed.cwd.as_deref().map(PathBuf::from)
-                })
-                .unwrap_or(root);
+        let (session, cwd) = if here {
+            let cwd = listed_cwd.map_or(root, PathBuf::from);
             let session = cx.new(|cx| SessionView::new_served(cwd.clone(), at.session, window, cx));
             (session, cwd)
         } else {

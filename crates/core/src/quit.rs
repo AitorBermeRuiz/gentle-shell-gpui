@@ -78,16 +78,20 @@ impl Running {
             sentences.push("Conversations stay on disk.".to_string());
         }
         if self.continuing > 0 {
-            let (agents, keep) = if self.continuing == 1 {
-                ("agent keeps", "it")
+            // Closing a tab only detaches: its session then lists detached
+            // under its workspace, whose × stops it.
+            sentences.push(if self.continuing == 1 {
+                "1 agent keeps working on this computer after you quit. To stop it, close its \
+                 tab: it stays in the sidebar under its workspace, where × stops it."
+                    .to_string()
             } else {
-                ("agents keep", "them")
-            };
-            sentences.push(format!(
-                "{} {agents} working on this computer after you quit; stop {keep} under \
-                 This machine in the sidebar.",
-                self.continuing
-            ));
+                format!(
+                    "{} agents keep working on this computer after you quit. To stop them, \
+                     close their tabs: they stay in the sidebar under their workspaces, where \
+                     × stops them.",
+                    self.continuing
+                )
+            });
         }
         Some(sentences.join(" "))
     }
@@ -164,8 +168,8 @@ mod tests {
         assert_eq!(
             going_on.warning().as_deref(),
             Some(
-                "2 agents keep working on this computer after you quit; stop them under \
-                 This machine in the sidebar."
+                "2 agents keep working on this computer after you quit. To stop them, close \
+                 their tabs: they stay in the sidebar under their workspaces, where × stops them."
             )
         );
         let both = Running {
@@ -178,7 +182,8 @@ mod tests {
             both.warning().as_deref(),
             Some(
                 "Quitting stops 1 command running in a terminal. 1 agent keeps working on \
-                 this computer after you quit; stop it under This machine in the sidebar."
+                 this computer after you quit. To stop it, close its tab: it stays in the \
+                 sidebar under its workspace, where × stops it."
             )
         );
     }

@@ -1,12 +1,32 @@
-//! Machines, under the workspaces: each machine this computer reaches, how
-//! its connection stands, and its sessions on an indent guide. A session
-//! opens as a tab of the shown workspace, or shows the tab already
-//! following it; a server's `+` asks for a folder to start one in.
+//! Machines, under the workspaces: each other machine this computer
+//! reaches, how its connection stands, and its sessions on an indent guide.
+//! A session opens as a tab of the shown workspace, or shows the tab
+//! already following it; a server's `+` asks for a folder to start one in.
+//! With no other machine the section isn't drawn.
+//!
+//! This machine's sessions list under Workspaces instead, each once: as
+//! the tab that holds it, or, held by none, detached under the workspace
+//! whose folder holds its own (`remote_machines::place_sessions`), where
+//! opening it gives a tab attached to it and its × stops it.
 
 use super::parts::{INDENT, ROW};
 use super::*;
 use crate::features::remote::{self, MachineState, SavedMachine, SessionRef};
-use gentle_core::remote_machines::{SessionStatus, Tone};
+use gentle_core::remote_machines::{self as machines, Placement, SessionStatus, Tone};
+
+/// Whether folders compare without case: the file system doesn't tell
+/// `Repo` from `repo` apart.
+const IGNORE_CASE: bool = cfg!(any(windows, target_os = "macos"));
+
+/// One of this machine's sessions no tab holds, as the sidebar lists it.
+pub(super) struct Detached {
+    pub at: SessionRef,
+    pub status: Option<SessionStatus>,
+    /// Where its agent runs, as its server says.
+    pub cwd: Option<String>,
+    /// Under which workspace it lists; never [`Placement::Tab`].
+    pub placement: Placement,
+}
 
 /// A machine as the sidebar lists it: saved, its connection, how many
 /// sessions it has, and the ones a search leaves with their status.
@@ -18,8 +38,8 @@ type Listed = (
 );
 
 impl Workspace {
-    /// The Machines section, while any machine is saved; while searching,
-    /// only the machines and sessions that match.
+    /// The Machines section, while another machine is saved; while
+    /// searching, only the machines and sessions that match.
     pub(super) fn machines_section(&self, cx: &mut Context<Self>) -> Option<Div> {
         let state = remote::get(cx)?;
         let query = self.tab_search.read(cx).value().trim().to_lowercase();
@@ -27,6 +47,7 @@ impl Workspace {
         let machines: Vec<Listed> = state
             .machines()
             .iter()
+            .filter(|machine| machines::in_machines(&machine.saved))
             .filter_map(|machine| {
                 let named = found(&machine.saved.name);
                 let sessions: Vec<_> = machine
@@ -88,11 +109,173 @@ impl Workspace {
                     session: id,
                     title,
                 };
-                guide = guide.child(self.remote_session_row((ix, n), at, status, cx));
+                guide =
+                    guide.child(self.remote_session_row(format!("{ix}-{n}"), at, status, None, cx));
             }
             section = section.child(guide);
         }
         Some(section)
+    }
+
+    /// This machine's sessions no tab holds, each with where it lists, in
+    /// its server's order.
+    pub(super) fn detached_sessions(&self, cx: &App) -> Vec<Detached> {
+        let Some(here) = remote::get(cx).and_then(|state| {
+            state
+                .machines()
+                .iter()
+                .find(|machine| machine.saved.is_this_machine())
+        }) else {
+            return Vec::new();
+        };
+        let open = self.served_here(cx);
+        let open: Vec<&str> = open.iter().map(String::as_str).collect();
+        let roots = self.space_roots();
+        let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
+        let listed: Vec<(&str, Option<&str>)> = here
+            .sessions
+            .iter()
+            .map(|info| (info.id.as_str(), info.cwd.as_deref()))
+            .collect();
+        machines::place_sessions(&listed, &open, &roots, IGNORE_CASE)
+            .into_iter()
+            .zip(&here.sessions)
+            .filter(|(placement, _)| *placement != Placement::Tab)
+            .map(|(placement, info)| Detached {
+                at: SessionRef {
+                    machine: here.saved.fingerprint.clone(),
+                    machine_name: here.saved.name.clone(),
+                    session: info.id.clone(),
+                    title: info.title.clone(),
+                },
+                status: here.status(info),
+                cwd: info.cwd.clone(),
+                placement,
+            })
+            .collect()
+    }
+
+    /// Where a session of this machine running in `cwd` lists once no tab
+    /// holds it: the workspace whose folder holds `cwd`, if one does.
+    pub(in super::super) fn workspace_holding(&self, cwd: Option<&str>) -> Option<usize> {
+        let roots = self.space_roots();
+        let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
+        match machines::place_sessions(&[("", cwd)], &[], &roots, IGNORE_CASE)[..] {
+            [Placement::Workspace(index)] => Some(index),
+            _ => None,
+        }
+    }
+
+    fn space_roots(&self) -> Vec<String> {
+        self.spaces
+            .iter()
+            .map(|space| space.root.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// The ids of this machine's sessions a tab holds: the agents of built
+    /// tabs (a canvas's floating one too), and the sessions tabs not built
+    /// yet follow once shown.
+    fn served_here(&self, cx: &App) -> Vec<String> {
+        let built = self.panes.iter().filter_map(|(id, pane)| {
+            let agent = pane
+                .session
+                .clone()
+                .or_else(|| self.canvas_view(*id)?.read(cx).agent_session())?;
+            agent.read(cx).served().map(str::to_string)
+        });
+        let unbuilt = self
+            .spaces
+            .iter()
+            .flat_map(|space| &space.tabs)
+            .filter_map(|tab| tab.state.unbuilt())
+            .flat_map(|saved| saved.layout.leaves())
+            .filter_map(|pane| pane.served.clone());
+        built.chain(unbuilt).collect()
+    }
+
+    /// The ids of this machine's sessions its server lists as stopped,
+    /// failing.
+    pub(super) fn failed_here(&self, cx: &App) -> Vec<String> {
+        remote::get(cx)
+            .and_then(|state| {
+                state
+                    .machines()
+                    .iter()
+                    .find(|machine| machine.saved.is_this_machine())
+            })
+            .map(|here| {
+                here.sessions
+                    .iter()
+                    .filter(|info| here.status(info).is_some_and(|s| s.tone == Tone::Error))
+                    .map(|info| info.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// This machine's detached sessions no workspace holds: a group of
+    /// their own after the workspaces; while searching, those that match.
+    /// Opening one adds the workspace of its folder.
+    pub(super) fn other_folders_group(
+        &self,
+        detached: &[Detached],
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let query = self.tab_search.read(cx).value().trim().to_lowercase();
+        let rows: Vec<&Detached> = detached
+            .iter()
+            .filter(|d| d.placement == Placement::Elsewhere)
+            .filter(|d| query.is_empty() || d.at.title.to_lowercase().contains(&query))
+            .collect();
+        if rows.is_empty() {
+            return None;
+        }
+        let tip: SharedString = language::text(cx, "workspace.sidebar.other_folders_tip").into();
+        let header = h_flex()
+            .id("sidebar-other-folders")
+            .flex_none()
+            .w_full()
+            .h(rems(ROW / 16.))
+            .pl(rems(8. / 16.))
+            .pr_2()
+            .gap_1p5()
+            .when(!self.popups_open(), |d| {
+                d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
+            .child(Icon::new(IconName::Folder).xsmall().text_color(ui::muted()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(rems(ui::SIDEBAR_TEXT_SIZE / 16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ui::muted())
+                    .child(language::text(cx, "workspace.sidebar.other_folders")),
+            );
+        let mut guide = v_flex()
+            .flex_none()
+            .ml(rems(10. / 16.))
+            .pl(rems(4. / 16.))
+            .border_l_1()
+            .border_color(ui::border().opacity(0.6))
+            .gap_px();
+        for d in rows {
+            guide = guide.child(self.detached_row(d, cx));
+        }
+        Some(v_flex().gap_px().child(header).child(guide))
+    }
+
+    /// One of this machine's detached sessions as a row.
+    pub(super) fn detached_row(&self, d: &Detached, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.remote_session_row(
+            format!("here-{}", d.at.session),
+            d.at.clone(),
+            d.status.clone(),
+            Some(d.cwd.as_deref().unwrap_or_default()),
+            cx,
+        )
     }
 
     /// The pane of the tab following `machine`'s session `session`, if one
@@ -277,12 +460,14 @@ impl Workspace {
     /// One of a machine's sessions as a 26 px row: bright while a tab
     /// follows it, with what its agent does (working, waiting for you,
     /// stopped). A click shows that tab, or opens one; its × ends the
-    /// session on that machine.
+    /// session on that machine. One of this machine's, detached (`folder`:
+    /// where it runs), shows it has no tab.
     fn remote_session_row(
         &self,
-        ix: (usize, usize),
+        key: String,
         at: SessionRef,
         status: Option<SessionStatus>,
+        folder: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let pane = self.remote_session_pane(&at.machine, &at.session, cx);
@@ -294,42 +479,41 @@ impl Workspace {
             .as_ref()
             .map(|status| format!(" · {}", status.detail))
             .unwrap_or_default();
+        let named = match folder.filter(|folder| !folder.is_empty()) {
+            Some(folder) => format!("{}{what}\n{folder}", at.title),
+            None => format!("{}{what}", at.title),
+        };
         let tip: SharedString = language::text(
             cx,
-            if open {
-                "workspace.machines.session_shown"
-            } else {
-                "workspace.machines.session_open"
+            match (folder, open) {
+                (Some(_), _) => "workspace.sidebar.detached_open",
+                (None, true) => "workspace.machines.session_shown",
+                (None, false) => "workspace.machines.session_open",
             },
         )
-        .replace("{}", &format!("{}{what}", at.title))
+        .replace("{}", &named)
         .into();
         // The same slot as a tab's: a spinner while it works, an amber dot
         // while it waits for you, a red one once it stopped failing.
         let indicator = match status.as_ref().map(|status| status.tone) {
             Some(Tone::Working) => super::expanded_agent_status(true, false, cx.reduce_motion()),
             Some(Tone::Waiting) => super::expanded_agent_status(false, true, cx.reduce_motion()),
-            Some(Tone::Error) => Some(
-                h_flex()
-                    .flex_none()
-                    .size(rems(12. / 16.))
-                    .items_center()
-                    .justify_center()
-                    .child(div().size(rems(6. / 16.)).rounded_full().bg(ui::danger())),
-            ),
+            Some(Tone::Error) => Some(super::failed_agent_status()),
             Some(Tone::Quiet) | None => None,
         };
         let title = at.title.clone();
-        let close_tip: SharedString = language::text(cx, "workspace.machines.session_end")
-            .replace("{title}", &at.title)
-            .replace("{machine}", &at.machine_name)
-            .into();
+        let close_tip: SharedString = match folder {
+            Some(_) => {
+                language::text(cx, "workspace.sidebar.detached_stop").replace("{}", &at.title)
+            }
+            None => language::text(cx, "workspace.machines.session_end")
+                .replace("{title}", &at.title)
+                .replace("{machine}", &at.machine_name),
+        }
+        .into();
         let (machine, session) = (at.machine.clone(), at.session.clone());
         h_flex()
-            .id(SharedString::from(format!(
-                "sidebar-remote-session-{}-{}",
-                ix.0, ix.1
-            )))
+            .id(SharedString::from(format!("sidebar-remote-session-{key}")))
             .flex_none()
             .w_full()
             .h(rems(ROW / 16.))
@@ -348,9 +532,13 @@ impl Workspace {
                 this.on_open_remote_session(&remote::OpenSession(at.clone()), window, cx)
             }))
             .child(
-                Icon::new(IconName::MessageSquare)
-                    .xsmall()
-                    .text_color(if open { ui::fg() } else { ui::muted() }),
+                Icon::new(if folder.is_some() {
+                    IconName::Unlink
+                } else {
+                    IconName::MessageSquare
+                })
+                .xsmall()
+                .text_color(if open { ui::fg() } else { ui::muted() }),
             )
             .child(
                 div()
@@ -365,8 +553,7 @@ impl Workspace {
             .child(
                 div()
                     .id(SharedString::from(format!(
-                        "sidebar-close-remote-session-{}-{}",
-                        ix.0, ix.1
+                        "sidebar-close-remote-session-{key}"
                     )))
                     .flex_none()
                     .size(rems(18. / 16.))
@@ -391,5 +578,113 @@ impl Workspace {
                     }))
                     .child(Icon::new(IconName::X).xsmall()),
             )
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::path::PathBuf;
+
+    use gpui_kit::TestAppContext;
+    use pi_rpc::remote::relay::SessionInfo;
+
+    // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
+    use super::super::super::render::tests::drawn_workspace;
+    use super::super::super::{Space, Tab, TabState};
+    use super::{Placement, remote};
+    use crate::features::workspaces::{SavedPane, SavedTab};
+    use crate::shared::pane::{PaneKind, PaneTree};
+
+    /// A folder for Remote access's files, removed after.
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn listed(id: &str, cwd: &std::path::Path) -> SessionInfo {
+        SessionInfo {
+            cwd: Some(cwd.to_string_lossy().into_owned()),
+            ..SessionInfo::named(id, id)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn this_machine_s_sessions_list_once_under_workspaces_and_machines_hides(
+        cx: &mut TestAppContext,
+    ) {
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-detached-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let root = scratch.0.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        // A tab not built yet follows `held`.
+        let mut space = Space::new("app".into(), root.clone());
+        space.tabs.push(Tab {
+            id: 1,
+            pinned: false,
+            state: TabState::Unbuilt(SavedTab {
+                layout: PaneTree::Leaf(SavedPane {
+                    kind: PaneKind::Agent,
+                    cwd: root.clone(),
+                    path: None,
+                    session: None,
+                    title: Some("held".into()),
+                    served: Some("held".into()),
+                }),
+                pinned: false,
+                focused: 0,
+                stamps: Default::default(),
+            }),
+        });
+        let (workspace, mut cx) = drawn_workspace(cx, space, 1280., 1.);
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        cx.update(|_, cx| remote::load(Some(store), Some(dir), false, cx));
+        let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let connection =
+            pi_rpc::remote::Connection::plain(pi_rpc::remote::Stream::Unix(ours), "here".into())
+                .unwrap();
+        let sessions = vec![
+            listed("held", &root),
+            listed("loose", &root.join("src")),
+            listed("stray", &scratch.0.join("elsewhere")),
+        ];
+        cx.update(|_, cx| remote::serve_this_machine(connection, sessions, cx));
+
+        workspace.update(&mut cx, |ws, cx| {
+            // Only this machine: no Machines section.
+            assert!(ws.machines_section(cx).is_none());
+            let detached: Vec<_> = ws
+                .detached_sessions(cx)
+                .into_iter()
+                .map(|d| (d.at.session, d.placement))
+                .collect();
+            assert_eq!(
+                detached,
+                [
+                    ("loose".to_string(), Placement::Workspace(0)),
+                    ("stray".to_string(), Placement::Elsewhere),
+                ]
+            );
+            // Each session once among the tabs and the detached ones.
+            let mut titles: Vec<_> = ws
+                .palette_tabs(cx)
+                .into_iter()
+                .map(|tab| (tab.title, tab.detached.is_some()))
+                .collect();
+            titles.sort();
+            assert_eq!(
+                titles,
+                [
+                    ("held".to_string(), false),
+                    ("loose".to_string(), true),
+                    ("stray".to_string(), true),
+                ]
+            );
+        });
     }
 }
