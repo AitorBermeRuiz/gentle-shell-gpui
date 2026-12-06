@@ -932,15 +932,31 @@ impl SessionView {
     /// A remote session's snapshot, on attaching or attaching again: its
     /// conversation and state replace the tab's (its open questions follow
     /// as UI requests), and the rest is asked through the session. Its
-    /// session file is its host's, so the tab keeps none.
+    /// session file is its host's, so the tab keeps none. A snapshot onto a
+    /// tab already showing a conversation (brought up to date after it fell
+    /// behind, or reconnected) continues its view: the items are replaced
+    /// without a reset, so the scroll, the cards and code opened, and the
+    /// draft stay. Whether a turn runs comes from the snapshot's state: the
+    /// events that said so may never have reached the tab.
     pub(super) fn apply_snapshot(&mut self, snapshot: &Value, cx: &mut Context<Self>) {
         self.reconnecting = false;
-        self.reset_conversation();
+        let messages = snapshot["messages"]
+            .as_array()
+            .filter(|messages| !messages.is_empty());
+        let continues = messages.is_some() && !self.transcript.items.is_empty();
+        if !continues {
+            self.reset_conversation();
+        }
         self.extension.dialogs.clear();
         self.apply_state(&snapshot["state"]);
-        if let Some(messages) = snapshot["messages"].as_array() {
+        if let Some(messages) = messages {
             self.apply_messages(messages);
+            if continues {
+                self.transcript.take_dirty();
+                self.transcript.touch_all();
+            }
         }
+        self.transcript.running = snapshot["state"]["isStreaming"].as_bool() == Some(true);
         self.refresh_models(cx);
         self.refresh_thinking_levels(cx);
         self.refresh_commands(cx);

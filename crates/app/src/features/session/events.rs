@@ -31,7 +31,7 @@ impl SessionView {
     /// repaint once.
     pub(super) fn handle_batch(
         &mut self,
-        batch: Vec<Incoming>,
+        batch: impl IntoIterator<Item = Incoming>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

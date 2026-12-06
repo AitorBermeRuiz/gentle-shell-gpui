@@ -25,9 +25,13 @@ pub const RESOLVED: &str = "remote_resolved";
 /// The connection to the host was lost; a [`SNAPSHOT`] comes once it is back.
 pub const RECONNECTING: &str = "remote_reconnecting";
 
-/// Keep room beyond the normal backlog for a diagnostic and an exit, so
-/// a slow tab always learns where its transcript stopped.
-const TAB_BACKLOG: usize = super::connection::INCOMING_MESSAGES;
+/// How many items a tab can have queued: many UI updates' worth (an update
+/// applies what arrived within a time budget), so a long turn's burst of
+/// tool events never fills it while the tab keeps reading. Only a tab that
+/// stopped reading reaches it, and then it is brought up to date with a
+/// fresh snapshot instead ([`RemoteSession::resync`]). Two slots beyond it
+/// stay for a diagnostic and an exit.
+const TAB_BACKLOG: usize = 4096;
 
 /// A host's session followed from this computer.
 pub struct RemoteSession {
@@ -35,6 +39,8 @@ pub struct RemoteSession {
     state: Mutex<Link>,
     next_id: AtomicU64,
     incoming: async_channel::Sender<Incoming>,
+    /// The tab's end of `incoming`, to drop what it can no longer use.
+    queued: async_channel::WeakReceiver<Incoming>,
 }
 
 #[derive(Default)]
@@ -71,6 +77,7 @@ impl RemoteSession {
             }),
             next_id: AtomicU64::new(1),
             incoming,
+            queued: rx.downgrade(),
         });
         (follower, rx)
     }
@@ -222,14 +229,37 @@ impl RemoteSession {
     }
 
     fn emit(&self, link: &mut Link, item: Incoming) {
-        if self.incoming.len() < TAB_BACKLOG && self.incoming.try_send(item).is_ok() {
-            return;
+        if self.incoming.len() >= TAB_BACKLOG {
+            self.resync(link);
+            if link.connection.is_some() {
+                // Reattached: the snapshot that answers covers `item` too.
+                return;
+            }
         }
-        self.notify_detach(link);
-        self.end_locked(
-            link,
-            "This tab fell behind. Reopen the session to load its current transcript.".into(),
-        );
+        if self.incoming.try_send(item).is_err() {
+            // The tab stopped reading: the host stops sending for it.
+            self.notify_detach(link);
+            self.end_locked(link, "This tab stopped reading its session.".into());
+        }
+    }
+
+    /// The tab fell [`TAB_BACKLOG`] items behind: what it has queued is
+    /// dropped and the session attached again, so the snapshot that answers
+    /// brings it up to date. The tab keeps following and is not told it is
+    /// reconnecting: its connection is fine, and the snapshot only
+    /// continues the conversation it shows.
+    fn resync(&self, link: &mut Link) {
+        if let Some(queued) = self.queued.upgrade() {
+            while queued.try_recv().is_ok() {}
+        }
+        let Some(connection) = link.disconnect() else {
+            return;
+        };
+        if connection.send(&wire::detach(&self.session)).is_ok()
+            && connection.send(&wire::attach(&self.session)).is_ok()
+        {
+            link.connection = Some(connection);
+        }
     }
 
     fn notify_detach(&self, link: &Link) {

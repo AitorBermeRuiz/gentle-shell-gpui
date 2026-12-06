@@ -1080,7 +1080,7 @@ fn segment_cache_evicts_dirty_suffix_and_clears_on_reset(cx: &mut TestAppContext
             json!({"type": "message_start", "message": {"role": "assistant", "content": [{"type": "text", "text": last}]}}),
             json!({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": last}]}}),
         ];
-        view.handle_batch(events.into_iter().map(Incoming::Event).collect(), window, cx);
+        view.handle_batch(events.into_iter().map(Incoming::Event), window, cx);
     });
     cx.run_until_parked();
     let prefix = view.read_with(cx, |view, _| {
@@ -1664,11 +1664,7 @@ fn assistant_answer_shows_whole_once_the_message_ends(cx: &mut TestAppContext) {
         ),
     ] {
         view.update_in(cx, |view, window, cx| {
-            view.handle_batch(
-                events.into_iter().map(Incoming::Event).collect(),
-                window,
-                cx,
-            );
+            view.handle_batch(events.into_iter().map(Incoming::Event), window, cx);
         });
         view.read_with(cx, |view, _| {
             assert!(matches!(
@@ -6510,11 +6506,7 @@ fn a_path_the_agent_just_wrote_shows_in_its_answer(cx: &mut TestAppContext) {
     let (view, cx) = tab_in(cx, dir.clone());
     let send = |view: &Entity<SessionView>, cx: &mut VisualTestContext, events: Vec<Value>| {
         view.update_in(cx, |view, window, cx| {
-            view.handle_batch(
-                events.into_iter().map(Incoming::Event).collect(),
-                window,
-                cx,
-            );
+            view.handle_batch(events.into_iter().map(Incoming::Event), window, cx);
         });
         cx.run_until_parked();
     };
@@ -6829,8 +6821,7 @@ fn a_path_keeps_its_menu_over_an_answer_selection(cx: &mut TestAppContext) {
                 json!({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": text}]}}),
             ]
             .into_iter()
-            .map(pi_rpc::Incoming::Event)
-            .collect(),
+            .map(pi_rpc::Incoming::Event),
             window,
             cx,
         );
@@ -6870,4 +6861,76 @@ fn a_path_keeps_its_menu_over_an_answer_selection(cx: &mut TestAppContext) {
     );
     assert_eq!(warnings(cx), 0, "no copied toast from the answer's menu");
     let _ = std::fs::remove_file(file);
+}
+
+/// A snapshot onto a tab that already shows its conversation (a remote tab
+/// brought up to date after it fell behind, or after a reconnect) continues
+/// that view: the scroll, the cards and code opened, and the composer's
+/// draft stay, and the tab keeps running.
+#[gpui::test]
+fn a_snapshot_of_the_conversation_shown_keeps_the_view(cx: &mut TestAppContext) {
+    use gpui_kit::{ListOffset, px};
+    use pi_rpc::Incoming;
+
+    let (view, cx) = tab(cx);
+    let messages = |pairs: usize| -> Vec<Value> {
+        (0..pairs)
+            .flat_map(|n| {
+                [
+                    json!({"role": "user", "content": format!("question {n}")}),
+                    json!({"role": "assistant", "stopReason": "stop", "content": [
+                        {"type": "text", "text": format!("answer {n}\n\n{}", "line\n\n".repeat(8))}
+                    ]}),
+                ]
+            })
+            .collect()
+    };
+    let snapshot = |view: &Entity<SessionView>, cx: &mut VisualTestContext, pairs: usize| {
+        // A turn runs while the snapshot is taken: its events may have
+        // been the ones the tab missed.
+        let event = json!({"type": pi_rpc::remote::SNAPSHOT, "messages": messages(pairs),
+            "state": {"sessionName": "s", "isStreaming": pairs > 30}});
+        view.update_in(cx, |view, window, cx| {
+            view.handle_batch([Incoming::Event(event)], window, cx);
+        });
+        cx.run_until_parked();
+    };
+    snapshot(&view, cx, 30);
+    assert!(!view.read_with(cx, |view, _| view.transcript.running));
+    view.update(cx, |view, _| {
+        view.expanded.insert(3);
+        view.expanded_code.insert((1, 0, 0));
+    });
+    type_text(&view, cx, "draft");
+    let state = view.read_with(cx, |view, _| view.list.state());
+
+    // Scrolled up: the same place, not the top.
+    state.scroll_to(ListOffset {
+        item_ix: 20,
+        offset_in_item: px(0.),
+    });
+    cx.run_until_parked();
+    let top = state.logical_scroll_top();
+    assert_eq!(top.item_ix, 20);
+    snapshot(&view, cx, 31);
+    assert_eq!(state.logical_scroll_top(), top);
+
+    // At the bottom: still at the bottom, with the new answer.
+    view.read_with(cx, |view, _| view.list.scroll_to_end());
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| view.list.at_bottom()));
+    snapshot(&view, cx, 32);
+    view.read_with(cx, |view, _| {
+        assert!(view.list.at_bottom());
+        assert_eq!(view.transcript.items.len(), 64);
+        assert!(view.expanded.contains(&3));
+        assert!(view.expanded_code.contains(&(1, 0, 0)));
+        assert!(view.transcript.running);
+        assert!(!view.reconnecting);
+        assert!(!matches!(
+            view.backend.status,
+            super::state::BackendStatus::Exited(_)
+        ));
+    });
+    assert_eq!(composer_text(&view, cx), "draft");
 }

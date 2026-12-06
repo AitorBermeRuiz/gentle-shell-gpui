@@ -1431,7 +1431,36 @@ mod remote_session {
     }
 
     #[test]
-    fn a_lagging_tab_stops_explicitly_without_holding_up_its_peer() {
+    fn a_burst_well_past_one_ui_update_reaches_the_tab_in_full_and_in_order() {
+        let temp = TempDir::new("session-burst");
+        let (_host, _listener, client, served) = both_with(&temp, LIMITS);
+        let (tab, rx) = RemoteSession::new("s");
+        tab.attach(Arc::new(client));
+        assert_eq!(next(&served), relay::attach("s"));
+        snapshot(&tab);
+        assert!(matches!(rx.try_recv(), Ok(Incoming::Event(v)) if v["type"] == SNAPSHOT));
+        // Far more than the old 64-item queue and a 128-item UI update.
+        let burst = 2000;
+        for n in 0..burst {
+            tab.deliver(&relay::event(
+                "s",
+                json!({"type":"tool_execution_update", "n":n}),
+            ));
+        }
+        for n in 0..burst {
+            assert!(
+                matches!(rx.try_recv(), Ok(Incoming::Event(v)) if v["n"] == n),
+                "{n}"
+            );
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(tab.following());
+        // Nothing went to the host: no detach, no reattach.
+        assert!(first_within(served.incoming(), Duration::from_millis(200)).is_none());
+    }
+
+    #[test]
+    fn a_lagging_tab_reattaches_for_a_fresh_snapshot_without_holding_up_its_peer() {
         let temp = TempDir::new("session-lag");
         let (_host, _listener, client, served) = both_with(&temp, LIMITS);
         let client = Arc::new(client);
@@ -1453,26 +1482,21 @@ mod remote_session {
             live.deliver(&relay::event("live", record.clone()));
             assert!(matches!(rx.try_recv(), Ok(Incoming::Event(v)) if v == record));
         }
+        // The stale backlog goes, without an exit or a diagnostic, and the
+        // tab reattaches for the current transcript.
         assert_eq!(next(&served), relay::detach("slow"));
-        assert!(!slow.following());
+        assert_eq!(next(&served), relay::attach("slow"));
+        assert!(slow.following());
         assert!(matches!(poll(waiting.as_mut()), Poll::Ready(Err(_))));
-        let mut received = 0;
-        loop {
-            match backlog.try_recv().unwrap() {
-                Incoming::Event(v) => {
-                    assert_eq!(v["n"], received);
-                    received += 1;
-                }
-                Incoming::Stderr(s) => {
-                    assert!(s.contains("fell behind"), "{s}");
-                    break;
-                }
-                other => panic!("expected a transcript record or a diagnostic, got {other:?}"),
-            }
-        }
-        assert!(received > 0);
-        assert!(matches!(backlog.try_recv(), Ok(Incoming::Exited(None))));
         assert!(backlog.try_recv().is_err());
+        slow.deliver(&relay::detached("slow", "the device detached"));
+        snapshot(&slow);
+        let record = json!({"type":"message_update", "n":"after"});
+        slow.deliver(&relay::event("slow", record.clone()));
+        assert!(matches!(backlog.try_recv(), Ok(Incoming::Event(v)) if v["type"] == SNAPSHOT));
+        assert!(matches!(backlog.try_recv(), Ok(Incoming::Event(v)) if v == record));
+        assert!(backlog.try_recv().is_err());
+        assert!(slow.following());
         assert!(live.following());
     }
 }
