@@ -40,7 +40,17 @@
   <p>Your agents, terminals, files and previews in one native window.</p>
 </div>
 
-<a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/releases/latest"><img width="100%" src="docs/images/gentle-shell-app.jpg" alt="The Gentle Shell desktop app on a new agent tab: the pixel rose and the Gentle Shell wordmark above an empty conversation, the workspace and its tab in the title bar, the composer below with the model and effort, and the project's files and branch on the right"></a>
+
+https://github.com/user-attachments/assets/d13d60f2-48e3-414a-8bb4-4af1ef76e45e
+
+
+<p align="center"><sub>The launch video: 84 seconds through every part of the app.</sub></p>
+
+<br>
+
+<a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/releases/latest"><img width="100%" src="docs/images/gentle-shell-app.jpg" alt="The Gentle Shell desktop app on a new agent tab"></a>
+
+<p align="center"><sub>A new agent tab, ready for your first message.</sub></p>
 
 <p align="center"><sub>A new agent tab, ready for your first message.</sub></p>
 

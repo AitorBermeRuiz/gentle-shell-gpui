@@ -2425,14 +2425,11 @@ pub struct UsageWindow {
 
 impl UsageWindow {
     fn from_data(data: &Value) -> Result<Self, DesktopRpcError> {
-        let label = string_field(data, "label")?;
-        if label.is_empty() {
-            return Err(DesktopRpcError::MalformedPayload(
-                "window has no label".into(),
-            ));
-        }
+        // An empty label is valid: NaN Cloud sends `""` for its billing-period
+        // allowance, which the UI renders as "period". Missing or non-string
+        // labels are still rejected by `string_field`.
         Ok(Self {
-            label,
+            label: string_field(data, "label")?,
             used_percent: finite_number_field(data, "usedPercent")?,
             window_seconds: finite_number_field(data, "windowSeconds")?,
             reset_at: usage_reset_at_field(data, "resetAt")?,
