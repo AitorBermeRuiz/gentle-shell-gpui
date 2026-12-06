@@ -3,6 +3,8 @@
 //! command Send hands the conversation.
 
 use gentle_core::genui::{Outcome, Snapshot};
+use gpui_kit::component::Theme;
+use gpui_kit::component::scroll::ScrollbarMode;
 // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
 use gpui_kit::{
     AppContext as _, Bounds, Context, Entity, IntoElement, Modifiers, MouseButton, MouseDownEvent,
@@ -386,21 +388,22 @@ fn a_long_table_keeps_its_layout_order_and_card_height(cx: &mut TestAppContext) 
     assert_eq!(cx.update(|_, cx| view.read(cx).card_height()), 470.);
 
     // The header, the first rows and their cells where they have always
-    // been (x, y, width, height).
+    // been (x, y, width, height); the panel header's 22 px tool buttons put
+    // the table one pixel lower than the kit's buttons did.
     for (selector, expected) in [
-        ("genui-th-name", [55., 96., 452., 18.]),
-        ("genui-th-tests", [515., 96., 96., 18.]),
-        ("genui-th-state", [619., 96., 136., 18.]),
-        ("genui-th-log", [763., 96., 110., 18.]),
-        ("genui-row-r0", [17., 120., 898., 32.]),
-        ("genui-row-r1", [17., 152., 898., 32.]),
-        ("genui-row-r9", [17., 408., 898., 32.]),
-        ("genui-check-r0", [29., 129.5, 18., 12.]),
-        ("genui-cell-r0-name", [55., 125.5, 452., 20.]),
-        ("genui-cell-r0-tests", [515., 125.5, 96., 20.]),
-        ("genui-cell-r0-state", [619., 125., 136., 21.]),
-        ("genui-cell-r0-log", [763., 125.5, 110., 20.]),
-        ("genui-cell-r9-log", [763., 413.5, 110., 20.]),
+        ("genui-th-name", [55., 97., 452., 18.]),
+        ("genui-th-tests", [515., 97., 96., 18.]),
+        ("genui-th-state", [619., 97., 136., 18.]),
+        ("genui-th-log", [763., 97., 110., 18.]),
+        ("genui-row-r0", [17., 121., 898., 32.]),
+        ("genui-row-r1", [17., 153., 898., 32.]),
+        ("genui-row-r9", [17., 409., 898., 32.]),
+        ("genui-check-r0", [29., 130.5, 18., 12.]),
+        ("genui-cell-r0-name", [55., 126.5, 452., 20.]),
+        ("genui-cell-r0-tests", [515., 126.5, 96., 20.]),
+        ("genui-cell-r0-state", [619., 126., 136., 21.]),
+        ("genui-cell-r0-log", [763., 126.5, 110., 20.]),
+        ("genui-cell-r9-log", [763., 414.5, 110., 20.]),
     ] {
         let b = bounds(cx, selector);
         let drawn = [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from);
@@ -451,6 +454,55 @@ fn a_short_table_keeps_its_card_height(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_expanded_table_wraps_long_text_instead_of_cutting_it(cx: &mut TestAppContext) {
+    let long = "A description that runs well past its column. ".repeat(12);
+    let rows: Vec<Value> = (0..40)
+        .map(|r| json!({"id": format!("r{r}"), "name": format!("Item {r}"), "about": long, "n": r}))
+        .collect();
+    let (host, cx) = open(
+        cx,
+        "table",
+        json!({
+            "columns": [
+                {"key": "name", "label": "Name"},
+                {"key": "about", "label": "Description"},
+                {"key": "n", "label": "N", "type": "number"}
+            ],
+            "rows": rows
+        }),
+    );
+    let card_row = bounds(cx, "genui-row-r0").size.height;
+    assert_eq!(card_row, px(32.), "the card keeps one line per row");
+
+    let view = view(&host, cx);
+    cx.update(|_, cx| view.update(cx, |view, cx| view.set_expanded(true, cx)));
+    let wrapped = bounds(cx, "genui-row-r0").size.height;
+    assert!(
+        wrapped > px(64.),
+        "the whole description shows: {wrapped:?}"
+    );
+
+    // Sorted, the rows are measured again in their new order, from the top.
+    click(cx, "genui-th-n");
+    click(cx, "genui-th-n");
+    assert!(row_at(cx, 39).is_some_and(|b| b.size.height > px(64.)));
+    assert!(row_at(cx, 0).is_none(), "the first row is far below now");
+
+    // Scrolled to the end as a wheel does, a little at a time (rows are
+    // measured as they come into view), the last rows are drawn whole too.
+    let at = bounds(cx, "genui-row-r39").center();
+    for _ in 0..40 {
+        cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-400.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    assert!(row_at(cx, 0).is_some_and(|b| b.size.height > px(64.)));
+}
+
+#[gpui::test]
 fn form_validates_then_submits_every_answer(cx: &mut TestAppContext) {
     let (host, cx) = open(
         cx,
@@ -490,6 +542,79 @@ fn form_validates_then_submits_every_answer(cx: &mut TestAppContext) {
     assert_eq!(event["spec"]["submitted"], true);
     // Shown read-only while it goes out: no field to type in.
     assert!(cx.debug_bounds("genui-input-name").is_none());
+}
+
+/// A form longer than its card shows the scrollbar: a press near the bottom
+/// of its track scrolls the fields.
+#[gpui::test]
+fn a_long_form_scrolls_from_its_scrollbar(cx: &mut TestAppContext) {
+    let fields: Vec<Value> = (0..30)
+        .map(|i| json!({"id": format!("f{i}"), "label": format!("Field {i}")}))
+        .collect();
+    let (_, cx) = open(cx, "form", json!({ "fields": fields }));
+    cx.update(|window, cx| {
+        Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+        window.refresh();
+    });
+    let first = bounds(cx, "genui-input-f0").top();
+    let form = bounds(cx, "genui-form");
+    let submit = bounds(cx, "genui-form-submit");
+    let at = point(form.right() - px(6.), submit.top() - px(16.));
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(bounds(cx, "genui-input-f0").top() < first);
+}
+
+#[gpui::test]
+fn form_choice_fields_take_a_typed_answer_when_allowed(cx: &mut TestAppContext) {
+    let (host, cx) = open(
+        cx,
+        "form",
+        json!({
+            "fields": [
+                {"id": "db", "type": "radio", "label": "Database", "options": ["pg", "sqlite"], "custom": true},
+                {"id": "tags", "type": "multiselect", "options": ["a", "b"], "custom": true},
+                {"id": "env", "type": "select", "options": ["prod"]}
+            ]
+        }),
+    );
+    // Only the fields that allow it get a box to type in.
+    assert!(cx.debug_bounds("genui-custom-env").is_none());
+
+    // A typed answer replaces the option picked before it…
+    click(cx, "genui-option-db-pg");
+    click(cx, "genui-custom-db");
+    cx.simulate_input("MariaDB");
+    // …and joins a multiselect's options.
+    click(cx, "genui-option-tags-b");
+    click(cx, "genui-custom-tags");
+    cx.simulate_input("mine");
+    click(cx, "genui-form-submit");
+
+    let event = last_event(&host, cx);
+    assert_eq!(
+        event["changes"][0]["values"],
+        json!({"db": "MariaDB", "tags": ["b", "mine"], "env": null})
+    );
+}
+
+#[gpui::test]
+fn form_picking_an_option_drops_the_typed_answer(cx: &mut TestAppContext) {
+    let (host, cx) = open(
+        cx,
+        "form",
+        json!({"fields": [
+            {"id": "db", "type": "radio", "options": ["pg", "sqlite"], "custom": true, "default": "MariaDB"}
+        ]}),
+    );
+    click(cx, "genui-option-db-sqlite");
+    click(cx, "genui-form-submit");
+    assert_eq!(
+        last_event(&host, cx)["changes"][0]["values"],
+        json!({"db": "sqlite"})
+    );
 }
 
 #[gpui::test]
@@ -965,7 +1090,10 @@ fn review_accept_all_then_undo(cx: &mut TestAppContext) {
     click(cx, "genui-review-accept-all");
     assert_eq!(pending(&host, cx), 3);
     let progress = cx.update(|_, cx| match &host.read(cx).view.read(cx).body {
-        Some(super::super::panel::Body::Review(s)) => s.edits.working().progress(),
+        Some(super::super::panel::Body::Review(s)) => s
+            .edits
+            .working()
+            .progress(&|key| crate::shared::language::text(cx, key)),
         _ => String::new(),
     });
     assert_eq!(progress, "3 of 3 hunks decided");

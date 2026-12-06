@@ -1,16 +1,19 @@
 //! Local report draft and links to the appropriate issue tracker.
 //! No session data, credentials or diagnostic files are uploaded.
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{Icon, v_flex};
 use gpui_kit::*;
 
 use super::services::changelog::Project;
-use super::{SettingsView, layout::section, navigation::SettingsPage};
-use crate::shared::ui;
+use super::{
+    SettingsView,
+    layout::{Tone, actions, note, section_described, setting, stacked},
+    navigation::SettingsPage,
+};
+use crate::shared::{language, ui};
 
 pub(super) struct BugReport {
     target: Project,
@@ -20,11 +23,22 @@ pub(super) struct BugReport {
 }
 
 impl BugReport {
+    /// Read the prompt again after a language change (the field keeps the one
+    /// it was made with).
+    pub(super) fn refresh_placeholder(&self, window: &mut Window, cx: &mut Context<SettingsView>) {
+        let prompt = language::text(cx, "settings.general.bug_report.placeholder");
+        self.description
+            .update(cx, |state, cx| state.set_placeholder(prompt, window, cx));
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let description = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 8)
-                .placeholder("Describe the problem and steps to reproduce…")
+                .placeholder(language::text(
+                    cx,
+                    "settings.general.bug_report.placeholder",
+                ))
         });
         let subscription = cx.subscribe(&description, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -59,7 +73,7 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.navigate_to(SettingsPage::General, cx);
+        self.navigate_to(SettingsPage::GeneralFeedback, cx);
         self.bug_report.description.update(cx, |state, cx| {
             state.set_value(hint, window, cx);
             state.focus(window, cx);
@@ -69,44 +83,104 @@ impl SettingsView {
     pub(super) fn bug_report_section(&self, cx: &mut Context<Self>) -> Div {
         let target = self.bug_report.target;
         let description = self.bug_report.description.read(cx).value().to_string();
-        let version = super::app::version();
+        let version = super::app::version(cx);
         let draft = report(target, &description, &version);
         let issues = target.issues_url();
-        section(IconName::Info, "Report a bug")
-            .child(div().text_xs().text_color(ui::muted()).child(
-                "Choose the affected project. Prepare a local report, then open its issue tracker to submit it yourself.",
-            ))
-            .child(h_flex().gap_1().flex_wrap()
-                .children(Project::REPORTS.into_iter().enumerate().map(|(index, project)| {
-                    Button::new(("bug-project", index)).small()
-                        .map(|button| if project == target { button.primary() } else { button.ghost() })
-                        .label(project.name())
+        let projects: Vec<&str> = Project::REPORTS.iter().map(|p| p.name()).collect();
+        section_described(
+            IconName::Info,
+            language::text(cx, "settings.general.bug_report.section"),
+            language::text(cx, "settings.general.bug_report.description"),
+        )
+        .child(setting(
+            language::text(cx, "settings.general.bug_report.project"),
+            None,
+            ui::segmented(
+                "bug-project",
+                &projects,
+                Project::REPORTS.iter().position(|p| *p == target),
+                cx.listener(|this, index: &usize, _, cx| {
+                    this.bug_report.target = Project::REPORTS[*index];
+                    this.bug_report.copied = false;
+                    cx.notify();
+                }),
+            ),
+        ))
+        .child(stacked(
+            language::text(cx, "settings.general.bug_report.target_label"),
+            None,
+            div()
+                .w_full()
+                .min_w_0()
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .bg(ui::well())
+                .border_1()
+                .border_color(ui::input())
+                .child(
+                    Textarea::new(&self.bug_report.description)
+                        .appearance(false)
+                        .h(rems(112. / 16.)),
+                ),
+        ))
+        .child(stacked(
+            language::text(cx, "settings.general.bug_report.environment"),
+            None,
+            v_flex()
+                .gap_0p5()
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .bg(ui::well())
+                .font_family(ui::mono())
+                .text_size(ui::code_rems(12.))
+                .child(
+                    div()
+                        .text_color(ui::fg())
+                        .child(format!("Desktop {version}")),
+                )
+                .child(div().text_color(ui::muted()).child(format!(
+                    "{} ({})",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                ))),
+        ))
+        .child(note(
+            Tone::Info,
+            language::text(cx, "settings.general.bug_report.only_copied"),
+        ))
+        .child(
+            actions()
+                .mt_3()
+                .child(
+                    ActionButton::new("bug-copy")
+                        .secondary()
+                        .small()
+                        .icon(Icon::new(IconName::Copy))
+                        .label(if self.bug_report.copied {
+                            language::text(cx, "settings.general.bug_report.copied")
+                        } else {
+                            language::text(cx, "settings.general.bug_report.copy")
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.bug_report.target = project;
-                            this.bug_report.copied = false;
+                            cx.write_to_clipboard(ClipboardItem::new_string(draft.clone()));
+                            this.bug_report.copied = true;
                             cx.notify();
-                        }))
-                })))
-            .child(ui::section_label("Description"))
-            .child(div().w_full().min_w_0().child(Textarea::new(&self.bug_report.description)))
-            .child(v_flex().gap_1().p_2().rounded_md().bg(ui::well())
-                .child(ui::section_label("Environment included in the draft"))
-                .child(div().text_xs().text_color(ui::fg()).child(format!("Desktop {version}")))
-                .child(div().text_xs().text_color(ui::muted()).child(format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH))))
-            .child(div().text_xs().text_color(ui::muted()).child(
-                "Only the description and environment above are copied. Diagnostics below are optional; inspect any file before attaching it manually. No transcript is collected or uploaded.",
-            ))
-            .child(h_flex().gap_2().flex_wrap()
-                .child(Button::new("bug-copy").ghost().small().icon(Icon::new(IconName::Copy))
-                    .label(if self.bug_report.copied { "Copied" } else { "Copy report" })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(draft.clone()));
-                        this.bug_report.copied = true;
-                        cx.notify();
-                    })))
-                .child(Button::new("bug-open").primary().small().icon(Icon::new(IconName::ExternalLink))
-                    .label("Open issue tracker")
-                    .on_click(move |_, _, cx| cx.open_url(&issues))))
+                        })),
+                )
+                .child(
+                    ActionButton::new("bug-open")
+                        .primary()
+                        .small()
+                        .icon(Icon::new(IconName::ExternalLink))
+                        .label(language::text(
+                            cx,
+                            "settings.general.bug_report.open_tracker",
+                        ))
+                        .on_click(move |_, _, cx| cx.open_url(&issues)),
+                ),
+        )
     }
 }
 

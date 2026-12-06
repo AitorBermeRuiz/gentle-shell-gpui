@@ -1,31 +1,19 @@
 //! The usage screen: header with the tab toggle, scrolling body, refresh
 //! footer, and the pieces both tabs share.
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::credentials::CardState;
 use super::{StatsSource, StatsState, Tab, UsageEvent, UsageState, UsageView};
-use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
+use crate::shared::{language, ui};
 
 mod stats;
 pub(crate) mod subscription;
-
-/// Segmented toggle frame; children are small ghost buttons, the selected one
-/// `.selected(true)`.
-fn segmented() -> Div {
-    h_flex()
-        .flex_shrink_0()
-        .p(px(2.))
-        .gap(px(2.))
-        .rounded_lg()
-        .bg(ui::well())
-        .border_1()
-        .border_color(ui::border())
-}
 
 /// A colored note line with an optional leading icon.
 fn status_line(color: Hsla, icon: Option<IconName>, text: impl Into<SharedString>) -> Div {
@@ -43,7 +31,7 @@ fn status_line(color: Hsla, icon: Option<IconName>, text: impl Into<SharedString
 impl Render for UsageView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.tab {
-            Tab::Usage => self.render_usage(),
+            Tab::Usage => self.render_usage(cx),
             Tab::Stats => self.render_stats(cx),
         };
         let busy = match self.tab {
@@ -55,40 +43,53 @@ impl Render for UsageView {
         };
         let (subtitle, status) = match self.tab {
             Tab::Usage => (
-                "Subscription windows of signed-in providers",
+                language::text(cx, "usage.subtitle.subscription"),
                 match &self.usage {
                     UsageState::Loaded { cards, .. } => format!(
-                        "{} provider{}",
+                        "{} {}",
                         cards.len(),
-                        if cards.len() == 1 { "" } else { "s" }
+                        language::text(
+                            cx,
+                            if cards.len() == 1 {
+                                "usage.status.providers.one"
+                            } else {
+                                "usage.status.providers.other"
+                            }
+                        )
                     ),
                     _ => String::new(),
                 },
             ),
             Tab::Stats => (
-                "Token and cost totals from local sessions",
+                language::text(cx, "usage.subtitle.stats"),
                 match &self.stats {
                     StatsState::Loaded {
                         source: StatsSource::Files { data, .. },
                         ..
-                    } => format!("{} session files", data.files),
+                    } => format!(
+                        "{} {}",
+                        data.files,
+                        language::text(
+                            cx,
+                            if data.files == 1 {
+                                "usage.status.session_files.one"
+                            } else {
+                                "usage.status.session_files.other"
+                            }
+                        )
+                    ),
                     StatsState::Loaded {
                         source: StatsSource::Shell { .. },
                         ..
-                    } => "From Gentle Shell".to_string(),
+                    } => language::text(cx, "usage.status.from_shell"),
                     _ => String::new(),
                 },
             ),
         };
-        let tab_button = |id: &'static str, label: &'static str, icon: IconName, tab: Tab| {
-            Button::new(id)
-                .xsmall()
-                .ghost()
-                .selected(self.tab == tab)
-                .icon(Icon::new(icon))
-                .label(label)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)))
-        };
+        let tabs = [
+            (IconName::Zap, language::text(cx, "usage.tab.subscription")),
+            (IconName::ChartPie, language::text(cx, "usage.tab.stats")),
+        ];
         let (backdrop, panel) = ui::workspace_screen(Some(760.));
         backdrop.occlude().child(ui::pop_in(
             "usage-screen",
@@ -104,7 +105,7 @@ impl Render for UsageView {
                                 .text_base()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ui::fg())
-                                .child("Usage"),
+                                .child(language::text(cx, "usage.title")),
                         )
                         .child(
                             div()
@@ -116,22 +117,19 @@ impl Render for UsageView {
                                 .child(subtitle),
                         )
                         .child(
-                            segmented()
-                                .child(tab_button(
-                                    "usage-tab-usage",
-                                    "Subscription",
-                                    IconName::Zap,
-                                    Tab::Usage,
-                                ))
-                                .child(tab_button(
-                                    "usage-tab-stats",
-                                    "Local stats",
-                                    IconName::ChartPie,
-                                    Tab::Stats,
-                                )),
+                            ui::segmented_icons(
+                                "usage-tab",
+                                &tabs,
+                                Some(if self.tab == Tab::Usage { 0 } else { 1 }),
+                                cx.listener(|this, index: &usize, _, cx| {
+                                    let tab = if *index == 0 { Tab::Usage } else { Tab::Stats };
+                                    this.set_tab(tab, cx)
+                                }),
+                            )
+                            .flex_shrink_0(),
                         )
                         .child(
-                            Button::new("usage-close")
+                            ActionButton::new("usage-close")
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::X))
@@ -143,7 +141,7 @@ impl Render for UsageView {
                         .id("usage-body")
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .p_4()
                         .child(body),
                 )
@@ -164,11 +162,11 @@ impl Render for UsageView {
                                 .child(status),
                         )
                         .child(
-                            Button::new("usage-refresh")
+                            ActionButton::new("usage-refresh")
                                 .primary()
                                 .small()
                                 .icon(Icon::new(IconName::RefreshCw))
-                                .label("Refresh")
+                                .label(language::text(cx, "usage.refresh"))
                                 .loading(busy)
                                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                         ),

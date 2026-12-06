@@ -19,12 +19,13 @@ use gpui_kit::*;
 
 use super::activity::{ChipPopoverOptions, chip_popover};
 use super::dialogs::checkbox_box;
-use super::session_details::{context_metrics, render_session_details};
-use super::{FileStrip, NARROW, TINY, file_tile, image_tile, number_badge};
+use super::session_details::{DetailsText, context_metrics, render_session_details};
+use super::{COMPOSER_MAX, FileStrip, NARROW, TINY, file_tile, image_tile, number_badge};
 use crate::features::session::attachments::{self, PastedText};
 use crate::features::session::submit::{IMAGE_TOKEN_ID, SKILL_TOKEN_ID};
 use crate::features::session::{CONTEXT, SessionView, Stop};
 use crate::shared::kisses::{HEART, LIPS, noise, paint_sprite};
+use crate::shared::language;
 use crate::shared::ui;
 use gentle_core::input_style::InputStyle;
 use gentle_core::transcript::format_tokens;
@@ -72,11 +73,8 @@ impl SessionView {
     pub(crate) fn open_session_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.usage.compacting || (!self.backend.is_ready() && !self.usage.context_visible(false))
         {
-            self.note(
-                "Session information is available when the agent is ready and not compacting."
-                    .into(),
-                cx,
-            );
+            let unavailable = language::text(cx, "session.composer.session_info_unavailable");
+            self.note(unavailable, cx);
             return;
         }
         self.set_model_picker(false, window, cx);
@@ -102,26 +100,26 @@ impl SessionView {
             None => "–".into(),
         };
         let label = if compacting {
-            "compacting…".to_string()
+            language::text(cx, "session.composer.compacting")
         } else {
             used.clone()
         };
         let ring_rows = [
             (
                 "used-tokens",
-                "Used tokens",
+                language::text(cx, "session.details.used_tokens"),
                 self.usage
                     .context_tokens
                     .map(|tokens| format!("{prefix}{}", format_tokens(tokens))),
             ),
             (
                 "context-window",
-                "Context window",
+                language::text(cx, "session.details.context_window"),
                 self.context_window().map(format_tokens),
             ),
             (
                 "usage",
-                "Usage",
+                language::text(cx, "session.details.usage"),
                 self.usage
                     .context_percent
                     .map(|p| format!("{prefix}{p:.0}%")),
@@ -142,25 +140,47 @@ impl SessionView {
             None
         };
         let stats_failed = self.usage.session_stats_failed;
-        let details = if expanded {
-            let mut details = vec![
-                ("Conversation", self.title()),
-                ("Project", self.cwd().display().to_string()),
-                ("Backend", self.credential_backend().label()),
+        // The popover's body is drawn again on every frame, so its text is
+        // read here, while the context is still in hand.
+        let details = expanded.then(|| {
+            let mut names: Vec<(&'static str, String)> = Vec::new();
+            for &(key, _) in stats.iter().flatten() {
+                names.push((key, language::text(cx, key)));
+            }
+            let texts = DetailsText {
+                conversation: language::text(cx, "session.details.conversation"),
+                project: language::text(cx, "session.details.project"),
+                backend: language::text(cx, "session.details.backend"),
+                model: language::text(cx, "session.details.model"),
+                reasoning_effort: language::text(cx, "session.details.reasoning_effort"),
+                copy: language::text(cx, "session.details.copy"),
+                unavailable: language::text(cx, "session.details.unavailable"),
+                none_reported: language::text(cx, "session.details.none_reported"),
+                loading: language::text(cx, "session.details.loading"),
+                totals: language::text(cx, "session.details.session_totals"),
+                token_breakdown: language::text(cx, "session.details.token_breakdown"),
+                message_breakdown: language::text(cx, "session.details.message_breakdown"),
+                names,
+            };
+            let mut rows = vec![
+                (texts.conversation.clone(), self.title()),
+                (texts.project.clone(), self.cwd().display().to_string()),
+                (texts.backend.clone(), self.credential_backend().label()),
             ];
             if let Some(model) = &self.models.current {
-                details.push(("Model", format!("{} / {}", model.provider, model.name)));
+                rows.push((
+                    texts.model.clone(),
+                    format!("{} / {}", model.provider, model.name),
+                ));
                 if model.reasoning {
-                    details.push(("Reasoning effort", self.models.thinking.clone()));
+                    rows.push((texts.reasoning_effort.clone(), self.models.thinking.clone()));
                 }
             }
-            details
-        } else {
-            Vec::new()
-        };
+            (texts, rows)
+        });
         let weak = cx.entity().downgrade();
         let options = ChipPopoverOptions::new("context-ring", IconName::Gauge, color, label)
-            .title("Context")
+            .title(language::text(cx, "session.composer.context_title"))
             .ring(
                 percent as f32,
                 cx.entity(),
@@ -169,9 +189,31 @@ impl SessionView {
                 compacting,
                 cx,
             );
+        let advice = if percent >= 90. {
+            language::text(cx, "session.composer.advice_full")
+        } else if percent >= 70. {
+            language::text(cx, "session.composer.advice_high")
+        } else {
+            language::text(cx, "session.composer.advice_hint")
+        };
+        let instruction = language::text(cx, "session.composer.advice_instruction");
+        let compact_now = if compacting {
+            language::text(cx, "session.composer.compacting_button")
+        } else {
+            language::text(cx, "session.composer.compact_now")
+        };
+        let auto_compact = language::text(cx, "session.composer.auto_compact");
+        let session_info = language::text(cx, "session.composer.session_info");
         chip_popover(options, move || {
             let compact = weak.clone();
             let toggle = weak.clone();
+            let advice = advice.clone();
+            let instruction = instruction.clone();
+            let compact_now = compact_now.clone();
+            let auto_compact = auto_compact.clone();
+            let session_info = session_info.clone();
+            let advice_selector = advice.clone();
+            let instruction_selector = instruction.clone();
             let mut rows = Vec::new();
             rows.push(context_metrics(&ring_rows, color).into_any_element());
             rows.push(
@@ -206,23 +248,19 @@ impl SessionView {
                     })
                     .into_any_element(),
             );
-            let advice = if percent >= 90. {
-                "Context nearly full. Compact or start a new session."
-            } else if percent >= 70. {
-                "Consider compacting or starting a new session."
-            } else {
-                "Compacting summarizes the conversation to free context."
-            };
-            let instruction = "Add what to keep with /compact <instructions>.";
             rows.push(
                 v_flex()
                     .text_size(rems(12. / 16.))
                     .text_color(ui::muted())
                     .whitespace_normal()
-                    .child(div().debug_selector(move || advice.into()).child(advice))
                     .child(
                         div()
-                            .debug_selector(move || instruction.into())
+                            .debug_selector(move || advice_selector.clone())
+                            .child(advice),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || instruction_selector.clone())
                             .child(instruction),
                     )
                     .into_any_element(),
@@ -238,11 +276,7 @@ impl SessionView {
                             .primary()
                             .cursor(CursorStyle::Arrow)
                             .icon(Icon::new(IconName::ChevronsDownUp))
-                            .label(if compacting {
-                                "Compacting…"
-                            } else {
-                                "Compact now"
-                            })
+                            .label(compact_now)
                             .loading(compacting)
                             .disabled(compacting || !ready)
                             .on_click(move |_, _, cx| {
@@ -260,7 +294,7 @@ impl SessionView {
                     .text_color(ui::fg())
                     .when(auto.is_none() || !ready, |d| d.opacity(0.5))
                     .child(checkbox_box(auto.unwrap_or(false)))
-                    .child("Compact automatically when nearly full")
+                    .child(auto_compact)
                     .when_some(auto.filter(|_| ready), |d, enabled| {
                         d.on_click(move |_, _, cx| {
                             let _ = toggle
@@ -280,7 +314,7 @@ impl SessionView {
                     } else {
                         IconName::ChevronRight
                     }))
-                    .label("Session information")
+                    .label(session_info)
                     .on_click(move |_, _, cx| {
                         let _ = toggle_details.update(cx, |this, cx| {
                             this.usage.session_details_expanded = !expanded;
@@ -292,11 +326,12 @@ impl SessionView {
                     })
                     .into_any_element(),
             );
-            if expanded {
+            if let Some((texts, details)) = &details {
                 rows.push(render_session_details(
-                    &details,
+                    details,
                     stats.as_deref(),
                     stats_failed,
+                    texts,
                 ));
             }
             rows
@@ -350,7 +385,12 @@ impl SessionView {
                 )
         });
         let pastes = self.pasted.iter().enumerate().map(|(ix, paste)| {
-            pasted_card(ix + 1, paste).child(remove_button(
+            let unit = if paste.lines == 1 {
+                language::text(cx, "session.composer.pasted_lines.one")
+            } else {
+                language::text(cx, "session.composer.pasted_lines.other")
+            };
+            pasted_card(ix + 1, paste, &unit).child(remove_button(
                 ("pasted-remove", ix),
                 cx.listener(move |this, _, window, cx| this.remove_pasted(ix, window, cx)),
             ))
@@ -556,6 +596,7 @@ impl SessionView {
     pub(super) fn render_composer(
         &self,
         rem_size: Pixels,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
         let empty = self.composer.read(cx).value().trim().is_empty()
@@ -565,10 +606,10 @@ impl SessionView {
         let ready = self.backend.is_ready();
         let style = crate::features::session::input_style::style(cx);
         let stop_now = self.stoppable() && empty;
-        let send_tip = if busy {
-            "Steer the running agent"
+        let send_tip: SharedString = if busy {
+            language::text(cx, "session.composer.steer").into()
         } else {
-            "Send"
+            language::text(cx, "session.composer.send").into()
         };
 
         let action_button = match style {
@@ -612,7 +653,7 @@ impl SessionView {
             } else {
                 IconName::Paperclip
             }))
-            .tooltip("Attach files or images (or paste / drop them)")
+            .tooltip(language::text(cx, "session.composer.attach_tooltip"))
             .disabled(!ready)
             .on_click(cx.listener(|this, _, window, cx| this.pick_attachments(window, cx)));
         // The model, effort and plan chips every style keeps together.
@@ -635,19 +676,20 @@ impl SessionView {
             .when(
                 crate::features::session::todo_style::style(cx)
                     == gentle_core::todo_view::TodoStyle::Chip,
-                |this| this.children(self.render_todo_chip(collapse)),
+                |this| this.children(self.render_todo_chip(collapse, cx)),
             )
             // The plan-limits chip keeps its width; the model picker before
-            // it is the one that shrinks in a narrow pane.
+            // it is the one that shrinks in a narrow pane, where the chip
+            // drops its "+N more providers".
             .when_some(
-                self.render_plan_limits_chip(legacy_chips_shown, cx),
+                self.render_plan_limits_chip(legacy_chips_shown, narrow, cx),
                 |this, chip| this.child(div().flex_shrink_0().child(chip)),
             );
 
         // What the session spent, quiet beside the send; a narrow pane
         // leaves it out.
         let usage = (!narrow)
-            .then(|| self.render_usage_chip())
+            .then(|| self.render_usage_chip(cx))
             .flatten()
             .map(|chip| {
                 div()
@@ -909,17 +951,21 @@ impl SessionView {
         let main = v_flex()
             .w_full()
             .min_w_0()
-            .max_w(rems(720. / 16.))
+            .when(!self.extension.dialogs.is_empty(), |d| d.min_h_0())
+            .when_some(super::super::chat_width::cap(COMPOSER_MAX, cx), |d, max| {
+                d.max_w(max)
+            })
             .gap_1p5()
             .children(self.render_history_picker(cx))
             .children(self.render_slash_menu(cx))
             .children(self.render_dialog(cx))
             .children(self.render_review_confirm(cx))
-            .child(self.render_activity(rem_size, cx))
+            .child(self.render_activity(rem_size, window, cx))
             // Drawer: the task list rises from behind the input box, so the
             // sheet goes first and the box paints over its tucked-in edge.
             .child(
                 div()
+                    .debug_selector(|| "composer-box".into())
                     .relative()
                     .w_full()
                     .min_w_0()
@@ -940,10 +986,11 @@ impl SessionView {
         &self,
         stop: bool,
         blocked: bool,
-        send_tip: &'static str,
+        send_tip: SharedString,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if stop {
+            let stop_word = language::text(cx, "session.composer.stop");
             return h_flex()
                 .id("stop")
                 .h(rems(28. / 16.))
@@ -958,7 +1005,8 @@ impl SessionView {
                 .tooltip(move |window, cx| {
                     let keys = ui::action_keys(&Stop, Some(CONTEXT), cx);
                     let keys = keys.map_or("esc esc".into(), |keys| format!("esc esc · {keys}"));
-                    Tooltip::new(format!("Stop ({keys})")).build(window, cx)
+                    let stop = language::text(cx, "session.composer.stop");
+                    Tooltip::new(format!("{stop} ({keys})")).build(window, cx)
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
                 .child(div().size(rems(8. / 16.)).rounded_sm().bg(ui::fg()))
@@ -967,7 +1015,7 @@ impl SessionView {
                         .text_size(rems(12. / 16.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ui::fg())
-                        .child("Stop"),
+                        .child(stop_word),
                 )
                 .child(
                     div()
@@ -989,7 +1037,7 @@ impl SessionView {
             .border_1()
             .border_color(ui::border_strong())
             .text_size(rems(12. / 16.))
-            .tooltip(move |window, cx| Tooltip::new(send_tip).build(window, cx))
+            .tooltip(move |window, cx| Tooltip::new(send_tip.clone()).build(window, cx))
             .map(|d| {
                 if blocked {
                     d.text_color(ui::faint())
@@ -1010,14 +1058,15 @@ impl SessionView {
         &self,
         stop: bool,
         blocked: bool,
-        send_tip: &'static str,
+        send_tip: SharedString,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (key, word) = if stop {
-            ("esc", "stop")
+            ("esc", language::text(cx, "session.composer.stop"))
         } else {
-            ("↵", "send")
+            ("↵", language::text(cx, "session.composer.send"))
         };
+        let stop_agent = language::text(cx, "session.composer.stop_agent");
         h_flex()
             .id(if stop { "stop" } else { "send" })
             .gap_1()
@@ -1027,14 +1076,16 @@ impl SessionView {
                 if stop {
                     d.cursor_pointer()
                         .hover(|s| s.text_color(ui::danger()))
-                        .tooltip(|window, cx| Tooltip::new("Stop the agent").build(window, cx))
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(stop_agent.clone()).build(window, cx)
+                        })
                         .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
                 } else if blocked {
                     d.opacity(0.6)
                 } else {
                     d.cursor_pointer()
                         .hover(|s| s.text_color(ui::fg()))
-                        .tooltip(move |window, cx| Tooltip::new(send_tip).build(window, cx))
+                        .tooltip(move |window, cx| Tooltip::new(send_tip.clone()).build(window, cx))
                         .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
                 }
             })
@@ -1048,7 +1099,7 @@ impl SessionView {
         &self,
         stop: bool,
         blocked: bool,
-        send_tip: &'static str,
+        send_tip: SharedString,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let button = h_flex()
@@ -1068,7 +1119,7 @@ impl SessionView {
                 .into_any_element();
         }
         button
-            .tooltip(move |window, cx| Tooltip::new(send_tip).build(window, cx))
+            .tooltip(move |window, cx| Tooltip::new(send_tip.clone()).build(window, cx))
             .map(|d| {
                 if blocked {
                     d.opacity(0.3)
@@ -1122,18 +1173,18 @@ fn remove_button(
         .bg(ui::well())
         .cursor_pointer()
         .hover(|s| s.bg(ui::danger()))
-        .tooltip(|window, cx| Tooltip::new("Remove").build(window, cx))
+        .tooltip(|window, cx| {
+            Tooltip::new(language::text(cx, "session.composer.remove")).build(window, cx)
+        })
         .on_click(on_click)
         .child(Icon::new(IconName::X).xsmall().text_color(ui::fg()))
 }
 
 /// Pasted text `n` waiting to be sent: a page with its first lines in tiny
-/// type, then `#N` and how many lines it has.
-fn pasted_card(n: usize, paste: &PastedText) -> Div {
-    let lines = match paste.lines {
-        1 => "+1 line".to_string(),
-        lines => format!("+{lines} lines"),
-    };
+/// type, then `#N` and how many lines it has, in the `unit` the interface
+/// language counts lines in.
+fn pasted_card(n: usize, paste: &PastedText, unit: &str) -> Div {
+    let lines = format!("+{} {unit}", paste.lines);
     h_flex()
         .relative()
         .flex_shrink_0()
@@ -1193,5 +1244,6 @@ fn pasted_card(n: usize, paste: &PastedText) -> Div {
 
 /// The Stop button's tooltip, with the keys bound to Stop right now.
 fn stop_tip(cx: &App) -> SharedString {
-    ui::with_action_keys("Stop", &Stop, Some(CONTEXT), cx)
+    let stop = language::text(cx, "session.composer.stop");
+    ui::with_action_keys(&stop, &Stop, Some(CONTEXT), cx)
 }

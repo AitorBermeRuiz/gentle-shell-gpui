@@ -13,12 +13,13 @@
 //! browses that machine's folders through its connection instead, and
 //! opening a folder starts a session there.
 
+use crate::shared::button::ActionButton;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -154,8 +155,12 @@ impl ExplorerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter or paste a path…"));
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::shared::language::text(
+                cx,
+                "explorer.filter_placeholder",
+            ))
+        });
         filter.update(cx, |state, cx| state.focus(window, cx));
         let subscription = cx.subscribe_in(
             &filter,
@@ -635,26 +640,21 @@ impl ExplorerView {
             .gap_0p5()
             .text_size(rems(13. / 16.))
             .child(
-                // Laid out from the right in reverse, so the segments that
-                // don't fit are the first ones, wrapped onto a clipped line.
+                // One row pinned to its end: when the path is longer than
+                // the room, the first segments run off the left edge and
+                // are clipped, the later ones stay next to the current
+                // folder with no gap before them.
                 h_flex()
                     .min_w_0()
                     .h(height)
-                    .flex_row_reverse()
-                    .flex_wrap()
+                    .justify_end()
                     .gap_0p5()
                     .overflow_hidden()
-                    .children(
-                        crumbs
-                            .into_iter()
-                            .enumerate()
-                            .rev()
-                            .map(|(i, (label, path))| {
-                                self.render_crumb(i, label, path, None, cx)
-                                    .flex_none()
-                                    .h(height)
-                            }),
-                    ),
+                    .children(crumbs.into_iter().enumerate().map(|(i, (label, path))| {
+                        self.render_crumb(i, label, path, None, cx)
+                            .flex_none()
+                            .h(height)
+                    })),
             )
             .children(current.map(|crumb| crumb.h(height)))
     }
@@ -869,7 +869,7 @@ impl ExplorerView {
             )
         };
         Some(
-            Button::new(id)
+            ActionButton::new(id)
                 .ghost()
                 .xsmall()
                 .flex_none()
@@ -985,8 +985,10 @@ impl Render for ExplorerView {
         };
         let remote = self.remote.as_ref().map(|machine| machine.name.clone());
         let open_tip = match &remote {
-            Some(name) => format!("Start an agent in this folder on {name}"),
-            None => "Open Gentle Shell in this folder".into(),
+            Some(name) => {
+                crate::shared::language::text(cx, "explorer.open_tip_remote").replace("{}", name)
+            }
+            None => crate::shared::language::text(cx, "explorer.open_tip"),
         };
 
         let panel = v_flex()
@@ -1012,7 +1014,7 @@ impl Render for ExplorerView {
                     .border_b_1()
                     .border_color(ui::border())
                     .child(
-                        Button::new("explorer-up")
+                        ActionButton::new("explorer-up")
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::ArrowUp))
@@ -1022,7 +1024,7 @@ impl Render for ExplorerView {
                     .child(self.render_crumbs(cx))
                     .children(self.render_switch(cx))
                     .child(
-                        Button::new("explorer-open-agent")
+                        ActionButton::new("explorer-open-agent")
                             .primary()
                             .xsmall()
                             .flex_none()
@@ -1053,7 +1055,16 @@ impl Render for ExplorerView {
                             .child(Input::new(&self.filter).appearance(false)),
                     ),
             )
-            .child(list)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(list)
+                    .vertical_scrollbar(&self.scroll),
+            )
             .child(
                 h_flex()
                     .h(rems(44. / 16.))

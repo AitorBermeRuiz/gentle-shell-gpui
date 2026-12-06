@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::features::session::SessionView;
+use crate::shared::button::ActionButton;
+use crate::shared::language;
 use crate::shared::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
@@ -250,21 +252,12 @@ impl CanvasView {
     /// The agent's card, floating at the right of the page.
     pub(super) fn agent_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let agent = self.agent.as_ref().filter(|a| a.shown)?;
-        let button = |id: &'static str, icon: IconName, tip: &'static str| {
-            div()
-                .id(id)
-                .size(px(24.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(7.))
-                .cursor_pointer()
-                .text_color(ui::muted())
-                .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
-                })
-                .child(Icon::new(icon).small())
+        let button = |id: &'static str, icon: IconName, tip: String| {
+            ActionButton::new(id)
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(icon))
+                .tooltip(tip)
         };
         Some(
             v_flex()
@@ -295,7 +288,12 @@ impl CanvasView {
                         .px_3()
                         .py_2()
                         .child(Icon::new(IconName::Bot).small().text_color(ui::petal()))
-                        .child(div().text_sm().text_color(ui::fg()).child("Agent"))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(ui::fg())
+                                .child(language::text(cx, "canvas.agent.title")),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -303,18 +301,25 @@ impl CanvasView {
                                 .truncate()
                                 .text_xs()
                                 .text_color(ui::muted())
-                                .child("sees and draws on this canvas"),
+                                .child(language::text(cx, "canvas.agent.subtitle")),
                         )
                         .child(
-                            button("canvas-agent-hide", IconName::Minus, "Hide (keeps working)")
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.toggle_agent(window, cx)
-                                    }),
-                                ),
+                            button(
+                                "canvas-agent-hide",
+                                IconName::Minus,
+                                language::text(cx, "canvas.agent.hide_tip"),
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_agent(window, cx)),
+                            ),
                         )
                         .child(
-                            button("canvas-agent-close", IconName::X, "End this agent").on_click(
+                            button(
+                                "canvas-agent-close",
+                                IconName::X,
+                                language::text(cx, "canvas.agent.end_tip"),
+                            )
+                            .on_click(
                                 cx.listener(|this, _, window, cx| this.close_agent(window, cx)),
                             ),
                         ),

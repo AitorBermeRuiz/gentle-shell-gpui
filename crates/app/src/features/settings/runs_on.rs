@@ -12,9 +12,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::SettingsView;
-use super::layout::{control, section};
+use super::layout::{Tone, note, section, setting, stacked};
 use crate::features::backend;
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -33,11 +33,12 @@ impl Kind {
         }
     }
 
-    fn label(self) -> &'static str {
+    /// The option's text, as the catalog key of its label.
+    fn label_key(self) -> &'static str {
         match self {
-            Kind::Local => "This computer",
-            Kind::Wsl => "WSL",
-            Kind::Command => "Command",
+            Kind::Local => "settings.general.runs_on.choice_this_computer",
+            Kind::Wsl => "settings.general.runs_on.choice_wsl",
+            Kind::Command => "settings.general.runs_on.command",
         }
     }
 
@@ -213,7 +214,10 @@ impl SettingsView {
 
     pub(super) fn runs_on_section(&self, cx: &mut Context<Self>) -> Div {
         let kinds = Kind::all();
-        let labels: Vec<&'static str> = kinds.iter().map(|k| k.label()).collect();
+        let labels: Vec<String> = kinds
+            .iter()
+            .map(|kind| language::text(cx, kind.label_key()))
+            .collect();
         let selected = kinds.iter().position(|k| *k == self.runs_on.kind);
         let pick = cx.listener(move |this, index: &usize, _, cx| {
             if let Some(kind) = Kind::all().get(*index) {
@@ -223,11 +227,11 @@ impl SettingsView {
         let detail: AnyElement = match self.runs_on.kind {
             Kind::Local => div().into_any_element(),
             Kind::Wsl => self.render_distros(cx).into_any_element(),
-            Kind::Command => control(
-                "Command",
-                false,
+            Kind::Command => stacked(
+                language::text(cx, "settings.general.runs_on.command"),
+                None,
                 ui::field()
-                    .flex_1()
+                    .w_full()
                     .min_w_0()
                     .h(rems(30. / 16.))
                     .child(
@@ -239,55 +243,46 @@ impl SettingsView {
             )
             .into_any_element(),
         };
-        section(IconName::Server, "Where agents run")
-            .child(control(
-                "Agents run on",
-                false,
-                ui::segmented("runs-on", &labels, selected, pick),
-            ))
-            .child(detail)
-            .child(self.render_runs_on_status())
-            .child(
-                div()
-                    .pt_2()
-                    .text_xs()
-                    .text_color(ui::faint())
-                    .child(match self.runs_on.kind {
-                        Kind::Command => {
-                            "A command that runs a program in that environment, as argv \
-                             (OrbStack: orb -m dev --, Lima: limactl shell dev, a container: \
-                             docker exec -i dev). Press Enter to use it."
-                        }
-                        _ => {
-                            "Agents, terminals, git and Setup run here; open agent tabs stay \
-                             where they started. A project opened from \
-                             \\\\wsl.localhost\\<distro>\\ always runs in that distro."
-                        }
-                    }),
-            )
+        section(
+            IconName::Server,
+            language::text(cx, "settings.general.runs_on.section"),
+        )
+        .child(setting(
+            language::text(cx, "settings.general.runs_on.control"),
+            Some(
+                match self.runs_on.kind {
+                    Kind::Command => language::text(cx, "settings.general.runs_on.command_hint"),
+                    _ => language::text(cx, "settings.general.runs_on.hint"),
+                }
+                .into(),
+            ),
+            ui::segmented("runs-on", &labels, selected, pick),
+        ))
+        .child(detail)
+        .child(self.render_runs_on_status(cx))
     }
 
     fn render_distros(&self, cx: &mut Context<Self>) -> Div {
         let Some(distros) = &self.runs_on.distros else {
-            return control(
-                "Distro",
-                false,
+            return setting(
+                language::text(cx, "settings.general.runs_on.distro"),
+                None,
                 h_flex()
                     .gap_2()
                     .text_xs()
                     .text_color(ui::muted())
                     .child(Spinner::new().xsmall().color(ui::muted()))
-                    .child("Looking for WSL distros…"),
+                    .child(language::text(cx, "settings.general.runs_on.looking")),
             );
         };
         if distros.is_empty() {
-            return control(
-                "Distro",
-                false,
+            return setting(
+                language::text(cx, "settings.general.runs_on.distro"),
+                None,
                 div()
                     .text_xs()
                     .text_color(ui::muted())
-                    .child("No WSL distros found. Install one with wsl --install."),
+                    .child(language::text(cx, "settings.general.runs_on.no_distros")),
             );
         }
         let current = match &self.runs_on.choice {
@@ -298,10 +293,12 @@ impl SettingsView {
             let selected = current.is_some_and(|c| c.eq_ignore_ascii_case(&distro.name));
             let name = distro.name.clone();
             let note = match (found, distro.default) {
-                (true, true) => "default · gentle-shell found",
-                (true, false) => "gentle-shell found",
-                (false, true) => "default · no gentle-shell",
-                (false, false) => "no gentle-shell",
+                (true, true) => language::text(cx, "settings.general.runs_on.note_default_found"),
+                (true, false) => language::text(cx, "settings.general.runs_on.note_found"),
+                (false, true) => {
+                    language::text(cx, "settings.general.runs_on.note_default_missing")
+                }
+                (false, false) => language::text(cx, "settings.general.runs_on.note_missing"),
             };
             h_flex()
                 .id(("runs-on-distro", ix))
@@ -337,24 +334,16 @@ impl SettingsView {
                         .child(note),
                 )
         });
-        control(
-            "Distro",
-            false,
-            v_flex().flex_1().min_w_0().gap_px().children(rows),
+        stacked(
+            language::text(cx, "settings.general.runs_on.distro"),
+            None,
+            v_flex().w_full().min_w_0().gap_px().children(rows),
         )
     }
 
     /// Whether the saved backend has `gentle-shell`, under the controls.
-    fn render_runs_on_status(&self) -> Div {
-        let line = |icon: IconName, color: Hsla, text: String| {
-            h_flex()
-                .pt_2()
-                .gap_2()
-                .text_xs()
-                .text_color(color)
-                .child(Icon::new(icon).xsmall())
-                .child(text)
-        };
+    fn render_runs_on_status(&self, cx: &App) -> Div {
+        let line = |tone: Tone, text: String| div().pt_2().child(note(tone, text));
         let label = self.runs_on.choice.label();
         match (
             &self.runs_on.choice,
@@ -363,21 +352,29 @@ impl SettingsView {
         ) {
             (Backend::Local, _, _) => div(),
             (_, true, _) => h_flex()
-                .pt_2()
+                .pt_3()
                 .gap_2()
                 .text_xs()
                 .text_color(ui::muted())
                 .child(Spinner::new().xsmall().color(ui::muted()))
-                .child(format!("Checking {label}…")),
+                .child(format!(
+                    "{} {label}…",
+                    language::text(cx, "settings.general.runs_on.checking")
+                )),
             (_, false, Some(true)) => line(
-                IconName::CircleCheck,
-                ui::success(),
-                format!("New agent tabs run on {label}."),
+                Tone::Success,
+                format!(
+                    "{} {label}.",
+                    language::text(cx, "settings.general.runs_on.runs_there")
+                ),
             ),
             (_, false, Some(false)) => line(
-                IconName::CircleAlert,
-                ui::warning(),
-                format!("gentle-shell wasn't found on {label}. Install it there first."),
+                Tone::Warning,
+                format!(
+                    "{} {label}. {}",
+                    language::text(cx, "settings.general.runs_on.missing_prefix"),
+                    language::text(cx, "settings.general.runs_on.missing_suffix")
+                ),
             ),
             (_, false, None) => div(),
         }

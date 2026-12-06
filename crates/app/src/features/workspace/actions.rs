@@ -139,7 +139,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.activate(0, window, cx);
+        self.activate_drawn(0, window, cx);
     }
 
     pub(super) fn on_activate_tab2(
@@ -148,7 +148,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.activate(1, window, cx);
+        self.activate_drawn(1, window, cx);
     }
 
     pub(super) fn on_activate_tab3(
@@ -157,7 +157,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.activate(2, window, cx);
+        self.activate_drawn(2, window, cx);
     }
 
     pub(super) fn on_activate_tab4(
@@ -166,7 +166,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.activate(3, window, cx);
+        self.activate_drawn(3, window, cx);
     }
 
     pub(super) fn on_activate_tab5(
@@ -175,7 +175,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.activate(4, window, cx);
+        self.activate_drawn(4, window, cx);
     }
 
     pub(super) fn on_activate_tab6(
@@ -184,7 +184,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.activate(5, window, cx);
+        self.activate_drawn(5, window, cx);
     }
 
     pub(super) fn on_activate_tab7(
@@ -193,7 +193,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.activate(6, window, cx);
+        self.activate_drawn(6, window, cx);
     }
 
     pub(super) fn on_activate_tab8(
@@ -202,7 +202,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.activate(7, window, cx);
+        self.activate_drawn(7, window, cx);
     }
 
     /// Go to tab 9: the last tab (9 only when there are nine or more).
@@ -213,7 +213,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let last = self.space().map_or(0, |s| s.tabs.len()).saturating_sub(1);
-        self.activate(last.min(8), window, cx);
+        self.activate_drawn(last.min(8), window, cx);
     }
 
     pub(super) fn on_focus_composer(
@@ -248,16 +248,11 @@ impl Workspace {
     }
 
     pub(super) fn on_next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(space) = self.space() else { return };
-        let next = (space.active + 1) % space.tabs.len().max(1);
-        self.activate(next, window, cx);
+        self.step_drawn(true, window, cx);
     }
 
     pub(super) fn on_prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(space) = self.space() else { return };
-        let len = space.tabs.len().max(1);
-        let prev = (space.active + len - 1) % len;
-        self.activate(prev, window, cx);
+        self.step_drawn(false, window, cx);
     }
 
     pub(super) fn on_next_workspace(
@@ -349,6 +344,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Pane mode's selection is a card: leave the hidden pane alone.
+        if self.pane_mode_card(cx).is_some() {
+            return;
+        }
         if let Some(pane) = self.focused_pane() {
             self.close_pane(pane, window, cx);
         }
@@ -512,6 +511,7 @@ impl Workspace {
     ) {
         self.pane_mode = !self.pane_mode;
         if self.pane_mode {
+            self.mark_card_with_keyboard(window, cx);
             self.pane_mode_focus.focus(window, cx);
         } else {
             self.focus_active(window, cx);

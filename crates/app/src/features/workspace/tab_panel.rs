@@ -4,6 +4,7 @@
 //! is drawn in `sidebars/`.
 
 use super::*;
+use crate::shared::language;
 
 fn platform_select_modifier(event: &ClickEvent, cx: &App) -> bool {
     event.modifiers().secondary(cx)
@@ -96,11 +97,12 @@ impl Workspace {
         layout: TabLayout,
         compact: bool,
         workspace: WeakEntity<Self>,
+        cx: &App,
     ) -> PopupMenu {
         let horizontal = workspace.clone();
         let vertical = workspace.clone();
         menu.item(
-            PopupMenuItem::new("Horizontal tabs")
+            PopupMenuItem::new(language::text(cx, "workspace.tabs.horizontal"))
                 .checked(layout == TabLayout::Horizontal)
                 .on_click(move |_, _, cx| {
                     let _ = horizontal.update(cx, |this, cx| {
@@ -109,7 +111,7 @@ impl Workspace {
                 }),
         )
         .item(
-            PopupMenuItem::new("Vertical tabs")
+            PopupMenuItem::new(language::text(cx, "workspace.tabs.vertical"))
                 .checked(layout == TabLayout::Vertical)
                 .on_click(move |_, _, cx| {
                     let _ = vertical
@@ -118,11 +120,14 @@ impl Workspace {
         )
         .when(layout == TabLayout::Vertical, |menu| {
             menu.separator().item(
-                keyed_menu_item("Compact sidebar", &ToggleCompactSidebar)
-                    .checked(compact)
-                    .on_click(move |_, _, cx| {
-                        let _ = workspace.update(cx, |this, cx| this.toggle_sidebar_compact(cx));
-                    }),
+                keyed_menu_item(
+                    language::text(cx, "workspace.tabs.compact_sidebar"),
+                    &ToggleCompactSidebar,
+                )
+                .checked(compact)
+                .on_click(move |_, _, cx| {
+                    let _ = workspace.update(cx, |this, cx| this.toggle_sidebar_compact(cx));
+                }),
             )
         })
     }
@@ -186,7 +191,7 @@ impl Workspace {
     pub(super) fn new_tab_tile(
         id: &'static str,
         icon: IconName,
-        label: &'static str,
+        label: SharedString,
         tooltip: SharedString,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
@@ -218,6 +223,7 @@ impl Workspace {
         menu: PopupMenu,
         weak: WeakEntity<Self>,
         tab: TabMenu,
+        cx: &App,
     ) -> PopupMenu {
         let TabMenu {
             space,
@@ -232,18 +238,22 @@ impl Workspace {
             (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak);
         let mut menu = menu
             .item(
-                PopupMenuItem::new(if pinned { "Unpin tab" } else { "Pin tab" })
-                    .icon(Icon::new(if pinned {
-                        IconName::PinOff
-                    } else {
-                        IconName::Pin
-                    }))
-                    .on_click(move |_, _, cx| {
-                        let _ = pin.update(cx, |this, cx| this.toggle_tab_pin(space, id, cx));
-                    }),
+                PopupMenuItem::new(if pinned {
+                    language::text(cx, "workspace.tabs.unpin")
+                } else {
+                    language::text(cx, "workspace.tabs.pin")
+                })
+                .icon(Icon::new(if pinned {
+                    IconName::PinOff
+                } else {
+                    IconName::Pin
+                }))
+                .on_click(move |_, _, cx| {
+                    let _ = pin.update(cx, |this, cx| this.toggle_tab_pin(space, id, cx));
+                }),
             )
             .item(
-                PopupMenuItem::new("Rename")
+                PopupMenuItem::new(language::text(cx, "workspace.menu.rename"))
                     .icon(Icon::new(IconName::Pencil))
                     // Renaming needs a live session, which an unbuilt tab
                     // doesn't have (and building it just to rename isn't worth it).
@@ -263,7 +273,7 @@ impl Workspace {
             menu = menu
                 .separator()
                 .item(
-                    PopupMenuItem::new("Move up")
+                    PopupMenuItem::new(language::text(cx, "workspace.tabs.move_up"))
                         .icon(Icon::new(IconName::ArrowUp))
                         .disabled(!can_up)
                         .on_click(move |_, _, cx| {
@@ -271,7 +281,7 @@ impl Workspace {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("Move down")
+                    PopupMenuItem::new(language::text(cx, "workspace.tabs.move_down"))
                         .icon(Icon::new(IconName::ArrowDown))
                         .disabled(!can_down)
                         .on_click(move |_, _, cx| {
@@ -280,7 +290,7 @@ impl Workspace {
                 );
         }
         menu.separator().item(
-            PopupMenuItem::new("Close tab")
+            PopupMenuItem::new(language::text(cx, "workspace.tabs.close"))
                 .icon(Icon::new(IconName::X))
                 .on_click(move |_, window, cx| {
                     let _ = close.update(cx, |this, cx| {
@@ -297,11 +307,12 @@ impl Workspace {
         weak: WeakEntity<Self>,
         layout: TabLayout,
         compact: bool,
+        cx: &App,
     ) -> PopupMenu {
         let new_space = weak.clone();
         let menu = menu
             .item(
-                PopupMenuItem::new("New workspace")
+                PopupMenuItem::new(language::text(cx, "workspace.menu.new_workspace"))
                     .icon(Icon::new(IconName::FolderPlus))
                     .on_click(move |_, window, cx| {
                         let _ = new_space
@@ -309,7 +320,7 @@ impl Workspace {
                     }),
             )
             .separator();
-        Self::tab_placement_menu(menu, layout, compact, weak)
+        Self::tab_placement_menu(menu, layout, compact, weak, cx)
     }
 
     // ── Tab multi-selection ───────────────────────────────────────────────
@@ -506,7 +517,7 @@ impl Workspace {
                             .focused
                             .min(saved.layout.leaves().len().saturating_sub(1)),
                     )
-                    .map(super::sidebars::saved_title)
+                    .map(|pane| super::sidebars::saved_title(pane, cx))
                     .unwrap_or_default();
                 if let Some(closed) =
                     closed::Closed::unbuilt(space, tab.id, *idx, tab.pinned, saved, title)
@@ -552,7 +563,7 @@ impl Workspace {
             let tab = self.spaces[space].tabs.remove(idx);
             if tab.is_built() {
                 for pane in tab.leaves() {
-                    self.panes.remove(&pane);
+                    self.drop_pane(pane);
                 }
             }
         }
@@ -602,6 +613,7 @@ impl Workspace {
         menu: PopupMenu,
         weak: WeakEntity<Self>,
         selection: MultiTabMenu,
+        cx: &App,
     ) -> PopupMenu {
         let MultiTabMenu {
             space,
@@ -613,11 +625,15 @@ impl Workspace {
         let close_ids = ids;
         let pin = weak.clone();
         let close = weak;
-        let pin_label = if any_unpinned {
-            format!("Pin {count} tabs")
-        } else {
-            format!("Unpin {count} tabs")
-        };
+        let pin_label = format!(
+            "{} {count} {}",
+            if any_unpinned {
+                language::text(cx, "workspace.tabs.pin_count.prefix")
+            } else {
+                language::text(cx, "workspace.tabs.unpin_count.prefix")
+            },
+            language::text(cx, "workspace.tabs.other")
+        );
         menu.item(
             PopupMenuItem::new(pin_label.clone())
                 .icon(Icon::new(if any_unpinned {
@@ -633,13 +649,17 @@ impl Workspace {
         )
         .separator()
         .item(
-            PopupMenuItem::new(format!("Close {count} tabs"))
-                .icon(Icon::new(IconName::X))
-                .on_click(move |_, window, cx| {
-                    let _ = close.update(cx, |this, cx| {
-                        this.close_selected_tabs(space, close_ids.clone(), window, cx)
-                    });
-                }),
+            PopupMenuItem::new(format!(
+                "{} {count} {}",
+                language::text(cx, "workspace.tabs.close_count.prefix"),
+                language::text(cx, "workspace.tabs.other")
+            ))
+            .icon(Icon::new(IconName::X))
+            .on_click(move |_, window, cx| {
+                let _ = close.update(cx, |this, cx| {
+                    this.close_selected_tabs(space, close_ids.clone(), window, cx)
+                });
+            }),
         )
     }
 }
@@ -784,7 +804,7 @@ impl Workspace {
                         .leaves()
                         .iter()
                         .find(|pane| inside(&pane.cwd, folder))
-                        .map(super::sidebars::saved_title),
+                        .map(|pane| super::sidebars::saved_title(pane, cx)),
                     None => tab
                         .leaves()
                         .iter()
@@ -903,13 +923,13 @@ pub(super) fn after_removal(space: &mut Space, index: usize) {
 
 /// A menu entry with the keys bound to `action` on its right, read when the
 /// menu opens (`ui::action_keys`).
-pub(super) fn keyed_menu_item(label: &'static str, action: &'static dyn Action) -> PopupMenuItem {
+pub(super) fn keyed_menu_item(label: String, action: &'static dyn Action) -> PopupMenuItem {
     PopupMenuItem::element(move |_, cx| {
         h_flex()
             .w_full()
             .gap_3()
             .justify_between()
-            .child(label)
+            .child(label.clone())
             .when_some(ui::action_keys(action, None, cx), |d, keys| {
                 d.child(div().text_xs().text_color(ui::muted()).child(keys))
             })
@@ -932,6 +952,7 @@ pub(super) mod tests {
             id,
             pinned,
             state: TabState::Unbuilt(SavedTab {
+                stamps: Default::default(),
                 layout: PaneTree::Leaf(SavedPane {
                     kind: PaneKind::Terminal,
                     cwd: PathBuf::from("/x"),
@@ -1105,16 +1126,178 @@ pub(super) mod tests {
     use std::rc::Rc;
 
     use gentle_core::workspaces::LastTabClose;
+    use gpui_kit::component::Theme;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::component::input::InputState;
-    use gpui_kit::{AppContext as _, Context, Task, TestAppContext, Window, WindowOptions};
+    use gpui_kit::component::scroll::ScrollbarMode;
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, Modifiers, MouseButton, ParentElement as _,
+        Render, Styled as _, Task, TestAppContext, VisualTestContext, Window, WindowOptions, div,
+        point, px, size,
+    };
 
     use super::super::{
         DevicePanel, Invisible, Music, Notices, Pane, PaneFactories, PaneItem, TabLayout,
         TabSelection, Workspace,
     };
 
+    use crate::features::settings::SettingsView;
     use crate::features::workspace::Overlay;
+
+    /// Draws a screen in a window of its own, as the workspace would.
+    struct Shown(Entity<SettingsView>);
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    /// The Configuration body shows the window's scrollbar: a press near the
+    /// bottom of its track scrolls the page.
+    #[gpui::test]
+    fn settings_body_scrolls_from_its_scrollbar(cx: &mut TestAppContext) {
+        let captured = Rc::new(RefCell::new(None));
+        let out = captured.clone();
+        with_workspace(cx, vec![space_with("A", &[1])], 0, move |ws, window, cx| {
+            crate::shared::themes::init(cx);
+            ws.open_settings(window, cx);
+            let Some((Overlay::Settings(view), _)) = &ws.overlay else {
+                panic!("Configuration must open from the workspace");
+            };
+            *out.borrow_mut() = Some(view.clone());
+        });
+        let view = captured.borrow_mut().take().unwrap();
+        cx.update(|cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
+        let shown = view.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Shown(shown));
+        cx.simulate_resize(size(px(900.), px(420.)));
+        draw(cx);
+        assert_eq!(cx.update(|_, cx| view.read(cx).body_offset().y), px(0.));
+
+        let body = cx.debug_bounds("settings-body").expect("drawn");
+        let at = point(body.right() - px(6.), body.bottom() - px(8.));
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        draw(cx);
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        let offset = cx.update(|_, cx| view.read(cx).body_offset().y);
+        assert!(offset < px(0.), "{offset:?}");
+    }
+
+    /// Appearance unfolds into its sections in the rail: each is a page of
+    /// its own, under a breadcrumb; leaving Appearance folds them away.
+    #[gpui::test]
+    fn appearance_unfolds_into_its_sections(cx: &mut TestAppContext) {
+        let captured = Rc::new(RefCell::new(None));
+        let out = captured.clone();
+        with_workspace(cx, vec![space_with("A", &[1])], 0, move |ws, window, cx| {
+            crate::shared::themes::init(cx);
+            ws.open_settings(window, cx);
+            let Some((Overlay::Settings(view), _)) = &ws.overlay else {
+                panic!("Configuration must open from the workspace");
+            };
+            *out.borrow_mut() = Some(view.clone());
+        });
+        let view = captured.borrow_mut().take().unwrap();
+        let shown = view.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Shown(shown));
+        cx.simulate_resize(size(px(1200.), px(800.)));
+        draw(cx);
+        let drawn = |cx: &mut VisualTestContext, selector: &'static str| {
+            draw(cx);
+            cx.debug_bounds(selector).is_some()
+        };
+        let click = |cx: &mut VisualTestContext, selector: &'static str| {
+            let at = cx.debug_bounds(selector).expect(selector).center();
+            cx.simulate_click(at, Modifiers::default());
+            draw(cx);
+        };
+        // It opens on General, unfolded: its first page under a breadcrumb.
+        assert!(drawn(cx, "settings-nav-general-shell"));
+        assert!(drawn(cx, "settings-breadcrumb"), "General / Gentle Shell");
+        assert!(
+            !drawn(cx, "settings-nav-appearance-themes"),
+            "Appearance folded"
+        );
+
+        click(cx, "settings-nav-appearance");
+        assert!(drawn(cx, "settings-nav-appearance-themes"), "unfolded");
+        assert!(!drawn(cx, "settings-nav-general-shell"), "General folded");
+
+        click(cx, "settings-nav-appearance-themes");
+        assert!(drawn(cx, "settings-active-theme"), "the Themes page");
+
+        // A category of one page is a page itself: no breadcrumb. With
+        // Appearance unfolded the rail scrolls; Extensions is below.
+        let rail = cx.debug_bounds("settings-nav-general").expect("the rail");
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: rail.center(),
+            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-400.))),
+            ..Default::default()
+        });
+        draw(cx);
+        click(cx, "settings-nav-extensions");
+        assert!(!drawn(cx, "settings-nav-appearance-themes"), "folded again");
+        assert!(!drawn(cx, "settings-breadcrumb"));
+    }
+
+    /// A click anywhere on a shortcut's row waits for its new keys, as the
+    /// pencil does; a disabled tool in the row keeps its click.
+    #[gpui::test]
+    fn clicking_a_shortcut_row_starts_changing_it(cx: &mut TestAppContext) {
+        let captured = Rc::new(RefCell::new(None));
+        let out = captured.clone();
+        with_workspace(cx, vec![space_with("A", &[1])], 0, move |ws, window, cx| {
+            crate::shared::themes::init(cx);
+            ws.open_settings(window, cx);
+            let Some((Overlay::Settings(view), _)) = &ws.overlay else {
+                panic!("Configuration must open from the workspace");
+            };
+            *out.borrow_mut() = Some(view.clone());
+        });
+        let view = captured.borrow_mut().take().unwrap();
+        let shown = view.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Shown(shown));
+        cx.simulate_resize(size(px(1200.), px(800.)));
+        draw(cx);
+        let click = |cx: &mut VisualTestContext, selector: &'static str| {
+            let at = cx.debug_bounds(selector).expect(selector).center();
+            cx.simulate_click(at, Modifiers::default());
+            draw(cx);
+        };
+        click(cx, "settings-nav-keyboard");
+        click(cx, "settings-nav-keyboard-shortcuts");
+        assert!(cx.debug_bounds("shortcut-capture").is_none());
+
+        // Reset is off for a shortcut nobody changed: its click goes nowhere.
+        click(cx, "shortcut-reset-gentle::ActivateTab1");
+        assert!(
+            cx.debug_bounds("shortcut-capture").is_none(),
+            "a disabled tool's click must not reach the row"
+        );
+
+        click(cx, "shortcut-row-gentle::ActivateTab1");
+        let row = cx
+            .debug_bounds("shortcut-row-gentle::ActivateTab1")
+            .expect("the row");
+        let panel = cx
+            .debug_bounds("shortcut-capture")
+            .expect("the row waits for keys");
+        // Right under the row it changes, not at the top of the list.
+        assert!(panel.top() >= row.bottom(), "the box opens under the row");
+        assert!(
+            panel.top() - row.bottom() < px(24.),
+            "the box sits next to its row"
+        );
+    }
 
     /// Showing another tab remembers the one shown before; showing the same
     /// tab again changes nothing.
@@ -1169,7 +1352,7 @@ pub(super) mod tests {
         assert_eq!(space.active, 1);
     }
 
-    fn space_with(name: &str, ids: &[usize]) -> Space {
+    pub fn space_with(name: &str, ids: &[usize]) -> Space {
         let mut space = Space::new(name.into(), std::env::temp_dir());
         space.tabs = ids.iter().map(|id| unbuilt(*id, false)).collect();
         space
@@ -1217,7 +1400,10 @@ pub(super) mod tests {
                         current,
                         panes: HashMap::new(),
                         next_id: 100,
+                        tab_stamps: HashMap::new(),
+                        last_stamp: 0,
                         overlay: None,
+                        floating_terminal: None,
                         web_shown: Default::default(),
                         sidebar: None,
                         sidebar_cwd: None,
@@ -1267,6 +1453,8 @@ pub(super) mod tests {
                         pane_mode_focus: cx.focus_handle(),
                         leader: None,
                         selected_machine: None,
+                        which_key: None,
+                        tab_list: crate::features::workspace::sidebars::TabList::new(cx),
                         closed: Vec::new(),
                         recent_folders: Vec::new(),
                         music: cx.new(|cx| Music::new(window, cx)),
@@ -1433,6 +1621,7 @@ pub(super) mod tests {
             id,
             pinned: false,
             state: TabState::Unbuilt(SavedTab {
+                stamps: Default::default(),
                 layout: PaneTree::Leaf(SavedPane {
                     kind: PaneKind::Terminal,
                     cwd: folder,

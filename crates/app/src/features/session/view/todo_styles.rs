@@ -1,6 +1,7 @@
 //! The task list's other looks (Configuration › Appearance › Task list):
 //! a chip by the composer, a progress line, a side panel, a card above the
 //! composer, a corner widget and a drawer rising from behind the composer.
+//! The board is `todo_board`.
 //! The island (the default) is `todo_island`; every look shares its rows,
 //! its fold state and its morph.
 
@@ -21,7 +22,9 @@ use super::todo_island::{
     todo_content_height, todo_rows,
 };
 use crate::features::session::{SessionView, todo_style};
+use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 /// The side panel's width, and the narrowest conversation it leaves; below
 /// that the list shows as the island.
@@ -82,7 +85,7 @@ impl Render for TodoCornerDrag {
     }
 }
 
-fn tone(progress: Progress) -> Hsla {
+pub(super) fn tone(progress: Progress) -> Hsla {
     if progress.finished() {
         ui::success()
     } else if progress.blocked > 0 {
@@ -103,8 +106,8 @@ fn status_color(status: &str) -> Hsla {
     }
 }
 
-/// "Todos" and "2/5", the header every view opens with.
-fn heading(progress: Progress) -> Div {
+/// The list's name and "2/5", the header every view opens with.
+fn heading(progress: Progress, cx: &App) -> Div {
     h_flex()
         .gap_1p5()
         .items_center()
@@ -118,7 +121,7 @@ fn heading(progress: Progress) -> Div {
                 .text_size(rems(11.5 / 16.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ui::fg())
-                .child("Todos"),
+                .child(language::text(cx, "session.todo.title")),
         )
         .child(
             div()
@@ -135,7 +138,7 @@ fn heading(progress: Progress) -> Div {
 
 /// One of the panel's floating cards: a quiet header (name, count, an
 /// optional progress bar), then its rows.
-fn panel_card(name: &'static str, count: String, bar: Option<Div>, rows: Vec<AnyElement>) -> Div {
+fn panel_card(name: String, count: String, bar: Option<Div>, rows: Vec<AnyElement>) -> Div {
     v_flex()
         .flex_none()
         .p_1p5()
@@ -179,7 +182,7 @@ fn compact_row(
     marker: AnyElement,
     name: String,
     detail: String,
-    tip: &'static str,
+    tip: String,
 ) -> Stateful<Div> {
     h_flex()
         .id(id)
@@ -191,7 +194,7 @@ fn compact_row(
         .rounded_lg()
         .cursor_pointer()
         .hover(|d| d.bg(ui::surface_hover()))
-        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .child(
             div()
                 .flex_none()
@@ -271,7 +274,7 @@ fn compact_task_row(task: &TodoTask) -> AnyElement {
 }
 
 /// A thin bar filled to the list's progress.
-fn progress_bar(progress: Progress) -> Div {
+pub(super) fn progress_bar(progress: Progress) -> Div {
     div()
         .h(px(4.))
         .w_full()
@@ -346,13 +349,20 @@ impl SessionView {
         todo_style::style(cx) == TodoStyle::Panel
     }
 
+    /// The list is unfolded.
+    #[cfg(test)]
+    pub(crate) fn todo_open(&self) -> bool {
+        self.todo.open
+    }
+
     /// The list's progress and lines for the tab, while it has tasks.
-    pub fn todo_brief(&self) -> Option<TodoBrief> {
+    pub fn todo_brief(&self, cx: &App) -> Option<TodoBrief> {
         if self.todo.tasks.is_empty() {
             return None;
         }
         let progress = Progress::of(&self.todo.tasks);
-        let mut lines = format!("Todos {}", progress.label());
+        let brief = language::text(cx, "session.todo.brief.prefix");
+        let mut lines = format!("{brief} {}", progress.label());
         for task in &self.todo.tasks {
             let mark = match task.status.as_str() {
                 "done" => "✓",
@@ -371,11 +381,7 @@ impl SessionView {
 
     /// A new list from the agent: show it, draw in what just finished and,
     /// with Task notices on, announce what finished or blocked.
-    pub(in crate::features::session) fn apply_todo(
-        &mut self,
-        tasks: Vec<TodoTask>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn apply_todo(&mut self, tasks: Vec<TodoTask>, cx: &mut Context<Self>) {
         let changes = self.todo.apply(tasks);
         if self.todo.drawing() {
             self.repaint_for(super::super::state::TODO_FRESH, cx);
@@ -384,26 +390,23 @@ impl SessionView {
             return;
         }
         let progress = Progress::of(&self.todo.tasks);
+        let done = language::text(cx, "session.todo.task_done.prefix");
+        let blocked = language::text(cx, "session.todo.blocked.prefix");
+        let waiting = language::text(cx, "session.todo.waiting");
         for change in changes {
-            let weak = cx.entity().downgrade();
             let note = match change {
                 Change::Done(title) => {
-                    Notification::success(title).title(format!("Task done · {}", progress.label()))
+                    Notification::success(title).title(format!("{done} {}", progress.label()))
                 }
                 Change::Blocked(title, why) => {
-                    Notification::warning(why.unwrap_or_else(|| "Waiting on something.".into()))
-                        .title(format!("Blocked: {title}"))
+                    Notification::warning(why.unwrap_or_else(|| waiting.clone()))
+                        .title(format!("{blocked} {title}"))
                         // It waits on you: it stays until you look.
                         .autohide(false)
                 }
-            }
-            .on_click(move |_, _, cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    if !this.todo.open {
-                        this.toggle_todo(cx);
-                    }
-                });
-            });
+            };
+            // A click only shows the agent: unfolding the list here left it
+            // open on every later visit to that tab.
             self.toast(note, cx);
         }
     }
@@ -427,7 +430,7 @@ impl SessionView {
     }
 
     /// A: a chip beside the model and effort; the list opens above it.
-    pub(super) fn render_todo_chip(&self, collapse: bool) -> Option<AnyElement> {
+    pub(super) fn render_todo_chip(&self, collapse: bool, cx: &App) -> Option<AnyElement> {
         if self.todo.tasks.is_empty() {
             return None;
         }
@@ -446,7 +449,7 @@ impl SessionView {
         };
         let tasks = self.todo.tasks.clone();
         let options = ChipPopoverOptions::new("todo", IconName::ListTodo, tone(progress), label)
-            .title("Todos")
+            .title(language::text(cx, "session.todo.title"))
             .count(progress.label());
         Some(
             div()
@@ -516,12 +519,12 @@ impl SessionView {
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.toggle_todo(cx)))
             .tooltip({
-                let tip = if self.todo.open {
-                    "Hide tasks"
+                let key = if self.todo.open {
+                    "session.todo.hide"
                 } else {
-                    "Show tasks"
+                    "session.todo.show"
                 };
-                move |window, cx| Tooltip::new(tip).build(window, cx)
+                move |window, cx| Tooltip::new(language::text(cx, key)).build(window, cx)
             })
             .children(current_row(tasks))
             .when(todo_view::current(tasks).is_none(), |d| {
@@ -530,7 +533,7 @@ impl SessionView {
                         .flex_1()
                         .text_xs()
                         .text_color(ui::success())
-                        .child("All done"),
+                        .child(language::text(cx, "session.todo.all_done")),
                 )
             })
             .child(
@@ -558,7 +561,7 @@ impl SessionView {
                     v_flex()
                         .id("todo-line-list")
                         .size_full()
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .p(rems(TODO_LIST_PAD / 16.))
                         .gap(rems(TODO_ROW_GAP / 16.))
                         .children(todo_rows(&self.todo, 0..tasks.len())),
@@ -614,6 +617,8 @@ impl SessionView {
             return None;
         }
         let all = self.todo.panel_all;
+        let show_less = language::text(cx, "session.todo.show_less");
+        let show_all = language::text(cx, "session.todo.show_all.prefix");
         let tasks = (!self.todo.tasks.is_empty()).then(|| {
             let progress = Progress::of(&self.todo.tasks);
             // A long list folds what is settled into one row and cuts the
@@ -630,6 +635,14 @@ impl SessionView {
             let cut = window.settled > 0 || window.more > 0;
             let mut rows: Vec<AnyElement> = Vec::new();
             if window.settled > 0 {
+                let done_unit = language::text(
+                    cx,
+                    if window.settled == 1 {
+                        "session.todo.done.one"
+                    } else {
+                        "session.todo.done.other"
+                    },
+                );
                 rows.push(
                     h_flex()
                         .h(rems(26. / 16.))
@@ -641,7 +654,7 @@ impl SessionView {
                             div()
                                 .text_size(rems(12. / 16.))
                                 .text_color(ui::faint())
-                                .child(format!("{} done", window.settled)),
+                                .child(format!("{} {done_unit}", window.settled)),
                         )
                         .into_any_element(),
                 );
@@ -666,15 +679,15 @@ impl SessionView {
                             }),
                         )
                         .child(if self.todo.panel_all_tasks {
-                            "Show less".to_string()
+                            show_less
                         } else {
-                            format!("Show all {}", tasks.len())
+                            format!("{show_all} {}", tasks.len())
                         })
                         .into_any_element(),
                 );
             }
             panel_card(
-                "Tasks",
+                language::text(cx, "session.todo.panel_tasks"),
                 progress.label(),
                 Some(progress_bar(progress).h(px(3.))),
                 rows,
@@ -703,7 +716,7 @@ impl SessionView {
                             || status.clone(),
                             |label| label.rsplit('/').next().unwrap_or(label).to_string(),
                         ),
-                        "Show its activity",
+                        language::text(cx, "session.todo.show_activity"),
                     )
                     // On press, as the rail's buttons: the panel may redraw
                     // before the release.
@@ -724,15 +737,23 @@ impl SessionView {
             if hidden > 0 {
                 items.push(self.panel_more(hidden, all, cx));
             }
+            let active_unit = language::text(
+                cx,
+                if active == 1 {
+                    "session.activity.active.one"
+                } else {
+                    "session.activity.active.other"
+                },
+            );
             panel_card(
-                "Agents",
-                format!("{active} active · {}", rows.len()),
+                language::text(cx, "session.todo.panel_agents"),
+                format!("{active} {active_unit} · {}", rows.len()),
                 None,
                 items,
             )
         });
         let jobs = self.jobs_visible().then(|| {
-            let rows = self.job_rows();
+            let rows = self.job_rows(cx);
             let running = rows.iter().filter(|row| row.is_running()).count();
             let hidden = rows.len().saturating_sub(PANEL_ROWS);
             let mut items: Vec<AnyElement> = rows
@@ -762,7 +783,7 @@ impl SessionView {
                         marker,
                         row.label().to_string(),
                         row.state().to_string(),
-                        "Open in Jobs",
+                        language::text(cx, "session.todo.open_in_jobs"),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
@@ -777,10 +798,18 @@ impl SessionView {
             if hidden > 0 {
                 items.push(self.panel_more(hidden, all, cx));
             }
+            let running_unit = language::text(
+                cx,
+                if running == 1 {
+                    "session.todo.running.one"
+                } else {
+                    "session.todo.running.other"
+                },
+            );
             panel_card(
-                "Jobs",
+                language::text(cx, "session.todo.panel_jobs"),
                 if running > 0 {
-                    format!("{running} running · {}", rows.len())
+                    format!("{running} {running_unit} · {}", rows.len())
                 } else {
                     rows.len().to_string()
                 },
@@ -790,23 +819,27 @@ impl SessionView {
         });
         Some(
             v_flex()
-                .id("todo-panel-list")
                 .debug_selector(|| "todo-panel".into())
                 .when(floats, |d| d.absolute().top_0().right_0().bottom_0())
                 .flex_none()
                 .w(rems(PANEL_W / 16.))
                 .h_full()
-                .overflow_y_scroll()
-                .py_3()
-                // Clear of the conversation's scroll rail, whose ticks sit
-                // on its right edge.
-                .pl_3()
-                .pr_3()
-                // One floating card per section, separated by space.
-                .gap_3()
-                .children(tasks)
-                .children(helpers)
-                .children(jobs)
+                .child(
+                    v_flex()
+                        .id("todo-panel-list")
+                        .size_full()
+                        .scroll_y()
+                        .py_3()
+                        // Clear of the conversation's scroll rail, whose ticks
+                        // sit on its right edge.
+                        .pl_3()
+                        .pr_3()
+                        // One floating card per section, separated by space.
+                        .gap_3()
+                        .children(tasks)
+                        .children(helpers)
+                        .children(jobs),
+                )
                 .with_animation(
                     "todo-panel-in",
                     Animation::new(Duration::from_millis(280)),
@@ -820,7 +853,21 @@ impl SessionView {
     }
 
     /// "Show 3 more" / "Show less" under a panel section.
-    fn panel_more(&self, hidden: usize, all: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn panel_more(
+        &self,
+        hidden: usize,
+        all: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let more = if all {
+            language::text(cx, "session.todo.show_less")
+        } else {
+            format!(
+                "{} {hidden} {}",
+                language::text(cx, "session.todo.show_more.prefix"),
+                language::text(cx, "session.todo.show_more.suffix"),
+            )
+        };
         div()
             .id(SharedString::from(format!("todo-panel-more-{hidden}")))
             .px_2()
@@ -837,11 +884,7 @@ impl SessionView {
                     cx.notify();
                 }),
             )
-            .child(if all {
-                "Show less".to_string()
-            } else {
-                format!("Show {hidden} more")
-            })
+            .child(more)
             .into_any_element()
     }
 
@@ -864,11 +907,18 @@ impl SessionView {
             start..start + CARD_ROWS
         };
         let hidden = tasks.len() - range.len();
+        let more = if open {
+            language::text(cx, "session.todo.show_less")
+        } else {
+            format!("+{hidden} {}", language::text(cx, "session.todo.more"))
+        };
         Some(
             v_flex()
                 .debug_selector(|| "todo-card".into())
                 .w_full()
-                .max_w(rems(720. / 16.))
+                .when_some(super::super::chat_width::cap(720., cx), |d, max| {
+                    d.max_w(max)
+                })
                 .mb_2()
                 .p_3()
                 .gap_2()
@@ -880,14 +930,14 @@ impl SessionView {
                     h_flex()
                         .gap_3()
                         .items_center()
-                        .child(heading(progress))
+                        .child(heading(progress, cx))
                         .child(div().flex_1().child(progress_bar(progress))),
                 )
                 .child(
                     v_flex()
                         .id("todo-card-list")
                         .max_h(rems(TODO_MAX_BODY / 16.))
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .gap(rems(TODO_ROW_GAP / 16.))
                         .children(todo_rows(&self.todo, range)),
                 )
@@ -905,11 +955,7 @@ impl SessionView {
                                 this.todo.open = !this.todo.open;
                                 cx.notify();
                             }))
-                            .child(if open {
-                                "Show less".to_string()
-                            } else {
-                                format!("+{hidden} more")
-                            }),
+                            .child(more),
                     )
                 })
                 .with_animation(
@@ -940,6 +986,9 @@ impl SessionView {
         let next = todo_view::current(tasks)
             .and_then(|current| tasks.iter().position(|t| std::ptr::eq(t, current)))
             .and_then(|at| tasks[at + 1..].iter().find(|t| t.status == "pending"));
+        let todo_title = language::text(cx, "session.todo.title");
+        let all_done = language::text(cx, "session.todo.all_done");
+        let next_prefix = language::text(cx, "session.todo.next.prefix");
         let head = h_flex()
             .id("todo-corner-head")
             .gap_2()
@@ -947,7 +996,7 @@ impl SessionView {
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.toggle_todo(cx)))
             .on_drag(
-                TodoCornerDrag(format!("Todos {}", progress.label()).into()),
+                TodoCornerDrag(format!("{todo_title} {}", progress.label()).into()),
                 |drag, _, _, cx| cx.new(|_| drag.clone()),
             )
             .child(ui::progress_ring(
@@ -988,7 +1037,7 @@ impl SessionView {
                             })
                             .child(
                                 todo_view::current(tasks)
-                                    .map_or_else(|| "All done".to_string(), |t| t.title.clone()),
+                                    .map_or_else(|| all_done.clone(), |t| t.title.clone()),
                             ),
                     )
                     .when_some(next.filter(|_| t < 0.5), |d, next| {
@@ -998,7 +1047,7 @@ impl SessionView {
                                 .truncate()
                                 .text_size(rems(10.5 / 16.))
                                 .text_color(ui::faint())
-                                .child(format!("Next: {}", next.title)),
+                                .child(format!("{next_prefix} {}", next.title)),
                         )
                     }),
             );
@@ -1011,7 +1060,7 @@ impl SessionView {
                     v_flex()
                         .id("todo-corner-list")
                         .size_full()
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .pt_2()
                         .gap(rems(TODO_ROW_GAP / 16.))
                         .children(todo_rows(&self.todo, 0..tasks.len())),
@@ -1103,12 +1152,12 @@ impl SessionView {
             .cursor_pointer()
             .hover(|s| s.bg(ui::surface_hover()))
             .tooltip({
-                let tip = if self.todo.open {
-                    "Hide tasks"
+                let key = if self.todo.open {
+                    "session.todo.hide"
                 } else {
-                    "Show tasks"
+                    "session.todo.show"
                 };
-                move |window, cx| Tooltip::new(tip).build(window, cx)
+                move |window, cx| Tooltip::new(language::text(cx, key)).build(window, cx)
             })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_todo(cx)))
             .child(
@@ -1222,7 +1271,7 @@ impl SessionView {
                                 .px_3()
                                 .gap_3()
                                 .items_center()
-                                .child(heading(progress))
+                                .child(heading(progress, cx))
                                 .child(div().flex_1().child(progress_bar(progress).w(relative(
                                     // The bar fills as the sheet settles.
                                     ease_out(t).min(1.),
@@ -1242,7 +1291,8 @@ impl SessionView {
                                         .text_color(ui::faint())
                                         .hover(|d| d.text_color(ui::fg()).bg(ui::surface_hover()))
                                         .tooltip(|window, cx| {
-                                            Tooltip::new("Hide tasks").build(window, cx)
+                                            Tooltip::new(language::text(cx, "session.todo.hide"))
+                                                .build(window, cx)
                                         })
                                         .on_click(
                                             cx.listener(|this, _, _, cx| this.toggle_todo(cx)),
@@ -1254,7 +1304,7 @@ impl SessionView {
                             v_flex()
                                 .id("todo-drawer-list")
                                 .h(rems((content + DRAWER_TUCK) / 16.))
-                                .overflow_y_scroll()
+                                .scroll_y()
                                 .px(rems(TODO_LIST_PAD / 16.))
                                 .pb(rems(DRAWER_TUCK / 16.))
                                 .gap(rems(TODO_ROW_GAP / 16.))
