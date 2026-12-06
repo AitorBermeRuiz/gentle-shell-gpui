@@ -1144,9 +1144,10 @@ enum PopoverKey {
 /// makes one each time it draws): the content's root takes focus once the
 /// popover opens, so arrows and Enter land there instead of the pane
 /// behind. A list keeps a highlighted row that starts on `start` every time
-/// the popover opens. Esc stays gpui-kit's (`PopoverContent`'s Cancel,
-/// deeper than any pane's Esc): it closes the popover only, and focus goes
-/// back where it was.
+/// the popover opens, and that the pointer moves too ([`Self::hover`]), so
+/// one row is highlighted at a time. Esc stays gpui-kit's
+/// (`PopoverContent`'s Cancel, deeper than any pane's Esc): it closes the
+/// popover only, and focus goes back where it was.
 pub struct PopoverKeys {
     state: gpui_kit::Entity<PopoverKeysState>,
     focus: gpui_kit::FocusHandle,
@@ -1192,6 +1193,23 @@ impl PopoverKeys {
     /// The highlighted row.
     pub fn cursor(&self, cx: &App) -> usize {
         self.state.read(cx).cursor
+    }
+
+    /// For row `i`'s `on_hover` (the row needs an id): the pointer entering
+    /// it moves the highlight there, so the rows draw the highlight alone and
+    /// no hover style of their own. Leaving keeps it, and ↑/↓ go on from it.
+    pub fn hover(&self, i: usize) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        let state = self.state.clone();
+        move |hovered, _, cx| {
+            if *hovered {
+                state.update(cx, |state, cx| {
+                    if state.cursor != i {
+                        state.cursor = i;
+                        cx.notify();
+                    }
+                });
+            }
+        }
     }
 
     /// For a list that scrolls: `track_scroll` it with this, and the
@@ -2152,8 +2170,8 @@ mod tests {
         use gpui_kit::component::popover::Popover;
         use gpui_kit::{
             Context, InteractiveElement as _, IntoElement, KeyBinding, Modifiers,
-            ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window,
-            actions, div, px,
+            ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+            TestAppContext, VisualTestContext, Window, actions, div, px,
         };
 
         use super::super::PopoverKeys;
@@ -2184,8 +2202,11 @@ mod tests {
                         let picked = picked.clone();
                         keys.list(
                             div().children((0..3).map(|i| {
-                                let row =
-                                    div().h(px(20.)).debug_selector(move || format!("row-{i}"));
+                                let row = div()
+                                    .id(("row", i))
+                                    .h(px(20.))
+                                    .debug_selector(move || format!("row-{i}"))
+                                    .on_hover(keys.hover(i));
                                 if i == cursor {
                                     row.child(
                                         div().size_full().debug_selector(|| "highlight".into()),
@@ -2251,6 +2272,16 @@ mod tests {
             cx.run_until_parked();
         }
 
+        /// The pointer moves over `selector`, no button down.
+        fn hover(cx: &mut VisualTestContext, selector: &'static str) {
+            let at = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("nothing drawn as {selector}"))
+                .center();
+            cx.simulate_mouse_move(at, None, Modifiers::none());
+            cx.run_until_parked();
+        }
+
         /// The row the highlight sits on, or `None` while the list is closed.
         fn highlighted(cx: &mut VisualTestContext) -> Option<usize> {
             let at = cx.debug_bounds("highlight")?.center();
@@ -2286,6 +2317,24 @@ mod tests {
             click(cx, "list-trigger");
             assert_eq!(highlighted(cx), Some(1));
             assert_eq!(host.read_with(cx, |host, _| host.aborted), 0);
+        }
+
+        #[gpui::test]
+        fn the_pointer_moves_the_one_highlight_and_the_keys_go_on_from_it(cx: &mut TestAppContext) {
+            let (host, cx) = open(cx);
+            click(cx, "list-trigger");
+            assert_eq!(highlighted(cx), Some(1));
+            hover(cx, "row-2");
+            assert_eq!(highlighted(cx), Some(2), "the pointer took the highlight");
+            keys(cx, "down");
+            assert_eq!(highlighted(cx), Some(0), "↓ goes on from the hovered row");
+            hover(cx, "row-1");
+            assert_eq!(highlighted(cx), Some(1), "the pointer takes it back");
+            keys(cx, "enter");
+            assert_eq!(
+                host.read_with(cx, |host, _| host.picked.borrow().clone()),
+                [1]
+            );
         }
 
         #[gpui::test]

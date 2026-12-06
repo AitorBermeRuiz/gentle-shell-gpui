@@ -1369,6 +1369,7 @@ fn tray_panel(
     };
     let new_page = ui::option_row("instances-new", cursor == 0)
         .debug_selector(|| "new-page".into())
+        .on_hover(keys.hover(0))
         .child(Icon::new(IconName::Plus).xsmall())
         .child(language::text(cx, "browser.new_page"))
         .on_click(cx.listener({
@@ -1399,7 +1400,7 @@ fn tray_panel(
             .px_2()
             .py_2()
             .rounded(rems(8. / 16.))
-            .hover(|s| s.bg(ui::surface_hover()))
+            .on_hover(keys.hover(i + 1))
             .when(i + 1 == cursor, |d| d.bg(ui::surface_hover()))
             .child(
                 div()
