@@ -785,6 +785,18 @@ fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
     phone.send(&json!({"type": "list"})).unwrap();
     next(&phone, "sessions");
 
+    // The same setting again (the app sends it whenever it connects): the
+    // device stays connected, and a code minted before can't pair.
+    client.send(&relay::pair("p3", "localhost")).unwrap();
+    let shown = next(&client, "pairing");
+    let shown = PairingLink::parse(shown["link"].as_str().unwrap()).unwrap();
+    client.send(&relay::host(Some(&setting))).unwrap();
+    next(&client, "hosting");
+    phone.send(&json!({"type": "list"})).unwrap();
+    next(&phone, "sessions");
+    let late = Identity::load_or_create(&scratch.0.join("late")).unwrap();
+    assert!(pi_rpc::remote::pair(&shown, "Late", &late).is_err());
+
     // A restarted server listens again, and knows the device.
     assert!(scratch.command("stop").output().unwrap().status.success());
     drop((client, phone));

@@ -72,13 +72,19 @@ impl Pairing {
     }
 
     /// Listen as `setting` says (saving it), or as the saved one does when
-    /// `None`. A code minted for the old address or port can no longer
-    /// pair. The devices that authenticate come on the receiver.
+    /// `None`. A code minted before can no longer pair: it may carry an old
+    /// address or port. The same setting while listening keeps the
+    /// listener and the devices connected. The devices that authenticate
+    /// on a new listener come on the receiver.
     pub fn apply(
         &mut self,
         setting: Option<HostSetting>,
     ) -> Option<async_channel::Receiver<Connection>> {
+        self.retire_code();
         if let Some(setting) = setting {
+            if setting == self.setting && self.listener.is_some() {
+                return None;
+            }
             self.setting = setting;
             if let Err(error) = save(&self.file, &setting) {
                 eprintln!("could not save the pairing host's setting: {error}");
@@ -86,7 +92,6 @@ impl Pairing {
         }
         self.listener = None;
         self.error = None;
-        self.retire_code();
         if !self.setting.enabled {
             return None;
         }
