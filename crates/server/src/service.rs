@@ -88,12 +88,44 @@ fn spawn_detached(command: &mut Command) -> std::io::Result<std::process::Child>
         // Out of the job OpenSSH (or a terminal) closes with the session,
         // when the job allows it; otherwise as before.
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        keep_std_handles_here();
         let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
         command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB);
         command.spawn().or_else(|_| {
             command.creation_flags(flags);
             command.spawn()
         })
+    }
+}
+
+/// Keep this process's stdin, stdout and stderr out of the server it starts.
+/// `Command` starts a child with `bInheritHandles`, so Windows gives it every
+/// inheritable handle of this process, not only the three it is handed, and
+/// ours are inheritable: an SSH session's channel (`stdio`), or the pipes of
+/// whoever reads this command's output (`start`). The server would hold them
+/// open as long as it runs, and that reader would never see them end. This
+/// process goes on using them. A handle that fails to change (none, with no
+/// console) has no reader to keep waiting.
+#[cfg(windows)]
+fn keep_std_handles_here() {
+    use std::os::windows::io::AsRawHandle as _;
+    use std::os::windows::raw::HANDLE;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetHandleInformation(handle: HANDLE, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+    let handles = [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ];
+    for handle in handles {
+        // SAFETY: the call only clears the inheritance flag of a handle; one
+        // that isn't open (null, or none) makes it fail and changes nothing.
+        unsafe {
+            SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+        }
     }
 }
 

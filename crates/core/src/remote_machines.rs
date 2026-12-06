@@ -426,6 +426,57 @@ pub fn session_status(
     })
 }
 
+/// Why this machine's `gentle-shell-server` isn't found: neither beside the
+/// app's program nor on the PATH. Said with how to get it: a development
+/// build (`cargo_build`: the app runs from Cargo's build folder) builds it,
+/// an installed app gets it from its installers and updater.
+pub fn server_missing(cargo_build: bool) -> String {
+    let missing = "gentle-shell-server isn't beside this app nor on the PATH.";
+    if cargo_build {
+        format!(
+            "{missing} This is a development build: build the server beside it with \
+             `cargo build -p gentle-shell-server` (add `--release` for a release build)"
+        )
+    } else {
+        format!(
+            "{missing} Install Gentle Shell GPUI again or update it: its installers and the \
+             updater put the server beside the app"
+        )
+    }
+}
+
+/// Why this machine's server didn't start a local tab's agent. Local tabs
+/// run their agents only there, never in the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerTrouble<'a> {
+    /// It couldn't be started or connected to, in its words.
+    Down(&'a str),
+    /// It answered, and wouldn't start the agent: its reason.
+    Refused(&'a str),
+    /// It was still starting after `secs` seconds.
+    NoAnswer { secs: u64 },
+}
+
+/// What a local tab whose agent didn't start says, over its Try again.
+pub fn local_agent_error(trouble: ServerTrouble) -> String {
+    let words = |why: &str| why.trim().trim_end_matches('.').to_string();
+    match trouble {
+        ServerTrouble::Down(why) => format!(
+            "This tab's agent runs in this machine's gentle-shell-server, which couldn't be \
+             reached: {}.",
+            words(why)
+        ),
+        ServerTrouble::Refused(why) => format!(
+            "This machine's gentle-shell-server didn't start this tab's agent: {}.",
+            words(why)
+        ),
+        ServerTrouble::NoAnswer { secs } => format!(
+            "This machine's gentle-shell-server didn't answer within {secs} s. It starts when \
+             none runs; Try again asks it again."
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -654,6 +705,47 @@ mod tests {
         assert_eq!(
             session_status(None, None, None, false, None, now, offset),
             None
+        );
+    }
+
+    #[test]
+    fn a_missing_server_says_how_to_get_it() {
+        assert_eq!(
+            server_missing(false),
+            "gentle-shell-server isn't beside this app nor on the PATH. Install Gentle Shell \
+             GPUI again or update it: its installers and the updater put the server beside the app"
+        );
+        // A development build: the app's own folder is Cargo's.
+        assert_eq!(
+            server_missing(true),
+            "gentle-shell-server isn't beside this app nor on the PATH. This is a development \
+             build: build the server beside it with `cargo build -p gentle-shell-server` (add \
+             `--release` for a release build)"
+        );
+    }
+
+    #[test]
+    fn a_local_tab_says_why_this_machine_s_server_did_not_start_its_agent() {
+        // It couldn't be started or connected to: its words, one period.
+        assert_eq!(
+            local_agent_error(ServerTrouble::Down(&format!("{}.", server_missing(true)))),
+            format!(
+                "This tab's agent runs in this machine's gentle-shell-server, which couldn't be \
+                 reached: {}.",
+                server_missing(true)
+            )
+        );
+        // It answered and wouldn't start the agent.
+        assert_eq!(
+            local_agent_error(ServerTrouble::Refused("no such folder: /gone")),
+            "This machine's gentle-shell-server didn't start this tab's agent: no such folder: \
+             /gone."
+        );
+        // Still starting when the tab gave up waiting.
+        assert_eq!(
+            local_agent_error(ServerTrouble::NoAnswer { secs: 15 }),
+            "This machine's gentle-shell-server didn't answer within 15 s. It starts when none \
+             runs; Try again asks it again."
         );
     }
 }

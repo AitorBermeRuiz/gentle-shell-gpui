@@ -33,6 +33,8 @@ mod machines;
 mod tests;
 
 pub use gentle_core::remote_machines::Machine as SavedMachine;
+#[cfg(all(test, unix))]
+pub(crate) use machines::set_this_machine;
 pub use machines::{
     AddVia, Machine, State as MachineState, add as add_machine, add_server, browse,
     close as close_session, follow, open_session, opening as opening_session,
@@ -152,6 +154,8 @@ impl Global for Remote {}
 /// one beside its own program (the installers put it there), else one on
 /// the PATH. With it, what its environment needs: an isolated app
 /// (`GENTLE_SHELL_GPUI_DATA_DIR`) gets a server of its own, in its folder.
+/// Without it, how to get it: a development build (the app's folder is
+/// Cargo's, which keeps its `.cargo-lock` there) builds it.
 pub(crate) fn this_machine_server() -> anyhow::Result<(PathBuf, Vec<(String, std::ffi::OsString)>)>
 {
     let name = if cfg!(windows) {
@@ -159,17 +163,20 @@ pub(crate) fn this_machine_server() -> anyhow::Result<(PathBuf, Vec<(String, std
     } else {
         "gentle-shell-server"
     };
-    let beside = std::env::current_exe()
+    let folder = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let beside = folder
+        .as_deref()
+        .map(|dir| dir.join(name))
         .filter(|program| program.is_file());
     let program = beside
         .or_else(|| pi_rpc::find_program("gentle-shell-server"))
         .ok_or_else(|| {
-            anyhow::anyhow!(
-                "gentle-shell-server isn't installed beside this app nor on the PATH, so \
-                 local agents run inside the app and stop when it quits"
-            )
+            let cargo_build = folder
+                .as_deref()
+                .is_some_and(|dir| dir.join(".cargo-lock").is_file());
+            anyhow::anyhow!(gentle_core::remote_machines::server_missing(cargo_build))
         })?;
     let mut env = Vec::new();
     if data_dir::overridden()
