@@ -1112,6 +1112,8 @@ mod tests {
                 },
                 listening: setting.enabled.then(|| setting.socket_addr()),
                 error: None,
+                request: None,
+                tailnet: None,
             };
             remote::set(setting, cx);
             remote::heard_from_this_machine(&pi_rpc::remote::relay::hosting(&hosting), cx);

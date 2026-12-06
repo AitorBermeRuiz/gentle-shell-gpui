@@ -1,4 +1,6 @@
-//! The one-time pairing code and the link that carries it to a device.
+//! The one-time pairing code and the link that carries it to a device, and
+//! the short code a device that presented it shows while the host's owner
+//! confirms it.
 //!
 //! The link is `gentle-shell://pair?v=1&host=<address>&port=<port>&code=<code>&fp=<fingerprint>`.
 //! Every value is plain ASCII that needs no escaping: an address or host
@@ -14,6 +16,10 @@ use subtle::ConstantTimeEq as _;
 
 /// How long a pairing code stays valid after it is minted.
 pub const CODE_LIFETIME: Duration = Duration::from_secs(10 * 60);
+
+/// How long a device that presented the code waits for the host's owner to
+/// confirm it.
+pub const CONFIRM_LIFETIME: Duration = Duration::from_secs(2 * 60);
 
 const LINK_PREFIX: &str = "gentle-shell://pair?";
 const LINK_VERSION: &str = "1";
@@ -50,6 +56,27 @@ impl PendingCode {
             .is_ok_and(|age| age < CODE_LIFETIME);
         same && fresh
     }
+}
+
+/// Six random digits, as `123 456`: what a device asking to pair shows, and
+/// what the host's owner checks it shows before confirming it.
+pub(super) fn confirmation_code() -> Result<String> {
+    let mut bytes = [0u8; 4];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
+        .map_err(|_| anyhow!("could not generate a confirmation code"))?;
+    let number = u32::from_be_bytes(bytes) % 1_000_000;
+    Ok(format!("{:03} {:03}", number / 1000, number % 1000))
+}
+
+/// Whether `code` reads as [`confirmation_code`] writes them.
+pub(super) fn valid_confirmation_code(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    bytes.len() == 7
+        && bytes[3] == b' '
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(at, b)| at == 3 || b.is_ascii_digit())
 }
 
 /// What a device needs to pair with a host: where to reach it, the one-time
@@ -177,5 +204,18 @@ mod tests {
         assert!(!pending.accepts(&code, issued - Duration::from_secs(1)));
         assert!(!pending.accepts(&format!("{code}x"), issued));
         assert!(!pending.accepts("", issued));
+    }
+
+    #[test]
+    fn a_confirmation_code_is_six_digits_in_two_groups() {
+        for _ in 0..100 {
+            let code = confirmation_code().unwrap();
+            assert!(valid_confirmation_code(&code), "{code:?}");
+        }
+        for bad in [
+            "", "123456", "123 45", "12 3456", "123-456", "abc def", "123 4567",
+        ] {
+            assert!(!valid_confirmation_code(bad), "{bad:?}");
+        }
     }
 }

@@ -21,16 +21,28 @@ pub(super) struct Other {
     pub(super) host: Arc<Host>,
     port: u16,
     listener: Option<Listener>,
+    /// Its owner confirms every device that asks to pair.
+    confirms: bool,
 }
 
 impl Other {
     pub(super) fn new(scratch: &Scratch, name: &str) -> Self {
+        Self::owned(scratch, name, true)
+    }
+
+    /// One whose owner answers by hand ([`Host::decide`]).
+    fn asking(scratch: &Scratch, name: &str) -> Self {
+        Self::owned(scratch, name, false)
+    }
+
+    fn owned(scratch: &Scratch, name: &str, confirms: bool) -> Self {
         let host = Host::open(&scratch.0.join(name)).unwrap();
         let port = free_port();
         let mut other = Self {
             host,
             port,
             listener: None,
+            confirms,
         };
         other.listen();
         other
@@ -38,7 +50,18 @@ impl Other {
 
     pub(super) fn listen(&mut self) {
         let address = (Ipv4Addr::LOCALHOST, self.port).into();
-        self.listener = Some(self.host.listen(address).unwrap());
+        let listener = self.host.listen(address).unwrap();
+        if self.confirms {
+            let (owner, requests) = (self.host.clone(), listener.requests());
+            std::thread::spawn(move || {
+                while requests.recv_blocking().is_ok() {
+                    if let Some(request) = owner.request() {
+                        owner.decide(&request.key, true);
+                    }
+                }
+            });
+        }
+        self.listener = Some(listener);
     }
 
     /// Stop hosting: the listener goes, and connections it had not handed
@@ -167,6 +190,44 @@ fn adding_a_machine_pairs_saves_it_and_reconnects_at_the_next_start(cx: &mut Tes
         assert_eq!(machines[0].saved, expected);
     });
     connected(cx);
+}
+
+/// The other machine's owner sees this computer ask, with the code it shows
+/// here, and confirms it; or declines it, and nothing is saved.
+#[gpui_kit::test]
+fn this_computer_shows_the_code_the_other_machines_owner_confirms(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("machines-confirm");
+    start(&scratch, cx);
+    let other = Other::asking(&scratch, "studio");
+    cx.update(|cx| add_machine(&other.link(), "laptop", cx));
+    wait_for(cx, "the code", |remote| remote.confirming().is_some());
+    let request = other.host.request().unwrap();
+    let shown = cx.update(|cx| get(cx).unwrap().confirming().map(str::to_string));
+    assert_eq!(shown.as_deref(), Some(request.code.as_str()));
+    assert_eq!(request.name, "laptop");
+    assert!(cx.update(|cx| get(cx).unwrap().adding_machine()));
+    assert!(saved(&scratch).is_empty());
+
+    assert!(other.host.decide(&request.key, true));
+    wait_for(cx, "the pairing", |remote| !remote.adding_machine());
+    cx.update(|cx| {
+        let remote = get(cx).unwrap();
+        assert_eq!(remote.add_machine_error(), None);
+        assert_eq!(remote.confirming(), None);
+    });
+    assert_eq!(saved(&scratch).len(), 1);
+
+    // Declined: nothing saved, and why.
+    let declining = Other::asking(&scratch, "attic");
+    cx.update(|cx| add_machine(&declining.link(), "laptop", cx));
+    wait_for(cx, "the code", |remote| remote.confirming().is_some());
+    let request = declining.host.request().unwrap();
+    assert!(declining.host.decide(&request.key, false));
+    wait_for(cx, "the refusal", |remote| !remote.adding_machine());
+    let error = add_error(cx).unwrap();
+    assert!(error.contains("declined"), "{error}");
+    cx.update(|cx| assert_eq!(get(cx).unwrap().confirming(), None));
+    assert_eq!(saved(&scratch).len(), 1);
 }
 
 #[gpui_kit::test]

@@ -66,8 +66,8 @@ flowchart LR
 | Connections | `crates/pi-rpc/src/remote/{connection,ssh,tailnet}.rs` | One `Connection` over a TCP stream, a Unix socket, or `ssh`'s pipes, with or without TLS. |
 | A tab following a session | `crates/pi-rpc/src/remote/session.rs` (`RemoteSession`) | Gives the tab the same records a local backend would. |
 | The machines this computer reaches | `crates/app/src/features/remote/machines.rs` | Saves them (`machines.json`), keeps each connected, lists their sessions, opens and closes sessions. |
-| The server's pairing host | `crates/server/src/pairing.rs` | Listens for paired devices (TLS, pinned keys, one-time codes) when Remote access is on; this machine's app sets it. |
-| Remote access settings | `crates/app/src/features/remote/mod.rs` | Sends the Host setting to this machine's server, asks it for pairing codes and devices, shows what it answers. |
+| The server's pairing host | `crates/server/src/pairing.rs` | Listens for paired devices (TLS, pinned keys, one-time codes) when Remote access is on; this machine's app sets it. A device that presents a code is added only once the owner confirms it on this machine. |
+| Remote access settings | `crates/app/src/features/remote/mod.rs` | Sends the Host setting to this machine's server, asks it for pairing codes and devices, shows what it answers: the device asking to pair, with Confirm and Deny, and the tailnet address as a QR. |
 | Addresses | `crates/core/src/remote_machines.rs` | Parses `ssh://` and `tailscale://`, pure and tested. |
 
 ## Three ways in
@@ -77,6 +77,25 @@ flowchart LR
 | `ssh://user@host` (or `user@host:2222`, or a `~/.ssh/config` alias) | The system `ssh -T -o BatchMode=yes … <destination> gentle-shell-server stdio` | Whoever `sshd` lets in with their keys | sshd on the machine; a key that logs in without a prompt |
 | `tailscale://host` (MagicDNS name or tailnet address; port 47471 by default) | Plain TCP to a Tailscale address (`100.64.0.0/10`, `fd7a:115c:a1e0::/48` only), inside WireGuard | The Tailscale user who owns the machine, from an untagged device (or anyone Tailscale identifies, with `--tailnet-allow-identified`) | Tailscale on both machines, the server installed with `--tailnet` |
 | A pairing link from another machine's server | TLS with that server's key pinned | Devices paired with that server | The server running there with Remote access on (set from that machine's app) |
+
+### Pairing a device
+
+```mermaid
+sequenceDiagram
+  participant Device as Device (phone, other computer)
+  participant Host as gentle-shell-server (pairing host)
+  participant App as App on the server's machine
+  App->>Host: {"type":"pair","id":"p1","reach":"studio.local"}
+  Host-->>App: {"type":"pairing","id":"p1","link":"gentle-shell://pair?…"}
+  Device->>Host: TLS (host key pinned from the link), {"type":"pair","code":"…","name":"Phone"}
+  Host-->>Device: {"type":"confirming","code":"123 456"}
+  Host-->>App: {"type":"hosting",…,"request":{"name":"Phone","key":"…","code":"123 456"}}
+  Note over Device,App: the owner checks the device shows 123 456
+  App->>Host: {"type":"confirm","key":"…"} (or "deny")
+  Host-->>Device: {"type":"paired"} (or "refused")
+```
+
+The link works once and for 10 minutes: the first device that presents it spends it, and then waits up to 2 minutes for the owner. Its code is six random digits the host sends it over the pinned connection, so only the device that asked can show it. Making the link, confirming, denying and revoking work only through the server's local endpoint (this machine's app); a paired device or a tailnet client asking gets "only a client on this machine may change how devices pair". Switching the host off or changing its address refuses a device still waiting.
 
 ### Over SSH
 
@@ -116,6 +135,8 @@ sequenceDiagram
 ```
 
 The app only dials addresses in Tailscale's ranges, so a name that resolves elsewhere never gets the session. The server reads Tailscale through its CLI: `tailscale-rs` is unaudited, so there is no built-in Tailscale node and no Tailscale Serve.
+
+Like `rex server tailscale pair`, the server's machine shows its tailnet address as a QR: with `--tailnet` and MagicDNS on, the server puts `tailscale://<MagicDNS name>:<port>` (from `tailscale status`'s `Self.DNSName`) in the `hosting` it sends this machine's clients, and Configuration → Remote access shows it as a QR and text. It holds only the address, no code or key: the device that scans it must be on the same tailnet and signed in as the machine's owner, and adds it under Machines like a typed `tailscale://` address.
 
 ## Sessions
 
@@ -201,8 +222,8 @@ sequenceDiagram
 | Palette (⌘K) → **Workspaces** | The same machines and sessions, and **New session on …**. In **All**, once something is typed. |
 | Workspace menu (horizontal tabs) | The machines, their sessions and a new one. |
 | ⌘O with a machine selected | Browses that machine's folders instead of this computer's. |
-| Configuration → **Remote access** → Machines | Add a machine (pairing link) or a server (`ssh://…`, `tailscale://…`), rename, remove. The result of an add shows under the form it came from. |
-| Configuration → **Remote access** (Host, Pair a device, Paired devices) | This machine's server as a pairing host: on/off, listen address and port, the address devices reach, a one-time code as QR and link, paired devices with Revoke. The app sends the setting to its server and shows what the server answers; the server keeps listening after the app quits. A **Host** chip in the title bar while it listens. |
+| Configuration → **Remote access** → Machines | Add a machine (pairing link) or a server (`ssh://…`, `tailscale://…`), rename, remove. While a pairing link is added, the code the other machine's owner confirms shows here. The result of an add shows under the form it came from. |
+| Configuration → **Remote access** (Host, Pair a device, Paired devices, Tailnet) | This machine's server as a pairing host: on/off, listen address and port, the address devices reach, a one-time code as QR and link, the device asking to pair with the code it shows and Confirm or Deny, paired devices with Revoke; with `--tailnet`, the tailnet address as a QR. The app sends the setting to its server and shows what the server answers; the server keeps listening after the app quits. A **Host** chip in the title bar while it listens. |
 
 A remote tab is conversation-only: Files, Git, Terminal and Browser read this computer, so they say so instead of showing the wrong machine. Providers still reads this computer's sign-ins; the models the picker lists are the remote agent's.
 
@@ -228,7 +249,7 @@ After updating the server to a version with new messages, restart it there: `gen
 | Question | Answer |
 | --- | --- |
 | What listens on the network? | Over SSH, only sshd. With `--tailnet`, the server on its Tailscale addresses only. With Remote access on, the server's pairing host, on the address and port set in that machine's app (it keeps listening after the app quits). |
-| Who can connect? | SSH: whoever sshd admits. Tailscale: the machine's owner (by `tailscale whois`). Pairing host: devices that paired with a one-time code and whose key it still lists; they can't change pairing, choose how an agent starts, or stop the server. |
+| Who can connect? | SSH: whoever sshd admits. Tailscale: the machine's owner (by `tailscale whois`). Pairing host: devices that paired with a one-time code, confirmed by the owner on that machine, and whose key it still lists; they can't change pairing, choose how an agent starts, or stop the server. |
 | Locally, on the server's machine? | Unix: a socket in a 0700 folder. Windows: `127.0.0.1` plus a 256-bit token in the account's `%LOCALAPPDATA%`, compared in constant time. |
 | What can a client do? | What the person could do at that machine's own app: run prompts, answer questions, open and close sessions, list folders. Nothing an account there couldn't. |
 | Encryption | SSH, WireGuard (Tailscale), or TLS with a pinned key (pairing host). |

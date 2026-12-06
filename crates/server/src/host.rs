@@ -118,6 +118,8 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         Some(port) => Some(listen_on_tailnet(port, options.allow_identified)?),
         None => None,
     };
+    // Where another of the owner's devices reaches it on the tailnet.
+    let reached = tailnet.as_ref().and_then(|(_, _, _, name)| name.clone());
     let listener = local::Listener::bind(paths)?;
     eprintln!(
         "gentle-shell-server {} listening at {}",
@@ -129,10 +131,11 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         state: Mutex::default(),
         counter: AtomicU64::new(0),
         pairing: Mutex::new(Pairing::load(&paths.dir)),
+        tailnet: reached,
     });
     server.restore();
     server.apply_hosting(None);
-    if let Some((tailscale, policy, listeners)) = tailnet {
+    if let Some((tailscale, policy, listeners, _)) = tailnet {
         let tailscale = Arc::new(tailscale);
         for listener in listeners {
             let (server, tailscale) = (server.clone(), tailscale.clone());
@@ -178,11 +181,12 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
 }
 
 /// Bind `port` on each of this machine's tailnet addresses, and read who
-/// may come in that way.
+/// may come in that way and, when MagicDNS names the machine, its address
+/// there (`tailscale://<name>:<port>`).
 fn listen_on_tailnet(
     port: u16,
     allow_identified: bool,
-) -> Result<(Tailscale, tailnet::Policy, Vec<TcpListener>)> {
+) -> Result<(Tailscale, tailnet::Policy, Vec<TcpListener>, Option<String>)> {
     let tailscale = Tailscale::find()?;
     let status = tailscale.status()?;
     let policy = tailnet::Policy::new(&status, allow_identified)?;
@@ -194,7 +198,11 @@ fn listen_on_tailnet(
         listeners.push(listener);
     }
     eprintln!("{}", policy.describe());
-    Ok((tailscale, policy, listeners))
+    let reached = status
+        .name
+        .as_ref()
+        .map(|name| format!("tailscale://{name}:{port}"));
+    Ok((tailscale, policy, listeners, reached))
 }
 
 struct Server {
@@ -205,6 +213,8 @@ struct Server {
     counter: AtomicU64,
     /// Its pairing host, for devices that pair with a code.
     pairing: Mutex<Pairing>,
+    /// Where the tailnet reaches it, with `--tailnet` and MagicDNS.
+    tailnet: Option<String>,
 }
 
 #[derive(Default)]
@@ -616,11 +626,22 @@ impl Server {
     /// setting does; how the pairing host stands then. Every local client
     /// is told.
     fn apply_hosting(self: &Arc<Self>, setting: Option<wire::HostSetting>) -> wire::Hosting {
-        let (incoming, status) = {
-            let mut pairing = self.pairing.lock().unwrap();
-            (pairing.apply(setting), pairing.status())
-        };
-        if let Some(incoming) = incoming {
+        let incoming = self.pairing.lock().unwrap().apply(setting);
+        let status = self.hosting();
+        if let Some((incoming, requests)) = incoming {
+            let server = Arc::downgrade(self);
+            let _ = std::thread::Builder::new()
+                .name("pairing-requests".into())
+                .spawn(move || {
+                    // A device asks to pair, or its request ends: this
+                    // machine's clients show it, or stop.
+                    while requests.recv_blocking().is_ok() {
+                        let Some(server) = server.upgrade() else {
+                            return;
+                        };
+                        server.tell_local(&wire::hosting(&server.hosting()));
+                    }
+                });
             let server = Arc::downgrade(self);
             let _ = std::thread::Builder::new()
                 .name("paired".into())
@@ -640,6 +661,14 @@ impl Server {
         }
         self.tell_local(&wire::hosting(&status));
         status
+    }
+
+    /// How its pairing host stands, and where the tailnet reaches it.
+    fn hosting(&self) -> wire::Hosting {
+        wire::Hosting {
+            tailnet: self.tailnet.clone(),
+            ..self.pairing.lock().unwrap().status()
+        }
     }
 
     /// Send `message` to every client on this machine.
@@ -753,7 +782,7 @@ impl Server {
                 only_here("change how devices pair")?;
                 let status = match setting {
                     Some(setting) => self.apply_hosting(Some(setting)),
-                    None => self.pairing.lock().unwrap().status(),
+                    None => self.hosting(),
                 };
                 Ok(Some(wire::hosting(&status)))
             }
@@ -771,6 +800,12 @@ impl Server {
                 only_here("change how devices pair")?;
                 self.pairing.lock().unwrap().revoke(&key)?;
                 self.announce_devices();
+                Ok(None)
+            }
+            // Every local client hears the `hosting` that follows.
+            DeviceMessage::Decide { key, confirmed } => {
+                only_here("change how devices pair")?;
+                self.pairing.lock().unwrap().decide(&key, confirmed)?;
                 Ok(None)
             }
             DeviceMessage::Open {

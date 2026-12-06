@@ -4,9 +4,11 @@
 //! `gentle_core::remote_host`). This machine's `gentle-shell-server` hosts:
 //! the app gives it the setting whenever it connects and when it changes,
 //! asks it for pairing codes and its paired devices, and shows what it
-//! answers. The server keeps listening after the app quits, so a paired
-//! device reaches the agents running here. The title bar shows a Host chip
-//! while it listens.
+//! answers: a device asking to pair, with the code it shows, waits until
+//! the person confirms or denies it here, and with `--tailnet` the address
+//! the tailnet reaches the server at shows as a QR. The server keeps
+//! listening after the app quits, so a paired device reaches the agents
+//! running here. The title bar shows a Host chip while it listens.
 //!
 //! The other way round, this computer reaches machines it paired with
 //! (`machines.rs`): each is added from its pairing link, saved next to this
@@ -18,9 +20,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gentle_core::remote_host::RemoteHost;
+use gentle_core::remote_machines::TailnetAddress;
 use gpui_kit::*;
-use pi_rpc::remote::Device;
 use pi_rpc::remote::relay::{self as wire, HostSetting, Hosting};
+use pi_rpc::remote::{Device, PairingRequest};
 use serde_json::Value;
 
 use crate::shared::{data_dir, qr::Qr, themes};
@@ -110,6 +113,13 @@ pub struct Pairing {
     pub qr: Rc<Qr>,
 }
 
+/// Where the tailnet reaches this machine's server (`tailscale://…`), and
+/// its QR: the address alone, no credential.
+pub struct Tailnet {
+    pub address: String,
+    pub qr: Rc<Qr>,
+}
+
 pub struct Remote {
     setting: RemoteHost,
     /// The app's `settings.json`, where the setting is saved.
@@ -120,6 +130,8 @@ pub struct Remote {
     /// How this machine's server says its host stands; `None` while the
     /// server isn't connected.
     hosting: Option<Hosting>,
+    /// The tailnet address `hosting` gave, as shown.
+    tailnet: Option<Tailnet>,
     /// The code asked for last, or why it could not be minted; `None` while
     /// the server mints it too.
     pairing: Option<Result<Pairing, String>>,
@@ -195,6 +207,7 @@ pub(crate) fn load(store: Option<PathBuf>, dir: Option<PathBuf>, this_machine: b
         store,
         save_error: None,
         hosting: None,
+        tailnet: None,
         pairing: None,
         pairing_id: None,
         pairings: 0,
@@ -240,6 +253,23 @@ impl Remote {
 
     pub fn pairing(&self) -> Option<&Result<Pairing, String>> {
         self.pairing.as_ref()
+    }
+
+    /// The device asking to pair, while it waits for an answer.
+    pub fn pairing_request(&self) -> Option<&PairingRequest> {
+        self.hosting.as_ref()?.request.as_ref()
+    }
+
+    /// Where the tailnet reaches this machine's server, while it listens
+    /// there.
+    pub fn tailnet(&self) -> Option<&Tailnet> {
+        self.tailnet.as_ref()
+    }
+
+    /// The code this computer shows while another machine's owner confirms
+    /// it, during an add.
+    pub fn confirming(&self) -> Option<&str> {
+        self.machines.confirming.as_deref()
     }
 
     pub fn devices(&self) -> &[Device] {
@@ -344,6 +374,7 @@ pub(crate) fn this_machine_lost(cx: &mut App) {
     }
     let remote = cx.global_mut::<Remote>();
     remote.hosting = None;
+    remote.tailnet = None;
     if remote.pairing_id.take().is_some() {
         remote.pairing = None;
     }
@@ -359,7 +390,21 @@ pub(crate) fn heard_from_this_machine(message: &Value, cx: &mut App) -> bool {
     let id = message["id"].as_str();
     let asked = id.is_some() && id == remote.pairing_id.as_deref();
     match message["type"].as_str() {
-        Some("hosting") => remote.hosting = wire::parse_hosting(message),
+        Some("hosting") => {
+            remote.hosting = wire::parse_hosting(message);
+            let address = remote
+                .hosting
+                .as_ref()
+                .and_then(|hosting| hosting.tailnet.as_deref())
+                .and_then(|address| TailnetAddress::parse(address).ok())
+                .map(|address| address.to_url());
+            if remote.tailnet.as_ref().map(|shown| &shown.address) != address.as_ref() {
+                remote.tailnet = address.and_then(|address| {
+                    let qr = Rc::new(Qr::new(&address)?);
+                    Some(Tailnet { address, qr })
+                });
+            }
+        }
         Some("devices") => {
             remote.devices = wire::parse_devices(message);
             remote.devices_error = None;
@@ -411,6 +456,24 @@ pub fn new_pairing(cx: &mut App) {
         let remote = cx.global_mut::<Remote>();
         remote.pairing_id = None;
         remote.pairing = Some(Err(error));
+    }
+    cx.refresh_windows();
+}
+
+/// Confirm (`confirmed`) or deny the device with public key `key` asking to
+/// pair: the server admits or refuses it, and every app on this machine
+/// hears the `hosting` that follows.
+pub fn decide(key: &str, confirmed: bool, cx: &mut App) {
+    if !cx.has_global::<Remote>() {
+        return;
+    }
+    let message = if confirmed {
+        wire::confirm(key)
+    } else {
+        wire::deny(key)
+    };
+    if let Err(error) = machines::tell_this_machine(&message, cx) {
+        cx.global_mut::<Remote>().devices_error = Some(error);
     }
     cx.refresh_windows();
 }

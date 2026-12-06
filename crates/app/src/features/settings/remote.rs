@@ -1,8 +1,8 @@
 //! Remote access: this machine as a host (on or off, where it listens and
-//! the address other machines reach it by), its pairing code and its paired
-//! devices; and the other machines this computer reaches. Listening,
-//! pairing, revoking and keeping machines connected are
-//! `features::remote`'s.
+//! the address other machines reach it by), its pairing code, the device
+//! asking to pair and its paired devices; its tailnet address as a QR; and
+//! the other machines this computer reaches. Listening, pairing, revoking
+//! and keeping machines connected are `features::remote`'s.
 
 use gentle_core::remote_host::{RemoteHost, parse_listen, parse_port, parse_reach};
 use gpui_kit::assets::IconName;
@@ -312,6 +312,7 @@ impl SettingsView {
                 "Switch this machine on as a host to pair a device."
             }));
         };
+        let asking = state.pairing_request().map(pairing_request);
         let shown = state.pairing();
         let code: AnyElement = match shown {
             None => div().into_any_element(),
@@ -365,7 +366,8 @@ impl SettingsView {
                             )
                             .child(div().text_xs().text_color(ui::faint()).child(format!(
                                 "Valid for {} minutes and works once. A new code replaces \
-                                 this one.",
+                                 this one. The device then shows a short code: you confirm \
+                                 it here.",
                                 pi_rpc::remote::CODE_LIFETIME.as_secs() / 60
                             ))),
                     )
@@ -373,6 +375,7 @@ impl SettingsView {
             }
         };
         section
+            .children(asking)
             .child(
                 h_flex().child(
                     Button::new("remote-new-code")
@@ -388,6 +391,64 @@ impl SettingsView {
                 ),
             )
             .child(code)
+    }
+
+    /// Where the tailnet reaches this machine's server, as a QR another of
+    /// the owner's devices scans; only while it listens there.
+    pub(super) fn remote_tailnet_section(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let tailnet = remote::get(cx)?.tailnet()?;
+        let address = tailnet.address.clone();
+        Some(
+            section(IconName::Globe, "Tailnet").child(
+                h_flex()
+                    .gap_4()
+                    .flex_wrap()
+                    .items_start()
+                    .child(qr::view(tailnet.qr.clone(), rems(184. / 16.)))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(rems(200. / 16.))
+                            .gap_2()
+                            .child(div().text_xs().text_color(ui::muted()).child(
+                                "This machine's server listens on your tailnet. Scan the \
+                                 code on another device, or add the address under Machines \
+                                 there: it holds only the address, no code or key. The \
+                                 other device must be on the same tailnet, signed in as \
+                                 this machine's owner.",
+                            ))
+                            .child(
+                                div()
+                                    .id("remote-tailnet-address")
+                                    .p_2()
+                                    .rounded_md()
+                                    .bg(ui::well())
+                                    .text_size(ui::code_rems(12.))
+                                    .font_family(ui::mono())
+                                    .text_color(ui::fg())
+                                    .child(address.clone()),
+                            )
+                            .child(
+                                h_flex().child(
+                                    Button::new("remote-copy-tailnet")
+                                        .ghost()
+                                        .small()
+                                        .icon(Icon::new(IconName::Copy))
+                                        .label("Copy address")
+                                        .on_click(move |_, window, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                address.clone(),
+                                            ));
+                                            window.push_notification(
+                                                Notification::success("Copied to the clipboard."),
+                                                cx,
+                                            );
+                                        }),
+                                ),
+                            ),
+                    ),
+            ),
+        )
     }
 
     pub(super) fn remote_devices_section(&self, cx: &mut Context<Self>) -> Div {
@@ -507,6 +568,17 @@ impl SettingsView {
             .collect();
         let adding = state.adding_machine();
         let via = state.add_via();
+        // While the other machine's owner confirms this computer.
+        let confirming = state.confirming().map(|code| {
+            status_line(
+                IconName::Smartphone,
+                ui::muted(),
+                format!(
+                    "This computer shows {code}. Waiting for the other machine's owner to \
+                     confirm it there, once they see the same code."
+                ),
+            )
+        });
         // The last add's outcome, under the form it came from.
         let outcome = state
             .add_machine_error()
@@ -559,6 +631,7 @@ impl SettingsView {
                         .on_click(cx.listener(|this, _, _, cx| this.add_machine(cx))),
                 ),
             )
+            .children(confirming)
             .children(link_outcome)
             .child(self.machine_input("Server address", &self.remote.machine_server))
             .child(
@@ -804,6 +877,55 @@ fn session_row(
             .on_click(move |_, window, cx| {
                 window.dispatch_action(Box::new(remote::OpenSession(at.clone())), cx)
             }),
+        )
+}
+
+/// A device asking to pair: its name, the code it shows, and Confirm or
+/// Deny, which never yield.
+fn pairing_request(request: &pi_rpc::remote::PairingRequest) -> Div {
+    let (confirm, deny) = (request.key.clone(), request.key.clone());
+    v_flex()
+        .mt_3()
+        .p_3()
+        .gap_2()
+        .rounded_lg()
+        .bg(ui::well())
+        .child(
+            div()
+                .text_sm()
+                .text_color(ui::fg())
+                .child(format!("{} asks to pair with this machine.", request.name)),
+        )
+        .child(
+            div()
+                .font_family(ui::mono())
+                .text_size(ui::code_rems(20.))
+                .text_color(ui::fg())
+                .child(request.code.clone()),
+        )
+        .child(div().text_xs().text_color(ui::muted()).child(
+            "Confirm only if the device you are pairing shows this same code. Otherwise \
+             deny it: someone else has the link.",
+        ))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("remote-confirm-device")
+                        .primary()
+                        .small()
+                        .icon(Icon::new(IconName::Check))
+                        .label("Confirm")
+                        .on_click(move |_, _, cx| remote::decide(&confirm, true, cx)),
+                )
+                .child(
+                    Button::new("remote-deny-device")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::X))
+                        .label("Deny")
+                        .on_click(move |_, _, cx| remote::decide(&deny, false, cx)),
+                ),
         )
 }
 

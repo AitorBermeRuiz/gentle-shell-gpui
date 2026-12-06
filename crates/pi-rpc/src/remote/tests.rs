@@ -42,10 +42,76 @@ fn start(dir: &Path) -> (Arc<Host>, Listener) {
     start_with(dir, LIMITS)
 }
 
+/// A host whose owner confirms every device that asks to pair.
 fn start_with(dir: &Path, limits: Limits) -> (Arc<Host>, Listener) {
+    let (host, listener) = start_asking(dir, limits);
+    confirm_every_device(&host, &listener);
+    (host, listener)
+}
+
+/// Confirm each device that asks `host` to pair through `listener`.
+fn confirm_every_device(host: &Arc<Host>, listener: &Listener) {
+    let (owner, requests) = (host.clone(), listener.requests());
+    std::thread::spawn(move || {
+        while requests.recv_blocking().is_ok() {
+            if let Some(request) = owner.request() {
+                owner.decide(&request.key, true);
+            }
+        }
+    });
+}
+
+/// A host whose owner confirms or declines by hand ([`Host::decide`]).
+fn start_asking(dir: &Path, limits: Limits) -> (Arc<Host>, Listener) {
     let host = Host::open_with(dir, limits).unwrap();
     let listener = host.listen("127.0.0.1:0".parse().unwrap()).unwrap();
     (host, listener)
+}
+
+/// Pair, not looking at the code the device would show.
+fn pair(link: &PairingLink, name: &str, identity: &Identity) -> anyhow::Result<Connection> {
+    super::pair(link, name, identity, |_| {})
+}
+
+/// Start pairing `identity` with `link` on its own thread: the code the
+/// device shows comes on the first receiver, the outcome on the second.
+fn pair_in_background(
+    link: &PairingLink,
+    name: &str,
+    identity: &Identity,
+) -> (
+    std::sync::mpsc::Receiver<String>,
+    std::sync::mpsc::Receiver<anyhow::Result<Connection>>,
+) {
+    let (shown, code) = std::sync::mpsc::channel();
+    let (done, outcome) = std::sync::mpsc::channel();
+    let (link, name, identity) = (link.clone(), name.to_string(), identity.clone());
+    std::thread::spawn(move || {
+        let paired = super::pair(&link, &name, &identity, move |code| {
+            let _ = shown.send(code.to_string());
+        });
+        let _ = done.send(paired);
+    });
+    (code, outcome)
+}
+
+/// Whether `listener` says, within ten seconds, that a pairing request
+/// came or ended.
+fn request_changed(listener: &Listener) -> bool {
+    let requests = listener.requests();
+    let (done, changed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(requests.recv_blocking().is_ok());
+    });
+    changed
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap_or(false)
+}
+
+/// The request waiting on `host`, once `listener` says one came.
+fn asked(host: &Host, listener: &Listener) -> PairingRequest {
+    assert!(request_changed(listener), "no device asked to pair");
+    host.request().expect("a device asks to pair")
 }
 
 fn link(host: &Host, listener: &Listener, issued: SystemTime) -> PairingLink {
@@ -349,6 +415,111 @@ fn pairing_with_a_valid_code_lists_the_device_and_reconnects_without_a_code() {
     let served = listener.connections().recv_blocking().unwrap();
     assert_eq!(served.peer_key(), phone.public_key());
     assert_eq!(host.devices().unwrap(), devices);
+}
+
+#[test]
+fn a_device_is_paired_once_the_owner_confirms_the_code_it_shows() {
+    let temp = TempDir::new("confirm");
+    let (host, listener) = start_asking(&temp.join("host"), LIMITS);
+    let phone = device(&temp, "phone");
+    let (code, outcome) =
+        pair_in_background(&link(&host, &listener, SystemTime::now()), "Phone", &phone);
+
+    // The owner sees who asks and the code it shows; nothing is listed yet.
+    let request = asked(&host, &listener);
+    let shown = code.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(
+        request,
+        PairingRequest {
+            name: "Phone".into(),
+            key: phone.public_key(),
+            code: shown.clone(),
+        }
+    );
+    assert!(pairing::valid_confirmation_code(&shown), "{shown:?}");
+    assert!(host.devices().unwrap().is_empty());
+    assert!(
+        outcome.try_recv().is_err(),
+        "paired before the owner confirmed"
+    );
+
+    // Only the key that asks can be confirmed.
+    assert!(!host.decide(&device(&temp, "other").public_key(), true));
+    assert!(host.decide(&phone.public_key(), true));
+    let client = outcome
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    assert_eq!(client.peer_key(), host.identity().public_key());
+    let listed = host.devices().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (listed[0].name.as_str(), listed[0].key.as_str()),
+        ("Phone", phone.public_key().as_str())
+    );
+    assert_eq!(
+        listener.connections().recv_blocking().unwrap().peer_key(),
+        phone.public_key()
+    );
+    // Answered, it is no longer asked about.
+    assert_eq!(host.request(), None);
+    assert!(!host.decide(&phone.public_key(), true));
+    assert!(request_changed(&listener));
+}
+
+#[test]
+fn a_declined_device_is_refused_and_its_code_is_spent() {
+    let temp = TempDir::new("decline");
+    let (host, listener) = start_asking(&temp.join("host"), LIMITS);
+    let phone = device(&temp, "phone");
+    let code = link(&host, &listener, SystemTime::now());
+    let (_, outcome) = pair_in_background(&code, "Phone", &phone);
+    let request = asked(&host, &listener);
+    assert!(host.decide(&request.key, false));
+    let error = error_text(outcome.recv_timeout(Duration::from_secs(10)).unwrap());
+    assert!(error.contains("declined"), "{error}");
+    assert!(host.devices().unwrap().is_empty());
+    assert_eq!(host.request(), None);
+
+    // The link paired nobody, and can't be used again.
+    let error = error_text(pair(&code, "Phone", &phone));
+    assert!(error.contains("pairing code"), "{error}");
+    assert!(host.devices().unwrap().is_empty());
+}
+
+#[test]
+fn a_request_nobody_answers_ends_refused() {
+    let temp = TempDir::new("unanswered");
+    let limits = Limits {
+        confirm_lifetime: Duration::from_millis(300),
+        ..LIMITS
+    };
+    let (host, listener) = start_asking(&temp.join("host"), limits);
+    let phone = device(&temp, "phone");
+    let error = error_text(pair(
+        &link(&host, &listener, SystemTime::now()),
+        "Phone",
+        &phone,
+    ));
+    assert!(error.contains("in time"), "{error}");
+    assert_eq!(host.request(), None);
+    assert!(host.devices().unwrap().is_empty());
+}
+
+#[test]
+fn a_device_waiting_when_the_host_stops_listening_is_refused() {
+    let temp = TempDir::new("withdrawn");
+    let (host, listener) = start_asking(&temp.join("host"), LIMITS);
+    let phone = device(&temp, "phone");
+    let (_, outcome) =
+        pair_in_background(&link(&host, &listener, SystemTime::now()), "Phone", &phone);
+    let request = asked(&host, &listener);
+    drop(listener);
+    let error = error_text(outcome.recv_timeout(Duration::from_secs(10)).unwrap());
+    assert!(error.contains("stopped listening"), "{error}");
+    assert_eq!(host.request(), None);
+    assert!(!host.decide(&request.key, true));
+    assert!(host.devices().unwrap().is_empty());
 }
 
 #[test]
@@ -998,6 +1169,7 @@ fn one_address_cannot_hold_every_authentication_slot() {
     let host = Host::open(&temp.join("host")).unwrap();
     // Dual stack: IPv4 peers arrive as IPv4-mapped addresses.
     let listener = host.listen("[::]:0".parse().unwrap()).unwrap();
+    confirm_every_device(&host, &listener);
     let port = listener.local_addr().port();
     let idle: Vec<TcpStream> = (0..MAX_AUTHENTICATING)
         .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
@@ -1281,6 +1453,7 @@ fn the_first_line_is_bounded_before_authentication() {
 
     let mut session = raw_session(&host, &listener, &phone);
     session.send_bytes(&request(4096)).unwrap();
+    assert_eq!(session.receive_line().unwrap()["type"], "confirming");
     assert_eq!(session.receive_line().unwrap()["type"], "paired");
     assert_eq!(host.devices().unwrap().len(), 1);
 }

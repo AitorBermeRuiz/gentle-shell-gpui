@@ -12,13 +12,16 @@
 //! signature, which the provider verifies. The client accepts only the pinned
 //! host key. The host accepts a device in its list, or an unknown key whose
 //! first message is a pairing request with the current one-time code
-//! ([`Host::pairing_link`]); that device is then added and the code spent.
+//! ([`Host::pairing_link`]): the code is spent, the device shows a short code
+//! the host sends it, and it is added once the host's owner, seeing the same
+//! code next to its name ([`Host::request`]), confirms it ([`Host::decide`]).
 //!
 //! After TLS, both ends exchange one JSON object per line. The first lines
 //! form the authentication exchange, bounded in size and in time:
 //!
-//! - `{"type":"pair","code":"…","name":"…"}` → `{"type":"paired"}` (pairing
-//!   only), then
+//! - `{"type":"pair","code":"…","name":"…"}` → `{"type":"confirming","code":"123 456"}`,
+//!   then, once the owner confirms, `{"type":"paired"}` (pairing only; a
+//!   device already paired gets `paired` at once), then
 //! - `{"type":"hello","version":1}` → `{"type":"hello","version":1}`.
 //!
 //! A peer whose first message is well formed but not allowed gets
@@ -53,9 +56,9 @@ mod tls;
 pub use client::{Unreachable, connect, pair};
 pub use connection::{Connection, Stream};
 pub use devices::Device;
-pub use host::{Host, Listener};
+pub use host::{Host, Listener, PairingRequest};
 pub use identity::Identity;
-pub use pairing::{CODE_LIFETIME, PairingLink};
+pub use pairing::{CODE_LIFETIME, CONFIRM_LIFETIME, PairingLink};
 pub use session::{RECONNECTING, RESOLVED, RemoteSession, SNAPSHOT};
 
 use std::io::Write as _;
@@ -93,6 +96,7 @@ const MAX_QUEUED_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Clone, Copy, Debug)]
 struct Limits {
     auth_deadline: Duration,
+    confirm_lifetime: Duration,
     ping_interval: Duration,
     silence_limit: Duration,
     line_limit: usize,
@@ -101,6 +105,7 @@ struct Limits {
 
 const LIMITS: Limits = Limits {
     auth_deadline: AUTH_DEADLINE,
+    confirm_lifetime: CONFIRM_LIFETIME,
     ping_interval: PING_INTERVAL,
     silence_limit: SILENCE_LIMIT,
     line_limit: LINE_LIMIT,

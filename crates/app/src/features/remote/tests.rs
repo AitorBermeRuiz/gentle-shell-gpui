@@ -2,13 +2,14 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
 use gentle_core::remote_host::RemoteHost;
+use gentle_core::remote_machines::ServerAddress;
 use gpui_kit::TestAppContext;
-use pi_rpc::remote::Device;
 use pi_rpc::remote::relay::{self as wire, HostSetting, Hosting};
+use pi_rpc::remote::{Device, PairingRequest};
 use serde_json::json;
 
 // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
-use super::{KEY, get, heard_from_this_machine, listening, load, set};
+use super::{KEY, decide, get, heard_from_this_machine, listening, load, set};
 use crate::shared::themes;
 
 mod machines;
@@ -70,7 +71,11 @@ fn hear(message: serde_json::Value, cx: &mut TestAppContext) -> bool {
 
 /// The server says it listens as `setting` asks, or why not.
 fn hosting(setting: &RemoteHost, error: Option<&str>) -> serde_json::Value {
-    wire::hosting(&Hosting {
+    wire::hosting(&listening_as(setting, error))
+}
+
+fn listening_as(setting: &RemoteHost, error: Option<&str>) -> Hosting {
+    Hosting {
         setting: HostSetting {
             enabled: setting.enabled,
             address: setting.listen,
@@ -78,7 +83,9 @@ fn hosting(setting: &RemoteHost, error: Option<&str>) -> serde_json::Value {
         },
         listening: (setting.enabled && error.is_none()).then(|| setting.socket_addr()),
         error: error.map(str::to_string),
-    })
+        request: None,
+        tailnet: None,
+    }
 }
 
 /// The relay tags the generative UI's events and routes their outcome by
@@ -215,6 +222,76 @@ fn only_the_code_asked_for_last_shows(cx: &mut TestAppContext) {
         Some(Err(why)) => assert_eq!(why, "the pairing host isn't listening"),
         _ => panic!("no reason shown"),
     });
+}
+
+#[gpui_kit::test]
+fn a_device_asking_to_pair_shows_with_its_code_until_answered(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("asking");
+    scratch.start(cx);
+    let port = free_port();
+    cx.update(|cx| set(on(port), cx));
+    let request = PairingRequest {
+        name: "Phone".into(),
+        key: "phone-key".into(),
+        code: "123 456".into(),
+    };
+    assert!(hear(
+        wire::hosting(&Hosting {
+            request: Some(request.clone()),
+            ..listening_as(&on(port), None)
+        }),
+        cx
+    ));
+    cx.update(|cx| assert_eq!(get(cx).unwrap().pairing_request(), Some(&request)));
+
+    // Answering needs this machine's server; without it, it says so.
+    cx.update(|cx| decide(&request.key, true, cx));
+    cx.update(|cx| {
+        assert!(
+            get(cx)
+                .unwrap()
+                .devices_error()
+                .is_some_and(|e| e.contains("gentle-shell-server")),
+        )
+    });
+
+    // Answered (here or anywhere on this machine), it goes.
+    assert!(hear(hosting(&on(port), None), cx));
+    cx.update(|cx| assert_eq!(get(cx).unwrap().pairing_request(), None));
+}
+
+#[gpui_kit::test]
+fn the_tailnet_address_shows_as_a_qr_and_adds_as_a_server(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("tailnet-qr");
+    scratch.start(cx);
+    let port = free_port();
+    cx.update(|cx| set(on(port), cx));
+    cx.update(|cx| assert!(get(cx).unwrap().tailnet().is_none()));
+    let address = "tailscale://box.tail1234.ts.net:47471";
+    assert!(hear(
+        wire::hosting(&Hosting {
+            tailnet: Some(address.into()),
+            ..listening_as(&on(port), None)
+        }),
+        cx
+    ));
+    // Only the address: no code, no key.
+    let shown = cx.update(|cx| get(cx).unwrap().tailnet().map(|t| t.address.clone()));
+    assert_eq!(shown.as_deref(), Some(address));
+
+    // What the other device scans is what Machines adds.
+    let added = ServerAddress::parse(address).unwrap().machine();
+    assert_eq!(added.tailnet().unwrap().to_url(), address);
+
+    // Something that isn't a tailnet address shows nothing.
+    assert!(hear(
+        wire::hosting(&Hosting {
+            tailnet: Some("https://box".into()),
+            ..listening_as(&on(port), None)
+        }),
+        cx
+    ));
+    cx.update(|cx| assert!(get(cx).unwrap().tailnet().is_none()));
 }
 
 #[gpui_kit::test]

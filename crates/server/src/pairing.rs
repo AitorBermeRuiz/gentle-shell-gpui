@@ -1,6 +1,8 @@
 //! The server's pairing host, which a device without SSH (a phone) reaches
 //! it by: TLS with pinned keys and one-time pairing codes
-//! (`pi_rpc::remote::Host`), as the app's window used to host. Its identity
+//! (`pi_rpc::remote::Host`), as the app's window used to host. A device that
+//! presents a code waits until the owner, on this machine, confirms it after
+//! checking it shows the same short code ([`Pairing::decide`]). Its identity
 //! and paired devices live in `<server state>/host`; whether it listens,
 //! and where, in `<server state>/host.json`, so it listens again when the
 //! server starts. Only a client on this machine changes it (the app's
@@ -14,6 +16,13 @@ use std::time::SystemTime;
 use pi_rpc::remote::relay::{HostSetting, Hosting};
 use pi_rpc::remote::{Connection, Device, Host, Listener};
 use serde_json::Value;
+
+/// What a new listener delivers: the devices that authenticate, and a
+/// signal each time a device asks to pair or that request ends.
+pub type Incoming = (
+    async_channel::Receiver<Connection>,
+    async_channel::Receiver<()>,
+);
 
 /// The port it listens on unless told otherwise (the app's default too).
 const DEFAULT_PORT: u16 = 47470;
@@ -59,6 +68,8 @@ impl Pairing {
             setting: self.setting,
             listening: self.listener.as_ref().map(Listener::local_addr),
             error: self.error.clone(),
+            request: self.host.as_ref().and_then(|host| host.request()),
+            tailnet: None,
         }
     }
 
@@ -74,12 +85,9 @@ impl Pairing {
     /// Listen as `setting` says (saving it), or as the saved one does when
     /// `None`. A code minted before can no longer pair: it may carry an old
     /// address or port. The same setting while listening keeps the
-    /// listener and the devices connected. The devices that authenticate
-    /// on a new listener come on the receiver.
-    pub fn apply(
-        &mut self,
-        setting: Option<HostSetting>,
-    ) -> Option<async_channel::Receiver<Connection>> {
+    /// listener and the devices connected. What a new listener delivers
+    /// comes on the receivers; a device it had asking to pair is refused.
+    pub fn apply(&mut self, setting: Option<HostSetting>) -> Option<Incoming> {
         self.retire_code();
         if let Some(setting) = setting {
             if setting == self.setting && self.listener.is_some() {
@@ -102,9 +110,9 @@ impl Pairing {
         {
             Ok(listener) => {
                 eprintln!("pairing host listening on {}", listener.local_addr());
-                let connections = listener.connections();
+                let incoming = (listener.connections(), listener.requests());
                 self.listener = Some(listener);
-                Some(connections)
+                Some(incoming)
             }
             Err(error) => {
                 eprintln!("the pairing host could not listen: {error}");
@@ -133,6 +141,19 @@ impl Pairing {
             return Ok(Vec::new());
         }
         self.host()?.devices().map_err(|err| format!("{err:#}"))
+    }
+
+    /// Confirm (`confirmed`) or deny the device with `key` asking to pair.
+    pub fn decide(&mut self, key: &str, confirmed: bool) -> Result<(), String> {
+        let asked = self
+            .host
+            .as_ref()
+            .is_some_and(|host| host.decide(key, confirmed));
+        if asked {
+            Ok(())
+        } else {
+            Err("no device is asking to pair with that key".into())
+        }
     }
 
     /// Forget the device with `key`: its connections close.

@@ -1,6 +1,7 @@
 //! The machines this computer reaches. Each one is added from the pairing
 //! link its host shows (Configuration → Remote access → Machines): this
-//! computer pairs with it under the name the person gives, pins its key and
+//! computer pairs with it under the name the person gives, showing the code
+//! that host's owner confirms it by, pins its key and
 //! saves it in `<remote>/machines.json` (`gentle_core::remote_machines`),
 //! next to `identity.key`, the key this computer is known by as a host and
 //! as a device alike. Or it is added by its SSH or tailnet address, when it
@@ -112,6 +113,9 @@ pub(super) struct Machines {
     pub(super) added: Option<String>,
     /// Counts adds that worked, so a form can clear its field once.
     pub(super) adds: u64,
+    /// The code this computer shows while the machine being added from a
+    /// link waits for its owner to confirm it.
+    pub(super) confirming: Option<String>,
     /// This computer's key, read on first use.
     identity: Option<Identity>,
     /// Numbers `open` requests.
@@ -132,6 +136,7 @@ impl Machines {
             add_via: AddVia::Link,
             added: None,
             adds: 0,
+            confirming: None,
             identity: None,
             opens: 0,
             _adding: Task::ready(()),
@@ -780,10 +785,29 @@ pub fn add(link: &str, device: &str, cx: &mut App) {
     };
     machines.adding = true;
     machines.add_error = None;
+    // The code the other machine's owner checks, shown here while they do.
+    let (show, shown) = async_channel::bounded::<String>(1);
+    cx.spawn(async move |cx| {
+        if let Ok(code) = shown.recv().await {
+            cx.update(|cx| {
+                let machines = &mut cx.global_mut::<Remote>().machines;
+                if machines.adding {
+                    machines.confirming = Some(code);
+                }
+                cx.refresh_windows();
+            });
+        }
+    })
+    .detach();
     let pairing = cx.spawn(async move |cx| {
         let paired = {
             let (link, identity) = (link.clone(), identity.clone());
-            on_own_thread(move || pi_rpc::remote::pair(&link, &device, &identity)).await
+            on_own_thread(move || {
+                pi_rpc::remote::pair(&link, &device, &identity, |code| {
+                    let _ = show.try_send(code.to_string());
+                })
+            })
+            .await
         };
         let new = Saved {
             name: link.host.clone(),
@@ -855,6 +879,7 @@ pub fn add_server(address: &str, cx: &mut App) {
 fn added(new: Saved, identity: Identity, reached: anyhow::Result<Connection>, cx: &mut App) {
     let machines = &mut cx.global_mut::<Remote>().machines;
     machines.adding = false;
+    machines.confirming = None;
     let connection = match reached {
         Ok(connection) => connection,
         Err(error) => {

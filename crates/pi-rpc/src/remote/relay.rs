@@ -49,7 +49,11 @@
 //!   sets it ([`HostSetting`]), answered `hosting`;
 //!   `{"type":"pair","id":"…","reach":"<host name>"}` mints a one-time code,
 //!   answered `pairing`; `{"type":"devices"}` and
-//!   `{"type":"revoke","key":"…"}` are answered `devices`.
+//!   `{"type":"revoke","key":"…"}` are answered `devices`;
+//!   `{"type":"confirm","key":"…"}` admits the device asking to pair (the
+//!   one `hosting` names, once the owner saw it show the same code) and
+//!   `{"type":"deny","key":"…"}` refuses it; every local client gets the
+//!   `hosting` that follows.
 //!
 //! The host sends:
 //!
@@ -259,6 +263,11 @@ pub enum DeviceMessage {
     Revoke {
         key: String,
     },
+    /// Confirm (`confirmed`) or deny the device with `key` asking to pair.
+    Decide {
+        key: String,
+        confirmed: bool,
+    },
 }
 
 /// Whether a server's pairing host listens, and where.
@@ -293,12 +302,16 @@ impl HostSetting {
 }
 
 /// How a server's pairing host stands (`hosting`): its setting, where it
-/// listens while it does, and why not when it should and can't.
+/// listens while it does, and why not when it should and can't; the device
+/// asking to pair, while one waits for the owner; and, with `--tailnet`,
+/// the address it is reached at there (`tailscale://<name>:<port>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hosting {
     pub setting: HostSetting,
     pub listening: Option<std::net::SocketAddr>,
     pub error: Option<String>,
+    pub request: Option<super::PairingRequest>,
+    pub tailnet: Option<String>,
 }
 
 impl DeviceMessage {
@@ -370,6 +383,10 @@ impl DeviceMessage {
             "devices" => Self::Devices,
             "revoke" => Self::Revoke {
                 key: id(message, "key")?,
+            },
+            "confirm" | "deny" => Self::Decide {
+                key: id(message, "key")?,
+                confirmed: kind == "confirm",
             },
             other => return Err(format!("unknown message type {other:?}")),
         })
@@ -756,21 +773,46 @@ pub fn revoke(key: &str) -> Value {
     json!({"type": "revoke", "key": key})
 }
 
+/// `confirm`, to a server: admit the device with this key asking to pair.
+pub fn confirm(key: &str) -> Value {
+    json!({"type": "confirm", "key": key})
+}
+
+/// `deny`, to a server: refuse the device with this key asking to pair.
+pub fn deny(key: &str) -> Value {
+    json!({"type": "deny", "key": key})
+}
+
 /// `hosting`, from a server.
 pub fn hosting(status: &Hosting) -> Value {
     let mut message = status.setting.to_json();
     message["type"] = json!("hosting");
     message["listening"] = json!(status.listening.map(|address| address.to_string()));
     message["error"] = json!(status.error);
+    message["request"] = json!(status.request.as_ref().map(|request| json!({
+        "name": request.name, "key": request.key, "code": request.code
+    })));
+    message["tailnet"] = json!(status.tailnet);
     message
 }
 
-/// A `hosting` message read back.
+/// A `hosting` message read back; a `request` missing any of its fields
+/// is none.
 pub fn parse_hosting(message: &Value) -> Option<Hosting> {
+    let request = &message["request"];
+    let text = |field: &str| request[field].as_str().map(str::to_string);
     Some(Hosting {
         setting: HostSetting::parse(message).ok()?,
         listening: message["listening"].as_str().and_then(|a| a.parse().ok()),
         error: message["error"].as_str().map(str::to_string),
+        request: (|| {
+            Some(super::PairingRequest {
+                name: text("name")?,
+                key: text("key")?,
+                code: text("code")?,
+            })
+        })(),
+        tailnet: message["tailnet"].as_str().map(str::to_string),
     })
 }
 
@@ -967,6 +1009,66 @@ pub fn error(message: &Value, reason: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosting_carries_the_device_asking_and_the_tailnet_address() {
+        let status = Hosting {
+            setting: HostSetting {
+                enabled: true,
+                address: "0.0.0.0".parse().unwrap(),
+                port: 47470,
+            },
+            listening: Some("0.0.0.0:47470".parse().unwrap()),
+            error: None,
+            request: Some(super::super::PairingRequest {
+                name: "Phone".into(),
+                key: "key".into(),
+                code: "123 456".into(),
+            }),
+            tailnet: Some("tailscale://box.tail1234.ts.net:47471".into()),
+        };
+        let sent = hosting(&status);
+        assert_eq!(
+            sent["request"],
+            json!({"name": "Phone", "key": "key", "code": "123 456"})
+        );
+        assert_eq!(sent["tailnet"], "tailscale://box.tail1234.ts.net:47471");
+        assert_eq!(parse_hosting(&sent), Some(status.clone()));
+
+        let quiet = Hosting {
+            request: None,
+            tailnet: None,
+            ..status
+        };
+        let sent = hosting(&quiet);
+        assert_eq!(
+            (&sent["request"], &sent["tailnet"]),
+            (&json!(null), &json!(null))
+        );
+        assert_eq!(parse_hosting(&sent), Some(quiet));
+    }
+
+    #[test]
+    fn the_owner_confirms_or_denies_a_device_by_its_key() {
+        let Ok(DeviceMessage::Decide { key, confirmed }) = DeviceMessage::parse(&confirm("k"))
+        else {
+            panic!("confirm is a decision");
+        };
+        assert_eq!((key.as_str(), confirmed), ("k", true));
+        let Ok(DeviceMessage::Decide { key, confirmed }) = DeviceMessage::parse(&deny("k")) else {
+            panic!("deny is a decision");
+        };
+        assert_eq!((key.as_str(), confirmed), ("k", false));
+        assert_eq!(confirm("k"), json!({"type": "confirm", "key": "k"}));
+        assert_eq!(deny("k"), json!({"type": "deny", "key": "k"}));
+        for bad in [
+            json!({"type": "confirm"}),
+            json!({"type": "deny", "key": ""}),
+            json!({"type": "confirm", "key": 7}),
+        ] {
+            assert!(DeviceMessage::parse(&bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn browse_takes_an_optional_path_and_folder_round_trips() {

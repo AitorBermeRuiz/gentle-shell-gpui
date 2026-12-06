@@ -1,6 +1,7 @@
 //! The device side: pair with a host from its link, or reach a host already
 //! paired. Both pin the host key and finish with `hello`.
 
+use super::pairing::valid_confirmation_code;
 use super::tls::Handshake;
 use super::{Connection, Identity, LIMITS, PROTOCOL_VERSION, PairingLink};
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -20,11 +21,28 @@ impl std::fmt::Display for Unreachable {
 }
 
 /// Pair `identity` with the host in `link` under the device name `name`,
-/// spending the link's code, and return the authenticated connection.
-pub fn pair(link: &PairingLink, name: &str, identity: &Identity) -> Result<Connection> {
+/// spending the link's code, and return the authenticated connection. While
+/// the host's owner confirms this device, `show` gets the code it is to
+/// show, the one the owner sees next to its name.
+pub fn pair(
+    link: &PairingLink,
+    name: &str,
+    identity: &Identity,
+    show: impl FnOnce(&str),
+) -> Result<Connection> {
     let mut session = open(&link.host, link.port, &link.fingerprint, identity)?;
     session.send(&json!({"type": "pair", "code": link.code, "name": name}))?;
-    expect(&session.receive_line()?, "paired")?;
+    let mut reply = session.receive_line()?;
+    if reply["type"] == "confirming" {
+        let code = reply["code"]
+            .as_str()
+            .filter(|code| valid_confirmation_code(code))
+            .context("the host sent no code to show")?;
+        show(code);
+        session.extend(Instant::now() + LIMITS.confirm_lifetime + LIMITS.auth_deadline);
+        reply = session.receive_line()?;
+    }
+    expect(&reply, "paired")?;
     hello(session)
 }
 
