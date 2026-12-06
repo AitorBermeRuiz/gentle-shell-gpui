@@ -5,6 +5,7 @@
 //!
 //! Views use these instead of ad-hoc colors so every screen looks alike.
 
+use crate::shared::button::ActionButton;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
@@ -103,7 +104,8 @@ impl Palette {
         let clear = glass.transparency.clamp(0., 1.);
         let opacity = glass.opacity.clamp(0., 1.);
         let fade = |solid: f32, floor: f32| solid - (solid - floor) * clear;
-        let opaque = t.solid || t.oled;
+        let opaque =
+            gentle_core::glass::opaque(t.solid || t.oled, clear, cfg!(target_os = "windows"));
         // Cards lean toward the text color with a hint of the accent.
         let tint = mix(t.fg, t.accent, 0.6);
         let tinted = |amount: f32| mix(t.bg, tint, amount);
@@ -353,14 +355,26 @@ pub fn backdrop() -> Hsla {
     themes::palette(|p| p.backdrop)
 }
 
-/// The monospace family the app uses when the user hasn't chosen one.
-const DEFAULT_MONO: &str = if cfg!(target_os = "macos") {
-    "Menlo"
+/// The monospace families the app uses when the user hasn't chosen one: the
+/// first installed, else the first (Linux distributions ship different ones,
+/// and a missing family makes the text system fall back to a proportional
+/// font).
+const DEFAULT_MONO_CANDIDATES: &[&str] = if cfg!(target_os = "macos") {
+    &["Menlo"]
 } else if cfg!(target_os = "windows") {
-    "Consolas"
+    &["Consolas"]
 } else {
-    "DejaVu Sans Mono"
+    &[
+        "DejaVu Sans Mono",
+        "Noto Sans Mono",
+        "Adwaita Mono",
+        "Liberation Mono",
+    ]
 };
+
+/// The default monospace family, resolved once by `apply_theme` against the
+/// installed fonts.
+static DEFAULT_MONO: OnceLock<SharedString> = OnceLock::new();
 
 /// The kit's default interface and monospace families.
 static KIT_FAMILIES: OnceLock<(SharedString, SharedString)> = OnceLock::new();
@@ -416,8 +430,24 @@ fn chosen_or_default(slot: &RwLock<Option<SharedString>>) -> SharedString {
         .unwrap_or_else(default_mono)
 }
 
+/// The monospace family used when none is chosen (see `DEFAULT_MONO_CANDIDATES`).
 pub(crate) fn default_mono() -> SharedString {
-    SharedString::new_static(DEFAULT_MONO)
+    DEFAULT_MONO
+        .get()
+        .cloned()
+        .unwrap_or_else(|| SharedString::new_static(DEFAULT_MONO_CANDIDATES[0]))
+}
+
+/// The first installed default candidate; a single candidate needs no font
+/// list (macOS and Windows always ship theirs).
+fn resolve_default_mono(cx: &App) -> SharedString {
+    match DEFAULT_MONO_CANDIDATES {
+        [only] => SharedString::new_static(only),
+        candidates => {
+            let names = cx.text_system().all_font_names();
+            SharedString::from(gentle_core::fonts::first_installed(candidates, &names).to_string())
+        }
+    }
 }
 
 /// The kit's interface family before any app font override.
@@ -454,6 +484,7 @@ pub fn apply_theme(cx: &mut App) {
     let p = themes::palette(|p| *p);
     let scale = f32::from(cx.global::<themes::Themes>().interface_size) / 100.;
     let fonts = cx.global::<themes::Themes>().fonts.clone();
+    DEFAULT_MONO.get_or_init(|| resolve_default_mono(cx));
     store_font(&CODE_FONT, fonts.code.clone());
     store_font(&TERMINAL_FONT, fonts.terminal_family().cloned());
     use themes::FontSlot;
@@ -557,6 +588,19 @@ pub fn apply_theme(cx: &mut App) {
         theme.radius = px(8. * scale);
         theme.radius_lg = px(12. * scale);
     });
+    // Windows only: the acrylic blur comes and goes with what shows through
+    // (`themes::window_background`). After this update, so a window being
+    // updated now (Configuration's) is reached too.
+    if cfg!(target_os = "windows") {
+        let background = themes::window_background();
+        cx.defer(move |cx| {
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, _| {
+                    window.set_background_appearance(background)
+                });
+            }
+        });
+    }
 }
 
 // ── Building blocks ────────────────────────────────────────────────────────
@@ -631,15 +675,54 @@ pub fn scrollbar(handle: &gpui_kit::ScrollHandle) -> gpui_kit::component::scroll
         })
 }
 
-/// "Press ⌃C again to close" (`Ctrl+C` off macOS) for a double Ctrl+C's
-/// window: [`press_again_hint`].
-pub fn close_hint(id: u64, font: SharedString) -> impl IntoElement {
-    let chord = if cfg!(target_os = "macos") {
-        "⌃C"
-    } else {
-        "Ctrl+C"
-    };
-    press_again_hint(id, format!("Press {chord} again to close").into(), font)
+/// A scroll area under the window's scrollbar, for an area that keeps no
+/// scroll handle of its own: in place of `overflow_y_scroll()` /
+/// `overflow_scroll()`. An area that keeps one (a picker that scrolls to its
+/// cursor) tracks it and gets `.vertical_scrollbar(&handle)` on a
+/// `relative()` parent instead, as Engram does.
+///
+/// The bar follows the theme's [`ScrollbarMode`](gpui_kit::component::scroll::ScrollbarMode)
+/// like every other one. The edge bounce stays off: it would hold the wheel
+/// at an inner area's edge (a form in the conversation) instead of letting
+/// it scroll the area around it.
+///
+/// The area's size, flex and maximum height move to the wrapper the kit lays
+/// around it; its padding, gap and background stay on the scrolled content.
+/// One call site drawn several times under the same parent needs `.id(..)`.
+pub trait ScrollArea: gpui_kit::component::scroll::ScrollableElement + Sized {
+    #[track_caller]
+    fn scroll_y(self) -> gpui_kit::component::scroll::Scrollable<Self> {
+        self.overflow_y_scrollbar().scroll_bounce(false)
+    }
+
+    #[track_caller]
+    fn scroll_xy(self) -> gpui_kit::component::scroll::Scrollable<Self> {
+        self.overflow_scrollbar().scroll_bounce(false)
+    }
+}
+
+impl<E: gpui_kit::component::scroll::ScrollableElement> ScrollArea for E {}
+
+/// A double Ctrl+C's window ("Press ⌃C again to close"): [`press_again_hint`].
+///
+/// Its sentence is the interface's, not this helper's: [`close_hint_text`]
+/// spells it for this platform and its two callers (`session`, `terminal`)
+/// pass it in, the way they already do for [`press_again_hint`].
+pub fn close_hint(id: u64, text: SharedString, font: SharedString) -> impl IntoElement {
+    press_again_hint(id, text, font)
+}
+
+/// The close hint's sentence, spelled for this platform: `⌃C` on macOS,
+/// `Ctrl+C` where the keyboard prints Ctrl.
+pub fn close_hint_text(cx: &App) -> String {
+    crate::shared::language::text(
+        cx,
+        if cfg!(target_os = "macos") {
+            "ui.close_hint.mac"
+        } else {
+            "ui.close_hint.other"
+        },
+    )
 }
 
 /// A double press's `text` ("Press ⌃C again to close", "Press Esc again to
@@ -766,7 +849,17 @@ pub fn action_keys(
     let keys: Vec<String> = shown
         .keystrokes()
         .iter()
-        .map(|key| Kbd::format(key.as_keystroke()))
+        .map(|key| {
+            let key = key.as_keystroke();
+            let text = Kbd::format(key);
+            // The Kit names the platform key `Win` off macOS; Linux calls it
+            // Super (the command key setting can bind it).
+            if cfg!(target_os = "linux") && key.modifiers.platform {
+                text.replacen("Win", "Super", 1)
+            } else {
+                text
+            }
+        })
         .collect();
     Some(keys.join(" ").into())
 }
@@ -816,8 +909,14 @@ pub fn key_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> St
 }
 
 /// A footer legend entry: its key caps ([`kbd`] or [`key_button`]) and what
-/// they do, in `text_xs` `muted`.
-pub fn hint(keys: impl IntoIterator<Item = impl IntoElement>, label: &'static str) -> Div {
+/// they do, in `text_xs` `muted`. `label` is drawn as given, so a translated
+/// text fits: a static one passes as it is (`"close"`), a `String` from the
+/// catalog as itself.
+pub fn hint(
+    keys: impl IntoIterator<Item = impl IntoElement>,
+    label: impl Into<SharedString>,
+) -> Div {
+    let label: SharedString = label.into();
     h_flex()
         .flex_none()
         .gap_1()
@@ -999,6 +1098,40 @@ pub fn picker_row(
         })
 }
 
+/// The selected-row marker of lists and pickers.
+pub fn accent_bar() -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top(rems(6. / 16.))
+        .bottom(rems(6. / 16.))
+        .w(rems(3. / 16.))
+        .rounded_full()
+        .bg(accent())
+}
+
+/// A full-width choice row of a dialog list (an extension's select, a
+/// sign-in method): a hover surface, and the [`accent_bar`] on the keyboard
+/// cursor. The caller adds the content and the click handler.
+pub fn option_row(id: impl Into<ElementId>, selected: bool) -> Stateful<Div> {
+    use gpui_kit::InteractiveElement as _;
+    h_flex()
+        .id(id)
+        .relative()
+        .w_full()
+        .gap_3()
+        .px_3()
+        .py_2()
+        .rounded_lg()
+        .cursor_pointer()
+        .text_size(rems(13. / 16.))
+        .text_color(fg())
+        .hover(|s| s.bg(surface_hover()))
+        .when(selected, |this| {
+            this.bg(surface_hover()).child(accent_bar())
+        })
+}
+
 /// What a key means inside a hand-made popover ([`PopoverKeys`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PopoverKey {
@@ -1011,9 +1144,10 @@ enum PopoverKey {
 /// makes one each time it draws): the content's root takes focus once the
 /// popover opens, so arrows and Enter land there instead of the pane
 /// behind. A list keeps a highlighted row that starts on `start` every time
-/// the popover opens. Esc stays gpui-kit's (`PopoverContent`'s Cancel,
-/// deeper than any pane's Esc): it closes the popover only, and focus goes
-/// back where it was.
+/// the popover opens, and that the pointer moves too ([`Self::hover`]), so
+/// one row is highlighted at a time. Esc stays gpui-kit's
+/// (`PopoverContent`'s Cancel, deeper than any pane's Esc): it closes the
+/// popover only, and focus goes back where it was.
 pub struct PopoverKeys {
     state: gpui_kit::Entity<PopoverKeysState>,
     focus: gpui_kit::FocusHandle,
@@ -1059,6 +1193,23 @@ impl PopoverKeys {
     /// The highlighted row.
     pub fn cursor(&self, cx: &App) -> usize {
         self.state.read(cx).cursor
+    }
+
+    /// For row `i`'s `on_hover` (the row needs an id): the pointer entering
+    /// it moves the highlight there, so the rows draw the highlight alone and
+    /// no hover style of their own. Leaving keeps it, and ↑/↓ go on from it.
+    pub fn hover(&self, i: usize) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        let state = self.state.clone();
+        move |hovered, _, cx| {
+            if *hovered {
+                state.update(cx, |state, cx| {
+                    if state.cursor != i {
+                        state.cursor = i;
+                        cx.notify();
+                    }
+                });
+            }
+        }
     }
 
     /// For a list that scrolls: `track_scroll` it with this, and the
@@ -1139,10 +1290,45 @@ impl PopoverKeys {
 }
 
 /// Segmented toggle (tabs inside a well): one shared look for every
-/// "This project / All", "Agents / Activity", "Pro / Max" switch.
+/// "This project / All", "Agents / Activity", "Pro / Max" switch. `labels`
+/// are drawn as given, so a translated text fits: static ones pass as they
+/// are (`&["Off", "On"]`), owned ones as a slice of the texts (`&[String]`,
+/// `&Vec<String>`).
 pub fn segmented(
     id: &'static str,
-    labels: &[&'static str],
+    labels: &[impl Into<SharedString> + Clone],
+    selected: Option<usize>,
+    on_select: impl Fn(&usize, &mut gpui_kit::Window, &mut App) + 'static,
+) -> Div {
+    segmented_options(
+        id,
+        labels.iter().map(|label| (None, label.clone().into())),
+        selected,
+        on_select,
+    )
+}
+
+/// [`segmented`] with an icon before each label ("📁 This project",
+/// "🌐 All").
+pub fn segmented_icons(
+    id: &'static str,
+    options: &[(IconName, impl Into<SharedString> + Clone)],
+    selected: Option<usize>,
+    on_select: impl Fn(&usize, &mut gpui_kit::Window, &mut App) + 'static,
+) -> Div {
+    segmented_options(
+        id,
+        options
+            .iter()
+            .map(|(icon, label)| (Some(*icon), label.clone().into())),
+        selected,
+        on_select,
+    )
+}
+
+fn segmented_options(
+    id: &'static str,
+    options: impl Iterator<Item = (Option<IconName>, SharedString)>,
     selected: Option<usize>,
     on_select: impl Fn(&usize, &mut gpui_kit::Window, &mut App) + 'static,
 ) -> Div {
@@ -1152,29 +1338,58 @@ pub fn segmented(
         .flex()
         .flex_row()
         .flex_shrink_0()
-        .p(px(2.))
+        .items_center()
+        .p(px(3.))
         .gap(px(2.))
         .rounded_lg()
         .bg(well())
         .border_1()
         .border_color(border())
-        .children(labels.iter().enumerate().map(|(i, label)| {
+        .children(options.enumerate().map(|(i, (icon, label))| {
             let active = Some(i) == selected;
             let on_select = on_select.clone();
             div()
                 .id((id, i))
-                .px_2p5()
-                .py_1()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .px_3()
+                .py(px(5.))
                 .rounded_md()
+                .border_1()
                 .cursor_pointer()
                 .text_xs()
                 .whitespace_nowrap()
-                .when(active, |d| d.bg(raised()).text_color(fg()))
+                // The chosen option stands on a raised chip edged with the
+                // accent; the others light up under the mouse.
+                .when(active, |d| {
+                    d.bg(raised())
+                        .border_color(accent().opacity(0.4))
+                        .text_color(fg())
+                        .font_weight(FontWeight::MEDIUM)
+                        .shadow(vec![BoxShadow {
+                            color: backdrop().opacity(0.18),
+                            offset: point(px(0.), px(1.)),
+                            blur_radius: px(2.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        }])
+                })
                 .when(!active, |d| {
-                    d.text_color(muted()).hover(|d| d.text_color(fg()))
+                    d.border_color(gpui_kit::transparent_black())
+                        .text_color(muted())
+                        .hover(|d| d.bg(surface_hover()).text_color(fg()))
                 })
                 .on_click(move |_, window, cx| on_select(&i, window, cx))
-                .child(*label)
+                .when_some(icon, |d, icon| {
+                    d.child(Icon::new(icon).xsmall().text_color(if active {
+                        accent()
+                    } else {
+                        faint()
+                    }))
+                })
+                .child(label)
         }))
 }
 
@@ -1193,7 +1408,6 @@ pub fn adaptive_segmented(
     compact: bool,
     on_select: impl Fn(&usize, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    use gpui_kit::component::button::{Button, ButtonVariants as _};
     use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 
     if compact {
@@ -1202,7 +1416,7 @@ pub fn adaptive_segmented(
             || "View mode".to_string(),
             |label| format!("View mode: {label}"),
         );
-        Button::new(id)
+        ActionButton::new(id)
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::Ellipsis))
@@ -1238,7 +1452,13 @@ pub fn spring(t: f32) -> f32 {
 
 /// Fade and rise into place once, when first rendered. It slides with
 /// `relative().top()`, like [`pop_in`], so the rows around it don't move.
-pub fn appear(id: impl Into<ElementId>, element: Div) -> AnimationElement<Div> {
+/// Takes a row with an id too: a row with a `hover` style needs one, since
+/// GPUI redraws on the pointer entering or leaving only an element that keeps
+/// state (an id); without it the highlight waits for an unrelated redraw.
+pub fn appear<E: Styled + IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    element: E,
+) -> AnimationElement<E> {
     element.with_animation(
         id,
         Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
@@ -1470,6 +1690,67 @@ pub fn spinner(size: impl Into<gpui_kit::component::Size>, color: Hsla) -> Div {
         .child(frames_every(SLOW_FRAME))
 }
 
+/// An arc turning on a faint track, `size` across: work under way on a row
+/// that names it (the task at work, a running step, a busy helper).
+#[track_caller]
+pub fn ring_spinner(color: Hsla, size: Rems) -> Div {
+    let start = live_phase(0.9) * std::f32::consts::TAU;
+    div()
+        .flex_none()
+        .size(size)
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let center = bounds.center();
+                    let radius = bounds.size.width.min(bounds.size.height) / 2. - px(1.);
+                    let arc = |window: &mut Window, from: f32, span: f32, color: Hsla| {
+                        let segments = (48. * span / std::f32::consts::TAU).ceil() as usize;
+                        let mut path = gpui_kit::PathBuilder::stroke(px(1.5));
+                        for i in 0..=segments {
+                            let angle = from + span * i as f32 / segments as f32;
+                            let at = point(
+                                center.x + radius * angle.cos(),
+                                center.y + radius * angle.sin(),
+                            );
+                            if i == 0 {
+                                path.move_to(at);
+                            } else {
+                                path.line_to(at);
+                            }
+                        }
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, color);
+                        }
+                    };
+                    arc(window, 0., std::f32::consts::TAU, color.opacity(0.22));
+                    arc(window, start, std::f32::consts::TAU * 0.3, color);
+                },
+            )
+            .size_full(),
+        )
+        .child(frames_every(SLOW_FRAME))
+}
+
+/// A provider's or model maker's mark, `size` across: in its own colors
+/// where it has them, in the text color otherwise.
+pub fn brand_mark(brand: gentle_core::provider_brand::Brand, size: Rems) -> gpui_kit::AnyElement {
+    let (path, color) = crate::shared::assets::provider_icon(brand);
+    if color {
+        gpui_kit::img(path)
+            .flex_none()
+            .size(size)
+            .into_any_element()
+    } else {
+        gpui_kit::svg()
+            .path(path)
+            .flex_none()
+            .size(size)
+            .text_color(fg())
+            .into_any_element()
+    }
+}
+
 /// Markdown the agent writes, after Tern's: more air between blocks than
 /// the reader's default, so a glance finds where each part starts, and
 /// code spans (paths, commands, names) in their own tint, so they stand
@@ -1600,12 +1881,13 @@ pub fn orbit(color: Hsla, radius: Rems) -> Div {
 /// A sidebar section tab: inactive sections are icons, the active one has a label.
 pub(crate) fn sidebar_section_tab(
     icon: IconName,
-    label: &'static str,
+    label: impl Into<SharedString>,
     count: usize,
     active: bool,
 ) -> Stateful<Div> {
+    let label: SharedString = label.into();
     h_flex()
-        .id(label)
+        .id(label.clone())
         .h(rems(26. / 16.))
         .min_w(rems(32. / 16.))
         .px_2()
@@ -1627,7 +1909,7 @@ pub(crate) fn sidebar_section_tab(
                     .text_size(rems(12.5 / 16.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg())
-                    .child(label),
+                    .child(label.clone()),
             )
         })
         .when(count > 0, |d| {
@@ -1639,7 +1921,7 @@ pub(crate) fn sidebar_section_tab(
                     .child(count.to_string()),
             )
         })
-        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
 }
 
 /// The running tab's loading streak. Its absolute overlay never changes row
@@ -1869,6 +2151,15 @@ pub fn progress_ring(fraction: f32, color: Hsla, hovered: bool, size: Rems) -> i
 mod tests {
     use super::*;
 
+    #[test]
+    fn chosen_fonts_win_over_the_default_mono() {
+        let chosen = RwLock::new(Some(SharedString::from("Fira Code")));
+        assert_eq!(chosen_or_default(&chosen), "Fira Code");
+        let unset = RwLock::new(None);
+        assert_eq!(chosen_or_default(&unset), default_mono());
+        assert!(DEFAULT_MONO_CANDIDATES.contains(&default_mono().as_ref()));
+    }
+
     /// A hand-made popover's keys, in a window: a list starting on row 1, a
     /// slider, and an Esc the host binds as the agent tab binds Abort.
     mod popover_keys {
@@ -1879,8 +2170,8 @@ mod tests {
         use gpui_kit::component::popover::Popover;
         use gpui_kit::{
             Context, InteractiveElement as _, IntoElement, KeyBinding, Modifiers,
-            ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window,
-            actions, div, px,
+            ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+            TestAppContext, VisualTestContext, Window, actions, div, px,
         };
 
         use super::super::PopoverKeys;
@@ -1911,8 +2202,11 @@ mod tests {
                         let picked = picked.clone();
                         keys.list(
                             div().children((0..3).map(|i| {
-                                let row =
-                                    div().h(px(20.)).debug_selector(move || format!("row-{i}"));
+                                let row = div()
+                                    .id(("row", i))
+                                    .h(px(20.))
+                                    .debug_selector(move || format!("row-{i}"))
+                                    .on_hover(keys.hover(i));
                                 if i == cursor {
                                     row.child(
                                         div().size_full().debug_selector(|| "highlight".into()),
@@ -1978,6 +2272,16 @@ mod tests {
             cx.run_until_parked();
         }
 
+        /// The pointer moves over `selector`, no button down.
+        fn hover(cx: &mut VisualTestContext, selector: &'static str) {
+            let at = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("nothing drawn as {selector}"))
+                .center();
+            cx.simulate_mouse_move(at, None, Modifiers::none());
+            cx.run_until_parked();
+        }
+
         /// The row the highlight sits on, or `None` while the list is closed.
         fn highlighted(cx: &mut VisualTestContext) -> Option<usize> {
             let at = cx.debug_bounds("highlight")?.center();
@@ -2013,6 +2317,24 @@ mod tests {
             click(cx, "list-trigger");
             assert_eq!(highlighted(cx), Some(1));
             assert_eq!(host.read_with(cx, |host, _| host.aborted), 0);
+        }
+
+        #[gpui::test]
+        fn the_pointer_moves_the_one_highlight_and_the_keys_go_on_from_it(cx: &mut TestAppContext) {
+            let (host, cx) = open(cx);
+            click(cx, "list-trigger");
+            assert_eq!(highlighted(cx), Some(1));
+            hover(cx, "row-2");
+            assert_eq!(highlighted(cx), Some(2), "the pointer took the highlight");
+            keys(cx, "down");
+            assert_eq!(highlighted(cx), Some(0), "↓ goes on from the hovered row");
+            hover(cx, "row-1");
+            assert_eq!(highlighted(cx), Some(1), "the pointer takes it back");
+            keys(cx, "enter");
+            assert_eq!(
+                host.read_with(cx, |host, _| host.picked.borrow().clone()),
+                [1]
+            );
         }
 
         #[gpui::test]

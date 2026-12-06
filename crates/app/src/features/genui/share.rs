@@ -3,6 +3,7 @@
 //! save to a file, ask the agent to add it to the docs, save it as a
 //! template). The files themselves come from `gentle_core::genui::export`.
 
+use crate::shared::button::ActionButton;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -13,15 +14,14 @@ use gentle_core::genui::refs::CodeRef;
 use gentle_core::genui::style::Tint;
 use gentle_core::genui::template::Template;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, Sizable as _, h_flex};
+use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::*;
 use serde_json::Value;
 
 use super::diagram::DiagramEvent;
 use super::store;
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// How long a code ref's "is the file there" answer is trusted.
 const CHECK_FOR: Duration = Duration::from_secs(5);
@@ -274,6 +274,16 @@ pub fn tools<V: EventEmitter<DiagramEvent>>(
     let weak = cx.entity().downgrade();
     let formats = export::formats(kind);
     let has_docs = export::docs_format(kind).is_some();
+    let pin_tip = if pinned {
+        language::text(cx, "genui.share.unpin")
+    } else {
+        language::text(cx, "genui.share.pin")
+    };
+    let export_tip = language::text(cx, "genui.share.export");
+    let copy_label = language::text(cx, "genui.share.copy");
+    let save_label = language::text(cx, "genui.share.save");
+    let docs_label = language::text(cx, "genui.share.docs");
+    let template_label = language::text(cx, "genui.share.template");
     let item = move |label: String, icon: Option<IconName>, action: Action| {
         let weak = weak.clone();
         let entry = PopupMenuItem::new(SharedString::from(label));
@@ -289,7 +299,7 @@ pub fn tools<V: EventEmitter<DiagramEvent>>(
         .flex_shrink_0()
         .gap_0p5()
         .child(
-            Button::new("genui-pin")
+            ActionButton::new("genui-pin")
                 .debug_selector(|| "genui-pin".into())
                 .ghost()
                 .xsmall()
@@ -299,28 +309,24 @@ pub fn tools<V: EventEmitter<DiagramEvent>>(
                 } else {
                     IconName::Pin
                 }))
-                .tooltip(if pinned {
-                    "Unpin from the side panel"
-                } else {
-                    "Pin to the side panel"
-                })
+                .tooltip(pin_tip)
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(DiagramEvent::Pin(!pinned)))),
         )
         .child(
-            Button::new("genui-export")
+            ActionButton::new("genui-export")
                 .debug_selector(|| "genui-export".into())
                 .ghost()
                 .xsmall()
                 .text_color(ui::muted())
                 .icon(Icon::new(IconName::Share2))
-                .tooltip("Export")
+                .tooltip(export_tip)
                 .dropdown_menu(move |menu: PopupMenu, window, cx| {
                     let copy_items = item.clone();
                     let save_items = item.clone();
                     let menu = menu
                         .submenu_with_icon(
                             Some(Icon::new(IconName::Copy)),
-                            "Copy to clipboard",
+                            copy_label.clone(),
                             window,
                             cx,
                             move |mut menu, _, _| {
@@ -336,7 +342,7 @@ pub fn tools<V: EventEmitter<DiagramEvent>>(
                         )
                         .submenu_with_icon(
                             Some(Icon::new(IconName::Save)),
-                            "Save to file…",
+                            save_label.clone(),
                             window,
                             cx,
                             move |mut menu, _, _| {
@@ -352,7 +358,7 @@ pub fn tools<V: EventEmitter<DiagramEvent>>(
                         );
                     let menu = if has_docs {
                         menu.item(item(
-                            "Ask agent to add to docs".into(),
+                            docs_label.clone(),
                             Some(IconName::BookOpen),
                             Action::Docs,
                         ))
@@ -360,7 +366,7 @@ pub fn tools<V: EventEmitter<DiagramEvent>>(
                         menu
                     };
                     menu.separator().item(item(
-                        "Save as template".into(),
+                        template_label.clone(),
                         Some(IconName::LayoutTemplate),
                         Action::Template,
                     ))

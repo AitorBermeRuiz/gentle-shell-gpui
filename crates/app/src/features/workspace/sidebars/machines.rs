@@ -55,8 +55,16 @@ impl Workspace {
                 .pt_3()
                 .pb_1()
                 .justify_between()
-                .child(ui::section_label("Machines"))
-                .child(self.machine_action("sidebar-add-machine", "Add a machine", None, cx)),
+                .child(ui::section_label(language::text(
+                    cx,
+                    "workspace.machines.section",
+                )))
+                .child(self.machine_action(
+                    "sidebar-add-machine",
+                    language::text(cx, "workspace.machines.add"),
+                    None,
+                    cx,
+                )),
         );
         for (ix, (saved, connection, total, sessions)) in machines.into_iter().enumerate() {
             section = section.child(self.machine_sidebar_row(ix, &saved, &connection, total, cx));
@@ -68,7 +76,10 @@ impl Workspace {
                 .border_color(ui::border().opacity(0.6))
                 .gap_px();
             if sessions.is_empty() && connection == MachineState::Connected {
-                guide = guide.child(Self::quiet_row("No sessions yet", INDENT - 14.));
+                guide = guide.child(Self::quiet_row(
+                    language::text(cx, "workspace.sidebar.no_sessions"),
+                    INDENT - 14.,
+                ));
             }
             for (n, (id, title, status)) in sessions.into_iter().enumerate() {
                 let at = SessionRef {
@@ -119,11 +130,14 @@ impl Workspace {
     ) -> Stateful<Div> {
         let address = saved.address();
         let (status, why) = match connection {
-            MachineState::Connecting => ("Connecting", None),
-            MachineState::Connected => ("Connected", None),
-            MachineState::Unreachable(why) => ("Unreachable", Some(why.as_str())),
-            MachineState::Refused(why) => ("Refused", Some(why.as_str())),
+            MachineState::Connecting => ("settings.remote.machines.connecting", None),
+            MachineState::Connected => ("settings.remote.machines.connected", None),
+            MachineState::Unreachable(why) => {
+                ("settings.remote.machines.unreachable", Some(why.as_str()))
+            }
+            MachineState::Refused(why) => ("settings.remote.machines.refused", Some(why.as_str())),
         };
+        let status = language::text(cx, status);
         // One highlight: the machine's row, unless the tab shown is one of
         // its sessions, whose row has it then.
         let selected = self.selected_machine.as_deref() == Some(saved.fingerprint.as_str())
@@ -215,7 +229,7 @@ impl Workspace {
             .when(can_start, |d| {
                 d.child(self.machine_action(
                     ("sidebar-machine-new-session", ix),
-                    "New session on this machine",
+                    language::text(cx, "workspace.machines.new_session"),
                     Some(saved.fingerprint.clone()),
                     cx,
                 ))
@@ -228,7 +242,7 @@ impl Workspace {
     fn machine_action(
         &self,
         id: impl Into<ElementId>,
-        tip: &'static str,
+        tip: String,
         new_session_on: Option<String>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -241,7 +255,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|d| d.bg(ui::surface_hover()))
             .when(!self.popups_open(), |d| {
-                d.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -280,15 +294,16 @@ impl Workspace {
             .as_ref()
             .map(|status| format!(" · {}", status.detail))
             .unwrap_or_default();
-        let tip: SharedString = if open {
-            format!("{}{what} · shown in a tab", at.title).into()
-        } else {
-            format!(
-                "{}{what}\nOpen it as a tab; its agent keeps running there",
-                at.title
-            )
-            .into()
-        };
+        let tip: SharedString = language::text(
+            cx,
+            if open {
+                "workspace.machines.session_shown"
+            } else {
+                "workspace.machines.session_open"
+            },
+        )
+        .replace("{}", &format!("{}{what}", at.title))
+        .into();
         // The same slot as a tab's: a spinner while it works, an amber dot
         // while it waits for you, a red one once it stopped failing.
         let indicator = match status.as_ref().map(|status| status.tone) {
@@ -305,11 +320,10 @@ impl Workspace {
             Some(Tone::Quiet) | None => None,
         };
         let title = at.title.clone();
-        let close_tip: SharedString = format!(
-            "End \"{}\" on {}: its agent stops",
-            at.title, at.machine_name
-        )
-        .into();
+        let close_tip: SharedString = language::text(cx, "workspace.machines.session_end")
+            .replace("{title}", &at.title)
+            .replace("{machine}", &at.machine_name)
+            .into();
         let (machine, session) = (at.machine.clone(), at.session.clone());
         h_flex()
             .id(SharedString::from(format!(

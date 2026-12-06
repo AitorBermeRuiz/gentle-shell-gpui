@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use super::store::{load_from, save_to};
 use super::{
     Badge, BadgeColor, BadgeIcon, SavedPane, SavedState, SavedTab, SavedWorkspace, TabLayout,
-    VERSION,
+    TabStamps, VERSION,
 };
 use crate::shared::pane::{PaneKind, PaneTree, SplitAxis};
 
@@ -40,6 +40,7 @@ fn sample() -> SavedState {
                 name: "Default".into(),
                 root: PathBuf::from("/tmp"),
                 tabs: vec![SavedTab {
+                    stamps: Default::default(),
                     layout: PaneTree::Leaf(agent.clone()),
                     pinned: true,
                     focused: 0,
@@ -53,6 +54,7 @@ fn sample() -> SavedState {
                 name: "project".into(),
                 root: PathBuf::from("/tmp/project"),
                 tabs: vec![SavedTab {
+                    stamps: Default::default(),
                     pinned: false,
                     layout: PaneTree::Split {
                         axis: SplitAxis::Horizontal,
@@ -302,4 +304,63 @@ fn a_workspace_saved_with_a_non_canonical_root_is_still_found() {
     assert_eq!(super::find_root(roots.iter(), &canonical), Some(1));
     assert_eq!(super::find_root(roots.iter(), &base.join("missing")), None);
     std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// A workspace a build before #199 saved inside gentle-ai's managed install
+/// comes back at the profile, with its panes; a folder that is merely missing
+/// elsewhere stays, to say so. Windows paths, compared as Windows does.
+#[test]
+fn folders_saved_inside_the_managed_install_come_back_at_the_profile() {
+    let install = PathBuf::from(r"C:\Users\devel\AppData\Local\gentle-shell\install");
+    let profile = PathBuf::from(r"C:\Users\devel");
+    let housed = PathBuf::from(
+        r"C:\Users\devel\AppData\Local\gentle-shell\install\home\AppData\Local\Programs\Gentle Shell",
+    );
+    let gone = PathBuf::from(r"C:\Users\devel\projects\gone");
+    let installer = PathBuf::from(r"C:\Users\devel\AppData\Local\gentle-shell\installer");
+    let mut state = sample();
+    state.workspaces[0].root = housed.clone();
+    state.workspaces[1].root = gone.clone();
+    let mut folders = [housed.clone(), gone.clone(), installer.clone()].into_iter();
+    for tab in &mut state.workspaces[1].tabs {
+        tab.layout
+            .for_each_leaf_mut(&mut |pane| pane.cwd = folders.next().unwrap());
+    }
+    state.recent_folders = vec![
+        PathBuf::from(r"c:\users\devel\appdata\local\gentle-shell\install\home"),
+        gone.clone(),
+    ];
+
+    super::heal_installed_roots(&mut state, &install, &profile, true);
+
+    assert_eq!(state.workspaces[0].root, profile);
+    assert_eq!(state.workspaces[1].root, gone);
+    let cwds: Vec<PathBuf> = state.workspaces[1].tabs[0]
+        .layout
+        .leaves()
+        .into_iter()
+        .map(|pane| pane.cwd)
+        .collect();
+    assert_eq!(cwds, [profile, gone.clone(), installer]);
+    assert_eq!(state.recent_folders, [gone]);
+}
+
+/// A tab's stamps round-trip; a tab without them (an older file, or never
+/// stamped) writes none and loads unset.
+#[test]
+fn tab_stamps_round_trip_and_are_optional() {
+    let mut state = sample();
+    state.workspaces[0].tabs[0].stamps = TabStamps {
+        opened: 5,
+        active: 9,
+    };
+    let json = serde_json::to_value(&state).unwrap();
+    assert_eq!(
+        json["workspaces"][0]["tabs"][0]["stamps"],
+        serde_json::json!({"opened": 5, "active": 9})
+    );
+    assert!(json["workspaces"][1]["tabs"][0].get("stamps").is_none());
+    let back: SavedState = serde_json::from_value(json).unwrap();
+    assert_eq!(back.workspaces, state.workspaces);
+    assert!(back.workspaces[1].tabs[0].stamps.is_unset());
 }

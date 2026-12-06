@@ -11,14 +11,16 @@ use gpui_kit::*;
 use pi_rpc::desktop_rpc::DesktopMethod;
 use pi_rpc::{UiAnswer, UiMethod};
 
-use crate::shared::ui;
+use crate::shared::{language, ui};
 use gentle_core::double_interrupt::{self, Outcome};
+use gentle_core::skill_source::{SkillScope, SkillSource};
 use gentle_core::transcript::{NoticeLevel, Transcript};
 
 mod agents;
 mod agents_dock;
 mod attachments;
-mod builtins;
+pub(crate) mod builtins;
+pub mod chat_width;
 mod events;
 mod fork;
 pub mod input_style;
@@ -35,6 +37,7 @@ mod reads;
 mod rpc;
 mod state;
 mod submit;
+pub mod thinking_view;
 pub mod todo_style;
 mod view;
 pub use view::todo_styles::{TodoBrief, tab_ring};
@@ -74,6 +77,10 @@ pub enum SessionEvent {
     /// [`SessionView::model_choices`]. Streaming
     /// output does not emit it, so the window need not redraw per token.
     ChromeChanged,
+    /// A message was sent to the agent (and taken), or its reply finished:
+    /// the tab moves to the front when tabs are ordered by activity.
+    /// Streaming output, failed sends and stopped turns don't emit it.
+    Activity,
     /// The session's Agents window was opened or closed.
     AgentsPanelChanged,
     /// A helper was picked in the composer's Helpers card: show its
@@ -106,7 +113,8 @@ pub enum SessionEvent {
     /// A shell tool drove a device (adb, simctl, Maestro…): the tray shows it
     /// as what the agent is doing with that device.
     DeviceCommand(gentle_core::devices::DeviceCommand),
-    /// The user asked for a page (`/web`): the window shows it in a card.
+    /// The user asked for a page (`/web`, a web link clicked in an answer):
+    /// the window shows it in a card.
     OpenWeb(String),
     /// A tool printed a local web app's URL: the window keeps it in its
     /// instance tray until the user looks.
@@ -124,6 +132,9 @@ pub enum SessionEvent {
     /// the workspace's folder: the window moves the tab there
     /// ([`SessionView::change_cwd`]), leaving its saved one behind.
     NewInWorkspace,
+    /// A toast this tab raised was clicked: the window shows the tab (its
+    /// workspace, its tab, its pane).
+    Reveal,
 }
 
 /// What the window reads from a tab, to emit [`SessionEvent::ChromeChanged`]
@@ -162,6 +173,9 @@ pub struct SessionView {
     /// Which code spans in the answers name a file under `cwd` (see
     /// `view::paths`); remade with `cwd`.
     paths: std::sync::Arc<view::PathLookup>,
+    /// What each file tool's card (by item) links, found off the main
+    /// thread when the tool's path or status changes (`view::paths`).
+    tool_paths: HashMap<usize, view::ToolPath>,
     /// The conversation's Mermaid diagrams, drawn by the diagram renderer.
     diagrams: std::sync::Arc<crate::features::files::MermaidDiagrams>,
     /// The `data:` images messages you sent show, decoded once.
@@ -256,6 +270,8 @@ pub struct SessionView {
     prompt_history: gentle_core::prompt_history::PromptHistory,
     /// Each skill's folder, by name (without `skill:`).
     skill_dirs: Vec<(String, PathBuf)>,
+    /// Where each skill comes from, by command name (`skill:…`).
+    skill_sources: HashMap<String, SkillSource>,
     session_name: Option<String>,
     session_file: Option<PathBuf>,
     fork_pending: bool,
@@ -297,6 +313,9 @@ pub struct SessionView {
     /// Reads the resumed session file while the backend starts; a restart
     /// drops it with the read.
     _preload: Task<()>,
+    /// Reads the agent home's default model while the backend starts; a
+    /// restart drops it with the read.
+    _provisional: Task<()>,
     /// Starts the backend once setup stops installing (`start_after_setup`).
     _after_setup: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -321,6 +340,30 @@ pub struct SessionView {
 
 impl EventEmitter<SessionEvent> for SessionView {}
 
+/// Where a skill comes from, as the `/` menu and the palette word it:
+/// the package spec or folder with its scope, the package a launch option
+/// loaded it from, or an unknown source.
+pub fn skill_source_text(source: &SkillSource, cx: &App) -> String {
+    let scoped = |place: &str, scope: &Option<SkillScope>| {
+        let key = match scope {
+            Some(SkillScope::User) => "session.skill_source.user",
+            Some(SkillScope::Project) => "session.skill_source.project",
+            Some(SkillScope::Temporary) => "session.skill_source.temporary",
+            None => return place.to_string(),
+        };
+        format!("{place} · {}", language::text(cx, key))
+    };
+    match source {
+        SkillSource::Package { spec, scope } => scoped(spec, scope),
+        SkillSource::Folder { dir, scope } => scoped(dir, scope),
+        SkillSource::Launch { from } => format!(
+            "{from} · {}",
+            language::text(cx, "session.skill_source.launch")
+        ),
+        SkillSource::Unknown => language::text(cx, "session.skill_source.unknown"),
+    }
+}
+
 impl SessionView {
     /// `start_now: false` defers the backend until [`Self::ensure_started`]
     /// (tabs that are not shown yet); `prompt` and a resumed session still
@@ -336,12 +379,16 @@ impl SessionView {
             TextareaState::new(window, cx)
                 .auto_grow(1, 10)
                 .submit_on_enter(true)
-                .placeholder("What are we cooking?")
+                .placeholder(language::text(cx, "session.tab.placeholder"))
         });
         let dialog_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8));
-        let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models…"));
-        let history_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search prompts…"));
+        let model_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(language::text(cx, "session.tab.search_models"))
+        });
+        let history_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "session.tab.search_prompts"))
+        });
         // GPUI keeps decoded images until told to drop them.
         cx.on_release(|this, cx| {
             this.image_cache.release_all(cx);
@@ -439,8 +486,17 @@ impl SessionView {
             cx.observe_global::<crate::shared::themes::Themes>(|this, cx| this.redraw_diagrams(cx)),
             // Configuration › Appearance › Input style changed: draw in it.
             input_style::follow(cx),
+            // Configuration › Appearance › Conversation width changed.
+            chat_width::follow(cx),
             // Configuration › Appearance › Task list changed: show it so.
             todo_style::follow(cx),
+            // Thinking shown or hidden (the effort card): every tab follows.
+            thinking_view::follow(cx),
+            // A language chosen later: the composer and the two pickers keep
+            // the prompt they were made with until they are given the new one.
+            cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
+                this.refresh_placeholders(window, cx)
+            }),
         ];
         let live_slots = crate::shared::overlay::LiveSlots::default();
         let live_layer = cx.new(|_| crate::shared::overlay::LiveLayer::new(live_slots.clone()));
@@ -454,6 +510,7 @@ impl SessionView {
             markdown: HashMap::new(),
             segment_plans: Default::default(),
             paths,
+            tool_paths: HashMap::new(),
             diagrams: Default::default(),
             bubble_images: Default::default(),
             expanded: HashSet::new(),
@@ -499,6 +556,7 @@ impl SessionView {
             commands: Vec::new(),
             prompt_history: Default::default(),
             skill_dirs: Vec::new(),
+            skill_sources: HashMap::new(),
             session_name: None,
             session_file: None,
             fork_pending: false,
@@ -519,6 +577,7 @@ impl SessionView {
             focus_handle: cx.focus_handle(),
             _io: Task::ready(()),
             _preload: Task::ready(()),
+            _provisional: Task::ready(()),
             _after_setup: Task::ready(()),
             _subscriptions: subscriptions,
             live: view::Live::default(),
@@ -534,6 +593,21 @@ impl SessionView {
             this.ensure_started(window, cx);
         }
         this
+    }
+
+    /// A language chosen later reaches the prompts this tab keeps between
+    /// frames: the composer's, the model picker's and the prompt history's.
+    fn refresh_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = language::text(cx, "session.tab.placeholder");
+        self.composer
+            .update(cx, |state, cx| state.set_placeholder(composer, window, cx));
+        let models = language::text(cx, "session.tab.search_models");
+        self.model_search
+            .update(cx, |state, cx| state.set_placeholder(models, window, cx));
+        let prompts = language::text(cx, "session.tab.search_prompts");
+        self.history_search
+            .update(cx, |state, cx| state.set_placeholder(prompts, window, cx));
+        cx.notify();
     }
 
     /// The layer this view's live indicators move on (pulses, shimmers,
@@ -641,6 +715,14 @@ impl SessionView {
         self.restored_title = title;
     }
 
+    /// Its conversation was named in the file while no backend of this tab
+    /// ran it (the Sessions screen renamed it): the tab shows that name, which
+    /// is the one its backend reads when it resumes the file.
+    pub fn renamed_on_disk(&mut self, name: String, cx: &mut Context<Self>) {
+        self.session_name = Some(name);
+        self.sync_chrome(cx);
+    }
+
     pub fn cwd(&self) -> &PathBuf {
         &self.cwd
     }
@@ -729,12 +811,22 @@ impl SessionView {
     /// runs, then the session's Pi and extension commands. Unsupported user
     /// commands remain visible as SOON; internal channels are excluded.
     pub fn commands(&self) -> Vec<gentle_core::commands::SlashCommand> {
-        gentle_core::commands::menu(
+        let mut rows = gentle_core::commands::menu(
             builtins::BUILTINS,
             &self.desktop.sections().pi_commands(),
             &self.desktop.sections().extension_commands(),
             &self.commands,
-        )
+        );
+        // Every skill row says where it comes from, or that Pi did not say.
+        for row in rows.iter_mut().filter(|row| row.name.starts_with("skill:")) {
+            row.source = Some(
+                self.skill_sources
+                    .get(&row.name)
+                    .cloned()
+                    .unwrap_or(SkillSource::Unknown),
+            );
+        }
+        rows
     }
 
     /// The same availability policy used by the menus and direct submission.
@@ -757,10 +849,8 @@ impl SessionView {
                 .iter()
                 .any(|command| command.name == name)
         {
-            self.note(
-                format!("/{name} is not available on this agent's backend."),
-                cx,
-            );
+            let not_available = language::text(cx, "session.tab.not_available");
+            self.note(format!("/{name} {not_available}"), cx);
             return;
         }
         let weak = cx.entity().downgrade();
@@ -788,6 +878,17 @@ impl SessionView {
             .pending_session
             .clone()
             .or_else(|| self.session_file.clone())
+    }
+
+    /// The conversation file its running backend has open now: `None`
+    /// while the backend is not up or is still switching to another one.
+    /// Renaming that file goes through `set_session_name` ([`Self::rename`]),
+    /// so the backend keeps the name and the tab title follows.
+    pub fn live_session_file(&self) -> Option<&PathBuf> {
+        if self.process().is_none() || self.backend.pending_session.is_some() {
+            return None;
+        }
+        self.session_file.as_ref()
     }
 
     /// See the field: which conversation the tab shows, so the window can
@@ -862,7 +963,7 @@ impl SessionView {
             conversation: self.conversation,
             models: self.models.rev,
             skills: self.skill_dirs.len(),
-            todo: self.todo_brief(),
+            todo: self.todo_brief(cx),
         };
         if self.chrome.as_ref() != Some(&chrome) {
             self.chrome = Some(chrome);
@@ -883,7 +984,8 @@ impl SessionView {
     /// Put `text` on the clipboard and say so.
     fn copy_text(&mut self, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.toast(Notification::success("Copied to the clipboard."), cx);
+        let copied = language::text(cx, "session.view.copied");
+        self.toast(Notification::success(copied), cx);
     }
 
     /// Run `f` with this tab's window, after the current update.
@@ -901,9 +1003,38 @@ impl SessionView {
         .detach();
     }
 
-    /// A toast in this tab's window, from code without one at hand.
+    /// A toast in this tab's window, from code without one at hand; a click
+    /// on it brings the person to this agent. A toast with its own click
+    /// (undo, retry) is pushed to the window directly instead.
     fn toast(&self, note: Notification, cx: &mut Context<Self>) {
+        self.toast_then(note, |_, _| {}, cx);
+    }
+
+    /// [`Self::toast`], and `then` runs on this tab after the click.
+    fn toast_then(
+        &self,
+        note: Notification,
+        then: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let note = Self::revealing(note, then, cx);
         self.in_window(cx, move |_, window, cx| window.push_notification(note, cx));
+    }
+
+    /// `note` with a click that shows this tab ([`SessionEvent::Reveal`]) and
+    /// runs `then` on it; once the tab is closed the click does nothing.
+    fn revealing(
+        note: Notification,
+        then: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Notification {
+        let tab = cx.entity().downgrade();
+        note.on_click(move |_, _, cx| {
+            let _ = tab.update(cx, |this, cx| {
+                cx.emit(SessionEvent::Reveal);
+                then(this, cx);
+            });
+        })
     }
 
     /// Whether this tab's window is frontmost and focused (false inside an
@@ -973,7 +1104,7 @@ impl SessionView {
             .is_some_and(|at| now.duration_since(at) < ESCAPE_SETTLE);
         let stoppable = self.stoppable() && !settling;
         match self.live.escape_stop.press(now, stoppable, held) {
-            Outcome::Close => self.stop(cx),
+            Outcome::Close => self.stop_and_send_queued(cx),
             Outcome::Hint => {
                 self.live.close_hints += 1;
                 cx.spawn(async move |this, cx| {
@@ -1076,14 +1207,43 @@ impl SessionView {
         true
     }
 
-    /// Text selected in the composer, a dialog's field or the conversation:
-    /// what Ctrl+C copies off macOS.
+    /// Text selected in the composer, a dialog's field, the prompt history or
+    /// model search field, or the conversation: what Ctrl+C copies off macOS.
     fn has_selected_text(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.composer.read(cx).is_copyable()
-            || self.dialog_input.read(cx).is_copyable()
+        self.field_has_selection(cx)
             || !gpui_kit::base::TextSelection::selected_text(window, cx)
                 .trim()
                 .is_empty()
+    }
+
+    /// Text selected in the composer, a dialog's field, the prompt history or
+    /// model search field: the field copies it.
+    fn field_has_selection(&self, cx: &App) -> bool {
+        self.composer.read(cx).is_copyable()
+            || self.dialog_input.read(cx).is_copyable()
+            || self.history_search.read(cx).is_copyable()
+            || self.model_search.read(cx).is_copyable()
+    }
+
+    /// Copy (⌘C / Ctrl+C) ahead of the focused field and the window's own
+    /// handler: text selected in the conversation goes to the clipboard with
+    /// a toast saying so. A field's selection, or none, is left to them.
+    fn copy_selection(
+        &mut self,
+        _: &gpui_kit::base::input::Copy,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.field_has_selection(cx) {
+            return;
+        }
+        let text = gpui_kit::base::TextSelection::selected_text(window, cx);
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        cx.stop_propagation();
+        self.copy_text(text.to_string(), cx);
     }
 
     /// A key came up: a Ctrl+C or Esc after it is a new press, not a key

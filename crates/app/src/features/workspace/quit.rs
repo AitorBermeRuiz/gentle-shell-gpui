@@ -9,6 +9,7 @@ use crate::features::terminal::TerminalView;
 use gentle_core::quit::Running;
 
 use super::*;
+use crate::shared::language;
 
 /// The question is up: another ⌘Q doesn't stack a second one.
 struct Asking(bool);
@@ -19,6 +20,13 @@ impl Workspace {
     /// What quitting now would interrupt or lose, in every workspace.
     fn running_work(&self, cx: &App) -> Running {
         let mut running = Running::default();
+        if self
+            .floating_terminal
+            .as_ref()
+            .is_some_and(|float| float.view.read(cx).running_command())
+        {
+            running.terminals += 1;
+        }
         for (id, pane) in &self.panes {
             if pane
                 .item
@@ -76,9 +84,9 @@ impl Workspace {
             return true;
         };
         let (ok, variant) = if running.interrupts() {
-            ("Quit anyway", ButtonVariant::Danger)
+            ("workspace.quit.ok", ButtonVariant::Danger)
         } else {
-            ("Quit", ButtonVariant::Primary)
+            ("workspace.quit.ok_continuing", ButtonVariant::Primary)
         };
         let asking = cx.try_global::<Asking>().is_some_and(|asking| asking.0);
         // A question closed by something other than its buttons left the
@@ -87,11 +95,11 @@ impl Workspace {
             return false;
         }
         cx.set_global(Asking(true));
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             alert
-                .title("Quit Gentle Shell?")
+                .title(language::text(cx, "workspace.quit.title"))
                 .description(description.clone())
-                .ok_text(ok)
+                .ok_text(language::text(cx, ok))
                 .ok_variant(variant)
                 .show_cancel(true)
                 .on_ok(|_, _, cx| {

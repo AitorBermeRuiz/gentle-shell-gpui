@@ -5,11 +5,17 @@
 use super::badge::Mark;
 use super::tab_panel::TabMenu;
 use super::*;
+use crate::shared::button::ActionButton;
+use crate::shared::language;
 
 mod accordion;
 mod compact;
+mod keys;
 mod machines;
 mod parts;
+
+pub use keys::bind_keys;
+pub(super) use keys::{TabList, TabListKind};
 
 /// One tab as the sidebar draws it.
 #[derive(Clone)]
@@ -55,9 +61,15 @@ impl TabEntry {
         expanded_agent_status(self.running, self.needs_you, reduce_motion)
     }
 
-    pub fn tooltip(&self) -> SharedString {
+    pub fn tooltip(&self, cx: &App) -> SharedString {
         if self.panes > 1 {
-            format!("{} · {} panes", self.title, self.panes).into()
+            format!(
+                "{} · {} {}",
+                self.title,
+                self.panes,
+                language::text(cx, "workspace.tabs.panes")
+            )
+            .into()
         } else {
             self.title.clone()
         }
@@ -101,23 +113,37 @@ pub(super) struct SpaceEntry {
 impl SpaceEntry {
     /// The workspace switcher's dot: amber when an agent needs you, the
     /// accent while one works.
-    pub fn dot(&self) -> Option<(Hsla, &'static str)> {
+    pub fn dot(&self, cx: &App) -> Option<(Hsla, String)> {
         if self.activity.needs_you > 0 {
-            Some((ui::warning(), "An agent here needs you"))
+            Some((
+                ui::warning(),
+                language::text(cx, "workspace.sidebar.entry.needs_you"),
+            ))
         } else if self.activity.working > 0 {
-            Some((ui::accent(), "Agents are working here"))
+            Some((
+                ui::accent(),
+                language::text(cx, "workspace.sidebar.entry.working"),
+            ))
         } else {
             None
         }
     }
 
     /// Name, tab count and activity, for a tooltip.
-    pub fn tooltip(&self) -> SharedString {
-        let tabs = match self.tabs {
-            1 => "1 tab".to_string(),
-            n => format!("{n} tabs"),
-        };
-        match self.dot() {
+    pub fn tooltip(&self, cx: &App) -> SharedString {
+        let tabs = format!(
+            "{} {}",
+            self.tabs,
+            language::text(
+                cx,
+                if self.tabs == 1 {
+                    "workspace.tabs.one"
+                } else {
+                    "workspace.tabs.other"
+                }
+            )
+        );
+        match self.dot(cx) {
             Some((_, what)) => format!("{} · {tabs} · {what}", self.name),
             None => format!("{} · {tabs}", self.name),
         }
@@ -125,9 +151,23 @@ impl SpaceEntry {
     }
 }
 
+/// The navigator's name for a pane kind.
+pub(super) fn pane_kind_name(kind: PaneKind, cx: &App) -> String {
+    let key = match kind {
+        PaneKind::Agent => "workspace.pane_kind.agent",
+        PaneKind::Terminal => "workspace.pane_kind.terminal",
+        PaneKind::File => "workspace.pane_kind.file",
+        PaneKind::History => "workspace.pane_kind.git",
+        PaneKind::Canvas => "workspace.pane_kind.canvas",
+        PaneKind::Tower => "workspace.pane_kind.tower",
+        PaneKind::Browser => "workspace.pane_kind.browser",
+    };
+    language::text(cx, key)
+}
+
 /// What a tab not built yet shows: the name it had, its file, or its kind
 /// and folder.
-pub(super) fn saved_title(pane: &SavedPane) -> SharedString {
+pub(super) fn saved_title(pane: &SavedPane, cx: &App) -> SharedString {
     let name = |path: &Path| {
         path.file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -139,20 +179,15 @@ pub(super) fn saved_title(pane: &SavedPane) -> SharedString {
     if let Some(path) = &pane.path {
         return name(path).into();
     }
-    let kind = match pane.kind {
-        PaneKind::Agent => "Agent",
-        PaneKind::Terminal => "Terminal",
-        PaneKind::File => "File",
-        PaneKind::History => "Git",
-        PaneKind::Canvas => "Canvas",
-        PaneKind::Tower => "Tower",
-    };
-    format!("{kind} · {}", name(&pane.cwd)).into()
+    format!("{} · {}", pane_kind_name(pane.kind, cx), name(&pane.cwd)).into()
 }
 
 impl Workspace {
     /// The left sidebar's content.
     pub(super) fn render_tab_sidebar(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+        // Compact here is the effective one (also when the window is too
+        // narrow), which the scroll anchor needs to pick the right list.
+        self.tab_list.rail_shown.set(compact);
         if compact {
             self.render_compact_sidebar(self.sidebar_compact, cx)
         } else {
@@ -195,16 +230,16 @@ impl Workspace {
     /// The tabs of workspace `index`: built ones with their panes' titles and
     /// state, unbuilt ones from what was saved (idle, no live pane). Tabs
     /// following another machine's session list under that machine.
+    /// They come in the order they are drawn ([`tab_order`]).
     pub(super) fn sidebar_tabs(&self, index: usize, cx: &App) -> Vec<TabEntry> {
         let Some(space) = self.spaces.get(index) else {
             return Vec::new();
         };
         let current = index == self.current && self.selected_machine.is_none();
-        space
+        let mut entries: Vec<Option<TabEntry>> = space
             .tabs
             .iter()
             .enumerate()
-            .filter(|(_, tab)| self.tab_machine(&tab.state, cx).is_none())
             .map(|(i, tab)| {
                 let shown = current && i == space.active;
                 match &tab.state {
@@ -215,7 +250,9 @@ impl Workspace {
                             index: i,
                             id: tab.id,
                             pane: None,
-                            title: focused.map(saved_title).unwrap_or_default(),
+                            title: focused
+                                .map(|pane| saved_title(pane, cx))
+                                .unwrap_or_default(),
                             kind: focused.map_or(PaneKind::Agent, |p| p.kind),
                             shown,
                             pinned: tab.pinned,
@@ -225,7 +262,7 @@ impl Workspace {
                             todo: None,
                         }
                     }
-                    TabState::Built { tree, focused } => {
+                    TabState::Built { tree, focused, .. } => {
                         let leaves = tree.leaves();
                         TabEntry {
                             space: index,
@@ -249,6 +286,18 @@ impl Workspace {
                     }
                 }
             })
+            .map(Some)
+            .collect();
+        // Another machine's tabs list under it, not here; `entries` stays
+        // indexed by tab, as the display order reads it.
+        for (entry, tab) in entries.iter_mut().zip(&space.tabs) {
+            if self.tab_machine(&tab.state, cx).is_some() {
+                *entry = None;
+            }
+        }
+        self.tab_display_order(index, cx)
+            .into_iter()
+            .filter_map(|i| entries.get_mut(i)?.take())
             .collect()
     }
 
@@ -341,6 +390,10 @@ impl Workspace {
                 .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
                     this.move_tab(drag.tab, index, cx);
                 }))
+                .drag_over::<PaneDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
+                .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| {
+                    this.drop_pane_on_tab_list(drag.pane, index, window, cx);
+                }))
                 .into_any_element()
         } else {
             row.into_any_element()
@@ -395,13 +448,13 @@ impl Workspace {
         id: &'static str,
         icon: IconName,
         cx: &mut Context<Self>,
-    ) -> Button {
-        Button::new(id)
+    ) -> ActionButton {
+        ActionButton::new(id)
             .ghost()
             .xsmall()
             .icon(Icon::new(icon))
             .tooltip(ui::with_action_keys(
-                "New workspace",
+                &language::text(cx, "workspace.menu.new_workspace"),
                 &OpenWorkspaces,
                 None,
                 cx,
@@ -427,15 +480,25 @@ impl Workspace {
             .child(Self::new_tab_tile(
                 agent,
                 IconName::Bot,
-                "Agent",
-                ui::with_action_keys("New agent tab", &NewTab, None, cx),
+                language::text(cx, "workspace.pane_kind.agent").into(),
+                ui::with_action_keys(
+                    &language::text(cx, "workspace.menu.new_agent_tab"),
+                    &NewTab,
+                    None,
+                    cx,
+                ),
                 cx.listener(|this, _, window, cx| this.on_new_tab(&NewTab, window, cx)),
             ))
             .child(Self::new_tab_tile(
                 terminal,
                 IconName::SquareTerminal,
-                "Terminal",
-                ui::with_action_keys("New terminal tab", &NewTerminalTab, None, cx),
+                language::text(cx, "workspace.pane_kind.terminal").into(),
+                ui::with_action_keys(
+                    &language::text(cx, "workspace.menu.new_terminal_tab"),
+                    &NewTerminalTab,
+                    None,
+                    cx,
+                ),
                 cx.listener(|this, _, window, cx| {
                     this.on_new_terminal_tab(&NewTerminalTab, window, cx)
                 }),

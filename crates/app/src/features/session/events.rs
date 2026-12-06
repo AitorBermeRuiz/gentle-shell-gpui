@@ -16,6 +16,7 @@ use super::{SessionEvent, SessionView, view};
 use crate::features::browser::CanvasNotice;
 use crate::features::genui::{DiagramEvent, Surface, TemplatesEvent, TemplatesView};
 use crate::features::git;
+use crate::shared::language;
 use gentle_core::tools;
 use gentle_core::transcript::{self, NoticeLevel};
 use gentle_core::web;
@@ -150,6 +151,8 @@ impl SessionView {
                 }
             }
             Some("tool_execution_end") => {
+                // The tool may have made a place an answer names next.
+                self.paths.forget_missing();
                 let details = &event["result"]["details"];
                 // The session feed's todo section, when it reports one, is
                 // the list's source; the tool result is the older Shells'.
@@ -185,6 +188,7 @@ impl SessionView {
             self.refresh_stats(cx);
             // A stopped turn needs no alert: the user just stopped it.
             if event["aborted"] != true {
+                cx.emit(SessionEvent::Activity);
                 let active = window.is_window_active();
                 crate::features::alerts::fire(
                     gentle_core::notifications::Alert::TurnEnded,
@@ -284,7 +288,7 @@ impl SessionView {
                         } else {
                             Notification::warning(message.clone())
                         };
-                        window.push_notification(note, cx);
+                        window.push_notification(Self::revealing(note, |_, _| {}, cx), cx);
                     }
                     cx.emit(SessionEvent::Notice { level, message });
                 }
@@ -308,12 +312,8 @@ impl SessionView {
                     if let Some(line) = lines.as_ref().and_then(|l| l.first())
                         && let Some(error) = self.genui.outcome(line, cx)
                     {
-                        self.toast(
-                            Notification::warning(format!(
-                                "The template couldn't be inserted: {error}"
-                            )),
-                            cx,
-                        );
+                        let note = language::text(cx, "session.events.template_not_inserted");
+                        self.toast(Notification::warning(format!("{note} {error}")), cx);
                     }
                 } else if key == "gentle-agents" {
                     let next = lines.and_then(|l| gentle_core::activity::parse(&l));
@@ -556,9 +556,10 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         if !target.is_subagent() {
+            let words = desktop::supervision::Words::read(cx);
             self.transcript.notice(
                 NoticeLevel::Warning,
-                desktop::supervision::Report::UnsupportedMethod.message(),
+                desktop::supervision::Report::UnsupportedMethod.message(&words),
             );
             cx.notify();
             return;
@@ -771,7 +772,9 @@ impl SessionView {
                 let this = cx.entity().downgrade();
                 self.run_extension_command(command.clone(), cx, move |result, cx| {
                     let note = match result {
-                        Ok(()) => Notification::success("Asked the agent to add it to the docs."),
+                        Ok(()) => {
+                            Notification::success(language::text(cx, "session.events.docs_asked"))
+                        }
                         Err(error) => Notification::warning(error),
                     };
                     let _ = this.update(cx, |this, cx| this.toast(note, cx));
@@ -791,16 +794,22 @@ impl SessionView {
                         path,
                         line: code_ref.line,
                     }),
-                    Some(_) => self.warn(
-                        format!("{} isn't in the workspace.", code_ref.path),
-                        window,
-                        cx,
-                    ),
-                    None => self.warn(
-                        format!("{} is outside the workspace.", code_ref.path),
-                        window,
-                        cx,
-                    ),
+                    Some(_) => {
+                        let text = format!(
+                            "{} {}",
+                            code_ref.path,
+                            language::text(cx, "session.events.not_in_workspace")
+                        );
+                        self.warn(text, window, cx)
+                    }
+                    None => {
+                        let text = format!(
+                            "{} {}",
+                            code_ref.path,
+                            language::text(cx, "session.events.outside_workspace")
+                        );
+                        self.warn(text, window, cx)
+                    }
                 }
             }
             DiagramEvent::Notice(Ok(text)) => {
@@ -822,14 +831,12 @@ impl SessionView {
                 None => {
                     let names = manager.read(cx).names();
                     let known = if names.is_empty() {
-                        "none saved yet".to_string()
+                        language::text(cx, "session.events.no_templates")
                     } else {
                         names.join(", ")
                     };
-                    self.note(
-                        format!("No UI template named “{}” ({known}).", name.trim()),
-                        cx,
-                    );
+                    let no_template = language::text(cx, "session.events.no_template");
+                    self.note(format!("{no_template} “{}” ({known}).", name.trim()), cx);
                 }
             }
             return;

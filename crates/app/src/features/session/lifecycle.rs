@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use gpui_kit::App;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
@@ -14,9 +15,10 @@ use pi_rpc::desktop_rpc::DesktopMethod;
 
 use super::SessionView;
 use super::state::desktop::permission::Report;
-use super::state::{BackendStatus, Link, Preload, Preloaded};
+use super::state::{BackendStatus, Link, Preload, Preloaded, Provisional};
 use super::view;
 use super::{ReadFailure, ReadOutcome, ReadRequest, ReadSupport};
+use crate::shared::language;
 use gentle_core::remote_machines::{ServerTrouble, local_agent_error};
 use gentle_core::transcript::{NoticeLevel, Transcript};
 
@@ -94,11 +96,8 @@ impl SessionView {
         if self.transcript.items.is_empty() {
             self.start(window, cx);
         } else {
-            self.restart_when_idle(
-                "New sign-in saved; this tab reloads its models when the current turn ends.",
-                window,
-                cx,
-            );
+            let waiting = language::text(cx, "session.lifecycle.reload_models");
+            self.restart_when_idle(&waiting, window, cx);
         }
     }
 
@@ -190,11 +189,8 @@ impl SessionView {
         if !self.backend.started {
             return;
         }
-        self.restart_when_idle(
-            "Gentle Shell was updated; this tab switches to it when the current turn ends.",
-            window,
-            cx,
-        );
+        let waiting = language::text(cx, "session.lifecycle.updated");
+        self.restart_when_idle(&waiting, window, cx);
     }
 
     /// The backend this tab runs on, its folder and the Gentle Shell version
@@ -227,10 +223,8 @@ impl SessionView {
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         if self.transcript.running || !self.extension.dialogs.is_empty() {
             self.backend.restart_pending = true;
-            self.note(
-                "Gentle Shell reloads in this tab when the current turn ends.".into(),
-                cx,
-            );
+            let note = language::text(cx, "session.lifecycle.reload");
+            self.note(note, cx);
             return;
         }
         self.in_window(cx, |this, window, cx| this.restart_backend(window, cx));
@@ -270,10 +264,9 @@ impl SessionView {
     ) {
         let config = pi_rpc::resolve_homes().config;
         if let Err(error) = crate::shared::gentle_state::save_default_mode(&config, mode) {
-            self.transcript.notice(
-                NoticeLevel::Error,
-                format!("Could not save the permission mode: {error}"),
-            );
+            let note = language::text(cx, "session.lifecycle.mode_not_saved");
+            self.transcript
+                .notice(NoticeLevel::Error, format!("{note} {error}"));
             cx.notify();
             return;
         }
@@ -287,19 +280,12 @@ impl SessionView {
         } else if self.transcript.items.is_empty() {
             self.start(window, cx);
         } else {
-            self.restart_when_idle(
-                &format!(
-                    "Permissions switch to {} when the current turn ends.",
-                    mode.label()
-                ),
-                window,
-                cx,
-            );
+            let waiting = mode_switch(cx, mode);
+            self.restart_when_idle(&waiting, window, cx);
         }
-        window.push_notification(
-            Notification::info(format!("Permissions: {}", mode.label())),
-            cx,
-        );
+        let mode_now = language::text(cx, "session.lifecycle.mode_now");
+        let mode_name = language::text(cx, mode.label_key());
+        window.push_notification(Notification::info(format!("{mode_now} {mode_name}")), cx);
         cx.notify();
     }
 
@@ -314,10 +300,9 @@ impl SessionView {
     ) {
         let config = pi_rpc::resolve_homes().config;
         if let Err(error) = crate::shared::gentle_state::save_default_mode(&config, mode) {
-            self.transcript.notice(
-                NoticeLevel::Error,
-                format!("Could not save the permission mode: {error}"),
-            );
+            let note = language::text(cx, "session.lifecycle.mode_not_saved");
+            self.transcript
+                .notice(NoticeLevel::Error, format!("{note} {error}"));
             cx.notify();
             return;
         }
@@ -327,13 +312,8 @@ impl SessionView {
             return;
         }
         self.backend.restart_pending = true;
-        self.transcript.notice(
-            NoticeLevel::Info,
-            format!(
-                "Permissions switch to {} when the current turn ends.",
-                mode.label()
-            ),
-        );
+        let waiting = mode_switch(cx, mode);
+        self.transcript.notice(NoticeLevel::Info, waiting);
         cx.notify();
     }
 
@@ -419,6 +399,8 @@ impl SessionView {
         // resume for when the folder is back, never resuming it elsewhere.
         if !self.cwd.is_dir() {
             self.backend.status = BackendStatus::FolderMissing;
+            self.models.provisional = Provisional::Off;
+            self._provisional = Task::ready(());
             // The replaced backend's events (its exit) no longer reach the tab.
             self._io = Task::ready(());
             self.sync_chrome(cx);
@@ -426,6 +408,7 @@ impl SessionView {
             return;
         }
         self.refresh_git(cx);
+        self.read_provisional_model(cx);
         let cwd = self.cwd.clone();
         // A conversation to open goes in at launch (`--session`), not by
         // `switch_session` after: Gentle Shell treats the launch session as
@@ -660,6 +643,40 @@ impl SessionView {
         }
         self.sync_chrome(cx);
         cx.notify();
+    }
+
+    /// Show the agent home's default model (`settings.json`) in the model
+    /// picker while the backend starts, marked provisional, instead of "No
+    /// model": read off the UI thread, it shows unless `get_state` answered
+    /// first, and that answer replaces it. A tab that already shows a model
+    /// (a restart) keeps it until `get_state` answers, as before. Only a home
+    /// this computer reads for the tab's backend counts (`backend::
+    /// agent_settings`); display only, never sent to the agent.
+    fn read_provisional_model(&mut self, cx: &mut Context<Self>) {
+        if self.models.current.is_some() {
+            self.models.provisional = Provisional::Off;
+            self._provisional = Task::ready(());
+            return;
+        }
+        self.models.provisional = Provisional::Reading;
+        let runs_on = self.runs_on.clone();
+        let cwd = self.cwd.clone();
+        self._provisional = cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    let runs_on =
+                        runs_on.unwrap_or_else(|| crate::features::backend::for_tab(&cwd));
+                    let text = crate::features::backend::agent_settings(&runs_on)?;
+                    let settings = serde_json::from_str(&text).ok()?;
+                    gentle_core::agent_settings::default_model(&settings)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.models.provisional.read(found);
+                cx.notify();
+            });
+        });
     }
 
     /// Show the conversation `path` resumes to while the backend starts:
@@ -913,6 +930,17 @@ fn mode_action(report: Option<&Report>) -> ModeAction {
         Some(Report::Unsupported) | Some(Report::UnsupportedMethod) => ModeAction::Legacy,
         Some(_) => ModeAction::Report,
     }
+}
+
+/// The notice a tab that switches permission mode once the turn ends shows:
+/// "Permissions switch to X when the current turn ends."
+fn mode_switch(cx: &App, mode: gentle_core::gentle_state::PermissionMode) -> String {
+    format!(
+        "{} {} {}",
+        language::text(cx, "session.lifecycle.mode_switch.prefix"),
+        language::text(cx, mode.label_key()),
+        language::text(cx, "session.lifecycle.mode_switch.suffix")
+    )
 }
 
 #[cfg(test)]

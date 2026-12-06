@@ -16,7 +16,7 @@ use gpui_kit::*;
 use super::SettingsView;
 use super::layout::{control, section};
 use crate::features::remote;
-use crate::shared::{qr, ui};
+use crate::shared::{language, qr, ui};
 
 /// The fields a person types into, in the order shown.
 #[derive(Clone, Copy)]
@@ -38,11 +38,12 @@ impl Field {
         }
     }
 
+    /// The catalog key of its label.
     fn label(self) -> &'static str {
         match self {
-            Field::Address => "Listen on",
-            Field::Port => "Port",
-            Field::Reach => "Reached at",
+            Field::Address => "settings.remote.field.listen",
+            Field::Port => "settings.remote.field.port",
+            Field::Reach => "settings.remote.field.reach",
         }
     }
 
@@ -127,7 +128,10 @@ impl RemoteUi {
         });
         let machine_name = cx.new(|cx| InputState::new(window, cx));
         let machine_server = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("ssh://user@build-box or tailscale://build-box")
+            InputState::new(window, cx).placeholder(language::text(
+                cx,
+                "settings.remote.machines.server_placeholder",
+            ))
         });
         subscriptions.push(
             cx.subscribe(&machine_server, |this, _, event: &InputEvent, cx| {
@@ -214,11 +218,15 @@ impl SettingsView {
 
     pub(super) fn remote_host_section(&self, cx: &mut Context<Self>) -> Div {
         let Some(state) = remote::get(cx) else {
-            return section(IconName::Server, "This machine").child(
+            return section(
+                IconName::Server,
+                language::text(cx, "settings.remote.this_machine"),
+            )
+            .child(
                 div()
                     .text_xs()
                     .text_color(ui::muted())
-                    .child("Remote access isn't available in this window."),
+                    .child(language::text(cx, "settings.remote.unavailable")),
             );
         };
         let setting = state.setting().clone();
@@ -228,7 +236,7 @@ impl SettingsView {
             status_line(
                 IconName::CircleAlert,
                 ui::danger(),
-                format!("Applies until the app closes, but couldn't be saved: {error}"),
+                language::text(cx, "settings.remote.unsaved").replace("{}", error),
             )
         });
         // Switching on with no address to be reached at is refused under
@@ -246,44 +254,48 @@ impl SettingsView {
             (Some(address), _) => Some(status_line(
                 IconName::CircleCheck,
                 ui::success(),
-                format!(
-                    "Listening on {address}. Paired devices can connect, also after you \
-                     quit the app."
-                ),
+                language::text(cx, "settings.remote.listening").replace("{}", &address.to_string()),
             )),
             (None, Some(error)) => Some(status_line(
                 IconName::CircleAlert,
                 ui::danger(),
-                format!("Not listening: {error}"),
+                language::text(cx, "settings.remote.not_listening").replace("{}", &error),
             )),
             (None, None) => None,
         };
-        section(IconName::Server, "This machine")
-            .child(control(
-                "Host",
-                false,
-                ui::segmented(
-                    "remote-host",
-                    &["Off", "On"],
-                    Some(usize::from(setting.enabled)),
-                    switch,
-                ),
-            ))
-            .children(unsaved)
-            .children(status)
-            .children(Field::ALL.map(|field| self.remote_field(field)))
-            .child(div().pt_2().text_xs().text_color(ui::faint()).child(
-                "Press Enter to apply a change. Other machines dial the Reached at \
-                 address, which goes into the pairing link: a listen address such as \
-                 0.0.0.0 isn't one they can reach. Any address that reaches this machine \
-                 works: on your local network, over a VPN, or a host name.",
-            ))
+        section(
+            IconName::Server,
+            language::text(cx, "settings.remote.this_machine"),
+        )
+        .child(control(
+            language::text(cx, "settings.remote.host"),
+            false,
+            ui::segmented(
+                "remote-host",
+                &[
+                    language::text(cx, "settings.toggle.off"),
+                    language::text(cx, "settings.toggle.on"),
+                ],
+                Some(usize::from(setting.enabled)),
+                switch,
+            ),
+        ))
+        .children(unsaved)
+        .children(status)
+        .children(Field::ALL.map(|field| self.remote_field(field, cx)))
+        .child(
+            div()
+                .pt_2()
+                .text_xs()
+                .text_color(ui::faint())
+                .child(language::text(cx, "settings.remote.hint")),
+        )
     }
 
-    fn remote_field(&self, field: Field) -> Div {
+    fn remote_field(&self, field: Field, cx: &App) -> Div {
         let refused = self.remote.refused[field.index()];
         control(
-            field.label(),
+            language::text(cx, field.label()),
             false,
             v_flex()
                 .flex_1()
@@ -303,16 +315,29 @@ impl SettingsView {
     }
 
     pub(super) fn remote_pairing_section(&self, cx: &mut Context<Self>) -> Div {
-        let section = section(IconName::Link, "Pair a device");
+        let section = section(
+            IconName::Link,
+            language::text(cx, "settings.remote.pair.section"),
+        );
         let Some(state) = remote::get(cx).filter(|remote| remote.listening().is_some()) else {
             let on = remote::get(cx).is_some_and(|remote| remote.setting().enabled);
-            return section.child(div().text_xs().text_color(ui::muted()).child(if on {
-                "A device can pair once this machine listens."
-            } else {
-                "Switch this machine on as a host to pair a device."
-            }));
+            return section.child(
+                div()
+                    .text_xs()
+                    .text_color(ui::muted())
+                    .child(language::text(
+                        cx,
+                        if on {
+                            "settings.remote.pair.until_listening"
+                        } else {
+                            "settings.remote.pair.switch_on"
+                        },
+                    )),
+            );
         };
-        let asking = state.pairing_request().map(pairing_request);
+        let asking = state
+            .pairing_request()
+            .map(|request| pairing_request(request, cx));
         let shown = state.pairing();
         let code: AnyElement = match shown {
             None => div().into_any_element(),
@@ -321,6 +346,7 @@ impl SettingsView {
             }
             Some(Ok(pairing)) => {
                 let link = pairing.link.clone();
+                let copied = language::text(cx, "session.view.copied");
                 h_flex()
                     .pt_3()
                     .gap_4()
@@ -332,9 +358,12 @@ impl SettingsView {
                             .flex_1()
                             .min_w(rems(200. / 16.))
                             .gap_2()
-                            .child(div().text_xs().text_color(ui::muted()).child(
-                                "Scan the code on the other device, or open the link there.",
-                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(ui::muted())
+                                    .child(language::text(cx, "settings.remote.pair.scan")),
+                            )
                             .child(
                                 div()
                                     .id("remote-pairing-link")
@@ -352,24 +381,24 @@ impl SettingsView {
                                         .ghost()
                                         .small()
                                         .icon(Icon::new(IconName::Copy))
-                                        .label("Copy link")
+                                        .label(language::text(cx, "settings.remote.pair.copy_link"))
                                         .on_click(move |_, window, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
                                                 link.clone(),
                                             ));
                                             window.push_notification(
-                                                Notification::success("Copied to the clipboard."),
+                                                Notification::success(copied.clone()),
                                                 cx,
                                             );
                                         }),
                                 ),
                             )
-                            .child(div().text_xs().text_color(ui::faint()).child(format!(
-                                "Valid for {} minutes and works once. A new code replaces \
-                                 this one. The device then shows a short code: you confirm \
-                                 it here.",
-                                pi_rpc::remote::CODE_LIFETIME.as_secs() / 60
-                            ))),
+                            .child(div().text_xs().text_color(ui::faint()).child(
+                                language::text(cx, "settings.remote.pair.valid_for").replace(
+                                    "{}",
+                                    &(pi_rpc::remote::CODE_LIFETIME.as_secs() / 60).to_string(),
+                                ),
+                            )),
                     )
                     .into_any_element()
             }
@@ -382,11 +411,14 @@ impl SettingsView {
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::Link))
-                        .label(if matches!(shown, Some(Ok(_))) {
-                            "New code"
-                        } else {
-                            "Create a pairing code"
-                        })
+                        .label(language::text(
+                            cx,
+                            if matches!(shown, Some(Ok(_))) {
+                                "settings.remote.pair.new_code"
+                            } else {
+                                "settings.remote.pair.create"
+                            },
+                        ))
                         .on_click(|_, _, cx| remote::new_pairing(cx)),
                 ),
             )
@@ -398,8 +430,13 @@ impl SettingsView {
     pub(super) fn remote_tailnet_section(&self, cx: &mut Context<Self>) -> Option<Div> {
         let tailnet = remote::get(cx)?.tailnet()?;
         let address = tailnet.address.clone();
+        let copied = language::text(cx, "session.view.copied");
         Some(
-            section(IconName::Globe, "Tailnet").child(
+            section(
+                IconName::Globe,
+                language::text(cx, "settings.remote.tailnet.section"),
+            )
+            .child(
                 h_flex()
                     .gap_4()
                     .flex_wrap()
@@ -410,13 +447,12 @@ impl SettingsView {
                             .flex_1()
                             .min_w(rems(200. / 16.))
                             .gap_2()
-                            .child(div().text_xs().text_color(ui::muted()).child(
-                                "This machine's server listens on your tailnet. Scan the \
-                                 code on another device, or add the address under Machines \
-                                 there: it holds only the address, no code or key. The \
-                                 other device must be on the same tailnet, signed in as \
-                                 this machine's owner.",
-                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(ui::muted())
+                                    .child(language::text(cx, "settings.remote.tailnet.hint")),
+                            )
                             .child(
                                 div()
                                     .id("remote-tailnet-address")
@@ -434,13 +470,13 @@ impl SettingsView {
                                         .ghost()
                                         .small()
                                         .icon(Icon::new(IconName::Copy))
-                                        .label("Copy address")
+                                        .label(language::text(cx, "settings.remote.tailnet.copy"))
                                         .on_click(move |_, window, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
                                                 address.clone(),
                                             ));
                                             window.push_notification(
-                                                Notification::success("Copied to the clipboard."),
+                                                Notification::success(copied.clone()),
                                                 cx,
                                             );
                                         }),
@@ -452,7 +488,10 @@ impl SettingsView {
     }
 
     pub(super) fn remote_devices_section(&self, cx: &mut Context<Self>) -> Div {
-        let section = section(IconName::Smartphone, "Paired devices");
+        let section = section(
+            IconName::Smartphone,
+            language::text(cx, "settings.remote.devices.section"),
+        );
         let Some(state) = remote::get(cx) else {
             return section;
         };
@@ -462,7 +501,13 @@ impl SettingsView {
         let rows = state.devices().iter().enumerate().map(|(ix, device)| {
             let key = device.key.clone();
             let short: String = device.key.chars().take(12).collect();
-            let added = gentle_core::sessions::relative_time(now_ms, device.added as i64 * 1000);
+            let added =
+                gentle_core::sessions::relative_time(now_ms, device.added as i64 * 1000, &|key| {
+                    language::text(cx, key)
+                });
+            let added = language::text(cx, "settings.remote.devices.added")
+                .replace("{added}", &added)
+                .replace("{key}", &short);
             h_flex()
                 .py_1()
                 .gap_2()
@@ -482,7 +527,7 @@ impl SettingsView {
                                 .truncate()
                                 .text_xs()
                                 .text_color(ui::faint())
-                                .child(format!("Added {added} · key {short}…")),
+                                .child(added),
                         ),
                 )
                 .child(
@@ -490,8 +535,8 @@ impl SettingsView {
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::Unlink))
-                        .label("Revoke")
-                        .tooltip("Remove this device; it can't connect until it pairs again")
+                        .label(language::text(cx, "settings.remote.devices.revoke"))
+                        .tooltip(language::text(cx, "settings.remote.devices.revoke_tip"))
                         .on_click(move |_, _, cx| remote::revoke(&key, cx)),
                 )
         });
@@ -506,7 +551,7 @@ impl SettingsView {
                     div()
                         .text_xs()
                         .text_color(ui::muted())
-                        .child("No devices yet. A device that pairs shows here."),
+                        .child(language::text(cx, "settings.remote.devices.none")),
                 )
             })
             .children(rows)
@@ -544,7 +589,10 @@ impl SettingsView {
     }
 
     pub(super) fn remote_machines_section(&self, cx: &mut Context<Self>) -> Div {
-        let section = section(IconName::Monitor, "Machines");
+        let section = section(
+            IconName::Monitor,
+            language::text(cx, "settings.remote.machines.section"),
+        );
         let Some(state) = remote::get(cx) else {
             return section;
         };
@@ -573,10 +621,7 @@ impl SettingsView {
             status_line(
                 IconName::Smartphone,
                 ui::muted(),
-                format!(
-                    "This computer shows {code}. Waiting for the other machine's owner to \
-                     confirm it there, once they see the same code."
-                ),
+                language::text(cx, "settings.remote.machines.confirming").replace("{}", code),
             )
         });
         // The last add's outcome, under the form it came from.
@@ -601,31 +646,36 @@ impl SettingsView {
                     .child(self.machine_row(ix, saved, connection, cx))
                     .children(self.new_session_row(ix, saved, open_error.as_deref(), cx))
                     .children(sessions.iter().enumerate().map(|(n, (id, title, status))| {
-                        session_row((ix, n), saved, id, title, status.as_ref())
+                        session_row((ix, n), saved, id, title, status.as_ref(), cx)
                     }))
             })
             .collect();
         section
-            .child(div().text_xs().text_color(ui::muted()).child(
-                "Other machines this computer reaches. Create a pairing code on the \
-                 other machine and paste its link here, or add a machine running \
-                 gentle-shell-server by its SSH address (this computer's ssh logs in with \
-                 your keys) or its tailnet address (tailscale://, when it runs with \
-                 --tailnet). Sessions you start there keep running when you disconnect.",
-            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(ui::muted())
+                    .child(language::text(cx, "settings.remote.machines.hint")),
+            )
             .children(
                 list_error.map(|error| status_line(IconName::CircleAlert, ui::danger(), error)),
             )
             .children(rows)
-            .child(self.machine_input("Pairing link", &self.remote.machine_link))
-            .child(self.machine_input("This computer", &self.remote.machine_device))
+            .child(self.machine_input(
+                language::text(cx, "settings.remote.machines.link"),
+                &self.remote.machine_link,
+            ))
+            .child(self.machine_input(
+                language::text(cx, "settings.remote.machines.device"),
+                &self.remote.machine_device,
+            ))
             .child(
                 h_flex().pt_2().child(
                     Button::new("remote-add-machine")
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::Plus))
-                        .label("Add machine")
+                        .label(language::text(cx, "settings.remote.machines.add"))
                         .loading(adding && via == remote::AddVia::Link)
                         .disabled(adding)
                         .on_click(cx.listener(|this, _, _, cx| this.add_machine(cx))),
@@ -633,14 +683,17 @@ impl SettingsView {
             )
             .children(confirming)
             .children(link_outcome)
-            .child(self.machine_input("Server address", &self.remote.machine_server))
+            .child(self.machine_input(
+                language::text(cx, "settings.remote.machines.server"),
+                &self.remote.machine_server,
+            ))
             .child(
                 h_flex().pt_2().child(
                     Button::new("remote-add-server")
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::Plus))
-                        .label("Add server")
+                        .label(language::text(cx, "settings.remote.machines.add_server"))
                         .loading(adding && via == remote::AddVia::Server)
                         .disabled(adding)
                         .on_click(cx.listener(|this, _, _, cx| this.add_server_machine(cx))),
@@ -665,12 +718,13 @@ impl SettingsView {
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(IconName::Plus))
-                .label("New session")
+                .label(language::text(cx, "settings.remote.machines.new_session"))
                 .loading(opening)
                 .disabled(opening)
-                .tooltip(
-                    "Pick a folder of that machine to start an agent in; it keeps running there",
-                )
+                .tooltip(language::text(
+                    cx,
+                    "settings.remote.machines.new_session_tip",
+                ))
                 .on_click(cx.listener(move |_, _, window, cx| {
                     window.dispatch_action(Box::new(remote::BrowseMachine(fingerprint.clone())), cx)
                 })),
@@ -684,7 +738,7 @@ impl SettingsView {
         })))
     }
 
-    fn machine_input(&self, label: &'static str, input: &Entity<InputState>) -> Div {
+    fn machine_input(&self, label: String, input: &Entity<InputState>) -> Div {
         control(
             label,
             false,
@@ -708,11 +762,22 @@ impl SettingsView {
         let fingerprint = saved.fingerprint.clone();
         let renaming = self.remote.renaming.as_deref() == Some(fingerprint.as_str());
         let (label, color, reason) = match connection {
-            remote::MachineState::Connecting => ("Connecting", ui::muted(), None),
-            remote::MachineState::Connected => ("Connected", ui::success(), None),
-            remote::MachineState::Unreachable(why) => ("Unreachable", ui::warning(), Some(why)),
-            remote::MachineState::Refused(why) => ("Refused", ui::danger(), Some(why)),
+            remote::MachineState::Connecting => {
+                ("settings.remote.machines.connecting", ui::muted(), None)
+            }
+            remote::MachineState::Connected => {
+                ("settings.remote.machines.connected", ui::success(), None)
+            }
+            remote::MachineState::Unreachable(why) => (
+                "settings.remote.machines.unreachable",
+                ui::warning(),
+                Some(why),
+            ),
+            remote::MachineState::Refused(why) => {
+                ("settings.remote.machines.refused", ui::danger(), Some(why))
+            }
         };
+        let label = language::text(cx, label);
         let name: AnyElement = if renaming {
             v_flex()
                 .gap_1()
@@ -782,7 +847,7 @@ impl SettingsView {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::Pencil))
-                                .tooltip("Rename")
+                                .tooltip(language::text(cx, "settings.remote.machines.rename"))
                                 .on_click(rename),
                         )
                         .child(
@@ -790,11 +855,14 @@ impl SettingsView {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::Trash))
-                                .tooltip(if saved.is_server() {
-                                    "Remove: forget this machine here; its server keeps running"
-                                } else {
-                                    "Remove: forget this machine here; pair again to add it back"
-                                })
+                                .tooltip(language::text(
+                                    cx,
+                                    if saved.is_server() {
+                                        "settings.remote.machines.remove_server_tip"
+                                    } else {
+                                        "settings.remote.machines.remove_tip"
+                                    },
+                                ))
                                 .on_click(move |_, _, cx| remote::remove_machine(&fingerprint, cx)),
                         )
                     }),
@@ -823,6 +891,7 @@ fn session_row(
     id: &str,
     title: &str,
     status: Option<&gentle_core::remote_machines::SessionStatus>,
+    cx: &App,
 ) -> Div {
     let at = remote::SessionRef {
         machine: machine.fingerprint.clone(),
@@ -872,8 +941,8 @@ fn session_row(
             .xsmall()
             .flex_none()
             .icon(Icon::new(IconName::ExternalLink))
-            .label("Open")
-            .tooltip("Open as a tab of this workspace; its agent keeps running there")
+            .label(language::text(cx, "settings.remote.machines.open"))
+            .tooltip(language::text(cx, "settings.remote.machines.open_tip"))
             .on_click(move |_, window, cx| {
                 window.dispatch_action(Box::new(remote::OpenSession(at.clone())), cx)
             }),
@@ -882,7 +951,7 @@ fn session_row(
 
 /// A device asking to pair: its name, the code it shows, and Confirm or
 /// Deny, which never yield.
-fn pairing_request(request: &pi_rpc::remote::PairingRequest) -> Div {
+fn pairing_request(request: &pi_rpc::remote::PairingRequest, cx: &App) -> Div {
     let (confirm, deny) = (request.key.clone(), request.key.clone());
     v_flex()
         .mt_3()
@@ -891,10 +960,9 @@ fn pairing_request(request: &pi_rpc::remote::PairingRequest) -> Div {
         .rounded_lg()
         .bg(ui::well())
         .child(
-            div()
-                .text_sm()
-                .text_color(ui::fg())
-                .child(format!("{} asks to pair with this machine.", request.name)),
+            div().text_sm().text_color(ui::fg()).child(
+                language::text(cx, "settings.remote.pair.asks").replace("{}", &request.name),
+            ),
         )
         .child(
             div()
@@ -903,10 +971,12 @@ fn pairing_request(request: &pi_rpc::remote::PairingRequest) -> Div {
                 .text_color(ui::fg())
                 .child(request.code.clone()),
         )
-        .child(div().text_xs().text_color(ui::muted()).child(
-            "Confirm only if the device you are pairing shows this same code. Otherwise \
-             deny it: someone else has the link.",
-        ))
+        .child(
+            div()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(language::text(cx, "settings.remote.pair.confirm_hint")),
+        )
         .child(
             h_flex()
                 .gap_2()
@@ -915,7 +985,7 @@ fn pairing_request(request: &pi_rpc::remote::PairingRequest) -> Div {
                         .primary()
                         .small()
                         .icon(Icon::new(IconName::Check))
-                        .label("Confirm")
+                        .label(language::text(cx, "settings.remote.pair.confirm"))
                         .on_click(move |_, _, cx| remote::decide(&confirm, true, cx)),
                 )
                 .child(
@@ -923,7 +993,7 @@ fn pairing_request(request: &pi_rpc::remote::PairingRequest) -> Div {
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::X))
-                        .label("Deny")
+                        .label(language::text(cx, "settings.remote.pair.deny"))
                         .on_click(move |_, _, cx| remote::decide(&deny, false, cx)),
                 ),
         )

@@ -12,18 +12,20 @@
 //! as before. The refusal is remembered until the app quits, so an older
 //! Shell costs that one extra start once.
 
+use crate::shared::button::ActionButton;
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gentle_core::tower::{ready_url, refused_json_flag};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::browser::WebSurface;
+use crate::features::setup::Words;
+use crate::shared::language;
 use crate::shared::ui;
 
 /// A Shell refused `tower --json` (older than 5.0.0): later starts in this
@@ -232,13 +234,17 @@ impl TowerView {
 
     /// Builds the missing web app (`setup::tower`), then starts again.
     fn build(&mut self, cx: &mut Context<Self>) {
-        self.state = State::Building("Starting…".into());
+        self.state = State::Building(language::text(cx, "tower.build.status"));
+        let words = Words::read(cx);
         let (tx, rx) = async_channel::unbounded::<String>();
         self._start = cx.spawn(async move |this, cx| {
             let done = cx.background_executor().spawn(async move {
-                crate::features::setup::tower::install(&move |line: String| {
-                    let _ = tx.send_blocking(line);
-                })
+                crate::features::setup::tower::install(
+                    &move |line: String| {
+                        let _ = tx.send_blocking(line);
+                    },
+                    &words,
+                )
             });
             while let Ok(line) = rx.recv().await {
                 let alive = this.update(cx, |this, cx| {
@@ -307,18 +313,19 @@ impl Render for TowerView {
                     div()
                         .text_sm()
                         .text_color(ui::muted())
-                        .child("Starting Gentle Tower…"),
+                        .child(language::text(cx, "tower.starting")),
                 ),
             State::Building(line) => v_flex()
                 .gap_3()
                 .items_center()
+                .w_full()
                 .max_w(rems(36.))
                 .child(ui::spinner(gpui_kit::component::Size::Medium, ui::muted()))
                 .child(
                     div()
                         .text_sm()
                         .text_color(ui::fg())
-                        .child("Building Gentle Tower (a few minutes, once)…"),
+                        .child(language::text(cx, "tower.building")),
                 )
                 .child(
                     div()
@@ -333,21 +340,19 @@ impl Render for TowerView {
                 v_flex()
                     .gap_3()
                     .items_center()
+                    .w_full()
                     .max_w(rems(36.))
                     .child(div().text_sm().text_color(ui::fg()).child(if missing_web {
-                        "This Gentle Shell came without Tower's web app"
+                        language::text(cx, "tower.failed.missing_web")
                     } else {
-                        "Gentle Tower didn't start"
+                        language::text(cx, "tower.failed.title")
                     }))
                     .child(
                         div()
                             .text_xs()
                             .text_color(ui::muted())
                             .when(missing_web, |d| {
-                                d.child(
-                                    "Enable builds it from the same version's source on GitHub \
-                                     and adds it to your install. It takes a few minutes, once.",
-                                )
+                                d.child(language::text(cx, "tower.failed.missing_web_note"))
                             })
                             .when(!missing_web, |d| {
                                 d.font_family(ui::mono())
@@ -360,18 +365,18 @@ impl Render for TowerView {
                             .gap_2()
                             .when(missing_web, |d| {
                                 d.child(
-                                    Button::new("tower-enable")
+                                    ActionButton::new("tower-enable")
                                         .small()
                                         .primary()
-                                        .label("Enable Gentle Tower")
+                                        .label(language::text(cx, "tower.enable"))
                                         .on_click(cx.listener(|this, _, _, cx| this.build(cx))),
                                 )
                             })
                             .child(
-                                Button::new("tower-retry")
+                                ActionButton::new("tower-retry")
                                     .small()
                                     .outline()
-                                    .label("Try again")
+                                    .label(language::text(cx, "tower.retry"))
                                     .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
                             ),
                     )

@@ -3,6 +3,7 @@
 //! device cards live in `stages.rs`.
 
 use super::*;
+use crate::shared::language;
 
 /// The keymap pop-up: a new one replaces the previous one.
 struct KeymapToast;
@@ -58,6 +59,7 @@ impl Workspace {
             .unwrap_or_default();
         let workspaces = self.workspace_rows();
         let input = PaletteInput {
+            tabs: self.palette_tabs(cx),
             commands,
             workspaces,
             recent: self.recent_folders_without_workspace(),
@@ -135,7 +137,7 @@ impl Workspace {
                 store.push(
                     level,
                     message.clone(),
-                    "Keymap".into(),
+                    language::text(cx, "workspace.keymap.title").into(),
                     None,
                     std::time::Instant::now(),
                 );
@@ -148,7 +150,11 @@ impl Workspace {
             NoticeLevel::Warning => Notification::warning(text).autohide(false),
             NoticeLevel::Error => Notification::error(text).autohide(false),
         };
-        window.push_notification(note.title("Keymap").id::<KeymapToast>(), cx);
+        window.push_notification(
+            note.title(language::text(cx, "workspace.keymap.title"))
+                .id::<KeymapToast>(),
+            cx,
+        );
         cx.notify();
     }
 
@@ -173,7 +179,12 @@ impl Workspace {
         use gentle_core::transcript::NoticeLevel;
         let messages = crate::app::bind_keys(cx);
         if messages.is_empty() {
-            self.keymap_notice(NoticeLevel::Info, &["Keymap reloaded".into()], window, cx);
+            self.keymap_notice(
+                NoticeLevel::Info,
+                &[language::text(cx, "workspace.keymap.reloaded")],
+                window,
+                cx,
+            );
         } else {
             self.keymap_notice(NoticeLevel::Warning, &messages, window, cx);
         }
@@ -248,13 +259,14 @@ impl Workspace {
             PaletteAction::NewTerminalPane => self.split_with_kind(PaneKind::Terminal, window, cx),
             PaletteAction::MoveToNewTab => {
                 if let Some(pane) = self.focused_pane() {
-                    self.move_pane_to_new_tab(pane, window, cx)
+                    self.move_pane_to_new_tab(pane, None, window, cx)
                 }
             }
             PaletteAction::UnsplitTab => self.unsplit_tab(window, cx),
             PaletteAction::ClosePane => self.on_close_pane(&ClosePane, window, cx),
             PaletteAction::ReopenClosed => self.reopen_closed(window, cx),
             PaletteAction::ToggleSidebar => self.request_sidebar(window, cx),
+            PaletteAction::BrowseTabs => self.on_browse_tabs(&BrowseTabs, window, cx),
             PaletteAction::ToggleCompactSidebar => self.toggle_sidebar_compact(cx),
             PaletteAction::OpenFiles => self.select_right_tool(LayoutTool::Files, window, cx),
             PaletteAction::OpenGit => self.select_right_tool(LayoutTool::Git, window, cx),
@@ -303,7 +315,10 @@ impl Workspace {
                     cx.notify();
                 } else {
                     window.push_notification(
-                        Notification::info("Open an agent tab first to view its agents and jobs."),
+                        Notification::info(language::text(
+                            cx,
+                            "workspace.overlay.need_agent_tab_agents",
+                        )),
                         cx,
                     );
                 }
@@ -314,6 +329,7 @@ impl Workspace {
                 }
             }
             PaletteAction::Screen(screen) => self.open_screen(screen, tab, window, cx),
+            PaletteAction::GoToTab(id) => self.go_to_tab(id, window, cx),
             PaletteAction::SwitchWorkspace(index) => self.switch_workspace(index, window, cx),
             PaletteAction::RenameWorkspace { index, name } => {
                 self.rename_workspace(index, name, cx)
@@ -376,7 +392,12 @@ impl Workspace {
                 this.close_overlay(window, cx);
                 match event {
                     ExplorerEvent::OpenAgent(folder) => {
-                        this.show_folder(folder.clone(), window, cx)
+                        this.show_folder(folder.clone(), window, cx);
+                        // "Open Gentle Shell in this folder": a workspace that
+                        // has no agent yet gets one; one that has is shown.
+                        if !this.agent_tabs().contains(&true) {
+                            this.open_tab(PaneKind::Agent, folder.clone(), None, None, window, cx);
+                        }
                     }
                     ExplorerEvent::OpenTerminal(folder) => {
                         this.show_folder(folder.clone(), window, cx);
@@ -412,7 +433,9 @@ impl Workspace {
         });
         let why = match machine {
             None => return,
-            Some((name, false)) => Some(format!("{name} isn't connected right now.")),
+            Some((name, false)) => {
+                Some(language::text(cx, "workspace.machines.not_connected").replace("{}", &name))
+            }
             Some((name, true)) => {
                 let view = cx.new(|cx| ExplorerView::remote(fingerprint.clone(), name, window, cx));
                 let subscription = cx.subscribe_in(
@@ -448,8 +471,9 @@ impl Workspace {
         self.open_remote_explorer(action.0.clone(), window, cx);
     }
 
-    /// Show the workspace rooted at `folder`, creating it (a new workspace
-    /// opens with an agent tab). `gsd <folder>` and the explorer both land here.
+    /// Show the workspace rooted at `folder`, creating it empty when there's
+    /// none: the caller opens the tab it wants. `gsd <folder>` and the
+    /// explorer both land here.
     pub(super) fn show_folder(
         &mut self,
         folder: PathBuf,
@@ -579,7 +603,7 @@ impl Workspace {
                     }
                     if self.active_session().as_ref() != Some(&session) {
                         session.update(cx, |s, cx| {
-                            s.note("Open this agent in a workspace pane first.".into(), cx);
+                            s.note(language::text(cx, "workspace.overlay.need_agent_pane"), cx);
                         });
                         return;
                     }
@@ -641,7 +665,7 @@ impl Workspace {
                     } else {
                         // Fork completion needs a workspace pane to restore the original session.
                         session.update(cx, |s, cx| {
-                            s.note("Open this agent in a workspace pane first.".into(), cx);
+                            s.note(language::text(cx, "workspace.overlay.need_agent_pane"), cx);
                         });
                     }
                 }
@@ -680,8 +704,10 @@ impl Workspace {
                     Some(session) => session.read(cx).cwd().clone(),
                     None => self.active_cwd(cx),
                 };
-                self.close_overlay(window, cx);
-                self.open_review(cwd, window, cx);
+                if !self.focus_open_review(&cwd, window, cx) {
+                    self.close_overlay(window, cx);
+                    self.open_review(cwd, window, cx);
+                }
             }
             Screen::Tower => {
                 self.close_overlay(window, cx);
@@ -724,6 +750,20 @@ impl Workspace {
         self.open_screen(Screen::Tower, None, window, cx);
     }
 
+    /// Whether `cwd`'s review is already the overlay (a repeated click, or
+    /// clicks queued while it opened); if so it is focused and kept instead
+    /// of being rebuilt with its git reads started again.
+    fn focus_open_review(&self, cwd: &PathBuf, window: &mut Window, cx: &mut App) -> bool {
+        let Some((Overlay::Review(view), _)) = &self.overlay else {
+            return false;
+        };
+        if view.read(cx).opened() != cwd {
+            return false;
+        }
+        view.focus_handle(cx).focus(window, cx);
+        true
+    }
+
     /// The review screen of the repository `cwd` is in, as a modal over the
     /// window (Esc closes it).
     pub(super) fn open_review(
@@ -751,16 +791,22 @@ impl Workspace {
 
     /// The window's active agent tab (`active_session`) is the one the
     /// sessions screen asks to list and switch, when its Gentle Shell offers
-    /// it; its backend is started (probe included) first.
+    /// it; its backend is started (probe included) first. The screen browses
+    /// that agent's folder, else the workspace's root: not the focused
+    /// pane's own folder (a file's, a terminal's), where no conversation of
+    /// the project was recorded.
     pub(super) fn open_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.refuse_for_remote(self.active_session().as_ref(), window, cx) {
             return;
         }
         self.start_active_session(window, cx);
-        let cwd = self.active_cwd(cx);
         let session = self.active_session();
+        let cwd = session
+            .as_ref()
+            .map_or_else(|| self.root(), |t| t.read(cx).cwd().clone());
         let current = session.as_ref().and_then(|t| t.read(cx).session_file());
-        let view = cx.new(|cx| SessionsView::new(cwd, current, session, window, cx));
+        let open_tabs = self.open_conversations(cx);
+        let view = cx.new(|cx| SessionsView::new(cwd, current, session, open_tabs, window, cx));
         let subscription = cx.subscribe_in(
             &view,
             window,
@@ -772,20 +818,96 @@ impl Workspace {
                         tab.update(cx, |s, cx| s.new_session(window, cx));
                     }
                 }
+                // The agent in the conversation's folder switches to it;
+                // with none there (another project's, or the only agent was
+                // closed) it opens in a new agent tab.
                 SessionsEvent::Open { path, cwd } => {
                     this.close_overlay(window, cx);
                     let path = path.clone();
-                    if *cwd == this.active_cwd(cx) {
-                        if let Some(tab) = this.active_session() {
-                            tab.update(cx, |s, cx| s.open_session(path, cx));
-                        }
-                    } else {
-                        this.open_tab(PaneKind::Agent, cwd.clone(), None, Some(path), window, cx);
+                    match this
+                        .active_session()
+                        .filter(|tab| tab.read(cx).cwd() == cwd)
+                    {
+                        Some(tab) => tab.update(cx, |s, cx| s.open_session(path, cx)),
+                        None => this.open_tab(
+                            PaneKind::Agent,
+                            cwd.clone(),
+                            None,
+                            Some(path),
+                            window,
+                            cx,
+                        ),
                     }
                 }
+                SessionsEvent::Renamed { files, name } => this.show_renamed(files, name, cx),
             },
         );
         self.show_overlay(Overlay::Sessions(view), subscription, window, cx);
+    }
+
+    /// Every conversation a tab of this window shows, in every workspace:
+    /// built panes with their agent (a canvas keeps its floating agent's
+    /// file), and the saved panes of tabs not built yet.
+    fn open_conversations(&self, cx: &App) -> Vec<OpenTab> {
+        let mut open: Vec<OpenTab> = self
+            .panes
+            .values()
+            .filter_map(|pane| match &pane.session {
+                Some(session) => session.read(cx).session_file().map(|file| OpenTab {
+                    file,
+                    session: Some(session.clone()),
+                }),
+                None => pane.session_file.clone().map(|file| OpenTab {
+                    file,
+                    session: None,
+                }),
+            })
+            .collect();
+        for tab in self.spaces.iter().flat_map(|space| &space.tabs) {
+            if let Some(saved) = tab.state.unbuilt() {
+                open.extend(saved.layout.leaves().into_iter().filter_map(|pane| {
+                    pane.session.map(|file| OpenTab {
+                        file,
+                        session: None,
+                    })
+                }));
+            }
+        }
+        open
+    }
+
+    /// The Sessions screen named a conversation in its file: the tabs that
+    /// show it without running it take that name (built ones at once, saved
+    /// ones on their tab until built).
+    fn show_renamed(&mut self, files: &[PathBuf], name: &str, cx: &mut Context<Self>) {
+        for session in self.sessions() {
+            let shown = session
+                .read(cx)
+                .session_file()
+                .is_some_and(|file| files.contains(&file));
+            if shown {
+                session.update(cx, |s, cx| s.renamed_on_disk(name.to_string(), cx));
+            }
+        }
+        for tab in self.spaces.iter_mut().flat_map(|space| &mut space.tabs) {
+            if let TabState::Unbuilt(saved) = &mut tab.state
+                && let Some(layout) = saved.layout.filter_map(&mut |pane| {
+                    let mut pane = pane.clone();
+                    if pane
+                        .session
+                        .as_ref()
+                        .is_some_and(|file| files.contains(file))
+                    {
+                        pane.title = Some(name.to_string());
+                    }
+                    Some(pane)
+                })
+            {
+                saved.layout = layout;
+            }
+        }
+        self.schedule_save(cx);
+        cx.notify();
     }
 
     fn open_fork(
@@ -845,7 +967,11 @@ impl Workspace {
                 ProfilesEvent::UseInSession { profile, model, thinking } => {
                     if let Some(tab) = tab {
                         let (profile, model, thinking) = (profile.clone(), model.clone(), thinking.clone());
-                        let note = format!("Profile \u{201c}{profile}\u{201d} applied to this session's orchestrator; helpers keep the routing this session started with.");
+                        let note = format!(
+                            "{} \u{201c}{profile}\u{201d} {}",
+                            language::text(cx, "workspace.overlay.profile_applied.prefix"),
+                            language::text(cx, "workspace.overlay.profile_applied.suffix")
+                        );
                         tab.update(cx, |s, cx| {
                             s.note(note, cx);
                             s.set_session_profile(Some(profile), cx);
@@ -955,10 +1081,10 @@ impl Workspace {
                             session.run_extension_command(text.clone(), cx, report)
                         }),
                         None => report(
-                            Err(
-                                "Open an agent tab first: Gentle Shell applies this setting."
-                                    .into(),
-                            ),
+                            Err(language::text(
+                                cx,
+                                "workspace.overlay.need_agent_tab_setting",
+                            )),
                             cx,
                         ),
                     }
@@ -1187,7 +1313,7 @@ impl Workspace {
         let Some(pane) = self.new_pane(PaneKind::Terminal, cwd, None, None, window, cx) else {
             cx.write_to_clipboard(ClipboardItem::new_string(command));
             window.push_notification(
-                Notification::info("The setup command is on your clipboard: run it in a terminal."),
+                Notification::info(language::text(cx, "workspace.setup.clipboard_run")),
                 cx,
             );
             return;
@@ -1203,11 +1329,11 @@ impl Workspace {
         let note = match terminal {
             Some(terminal) => {
                 terminal.update(cx, |terminal, cx| terminal.type_when_ready(command, cx));
-                "The command is typed in this terminal: press Enter to run it. Reopen Setup & requirements from the command palette when it's done."
+                language::text(cx, "workspace.setup.typed")
             }
             None => {
                 cx.write_to_clipboard(ClipboardItem::new_string(command));
-                "The setup command is on your clipboard: paste it here and press Enter. Reopen Setup & requirements from the command palette when it's done."
+                language::text(cx, "workspace.setup.clipboard_paste")
             }
         };
         window.push_notification(Notification::info(note), cx);

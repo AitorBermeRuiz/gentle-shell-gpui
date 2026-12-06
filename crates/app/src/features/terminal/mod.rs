@@ -4,7 +4,7 @@
 mod colors;
 mod keys;
 
-pub(crate) use keys::{CONTEXT as KEY_CONTEXT, SendKeystroke};
+pub(crate) use keys::{CONTEXT as KEY_CONTEXT, SendKeystroke, shortcut_catalog};
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -31,6 +31,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::platform::shell_idle::ShellIdle;
+use crate::shared::language;
 use crate::shared::ui;
 
 /// Font size and padding in px at 100 %; they follow the interface size.
@@ -129,7 +130,7 @@ pub struct TerminalView {
     geometry: Rc<RefCell<Geometry>>,
     /// The cell measured for a font size and family; measured again when the
     /// interface size or the terminal font changes.
-    cell: Option<(Pixels, SharedString, Size<Pixels>)>,
+    cell: Option<(Pixels, SharedString, CellMetrics)>,
     selecting: bool,
     scroll_accum: f32,
     /// Dead-key / IME composition in progress.
@@ -193,11 +194,12 @@ fn spawn_pty(
     term: Arc<FairMutex<Term<Listener>>>,
     listener: Listener,
     size: WindowSize,
+    backend: Option<Vec<String>>,
 ) -> anyhow::Result<(EventLoopSender, Option<ShellIdle>)> {
     // Where the project's agents run, the backend's login shell in the
     // project folder; there the folder is the backend's, so the PTY starts
     // from the user's home here.
-    let (shell, working_directory, local) = match crate::features::backend::terminal(cwd) {
+    let (shell, working_directory, local) = match backend {
         Some(argv) => (
             tty::Shell::new(argv[0].clone(), argv[1..].to_vec()),
             dirs::home_dir().unwrap_or_else(std::env::temp_dir),
@@ -217,11 +219,22 @@ fn spawn_pty(
             )
         }
     };
-    let env = HashMap::from([
+    let mut env = HashMap::from([
         ("TERM".to_string(), "xterm-256color".to_string()),
         ("COLORTERM".to_string(), "truecolor".to_string()),
         ("TERM_PROGRAM".to_string(), "GentleShell".to_string()),
     ]);
+    if local.is_some()
+        && let Some(bin) = crate::platform::shims::terminal_bin()
+    {
+        let inherited = std::env::var_os("PATH");
+        let entries = inherited.iter().flat_map(std::env::split_paths);
+        if let Ok(path) = std::env::join_paths(entries.chain([bin]))
+            && let Ok(path) = path.into_string()
+        {
+            env.insert("PATH".into(), path);
+        }
+    }
     // Windows has extra fields (`escape_args`): the update fills them.
     #[allow(clippy::needless_update)]
     #[cfg_attr(not(windows), allow(unused_mut))]
@@ -258,6 +271,22 @@ pub(crate) fn bind_keys(cx: &mut App) {
 
 impl TerminalView {
     pub fn new(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let backend = crate::features::backend::terminal(&cwd);
+        Self::with_shell(cwd, backend, window, cx)
+    }
+
+    /// The floating shell runs on this computer, independently of where
+    /// the workspace runs its agents and terminal panes.
+    pub fn new_local(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_shell(cwd, None, window, cx)
+    }
+
+    fn with_shell(
+        cwd: PathBuf,
+        backend: Option<Vec<String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (tx, rx) = async_channel::unbounded::<TermEvent>();
         let listener = Listener(tx);
         let dims = TermDims {
@@ -270,23 +299,29 @@ impl TerminalView {
             listener.clone(),
         )));
         let font_size = font_size(window);
-        let cell = Self::measure_cell(font_size, window);
+        let metrics = Self::measure_cell(font_size, window);
         let geometry = Geometry {
             origin: Point::default(),
-            cell,
+            cell: metrics.size,
             dims,
         };
-        let (pty, shell_idle, error) =
-            match spawn_pty(&cwd, term.clone(), listener, geometry.window_size()) {
-                Ok((sender, shell_idle)) => (Some(sender), shell_idle, None),
-                Err(err) => (
-                    None,
-                    None,
-                    Some(SharedString::from(format!(
-                        "Could not start the shell: {err}"
-                    ))),
-                ),
-            };
+        let (pty, shell_idle, error) = match spawn_pty(
+            &cwd,
+            term.clone(),
+            listener,
+            geometry.window_size(),
+            backend,
+        ) {
+            Ok((sender, shell_idle)) => (Some(sender), shell_idle, None),
+            Err(err) => (
+                None,
+                None,
+                Some(SharedString::from(format!(
+                    "{} {err}",
+                    language::text(cx, "terminal.error.start.prefix")
+                ))),
+            ),
+        };
 
         cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv().await {
@@ -316,7 +351,7 @@ impl TerminalView {
             osc_title: None,
             exited: false,
             geometry: Rc::new(RefCell::new(geometry)),
-            cell: Some((font_size, ui::terminal_mono(), cell)),
+            cell: Some((font_size, ui::terminal_mono(), metrics)),
             selecting: false,
             scroll_accum: 0.,
             marked: None,
@@ -324,6 +359,10 @@ impl TerminalView {
             double_interrupt: DoubleInterrupt::default(),
             close_hints: 0,
         }
+    }
+
+    pub(crate) fn has_pty(&self) -> bool {
+        self.pty.is_some()
     }
 
     /// Whether a command runs at the shell's prompt, which closing the
@@ -353,17 +392,22 @@ impl TerminalView {
         }
     }
 
-    fn measure_cell(font_size: Pixels, window: &mut Window) -> Size<Pixels> {
+    fn measure_cell(font_size: Pixels, window: &mut Window) -> CellMetrics {
         let text_system = window.text_system();
         let font_id = text_system.resolve_font(&mono_font());
-        let width = text_system
-            .advance(font_id, font_size, 'm')
-            .map(|s| s.width)
-            .unwrap_or(font_size * 0.6);
-        size(width, px((f32::from(font_size) * LINE_HEIGHT).round()))
+        let advance = |c: char| text_system.advance(font_id, font_size, c).ok();
+        let width = advance('m').map(|s| s.width).unwrap_or(font_size * 0.6);
+        let probes: Vec<Pixels> = MONOSPACE_PROBES
+            .iter()
+            .filter_map(|&c| advance(c).map(|s| s.width))
+            .collect();
+        CellMetrics {
+            size: size(width, px((f32::from(font_size) * LINE_HEIGHT).round())),
+            monospace: same_advance(width, &probes),
+        }
     }
 
-    fn cell_size(&mut self, window: &mut Window) -> Size<Pixels> {
+    fn cell_size(&mut self, window: &mut Window) -> CellMetrics {
         let font_size = font_size(window);
         let family = ui::terminal_mono();
         match &self.cell {
@@ -477,7 +521,10 @@ impl TerminalView {
         }
     }
 
-    fn copy_selection(&self, cx: &mut Context<Self>) {
+    /// Copy (⌘C; Ctrl+Shift+C or Ctrl+Insert off macOS): the terminal's
+    /// selection to the clipboard.
+    fn copy(&mut self, _: &keys::Copy, _: &mut Window, cx: &mut Context<Self>) {
+        self.drop_first_interrupt(cx);
         if let Some(text) = self
             .term
             .lock()
@@ -488,10 +535,18 @@ impl TerminalView {
         }
     }
 
-    fn paste(&mut self, text: &str, cx: &mut Context<Self>) {
-        if text.is_empty() {
+    /// Paste (⌘V; Ctrl+Shift+V or Shift+Insert off macOS, Ctrl+V too on
+    /// Windows): the clipboard's text to the shell, bracketed when the
+    /// program asked for it.
+    fn paste(&mut self, _: &keys::Paste, _: &mut Window, cx: &mut Context<Self>) {
+        self.drop_first_interrupt(cx);
+        let Some(text) = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .filter(|t| !t.is_empty())
+        else {
             return;
-        }
+        };
         let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         let bytes = if bracketed {
             // Strip ESC so pasted text cannot end the bracket early.
@@ -501,6 +556,13 @@ impl TerminalView {
             text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
         };
         self.input(bytes, cx);
+    }
+
+    /// Any key but Ctrl+C drops a first Ctrl+C waiting for its second.
+    fn drop_first_interrupt(&mut self, cx: &mut Context<Self>) {
+        if self.double_interrupt.reset() {
+            cx.notify();
+        }
     }
 
     /// Plain Tab is the shell's completion. The window's Root binds Tab to
@@ -542,35 +604,9 @@ impl TerminalView {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
-        let m = &ks.modifiers;
-        let key = ks.key.as_str();
-        let copy = if cfg!(target_os = "macos") {
-            m.platform && !m.control && !m.alt && key == "c"
-        } else {
-            m.control && m.shift && key == "c"
-        };
-        let paste = if cfg!(target_os = "macos") {
-            m.platform && !m.control && !m.alt && key == "v"
-        } else {
-            (m.control && m.shift && key == "v")
-                || (cfg!(windows) && m.control && !m.alt && key == "v")
-        };
-        // Any other key drops a first Ctrl+C waiting for its second.
-        let interrupt = !copy && self.marked.is_none() && keys::is_interrupt(ks);
-        if !interrupt && self.double_interrupt.reset() {
-            cx.notify();
-        }
-        if copy {
-            self.copy_selection(cx);
-            cx.stop_propagation();
-            return;
-        }
-        if paste {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.paste(&text, cx);
-            }
-            cx.stop_propagation();
-            return;
+        let interrupt = self.marked.is_none() && keys::is_interrupt(ks);
+        if !interrupt {
+            self.drop_first_interrupt(cx);
         }
         // Composition in progress or plain text: the input handler delivers it.
         if self.marked.is_some()
@@ -680,7 +716,7 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let line_height = f32::from(self.cell_size(window).height).max(1.);
+        let line_height = f32::from(self.cell_size(window).size.height).max(1.);
         self.scroll_accum += f32::from(event.delta.pixel_delta(px(line_height)).y);
         let lines = (self.scroll_accum / line_height).trunc() as i32;
         if lines == 0 {
@@ -800,6 +836,28 @@ impl EntityInputHandler for TerminalView {
 
 // ── Painting ───────────────────────────────────────────────────────────────
 
+/// The terminal cell and whether the font fills it evenly. A font that isn't
+/// monospace (a proportional fallback, or the user's choice) still gets every
+/// glyph on its cell, painted one by one.
+#[derive(Clone, Copy)]
+struct CellMetrics {
+    size: Size<Pixels>,
+    monospace: bool,
+}
+
+/// Narrow, wide and punctuation glyphs whose advances differ in any
+/// proportional font.
+const MONOSPACE_PROBES: [char; 3] = ['i', 'W', '.'];
+
+/// Whether every probed advance matches the cell width (within rounding).
+fn same_advance(width: Pixels, probes: &[Pixels]) -> bool {
+    let width = f32::from(width);
+    let tolerance = (width * 0.01).max(0.01);
+    probes
+        .iter()
+        .all(|probe| (f32::from(*probe) - width).abs() <= tolerance)
+}
+
 /// A horizontal run of text painted from one origin.
 struct Batch {
     row: usize,
@@ -825,6 +883,17 @@ struct Frame {
     cursor: Option<CursorPaint>,
     origin: Point<Pixels>,
     cell: Size<Pixels>,
+}
+
+impl Frame {
+    /// Where a batch is painted: always on its cell of the grid.
+    fn batch_origin(&self, batch: &Batch) -> Point<Pixels> {
+        self.origin
+            + gpui_kit::point(
+                self.cell.width * batch.col as f32,
+                self.cell.height * batch.row as f32,
+            )
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -915,9 +984,10 @@ impl Batch {
 fn build_frame(
     term: &Term<Listener>,
     origin: Point<Pixels>,
-    cell: Size<Pixels>,
+    metrics: CellMetrics,
     focused: bool,
 ) -> Frame {
+    let cell = metrics.size;
     let content = term.renderable_content();
     let offset = content.display_offset as i32;
     let overrides = content.colors;
@@ -1045,8 +1115,10 @@ fn build_frame(
             strike: flags.contains(Flags::STRIKEOUT),
         };
         // Non-ASCII glyphs (wide chars, box drawing, fallback fonts) get their
-        // own origin so they never push the rest of the row off the grid.
-        let joins = contiguous && ascii && batch.as_ref().is_some_and(|b| b.ascii);
+        // own origin so they never push the rest of the row off the grid; with
+        // a font that isn't monospace, every glyph does.
+        let joins =
+            metrics.monospace && contiguous && ascii && batch.as_ref().is_some_and(|b| b.ascii);
         if !joins {
             if let Some(done) = batch.take() {
                 frame.batches.push(done);
@@ -1085,11 +1157,7 @@ fn paint_frame(frame: Frame, font_size: Pixels, window: &mut Window, cx: &mut Ap
     }
     let text_system = window.text_system().clone();
     for batch in &frame.batches {
-        let origin = frame.origin
-            + gpui_kit::point(
-                frame.cell.width * batch.col as f32,
-                frame.cell.height * batch.row as f32,
-            );
+        let origin = frame.batch_origin(batch);
         let line = text_system.shape_line(batch.text.clone().into(), font_size, &batch.runs, None);
         let _ = line.paint(origin, frame.cell.height, TextAlign::Left, None, window, cx);
     }
@@ -1120,7 +1188,8 @@ fn paint_frame(frame: Frame, font_size: Pixels, window: &mut Window, cx: &mut Ap
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::shared::diagnostics::render("TerminalView");
-        let cell = self.cell_size(window);
+        let metrics = self.cell_size(window);
+        let cell = metrics.size;
         let font_size = font_size(window);
         let focused = self.focus_handle.is_focused(window);
         self.term.lock().is_focused = focused;
@@ -1146,7 +1215,7 @@ impl Render for TerminalView {
                         let _ = pty.send(Msg::Resize(geometry.window_size()));
                     }
                 }
-                build_frame(&term, bounds.origin, cell, focused)
+                build_frame(&term, bounds.origin, metrics, focused)
             },
             move |bounds, frame, window, cx| {
                 window.handle_input(&focus_handle, ElementInputHandler::new(bounds, entity), cx);
@@ -1159,6 +1228,7 @@ impl Render for TerminalView {
 
         div()
             .id("terminal")
+            .debug_selector(|| "terminal-input".into())
             .key_context(keys::CONTEXT)
             .track_focus(&self.focus_handle)
             .relative()
@@ -1169,6 +1239,8 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::complete))
             .on_action(cx.listener(Self::back_tab))
             .on_action(cx.listener(Self::send_keystroke))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::paste))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -1179,6 +1251,7 @@ impl Render for TerminalView {
             .when_some(self.error.clone(), |this, error| {
                 this.child(
                     div()
+                        .debug_selector(|| "terminal-spawn-error".into())
                         .absolute()
                         .top(rems(PADDING / 16.))
                         .left(rems(PADDING / 16.))
@@ -1197,7 +1270,7 @@ impl Render for TerminalView {
                         .absolute()
                         .bottom(rems(PADDING / 16.))
                         .right(rems(PADDING / 16.))
-                        .child(ui::chip("Process exited", ui::faint())),
+                        .child(ui::chip(language::text(cx, "terminal.exited"), ui::faint())),
                 )
             })
             .when(self.double_interrupt.armed().is_some(), |this| {
@@ -1209,6 +1282,7 @@ impl Render for TerminalView {
                         .right(rems(PADDING / 16.))
                         .child(ui::close_hint(
                             self.close_hints,
+                            ui::close_hint_text(cx).into(),
                             cx.theme().font_family.clone(),
                         )),
                 )
@@ -1218,7 +1292,7 @@ impl Render for TerminalView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Geometry, Listener, TermDims, build_frame};
+    use super::{CellMetrics, Geometry, Listener, TermDims, build_frame, same_advance};
     use alacritty_terminal::index::Side;
     use alacritty_terminal::term::{Config, Term};
     use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
@@ -1239,10 +1313,17 @@ mod tests {
         term
     }
 
+    fn cell(monospace: bool) -> CellMetrics {
+        CellMetrics {
+            size: size(px(8.), px(16.)),
+            monospace,
+        }
+    }
+
     #[test]
     fn frame_batches_keep_glyphs_on_the_grid() {
         let term = term_with("\x1b[4mab\x1b[0m  cd 日x\r\n\x1b[41m  \x1b[0m".as_bytes());
-        let frame = build_frame(&term, point(px(0.), px(0.)), size(px(8.), px(16.)), true);
+        let frame = build_frame(&term, point(px(0.), px(0.)), cell(true), true);
         let batches: Vec<_> = frame
             .batches
             .iter()
@@ -1260,6 +1341,46 @@ mod tests {
         // Cursor sits after the background on row 1.
         let cursor = frame.cursor.expect("cursor");
         assert_eq!(cursor.bounds.origin, point(px(16.), px(16.)));
+    }
+
+    #[test]
+    fn proportional_font_paints_each_glyph_on_its_cell() {
+        let term = term_with("\x1b[4mab\x1b[0m  cd 日x\r\n\x1b[41m  \x1b[0m".as_bytes());
+        let frame = build_frame(&term, point(px(0.), px(0.)), cell(false), true);
+        let batches: Vec<_> = frame
+            .batches
+            .iter()
+            .map(|b| (b.row, b.col, b.text.as_str(), frame.batch_origin(b).x))
+            .collect();
+        assert_eq!(
+            batches,
+            vec![
+                (0, 0, "a", px(0.)),
+                (0, 1, "b", px(8.)),
+                (0, 4, "c", px(32.)),
+                (0, 5, "d", px(40.)),
+                (0, 7, "日", px(56.)),
+                (0, 9, "x", px(72.)),
+            ]
+        );
+        // The gaps between glyphs aren't painted as text, so never underlined.
+        assert!(
+            frame.batches[..2]
+                .iter()
+                .all(|b| b.runs.len() == 1 && b.runs[0].len == 1 && b.runs[0].underline.is_some())
+        );
+        // Backgrounds and the cursor stay on the grid as with a monospace font.
+        assert_eq!(frame.backgrounds.len(), 1);
+        let cursor = frame.cursor.expect("cursor");
+        assert_eq!(cursor.bounds.origin, point(px(16.), px(16.)));
+    }
+
+    #[test]
+    fn monospace_needs_every_probe_to_match_the_cell() {
+        assert!(same_advance(px(8.4), &[px(8.4), px(8.4), px(8.4)]));
+        assert!(same_advance(px(8.4), &[px(8.401), px(8.399), px(8.4)]));
+        assert!(!same_advance(px(9.), &[px(3.), px(11.), px(3.5)]));
+        assert!(!same_advance(px(8.4), &[px(8.4), px(9.), px(8.4)]));
     }
 
     #[test]

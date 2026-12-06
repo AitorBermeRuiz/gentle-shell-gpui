@@ -5,13 +5,13 @@
 //! floating text field for renames. Each kind paints its lines as
 //! [`Shape`]s and puts its cards on top as elements.
 
+use crate::shared::button::ActionButton;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
 use gentle_core::genui::layout::{self, EdgePath, Rect};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, Sizable as _, v_flex};
 use gpui_kit::*;
@@ -22,7 +22,7 @@ use super::motion::{self, ViewTween};
 use super::paint::{self, MiniMap, minimap_fit};
 use super::panel::{Body, PanelView};
 use super::pointer::ZOOM_STEP;
-use crate::shared::{backdrop, ui};
+use crate::shared::{backdrop, language, ui};
 
 /// The canvas' height in the conversation card (px at 100 %): with the
 /// header and footer, the diagram card's 460.
@@ -485,7 +485,7 @@ pub(super) struct Drawn {
     /// The selection's details, top-right.
     pub details: Option<AnyElement>,
     pub cursor: Option<CursorStyle>,
-    /// Shown when there's nothing to draw.
+    /// The key of the text shown when there's nothing to draw.
     pub empty: Option<&'static str>,
 }
 
@@ -515,7 +515,7 @@ impl PanelView {
         if let Some(delay) = motion::frame_delay(
             tweening,
             false,
-            window.is_window_active(),
+            backdrop::window_lets_move(window, cx),
             cx.reduce_motion(),
             backdrop::motion_now(cx),
         ) {
@@ -616,7 +616,12 @@ impl PanelView {
                     .justify_center()
                     .gap_2()
                     .child(Icon::new(IconName::Workflow).text_color(ui::faint()))
-                    .child(div().text_sm().text_color(ui::muted()).child(empty)),
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(ui::muted())
+                            .child(language::text(cx, empty)),
+                    ),
             );
         }
         let minimap =
@@ -637,8 +642,8 @@ impl PanelView {
 
     /// Zoom in, out and fit, floating bottom-left.
     fn canvas_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let control = |id: &'static str, icon: IconName, tip: &'static str| {
-            Button::new(id)
+        let control = |id: &'static str, icon: IconName, tip: String| {
+            ActionButton::new(id)
                 .debug_selector(|| id.into())
                 .ghost()
                 .xsmall()
@@ -646,6 +651,9 @@ impl PanelView {
                 .icon(Icon::new(icon))
                 .tooltip(tip)
         };
+        let zoom_in = language::text(cx, "genui.canvas.zoom_in");
+        let zoom_out = language::text(cx, "genui.canvas.zoom_out");
+        let fit = language::text(cx, "genui.canvas.fit");
         v_flex()
             .absolute()
             .left_2()
@@ -659,7 +667,7 @@ impl PanelView {
             .shadow_sm()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                control("genui-canvas-zoom-in", IconName::ZoomIn, "Zoom in").on_click(cx.listener(
+                control("genui-canvas-zoom-in", IconName::ZoomIn, zoom_in).on_click(cx.listener(
                     |this, _, window, cx| {
                         let rem = window.rem_size();
                         if let Some(c) = this.canvas_mut() {
@@ -670,7 +678,7 @@ impl PanelView {
                 )),
             )
             .child(
-                control("genui-canvas-zoom-out", IconName::ZoomOut, "Zoom out").on_click(
+                control("genui-canvas-zoom-out", IconName::ZoomOut, zoom_out).on_click(
                     cx.listener(|this, _, window, cx| {
                         let rem = window.rem_size();
                         if let Some(c) = this.canvas_mut() {
@@ -681,15 +689,15 @@ impl PanelView {
                 ),
             )
             .child(
-                control("genui-canvas-fit", IconName::Scan, "Fit the whole view").on_click(
-                    cx.listener(|this, _, window, cx| {
+                control("genui-canvas-fit", IconName::Scan, fit).on_click(cx.listener(
+                    |this, _, window, cx| {
                         let rem = window.rem_size();
                         if let Some(c) = this.canvas_mut() {
                             c.fit_animated(rem, cx);
                         }
                         cx.notify();
-                    }),
-                ),
+                    },
+                )),
             )
     }
 
@@ -1005,20 +1013,24 @@ pub(super) fn pills(
         .into_any_element()
 }
 
-/// The island's actions: ghost buttons in a row.
-pub(super) fn actions(buttons: Vec<Button>) -> AnyElement {
+/// The island's actions: secondary buttons in a row.
+pub(super) fn actions(buttons: Vec<ActionButton>) -> AnyElement {
     gpui_kit::component::h_flex()
         .flex_wrap()
-        .gap_0p5()
+        .gap_1()
         .children(buttons)
         .into_any_element()
 }
 
-/// A ghost button for [`actions`].
-pub(super) fn action(id: &'static str, icon: IconName, label: &'static str) -> Button {
-    Button::new(id)
+/// A secondary button for [`actions`].
+pub(super) fn action(
+    id: &'static str,
+    icon: IconName,
+    label: impl Into<SharedString>,
+) -> ActionButton {
+    ActionButton::new(id)
         .debug_selector(|| id.into())
-        .ghost()
+        .secondary()
         .xsmall()
         .icon(Icon::new(icon))
         .label(label)
