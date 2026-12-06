@@ -4,6 +4,7 @@
 //! their folder, files at their path.
 
 use super::*;
+use crate::shared::language;
 
 /// How many closes can be undone.
 pub(super) const KEEP: usize = 20;
@@ -134,7 +135,11 @@ impl Workspace {
         }
         let title = match closing {
             [one] => self.pane_title(*one),
-            _ => SharedString::from(format!("{} panes", closing.len())),
+            _ => SharedString::from(format!(
+                "{} {}",
+                closing.len(),
+                language::text(cx, "workspace.tabs.panes")
+            )),
         };
         let closed = Closed {
             space,
@@ -157,9 +162,15 @@ impl Workspace {
         };
         let weak = cx.entity().downgrade();
         let note = Notification::info(format!(
-            "Closed \u{201c}{}\u{201d}. {}.",
+            "{} \u{201c}{}\u{201d}. {}.",
+            language::text(cx, "workspace.closed.prefix"),
             closed.title.trim_end_matches(" •"),
-            ui::with_action_keys("Click to reopen", &ReopenClosed, None, cx)
+            ui::with_action_keys(
+                &language::text(cx, "workspace.closed.reopen"),
+                &ReopenClosed,
+                None,
+                cx
+            )
         ))
         .id::<Closed>()
         .on_click(move |_, window, cx| {
@@ -242,11 +253,7 @@ impl Workspace {
                 };
                 let mut own_tabs = false;
                 let tab = &mut self.spaces[space].tabs[index];
-                if let TabState::Built {
-                    tree: live,
-                    focused: _,
-                } = &mut tab.state
-                {
+                if let TabState::Built { tree: live, .. } = &mut tab.state {
                     if layout_fits && still_open.as_ref() == Some(live) {
                         // The tab is as the close left it: rebuild its layout exactly.
                         *live = tree;
@@ -291,6 +298,7 @@ impl Workspace {
                             id: tab_id,
                             pinned: false,
                             state: TabState::Built {
+                                zoomed: false,
                                 tree: PaneTree::Leaf(id),
                                 focused: id,
                             },
@@ -316,7 +324,11 @@ impl Workspace {
                     Tab {
                         id,
                         pinned: closed.pinned,
-                        state: TabState::Built { tree, focused },
+                        state: TabState::Built {
+                            tree,
+                            focused,
+                            zoomed: false,
+                        },
                     },
                 );
                 index
@@ -349,7 +361,7 @@ impl Workspace {
 /// closed pane right now, else its palette command.
 pub(super) fn reopen_keys(cx: &App) -> SharedString {
     ui::action_keys(&ReopenClosed, None, cx)
-        .unwrap_or_else(|| "the palette's Reopen closed pane".into())
+        .unwrap_or_else(|| language::text(cx, "workspace.closed.palette_command").into())
 }
 
 #[cfg(test)]
@@ -396,6 +408,7 @@ mod tests {
             }
         };
         let saved = |kind, cwd, path| SavedTab {
+            stamps: Default::default(),
             layout: PaneTree::Leaf(SavedPane {
                 kind,
                 cwd,
@@ -426,6 +439,7 @@ mod tests {
                     id: 1,
                     pinned: false,
                     state: TabState::Built {
+                        zoomed: false,
                         tree: PaneTree::Leaf(1),
                         focused: 1,
                     },
@@ -460,7 +474,10 @@ mod tests {
                     current: 0,
                     panes: HashMap::new(),
                     next_id: 3,
+                    tab_stamps: HashMap::new(),
+                    last_stamp: 0,
                     overlay: None,
+                    floating_terminal: None,
                     web_shown: Default::default(),
                     sidebar: None,
                     sidebar_cwd: None,
@@ -509,6 +526,8 @@ mod tests {
                     pane_mode: false,
                     pane_mode_focus: cx.focus_handle(),
                     leader: None,
+                    which_key: None,
+                    tab_list: crate::features::workspace::sidebars::TabList::new(cx),
                     closed: vec![closed],
                     recent_folders: Vec::new(),
                     music: cx.new(|cx| Music::new(window, cx)),
@@ -600,6 +619,7 @@ mod tests {
             id: 1,
             pinned: false,
             state: TabState::Built {
+                zoomed: false,
                 tree: PaneTree::Split {
                     axis: SplitAxis::Horizontal,
                     ratio: 0.5,
@@ -704,6 +724,7 @@ mod tests {
             id: 1,
             pinned: false,
             state: TabState::Built {
+                zoomed: false,
                 tree: PaneTree::Leaf(1),
                 focused: 1,
             },
@@ -843,6 +864,7 @@ mod tests {
             id: 1,
             pinned: false,
             state: TabState::Built {
+                zoomed: false,
                 tree: PaneTree::Split {
                     axis: SplitAxis::Horizontal,
                     ratio: 0.5,
@@ -856,6 +878,7 @@ mod tests {
             id: 2,
             pinned: false,
             state: TabState::Built {
+                zoomed: false,
                 tree: PaneTree::Leaf(4),
                 focused: 4,
             },
@@ -949,6 +972,7 @@ mod tests {
             id: 1,
             pinned: false,
             state: TabState::Built {
+                zoomed: false,
                 tree: PaneTree::Split {
                     axis: SplitAxis::Vertical,
                     ratio: 0.5,
@@ -1041,6 +1065,7 @@ mod tests {
             id: 1,
             pinned: false,
             state: TabState::Built {
+                zoomed: false,
                 tree: PaneTree::Split {
                     axis: SplitAxis::Horizontal,
                     ratio: 0.5,
@@ -1151,6 +1176,7 @@ mod tests {
             id: 1,
             pinned: false,
             state: TabState::Built {
+                zoomed: false,
                 tree: PaneTree::Split {
                     axis: SplitAxis::Horizontal,
                     ratio: 0.5,
@@ -1185,7 +1211,7 @@ mod tests {
 
             // 1 then leaves the tab for one of its own, without a close
             // record: no neighbour left to split from, only the focus (3).
-            ws.move_pane_to_new_tab(1, window, cx);
+            ws.move_pane_to_new_tab(1, None, window, cx);
             let original = ws.spaces[0].tabs.iter().find(|t| t.id == 1).unwrap();
             assert_eq!(original.state.leaves(), vec![3]);
             assert!(!original.state.contains(&placement.neighbour));

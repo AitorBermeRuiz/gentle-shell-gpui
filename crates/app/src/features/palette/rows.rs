@@ -4,10 +4,11 @@
 use gpui_kit::App;
 use gpui_kit::assets::IconName;
 
+use crate::shared::language;
 use crate::shared::ui;
 use gentle_core::fuzzy::{Needle, fuzzy_score, rank_files};
 
-use super::{Branch, Category, Line, PaletteAction, PaletteView, Row, WorkspaceRow};
+use super::{Branch, Category, Line, PaletteAction, PaletteView, Row, TabRow, WorkspaceRow};
 
 impl PaletteView {
     /// Re-match the rows against the current query and category.
@@ -25,17 +26,65 @@ impl PaletteView {
         if matches!(self.category, Category::All | Category::Commands) {
             rows.extend(self.command_rows(if all { 12 } else { 80 }));
         }
+        if self.category == Category::Tabs {
+            rows.extend(self.tab_rows(cx));
+        }
         if self.category == Category::Files || (all && typed) {
-            rows.extend(self.file_rows(if all { 8 } else { 60 }));
+            rows.extend(self.file_rows(if all { 8 } else { 60 }, cx));
         }
         if self.category == Category::Branches || (all && typed) {
-            rows.extend(self.branch_rows(if all { 5 } else { 60 }));
+            rows.extend(self.branch_rows(if all { 5 } else { 60 }, cx));
         }
         if !rows.is_empty() && self.selected >= rows.len() {
             self.selected = rows.len() - 1;
         }
         self.lines = Self::lines(&rows);
         self.rows = rows;
+    }
+
+    /// Every tab that matches by title or workspace; unsearched, in the
+    /// workspaces' order.
+    fn tab_rows(&self, cx: &App) -> Vec<Row> {
+        let query = self.needle.lower.as_str();
+        // One buffer for every tab's "workspace title".
+        let mut both = String::new();
+        let mut scored: Vec<(usize, &TabRow)> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                let score = fuzzy_score(query, &tab.title).or_else(|| {
+                    both.clear();
+                    both.push_str(&tab.workspace);
+                    both.push(' ');
+                    both.push_str(&tab.title);
+                    fuzzy_score(query, &both)
+                })?;
+                Some((score, tab))
+            })
+            .collect();
+        scored.sort_by_key(|(score, _)| *score);
+        scored
+            .into_iter()
+            .map(|(_, tab)| Row {
+                icon: tab.icon,
+                title: tab.title.clone(),
+                meta: String::new(),
+                detail: if tab.current {
+                    format!(
+                        "{} · {}",
+                        tab.workspace,
+                        language::text(cx, "palette.workspaces.current")
+                    )
+                } else {
+                    tab.workspace.clone()
+                },
+                group: language::text(cx, "palette.group.tabs"),
+                action: PaletteAction::GoToTab(tab.id),
+                pending: false,
+                workspace: None,
+                current: tab.current,
+            })
+            .collect()
     }
 
     fn workspace_rows(&self, all: bool, cx: &App) -> Vec<Row> {
@@ -49,24 +98,38 @@ impl PaletteView {
         let mut rows: Vec<Row> = scored
             .into_iter()
             .take(if all { 6 } else { usize::MAX })
-            .map(|(_, w)| Row {
-                icon: if w.current {
-                    IconName::Check
-                } else {
-                    IconName::Layers
-                },
-                title: w.name.clone(),
-                meta: format!(
-                    "{} {}{}",
+            .map(|(_, w)| {
+                let mut meta = format!(
+                    "{} {}",
                     w.tabs,
-                    if w.tabs == 1 { "tab" } else { "tabs" },
-                    if w.current { " · current" } else { "" }
-                ),
-                detail: String::new(),
-                group: "Workspaces",
-                action: PaletteAction::SwitchWorkspace(w.index),
-                workspace: Some(w.index),
-                current: w.current,
+                    language::text(
+                        cx,
+                        if w.tabs == 1 {
+                            "palette.workspaces.tab"
+                        } else {
+                            "palette.workspaces.tabs"
+                        }
+                    )
+                );
+                if w.current {
+                    meta.push_str(" · ");
+                    meta.push_str(&language::text(cx, "palette.workspaces.current"));
+                }
+                Row {
+                    icon: if w.current {
+                        IconName::Check
+                    } else {
+                        IconName::Layers
+                    },
+                    title: w.name.clone(),
+                    meta,
+                    detail: String::new(),
+                    group: language::text(cx, "palette.group.workspaces"),
+                    action: PaletteAction::SwitchWorkspace(w.index),
+                    pending: false,
+                    workspace: Some(w.index),
+                    current: w.current,
+                }
             })
             .collect();
         if all {
@@ -81,13 +144,21 @@ impl PaletteView {
                 0,
                 Row {
                     icon: IconName::Plus,
-                    title: format!("Create workspace \u{201c}{query}\u{201d}"),
+                    title: format!(
+                        "{} \u{201c}{query}\u{201d}",
+                        language::text(cx, "palette.workspaces.create.prefix")
+                    ),
                     meta: String::new(),
-                    detail: format!("in {}", ui::split_path(&self.root).1),
-                    group: "Workspaces",
+                    detail: format!(
+                        "{} {}",
+                        language::text(cx, "palette.workspaces.in"),
+                        ui::split_path(&self.root).1
+                    ),
+                    group: language::text(cx, "palette.group.workspaces"),
                     action: PaletteAction::CreateWorkspace {
                         name: query.to_string(),
                     },
+                    pending: false,
                     workspace: None,
                     current: false,
                 },
@@ -97,17 +168,18 @@ impl PaletteView {
         // none: the one way to make a workspace from another folder.
         rows.push(Row {
             icon: IconName::Folder,
-            title: "Browse folders…".into(),
+            title: language::text(cx, "palette.workspaces.browse"),
             meta: String::new(),
             detail: ui::with_action_keys(
-                "Open or create a workspace in any folder",
+                &language::text(cx, "palette.workspaces.browse_why"),
                 &crate::features::workspace::OpenExplorer,
                 None,
                 cx,
             )
             .into(),
-            group: "Workspaces",
+            group: language::text(cx, "palette.group.workspaces"),
             action: PaletteAction::OpenExplorer,
+            pending: false,
             workspace: None,
             current: false,
         });
@@ -120,8 +192,9 @@ impl PaletteView {
                 title: name,
                 meta: String::new(),
                 detail: parent,
-                group: "Recent folders",
+                group: language::text(cx, "palette.group.recent_folders"),
                 action: PaletteAction::OpenFolder(folder.clone()),
+                pending: false,
                 workspace: None,
                 current: false,
             })
@@ -152,7 +225,7 @@ impl PaletteView {
             .collect()
     }
 
-    fn file_rows(&self, cap: usize) -> Vec<Row> {
+    fn file_rows(&self, cap: usize, cx: &App) -> Vec<Row> {
         let Some(files) = &self.files else {
             return Vec::new();
         };
@@ -170,8 +243,9 @@ impl PaletteView {
                     title: name,
                     meta: String::new(),
                     detail: dir,
-                    group: "Files",
+                    group: language::text(cx, "palette.group.files"),
                     action: PaletteAction::OpenFile(self.root.join(path)),
+                    pending: false,
                     workspace: None,
                     current: false,
                 }
@@ -182,7 +256,7 @@ impl PaletteView {
     /// Local branches, the current one first. One checked out in another
     /// worktree names that folder and opens an agent tab there (a switch
     /// would fail); a folder that is gone says so and opens nothing.
-    fn branch_rows(&self, cap: usize) -> Vec<Row> {
+    fn branch_rows(&self, cap: usize, cx: &App) -> Vec<Row> {
         let Some(branches) = &self.branches else {
             return Vec::new();
         };
@@ -201,9 +275,9 @@ impl PaletteView {
                         (
                             IconName::FolderGit,
                             if b.missing {
-                                "worktree folder missing"
+                                language::text(cx, "palette.branch.missing")
                             } else {
-                                "in worktree"
+                                language::text(cx, "palette.branch.in_worktree")
                             },
                             format!("{prefix}{leaf}"),
                             PaletteAction::OpenWorktree(folder.clone()),
@@ -215,7 +289,11 @@ impl PaletteView {
                         } else {
                             IconName::GitBranch
                         },
-                        if b.current { "current" } else { "" },
+                        if b.current {
+                            language::text(cx, "palette.branch.current")
+                        } else {
+                            String::new()
+                        },
                         String::new(),
                         PaletteAction::SwitchBranch(b.name.clone()),
                     ),
@@ -223,10 +301,11 @@ impl PaletteView {
                 Row {
                     icon,
                     title: b.name.clone(),
-                    meta: meta.into(),
+                    meta,
                     detail,
-                    group: "Branches",
+                    group: language::text(cx, "palette.group.branches"),
                     action,
+                    pending: false,
                     workspace: None,
                     current: b.current,
                 }
@@ -237,11 +316,11 @@ impl PaletteView {
     /// Group headers and rows in display order; the scroll container's children.
     fn lines(rows: &[Row]) -> Vec<Line> {
         let mut lines = Vec::new();
-        let mut group = "";
+        let mut group: &str = "";
         for (i, row) in rows.iter().enumerate() {
             if row.group != group {
-                group = row.group;
-                lines.push(Line::Header(group));
+                group = &row.group;
+                lines.push(Line::Header(row.group.clone()));
             }
             lines.push(Line::Row(i));
         }
@@ -271,6 +350,7 @@ mod tests {
     ) -> (Entity<PaletteView>, &mut VisualTestContext) {
         cx.update(gpui_kit::init);
         let input = PaletteInput {
+            tabs: Vec::new(),
             commands: Vec::new(),
             workspaces,
             recent,
@@ -290,9 +370,9 @@ mod tests {
         });
     }
 
-    fn groups(view: &Entity<PaletteView>, cx: &VisualTestContext) -> Vec<&'static str> {
+    fn groups(view: &Entity<PaletteView>, cx: &VisualTestContext) -> Vec<String> {
         view.read_with(cx, |this, _| {
-            this.rows.iter().map(|row| row.group).collect()
+            this.rows.iter().map(|row| row.group.clone()).collect()
         })
     }
 

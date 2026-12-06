@@ -1,6 +1,8 @@
 //! `Render` for the workspace window.
 
 use super::*;
+use crate::shared::button::ActionButton;
+use crate::shared::language;
 
 /// The title bar's height; overlay screens open below it.
 pub(super) const TITLE_BAR_HEIGHT: f32 = 36.;
@@ -45,8 +47,9 @@ impl Workspace {
     /// which opens Configuration on Remote access.
     fn render_host_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let address = crate::features::remote::listening(cx)?;
-        let tip: SharedString =
-            format!("This machine accepts remote connections on {address}").into();
+        let tip: SharedString = language::text(cx, "workspace.remote.host_tip")
+            .replace("{}", &address.to_string())
+            .into();
         Some(
             div()
                 .id("remote-host-chip")
@@ -62,9 +65,25 @@ impl Workspace {
                         view.update(cx, |view, cx| view.show_remote_access(cx));
                     }
                 }))
-                .child(ui::chip("Host", ui::info()))
+                .child(ui::chip(
+                    language::text(cx, "workspace.remote.host_chip"),
+                    ui::info(),
+                ))
                 .into_any_element(),
         )
+    }
+
+    /// Something over the window holds the keyboard and the pointer: a
+    /// screen, the agents panel, a dialog or sheet, a drag or a browser
+    /// popover. `agents_session` is whether the agents panel is open.
+    pub(super) fn covered(&self, agents_session: bool, window: &mut Window, cx: &mut App) -> bool {
+        self.floating_terminal_visible()
+            || self.overlay.is_some()
+            || agents_session
+            || window.has_active_dialog(cx)
+            || window.has_active_sheet(cx)
+            || cx.has_active_drag()
+            || crate::features::browser::popovers_open(cx)
     }
 
     fn sidebar_handle(&self, side: Side, cx: &mut Context<Self>) -> impl IntoElement {
@@ -109,7 +128,7 @@ impl Workspace {
             }
         }))
         .tooltip(|window, cx| {
-            Tooltip::new("Drag to resize · double-click to reset").build(window, cx)
+            Tooltip::new(language::text(cx, "workspace.sidebar.resize")).build(window, cx)
         })
     }
 
@@ -203,14 +222,25 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::shared::diagnostics::render("Workspace");
+        // Tabs opened since the last frame get their opening stamp.
+        self.sync_tab_stamps();
+        self.expire_tab_anchor();
         // Follow keyboard focus into panes (a terminal focused by its own click).
-        if let Some(tab) = self.tab()
-            && let Some(inside) = tab.leaves().into_iter().find(|id| {
-                self.panes
-                    .get(id)
-                    .is_some_and(|p| p.item.focus.contains_focused(window, cx))
-            })
-            && Some(inside) != tab.focused()
+        let inside = self.tab().and_then(|tab| {
+            // The native page can own the keyboard while GPUI remembers the previous handle.
+            self.stages
+                .iter()
+                .find_map(|s| s.focused_native_pane(tab, cx))
+                .or_else(|| {
+                    tab.leaves().into_iter().find(|id| {
+                        self.panes
+                            .get(id)
+                            .is_some_and(|p| p.item.focus.contains_focused(window, cx))
+                    })
+                })
+        });
+        if let Some(inside) = inside
+            && Some(inside) != self.focused_pane()
             && let Some(tab) = self.tab_mut()
         {
             tab.state.set_focused(inside);
@@ -252,12 +282,14 @@ impl Render for Workspace {
         let (files_width, files_gap) = geometry.files;
         let right_overlay =
             self.sidebar_visible && plan.overlay == Some(responsive::Auxiliary::Right);
-        let active_overlay =
-            if self.sidebar_visible || plan.overlay != Some(responsive::Auxiliary::Right) {
-                plan.overlay
-            } else {
-                None
-            };
+        let maximized = self.maximized_browser(cx);
+        let browser_pane_zoom = self.browser_pane_zoom();
+        let show_other_cards = maximized.is_none() && browser_pane_zoom.is_none();
+        let active_overlay = plan.overlay.filter(|kind| match kind {
+            responsive::Auxiliary::Right => self.sidebar_visible,
+            responsive::Auxiliary::Browser => show_other_cards,
+            responsive::Auxiliary::Devices => true,
+        });
         self.files_sidebar_motion.suspended =
             self.sidebar_visible && files_width == 0. && !right_overlay;
         let rail_width = responsive::ROW_GAP + right_sidebar::ACTIVITY_BAR_WIDTH;
@@ -272,6 +304,7 @@ impl Render for Workspace {
                 f32::from(window.viewport_size().height),
                 TITLE_BAR_HEIGHT * scale,
             ),
+            browser_pane_zoom,
             cx,
         );
         let tabs_resizing = self.sidebar_drag_active(Side::Tabs, cx);
@@ -286,12 +319,10 @@ impl Render for Workspace {
         // Native web views would cover a screen or a dialog opened over
         // them, and swallow the pointer while a pane is dragged over them;
         // device cards stop capturing while covered.
-        let covered = self.overlay.is_some()
-            || agents_session.is_some()
-            || window.has_active_dialog(cx)
-            || window.has_active_sheet(cx)
-            || cx.has_active_drag()
-            || crate::features::browser::popovers_open(cx);
+        let covered = self.covered(agents_session.is_some(), window, cx);
+        // Toasts draw over the pages as well; they don't end pane mode or
+        // the leader guide, so they only count for the native views.
+        let pages_covered = covered || !window.notifications(cx).is_empty();
         // A sidebar floating over the panes covers them too, so pane mode
         // ends when one opens.
         let away = covered || active_overlay.is_some() || !window.is_window_active();
@@ -303,8 +334,24 @@ impl Render for Workspace {
         {
             self.cancel_leader(window, cx);
         }
-        self.set_stages_covered(covered, active_overlay, cx);
-        self.sync_web_views(covered || active_overlay.is_some(), cx);
+        let tabs_listed = self.tab_layout == TabLayout::Vertical
+            && !geometry.compact
+            && tabs_width > 0.
+            && !covered;
+        self.sync_tab_list(tabs_listed, window, cx);
+        let maximized_id = maximized.as_ref().map(|panel| panel.entity_id());
+        self.devices.update(cx, |panel, cx| {
+            let concealed = pages_covered
+                || maximized_id.is_some()
+                || panel.responsive_suspended()
+                || active_overlay.is_some_and(|kind| kind != responsive::Auxiliary::Devices);
+            panel.set_covered(concealed, cx);
+        });
+        let workspace = cx.entity().downgrade();
+        self.sync_web_views(
+            pages_covered || active_overlay.is_some() || maximized_id.is_some(),
+            cx,
+        );
         let (devices_docked, devices_floating, devices_overlay) = {
             let panel = self.devices.read(cx);
             let docked = panel.mode() == crate::shared::floating::Mode::Docked;
@@ -317,16 +364,20 @@ impl Render for Workspace {
         };
         // Browser cards: floating over the window, or docked in a column at
         // its right, whose divider may be being dragged.
-        let floating_stages: Vec<AnyElement> = self
-            .stages
-            .iter()
-            .filter_map(|stage| stage.element(cx))
-            .collect();
-        let browser_overlay = self
-            .stages
-            .iter()
-            .find_map(|stage| stage.responsive_element(cx));
-        let browser_dock = self.render_browser_dock(plan.browser_width * scale, cx);
+        let (floating_stages, browser_overlay, browser_dock) = if show_other_cards {
+            (
+                self.stages
+                    .iter()
+                    .filter_map(|stage| stage.element(cx))
+                    .collect::<Vec<_>>(),
+                self.stages
+                    .iter()
+                    .find_map(|stage| stage.responsive_element(cx)),
+                self.render_browser_dock(plan.browser_width * scale, cx),
+            )
+        } else {
+            (Vec::new(), None, None)
+        };
         let browser_dock_drag = if plan.browser_width > 0. {
             self.browser_dock_drag_layer(cx)
         } else {
@@ -342,7 +393,7 @@ impl Render for Workspace {
             }
             None => (0., 0.),
         };
-        v_flex()
+        let workspace = v_flex()
             .size_full()
             .text_color(ui::fg())
             // Only an empty workspace and an overlay without a focusable root
@@ -415,6 +466,11 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_focus_changes))
             .on_action(cx.listener(Self::on_split_right))
             .on_action(cx.listener(Self::on_tile_pane))
+            .on_action(
+                cx.listener(|this, _: &TogglePaneZoom, window, cx| {
+                    this.toggle_pane_zoom(window, cx)
+                }),
+            )
             .on_action(cx.listener(Self::on_split_down))
             .on_action(cx.listener(Self::on_new_agent_pane))
             .on_action(cx.listener(Self::on_new_terminal_pane))
@@ -424,6 +480,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_focus_prev_pane))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_compact_sidebar))
+            .on_action(cx.listener(Self::on_browse_tabs))
             .on_action(cx.listener(Self::on_open_providers))
             .on_action(cx.listener(Self::on_open_sessions))
             .on_action(cx.listener(Self::on_open_palette))
@@ -462,8 +519,39 @@ impl Render for Workspace {
             .relative()
             .left(px(shake_x))
             .top(px(shake_y))
-            // The theme's backdrop, first so everything draws over it.
-            .children(crate::shared::backdrop::layer(window, cx))
+            // Prepaint has measured every card and the active tooltip by the
+            // time paint runs. Moving a float must not use last frame's bounds.
+            .when(!self.stages.is_empty(), |root| {
+                root.child(
+                    canvas(
+                        {
+                            // First child: runs before any card measures itself.
+                            let workspace = workspace.clone();
+                            move |_, _, cx| {
+                                let _ =
+                                    workspace.update(cx, |this, cx| this.forget_card_bounds(cx));
+                            }
+                        },
+                        move |_, _, _, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.set_stages_covered(
+                                    pages_covered,
+                                    active_overlay,
+                                    maximized_id,
+                                    browser_pane_zoom,
+                                    cx,
+                                );
+                                // A screen or dialog over the window covers the cards.
+                                if covered {
+                                    this.forget_card_bounds(cx);
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
             .child(
                 TitleBar::new()
                     // Linux draws its own close button, which would remove
@@ -551,7 +639,10 @@ impl Render for Workspace {
                                         d.child(
                                             h_flex()
                                                 .gap_1()
-                                                .child(ui::chip("PANE", ui::petal()))
+                                                .child(ui::chip(
+                                                    language::text(cx, "workspace.pane_mode"),
+                                                    ui::petal(),
+                                                ))
                                                 .child(ui::kbd("esc")),
                                         )
                                         .child(
@@ -589,12 +680,10 @@ impl Render for Workspace {
                                             cx,
                                         ))
                                     })
-                                    .when(title_utilities, |d| {
-                                        d.when(original_controls, |d| {
-                                            d.children(self.render_devices_button(cx))
-                                        })
-                                        .children(self.render_tray(cx))
+                                    .when(title_utilities && original_controls, |d| {
+                                        d.children(self.render_devices_button(cx))
                                     })
+                                    .children(self.render_tray(cx))
                                     .when(title_utilities, |d| {
                                         d.child({
                                             let weak = cx.entity().downgrade();
@@ -628,12 +717,35 @@ impl Render for Workspace {
                                         d.child(self.render_title_shortcuts(cx))
                                     })
                                     .child(
-                                        Button::new("open-palette")
+                                        ActionButton::new("open-floating-terminal")
+                                            .debug_selector(|| "title-floating-terminal".into())
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::SquareTerminal))
+                                            .tooltip(ui::with_action_keys(
+                                                &language::text(
+                                                    cx,
+                                                    "workspace.floating_terminal.open",
+                                                ),
+                                                &ToggleFloatingTerminal,
+                                                None,
+                                                cx,
+                                            ))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.on_toggle_floating_terminal(
+                                                    &ToggleFloatingTerminal,
+                                                    window,
+                                                    cx,
+                                                )
+                                            })),
+                                    )
+                                    .child(
+                                        ActionButton::new("open-palette")
                                             .ghost()
                                             .xsmall()
                                             .icon(Icon::new(IconName::Command))
                                             .tooltip(ui::with_action_keys(
-                                                "Commands",
+                                                &language::text(cx, "workspace.palette.commands"),
                                                 &OpenPalette,
                                                 None,
                                                 cx,
@@ -649,7 +761,7 @@ impl Render for Workspace {
                                     })
                                     .when(original_controls && has_files_sidebar, |d| {
                                         d.child(
-                                            Button::new("toggle-sidebar")
+                                            ActionButton::new("toggle-sidebar")
                                                 .ghost()
                                                 .xsmall()
                                                 .icon(Icon::new(
@@ -662,13 +774,16 @@ impl Render for Workspace {
                                                     },
                                                 ))
                                                 .tooltip(ui::with_action_keys(
-                                                    if self.sidebar_visible
-                                                        && !self.files_sidebar_motion.suspended
-                                                    {
-                                                        "Hide Files sidebar"
-                                                    } else {
-                                                        "Show Files sidebar"
-                                                    },
+                                                    &language::text(
+                                                        cx,
+                                                        if self.sidebar_visible
+                                                            && !self.files_sidebar_motion.suspended
+                                                        {
+                                                            "workspace.sidebar.files_hide"
+                                                        } else {
+                                                            "workspace.sidebar.files_show"
+                                                        },
+                                                    ),
                                                     &ToggleSidebar,
                                                     None,
                                                     cx,
@@ -835,11 +950,14 @@ impl Render for Workspace {
                                 .size_full()
                                 .child(
                                     h_flex().flex_none().justify_end().px_1().child(
-                                        Button::new("close-responsive-tool")
+                                        ActionButton::new("close-responsive-tool")
                                             .ghost()
                                             .xsmall()
                                             .icon(Icon::new(IconName::X))
-                                            .tooltip("Hide tool")
+                                            .tooltip(language::text(
+                                                cx,
+                                                "workspace.sidebar.hide_tool",
+                                            ))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.toggle_sidebar(window, cx);
                                             })),
@@ -855,8 +973,13 @@ impl Render for Workspace {
                         )),
                 )
             })
+            .children(maximized)
             .children(self.render_badge_picker(window, cx))
             .children(self.render_context_menu(cx))
+            .children(
+                self.which_key_hint(cx)
+                    .map(|hint| which_key::panel(&hint, cx)),
+            )
             .children(browser_dock_drag)
             // Dim the entire workspace body once. Insetting the scrim along
             // with the modal creates a visible rectangular edge in the gaps
@@ -960,7 +1083,15 @@ impl Render for Workspace {
             })
             .when_some(crate::features::hydration::playing(cx), |root, run| {
                 root.child(crate::features::hydration::overlay(run, cx))
-            })
+            });
+        // Siblings: keys typed in the floating PTY never dispatch into the
+        // screens, panes or workspace shortcuts underneath it.
+        div()
+            .relative()
+            .size_full()
+            .on_action(cx.listener(Self::on_toggle_floating_terminal))
+            .child(workspace)
+            .children(self.render_floating_terminal(cx))
     }
 }
 
@@ -977,12 +1108,12 @@ impl Workspace {
                 // Clicks here are not title-bar drags.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
-                    Button::new("title-devices")
+                    ActionButton::new("title-devices")
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::Smartphone))
                         .when(open, |b| b.text_color(ui::petal()))
-                        .tooltip("Devices: simulators and emulators")
+                        .tooltip(language::text(cx, "workspace.devices.tooltip"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.devices.update(cx, |panel, cx| panel.toggle(cx))
                         })),
@@ -993,7 +1124,7 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::drag_saved_width;
     use gentle_core::workspaces::{SidebarGesture, shown_sidebar_width};
     use std::{cell::RefCell, net::Ipv4Addr, path::PathBuf, rc::Rc};
@@ -1010,27 +1141,13 @@ mod tests {
     use crate::shared::pane::{PaneKind, PaneTree};
 
     /// A workspace drawn as its window's root, `width` px wide at `scale`
-    /// times the interface size, with more long-named tabs than the title
-    /// bar has room for.
-    fn title_bar(cx: &mut TestAppContext, width: f32, scale: f32) -> VisualTestContext {
-        let mut space = Space::new("A workspace with a long name".into(), std::env::temp_dir());
-        space.tabs = (1..=12)
-            .map(|id| Tab {
-                id,
-                pinned: false,
-                state: TabState::Unbuilt(SavedTab {
-                    layout: PaneTree::Leaf(SavedPane {
-                        kind: PaneKind::Terminal,
-                        cwd: std::env::temp_dir(),
-                        path: None,
-                        session: None,
-                        title: Some(format!("A terminal tab with a long title {id}")),
-                    }),
-                    pinned: false,
-                    focused: 0,
-                }),
-            })
-            .collect();
+    /// times the interface size.
+    pub(in crate::features::workspace) fn drawn_workspace(
+        cx: &mut TestAppContext,
+        space: Space,
+        width: f32,
+        scale: f32,
+    ) -> (Entity<Workspace>, VisualTestContext) {
         let slot: Rc<RefCell<Option<Entity<Workspace>>>> = Rc::default();
         let found = slot.clone();
         with_workspace(cx, vec![space], 0, move |_, _, cx| {
@@ -1052,12 +1169,41 @@ mod tests {
             ..Default::default()
         };
         let (window, _) = cx
-            .update(|cx| gpui_kit::open_window(options, cx, |_, _| workspace))
+            .update(|cx| gpui_kit::open_window(options, cx, |_, _| workspace.clone()))
             .unwrap();
         let mut cx = VisualTestContext::from_window(window, cx);
         cx.update(|window, _| window.set_rem_size(px(16. * scale)));
-        draw(&mut cx);
-        cx
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        (workspace, cx)
+    }
+
+    /// A workspace drawn as its window's root, `width` px wide at `scale`
+    /// times the interface size, with more long-named tabs than the title
+    /// bar has room for.
+    fn title_bar(cx: &mut TestAppContext, width: f32, scale: f32) -> VisualTestContext {
+        let mut space = Space::new("A workspace with a long name".into(), std::env::temp_dir());
+        space.tabs = (1..=12)
+            .map(|id| Tab {
+                id,
+                pinned: false,
+                state: TabState::Unbuilt(SavedTab {
+                    layout: PaneTree::Leaf(SavedPane {
+                        kind: PaneKind::Terminal,
+                        cwd: std::env::temp_dir(),
+                        path: None,
+                        session: None,
+                        title: Some(format!("A terminal tab with a long title {id}")),
+                    }),
+                    pinned: false,
+                    focused: 0,
+                    stamps: Default::default(),
+                }),
+            })
+            .collect();
+        drawn_workspace(cx, space, width, scale).1
     }
 
     fn draw(cx: &mut VisualTestContext) {

@@ -1,17 +1,18 @@
 //! Gentle Tower: whether the Gentle Shell the app runs has Tower's web app,
 //! and building it when its release shipped without it (`setup::tower`).
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::SettingsView;
-use super::layout::{row, section};
+use super::layout::{Tone, actions, note, row, section_described};
+use crate::features::setup::Words;
 use crate::features::setup::tower::{self, TowerStatus};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// Build output lines kept on screen.
 const LOG_KEEP: usize = 8;
@@ -47,11 +48,15 @@ impl SettingsView {
         self.tower.log.clear();
         self.tower.note = None;
         let (tx, rx) = async_channel::unbounded::<String>();
+        let words = Words::read(cx);
         self.tower.task = Some(cx.spawn(async move |this, cx| {
             let done = cx.background_executor().spawn(async move {
-                tower::install(&move |line: String| {
-                    let _ = tx.send_blocking(line);
-                })
+                tower::install(
+                    &move |line: String| {
+                        let _ = tx.send_blocking(line);
+                    },
+                    &words,
+                )
             });
             while let Ok(line) = rx.recv().await {
                 let alive = this.update(cx, |this, cx| {
@@ -80,9 +85,7 @@ impl SettingsView {
                 this.tower.status = Some(status);
                 this.tower.note = Some(match result {
                     Ok(()) => (
-                        "Gentle Tower is ready: open it from the tab bar's + or with /gentle:tower \
-                         (a Tower tab showing the error: Try again)."
-                            .into(),
+                        language::text(cx, "settings.integrations.tower.enabled"),
                         true,
                     ),
                     Err(error) => (error, false),
@@ -94,13 +97,10 @@ impl SettingsView {
     }
 
     pub(super) fn tower_section(&self, cx: &mut Context<Self>) -> Div {
-        let section = section(IconName::Building2, "Gentle Tower").child(
-            div().pb_2().text_xs().text_color(ui::muted()).child(
-                "Every open session as a floor of its project's building: tasks, talk, \
-                 artifacts, cost and permissions. Gentle Shell 4.9.0 was published without \
-                 Tower's web app; Enable downloads that version's source from GitHub and builds \
-                 it into your install (needs a few minutes and an internet connection).",
-            ),
+        let section = section_described(
+            IconName::Building2,
+            "Gentle Tower",
+            language::text(cx, "settings.integrations.tower.description"),
         );
         let Some(status) = &self.tower.status else {
             return section.child(
@@ -109,14 +109,29 @@ impl SettingsView {
                     .text_xs()
                     .text_color(ui::muted())
                     .child(Spinner::new().xsmall().color(ui::accent()))
-                    .child("Looking for Gentle Shell…"),
+                    .child(language::text(cx, "settings.integrations.tower.looking")),
             );
         };
         let busy = self.tower.busy;
+        // Missing, and no pinned source to build it from: only an update of
+        // Gentle Shell brings it, so there is nothing to enable.
+        let unpinned = (!status.built)
+            .then_some(status.version.as_deref())
+            .flatten()
+            .filter(|version| gentle_core::tower::source(version).is_none());
         let (state, color) = match (&status.package, status.built) {
-            (None, _) => ("Gentle Shell not found", ui::faint()),
-            (Some(_), true) => ("Ready", ui::success()),
-            (Some(_), false) => ("Web app missing in this Gentle Shell", ui::warning()),
+            (None, _) => (
+                language::text(cx, "settings.integrations.tower.shell_missing"),
+                ui::faint(),
+            ),
+            (Some(_), true) => (
+                language::text(cx, "settings.integrations.tower.ready"),
+                ui::success(),
+            ),
+            (Some(_), false) => (
+                language::text(cx, "settings.integrations.tower.web_app_missing"),
+                ui::warning(),
+            ),
         };
         section
             .child(h_flex().pb_2().child(ui::chip(state, color)))
@@ -125,34 +140,51 @@ impl SettingsView {
                 status.version.clone().unwrap_or_else(|| "—".into()),
             ))
             .when_some(status.package.as_ref(), |d, package| {
-                d.child(row("Package", package.display().to_string()))
+                d.child(row(
+                    language::text(cx, "settings.integrations.tower.package"),
+                    package.display().to_string(),
+                ))
             })
             .child(
-                h_flex()
-                    .pt_3()
-                    .gap_2()
-                    .flex_wrap()
-                    .when(status.package.is_some() && !status.built, |d| {
-                        d.child(
-                            Button::new("tower-enable")
-                                .small()
-                                .primary()
-                                .icon(Icon::new(IconName::ArrowDown))
-                                .label("Enable Gentle Tower")
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.enable_tower(cx))),
-                        )
-                    })
+                actions()
+                    .mt_3()
                     .child(
-                        Button::new("tower-refresh")
+                        ActionButton::new("tower-refresh")
                             .small()
-                            .ghost()
+                            .secondary()
                             .icon(Icon::new(IconName::RefreshCw))
-                            .label("Check again")
+                            .label(language::text(
+                                cx,
+                                "settings.integrations.tower.check_again",
+                            ))
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_tower(cx))),
+                    )
+                    .when(
+                        status.package.is_some() && !status.built && unpinned.is_none(),
+                        |d| {
+                            d.child(
+                                ActionButton::new("tower-enable")
+                                    .small()
+                                    .primary()
+                                    .icon(Icon::new(IconName::ArrowDown))
+                                    .label(language::text(cx, "settings.integrations.tower.enable"))
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, _, cx| this.enable_tower(cx))),
+                            )
+                        },
                     ),
             )
+            .when_some(unpinned, |d, version| {
+                d.child(div().pt_2().child(note(
+                    Tone::Warning,
+                    format!(
+                        "{} {version} {}",
+                        language::text(cx, "setup.tower.unpinned_prefix"),
+                        language::text(cx, "setup.tower.unpinned_suffix")
+                    ),
+                )))
+            })
             .when(busy, |d| {
                 d.child(
                     h_flex()
@@ -161,7 +193,7 @@ impl SettingsView {
                         .text_xs()
                         .text_color(ui::muted())
                         .child(Spinner::new().xsmall().color(ui::accent()))
-                        .child("Building Gentle Tower…"),
+                        .child(language::text(cx, "settings.integrations.tower.building")),
                 )
             })
             .when(!self.tower.log.is_empty(), |d| {
@@ -178,9 +210,7 @@ impl SettingsView {
                 d.child(
                     div()
                         .pt_2()
-                        .text_xs()
-                        .text_color(if ok { ui::success() } else { ui::danger() })
-                        .child(text),
+                        .child(note(if ok { Tone::Success } else { Tone::Danger }, text)),
                 )
             })
     }

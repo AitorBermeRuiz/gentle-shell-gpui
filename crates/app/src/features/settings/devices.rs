@@ -3,18 +3,19 @@
 //! device hub, agent-device) into the app's folder; the work itself is
 //! `setup::devices`, the panel and the hub are `features::devices`.
 
+use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::layout::{row, section};
+use super::layout::{self, Tone, actions, note, section_described, setting, status_row};
 use super::{SettingsEvent, SettingsView};
 use crate::features::onboarding::OnboardingEvent;
+use crate::features::setup::Words;
 use crate::features::setup::devices::{self as setup, DevicesStatus, Prefs};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// Install output lines kept on screen.
 const LOG_KEEP: usize = 8;
@@ -23,14 +24,14 @@ const LOG_KEEP: usize = 8;
 pub(super) struct Devices {
     status: Option<DevicesStatus>,
     prefs: Prefs,
-    job: Option<&'static str>,
+    job: Option<String>,
     log: Vec<String>,
     note: Option<(String, bool)>,
     task: Option<Task<()>>,
 }
 
 /// An install, run on the background executor.
-type Work = fn(&(dyn Fn(String) + Send + Sync)) -> Result<(), String>;
+type Work = fn(&(dyn Fn(String) + Send + Sync), &Words) -> Result<(), String>;
 
 /// Which switch a change is for.
 #[derive(Clone, Copy)]
@@ -69,20 +70,27 @@ impl SettingsView {
             self.save_device_prefs(prefs, cx);
             return;
         }
-        let (label, work): (&'static str, Work) = match switch {
-            Switch::Use => ("Installing the device hub", setup::install_hub),
-            Switch::Agents => ("Installing agent-device", setup::install_agent),
+        let (label, work): (String, Work) = match switch {
+            Switch::Use => (
+                language::text(cx, "settings.devices.installing_hub"),
+                setup::install_hub,
+            ),
+            Switch::Agents => (
+                language::text(cx, "settings.devices.installing_agent"),
+                setup::install_agent,
+            ),
         };
         self.devices.job = Some(label);
         self.devices.log.clear();
         self.devices.note = None;
         let (tx, rx) = async_channel::unbounded::<String>();
+        let words = Words::read(cx);
         self.devices.task = Some(cx.spawn(async move |this, cx| {
             let done = cx.background_executor().spawn(async move {
                 let log = move |line: String| {
                     let _ = tx.send_blocking(line);
                 };
-                work(&log)
+                work(&log, &words)
             });
             while let Ok(line) = rx.recv().await {
                 let alive = this.update(cx, |this, cx| {
@@ -121,13 +129,8 @@ impl SettingsView {
             Ok(()) => {
                 let agents_changed = prefs.agents != self.devices.prefs.agents;
                 self.devices.prefs = prefs;
-                self.devices.note = agents_changed.then(|| {
-                    (
-                        "New agent sessions use it; open tabs pick it up after /reload."
-                            .to_string(),
-                        true,
-                    )
-                });
+                self.devices.note = agents_changed
+                    .then(|| (language::text(cx, "settings.devices.agents_note"), true));
                 cx.emit(SettingsEvent::DevicesChanged(prefs));
             }
             Err(error) => self.devices.note = Some((error, false)),
@@ -138,45 +141,28 @@ impl SettingsView {
     fn device_switch(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: String,
         hint: String,
         switch: Switch,
         on: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        v_flex()
-            .pt_2()
-            .gap_0p5()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w(rems(160. / 16.))
-                            .flex_shrink_0()
-                            .text_sm()
-                            .text_color(ui::fg())
-                            .child(label),
-                    )
-                    .child(ui::segmented(
-                        id,
-                        &["Off", "On"],
-                        Some(usize::from(on)),
-                        cx.listener(move |this, index: &usize, _, cx| {
-                            this.set_device_switch(switch, *index == 1, cx)
-                        }),
-                    )),
-            )
-            .child(div().text_xs().text_color(ui::faint()).child(hint))
+        setting(
+            label,
+            Some(hint.into()),
+            layout::switch(
+                id,
+                on,
+                cx.listener(move |this, on: &bool, _, cx| this.set_device_switch(switch, *on, cx)),
+            ),
+        )
     }
 
     pub(super) fn devices_section(&self, cx: &mut Context<Self>) -> Div {
-        let section = section(IconName::Smartphone, "Devices").child(
-            div().pb_1().text_xs().text_color(ui::muted()).child(
-                "iOS simulators and Android emulators inside the app: live, touchable, docked \
-                 at the right or floating. Agents open them here too, never in a separate \
-                 Simulator or emulator window.",
-            ),
+        let section = section_described(
+            IconName::Smartphone,
+            language::text(cx, "settings.devices.section"),
+            language::text(cx, "settings.devices.description"),
         );
         let Some(status) = &self.devices.status else {
             return section.child(
@@ -185,40 +171,43 @@ impl SettingsView {
                     .text_xs()
                     .text_color(ui::muted())
                     .child(Spinner::new().xsmall().color(ui::accent()))
-                    .child("Looking at this machine…"),
+                    .child(language::text(cx, "settings.devices.looking")),
             );
         };
         let prefs = self.devices.prefs;
+        let installs_when_on = language::text(cx, "settings.devices.installs_when_on");
         let installed = |found: bool, package: &setup::Package| {
             if found {
                 format!("{} {}", package.name, package.version)
             } else {
-                format!(
-                    "{} {} (installs when you turn this on)",
-                    package.name, package.version
-                )
+                format!("{} {} ({installs_when_on})", package.name, package.version)
             }
         };
         let node = match &status.node {
             Some((_, (a, b, c))) if status.node_ok() => format!("Node.js {a}.{b}.{c}"),
-            Some((_, (a, b, c))) => format!("Node.js {a}.{b}.{c}: 22.12 or newer is needed"),
-            None => "Not found: Setup & requirements installs Node.js".into(),
+            Some((_, (a, b, c))) => format!(
+                "Node.js {a}.{b}.{c}: {}",
+                language::text(cx, "settings.devices.node_too_old")
+            ),
+            None => language::text(cx, "settings.devices.node_missing"),
         };
         let ios = match &status.ios {
-            Ok(()) => "Ready (Xcode)".to_string(),
-            Err(why) => why.clone(),
+            Ok(()) => language::text(cx, "settings.devices.ios_ready"),
+            Err(why) => language::text(cx, why.text_key()),
         };
         let android = match &status.android_sdk {
             Some(sdk) => sdk.display().to_string(),
-            None => "Not found: install Android Studio and create a virtual device".into(),
+            None => language::text(cx, "settings.devices.android_missing"),
         };
         let ffmpeg_missing = status.ffmpeg.is_none() && status.android_sdk.is_some();
+        let met = |ok: bool| if ok { Tone::Success } else { Tone::Warning };
         section
             .child(self.device_switch(
                 "devices-use",
-                "Use devices",
+                language::text(cx, "settings.devices.use"),
                 format!(
-                    "Open simulators and emulators in the device panel. {}",
+                    "{} {}",
+                    language::text(cx, "settings.devices.use_hint"),
                     installed(status.hub.is_some(), &setup::HUB)
                 ),
                 Switch::Use,
@@ -227,34 +216,47 @@ impl SettingsView {
             ))
             .child(self.device_switch(
                 "devices-agents",
-                "Agents can use devices",
+                language::text(cx, "settings.devices.agents"),
                 format!(
-                    "New agent sessions can open and drive these devices (gentle-device, agent-device). {}",
+                    "{} {}",
+                    language::text(cx, "settings.devices.agents_hint"),
                     installed(status.agent.is_some(), &setup::AGENT)
                 ),
                 Switch::Agents,
                 prefs.agents,
                 cx,
             ))
-            .child(div().h_2())
-            .child(row("Node.js", node))
-            .child(row("iOS simulators", ios))
-            .child(row("Android SDK", android))
-            .child(row(
+            .child(status_row("Node.js", met(status.node_ok()), node))
+            .child(status_row(
+                language::text(cx, "settings.devices.ios"),
+                met(status.ios.is_ok()),
+                ios,
+            ))
+            .child(status_row(
+                "Android SDK",
+                met(status.android_sdk.is_some()),
+                android,
+            ))
+            .child(status_row(
                 "ffmpeg",
+                met(status.ffmpeg.is_some()),
                 match &status.ffmpeg {
                     Some(path) => path.display().to_string(),
-                    None => "Not found: Android emulator video needs it".into(),
+                    None => language::text(cx, "settings.devices.ffmpeg_missing"),
                 },
             ))
             .when(ffmpeg_missing, |d| {
                 d.child(
-                    h_flex().pt_2().child(
-                        Button::new("devices-ffmpeg")
+                    actions().mt_2().child(
+                        ActionButton::new("devices-ffmpeg")
                             .small()
-                            .ghost()
+                            .secondary()
                             .icon(Icon::new(IconName::SquareTerminal))
-                            .label(format!("Install ffmpeg ({})", setup::ffmpeg_command()))
+                            .label(format!(
+                                "{} ({})",
+                                language::text(cx, "settings.devices.install_ffmpeg"),
+                                setup::ffmpeg_command()
+                            ))
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(SettingsEvent::Setup(OnboardingEvent::Terminal(
                                     setup::ffmpeg_command().to_string(),
@@ -263,7 +265,7 @@ impl SettingsView {
                     ),
                 )
             })
-            .when_some(self.devices.job, |d, job| {
+            .when_some(self.devices.job.clone(), |d, job| {
                 d.child(
                     h_flex()
                         .pt_2()
@@ -288,9 +290,7 @@ impl SettingsView {
                 d.child(
                     div()
                         .pt_2()
-                        .text_xs()
-                        .text_color(if ok { ui::success() } else { ui::danger() })
-                        .child(text),
+                        .child(note(if ok { Tone::Success } else { Tone::Danger }, text)),
                 )
             })
     }
