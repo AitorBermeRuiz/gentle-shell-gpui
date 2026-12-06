@@ -12,6 +12,7 @@
 
 use super::super::menu::WorkspaceMenuSource;
 use super::*;
+use crate::shared::language;
 
 // Tiles are smaller than the rail and centered in it, so the column keeps
 // a margin on each side and a badge on a tile's corner stays inside it.
@@ -46,8 +47,11 @@ impl Workspace {
         can_expand: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // No scrollbar: the 42 px rail leaves 7 px beside its 28 px tiles at
+        // 100 %, less than the kit's thumb with its inset, which would cover them.
         let mut list = v_flex()
             .id("compact-workspaces")
+            .track_scroll(&self.tab_list.rail)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -64,10 +68,10 @@ impl Workspace {
             // A collapsed workspace names its tabs on hover and carries
             // their state on its tile.
             let tip: SharedString = if open {
-                space.tooltip()
+                space.tooltip(cx)
             } else {
-                std::iter::once(space.tooltip().to_string())
-                    .chain(tabs.iter().map(|tab| format!("· {}", tab.tooltip())))
+                std::iter::once(space.tooltip(cx).to_string())
+                    .chain(tabs.iter().map(|tab| format!("· {}", tab.tooltip(cx))))
                     .collect::<Vec<_>>()
                     .join("\n")
                     .into()
@@ -174,7 +178,7 @@ impl Workspace {
                             .layout
                             .leaves()
                             .iter()
-                            .map(|pane| (None, saved_title(pane), pane.kind, false, false))
+                            .map(|pane| (None, saved_title(pane, cx), pane.kind, false, false))
                             .collect(),
                     };
                     let tab_id = tab.id;
@@ -198,6 +202,9 @@ impl Workspace {
                             h_flex()
                                 .id(SharedString::from(format!("compact-pane-{tab_id}-{leaf}")))
                                 .relative()
+                                .when(leaf == 0, |d| {
+                                    d.child(self.track_tab_row(tab_id, TabListKind::Rail))
+                                })
                                 .mt_px()
                                 .w(rems(TILE_WIDTH / 16.))
                                 .h(rems(SESSION_HEIGHT / 16.))
@@ -250,10 +257,11 @@ impl Workspace {
 
                 number += 1;
                 let tip: SharedString =
-                    format!("{} · {} · {}", space.name, number, tab.tooltip()).into();
+                    format!("{} · {} · {}", space.name, number, tab.tooltip(cx)).into();
                 let row = h_flex()
                     .id(("compact-tab", tab.id))
                     .relative()
+                    .child(self.track_tab_row(tab.id, TabListKind::Rail))
                     .mt_px()
                     .w(rems(TILE_WIDTH / 16.))
                     .h(rems(SESSION_HEIGHT / 16.))
@@ -313,7 +321,11 @@ impl Workspace {
                     .hover(|d| d.bg(ui::surface_hover()))
                     .when(!self.popups_open(), |d| {
                         d.tooltip(|window, cx| {
-                            Tooltip::new("New agent or terminal").build(window, cx)
+                            Tooltip::new(language::text(
+                                cx,
+                                "workspace.sidebar.new_agent_or_terminal_short",
+                            ))
+                            .build(window, cx)
                         })
                     })
                     .on_mouse_down(

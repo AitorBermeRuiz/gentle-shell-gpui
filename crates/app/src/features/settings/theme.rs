@@ -1,27 +1,130 @@
-//! The Theme section: the app's theme grid, the window's glass
-//! (transparency, blur, opacity), and sharing themes (export one as a
-//! `.gentletheme` file, import one from a file, a link or a drop).
+//! Appearance's Typography, Themes and Visual effects pages: the interface
+//! size and fonts; the theme library (searched by name, filtered by kind)
+//! and sharing themes (export one as a `.gentletheme` file, import one from
+//! a file, a link or a drop); and the window's glass (transparency, blur,
+//! opacity) with the theme's decorations, motion and the panel edges.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::shared::button::ActionButton;
 use gentle_core::interface_size;
+use gentle_core::panel_borders::PanelBorders;
+use gentle_core::theme_decorations::ThemeDecorations;
+use gentle_core::typing_kisses::TypingKisses;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::SettingsView;
-use super::layout::section;
+use super::layout::{Tone, note, section, setting, switch};
 use crate::shared::backdrop::{self, SHARE_EXTENSION};
-use crate::{shared::themes, shared::ui};
+use crate::shared::{language, themes, ui};
 
 /// A shared theme bigger than this isn't downloaded.
 const MAX_DOWNLOAD: u64 = 32 << 20;
+
+/// Which themes the library shows, by kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ThemeFilter {
+    #[default]
+    All,
+    Dark,
+    Light,
+    /// With a backdrop of its own: a sky, a picture or a scene.
+    Animated,
+}
+
+impl ThemeFilter {
+    const ALL: [Self; 4] = [Self::All, Self::Dark, Self::Light, Self::Animated];
+
+    /// The kind a theme is shown as: animated first, then light or dark.
+    fn of(theme: &themes::Theme) -> Self {
+        if theme.background.is_some() {
+            Self::Animated
+        } else if theme.light {
+            Self::Light
+        } else {
+            Self::Dark
+        }
+    }
+
+    /// Whether the library shows `theme` under this filter. An animated
+    /// theme is still dark or light.
+    fn admits(self, theme: &themes::Theme) -> bool {
+        match self {
+            Self::All => true,
+            Self::Dark => !theme.light,
+            Self::Light => theme.light,
+            Self::Animated => theme.background.is_some(),
+        }
+    }
+
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::All => "settings.appearance.themes.filter_all",
+            Self::Dark => "settings.appearance.themes.filter_dark",
+            Self::Light => "settings.appearance.themes.filter_light",
+            Self::Animated => "settings.appearance.themes.filter_animated",
+        }
+    }
+}
+
+/// What each kiss choice is called, as the catalog key of its label.
+fn kisses_key(choice: TypingKisses) -> &'static str {
+    match choice {
+        TypingKisses::Auto => "settings.appearance.theme.typing_kisses_auto",
+        TypingKisses::Off => "settings.toggle.off",
+    }
+}
+
+/// One line next to the kiss choice, as the catalog key of its summary.
+fn kisses_summary_key(choice: TypingKisses) -> &'static str {
+    match choice {
+        TypingKisses::Auto => "settings.appearance.theme.typing_kisses_summary_auto",
+        TypingKisses::Off => "settings.appearance.theme.typing_kisses_summary_off",
+    }
+}
+
+/// What each decorations choice is called, as the catalog key of its label.
+fn decorations_key(choice: ThemeDecorations) -> &'static str {
+    match choice {
+        ThemeDecorations::Shown => "settings.toggle.show",
+        ThemeDecorations::Hidden => "settings.toggle.hide",
+    }
+}
+
+/// One line next to the decorations choice, as the catalog key of its summary.
+fn decorations_summary_key(choice: ThemeDecorations) -> &'static str {
+    match choice {
+        ThemeDecorations::Shown => "settings.appearance.theme.decorations_summary_shown",
+        ThemeDecorations::Hidden => "settings.appearance.theme.decorations_summary_hidden",
+    }
+}
+
+/// What each border choice is called, as the catalog key of its label.
+fn borders_key(choice: PanelBorders) -> &'static str {
+    match choice {
+        PanelBorders::Off => "settings.toggle.off",
+        PanelBorders::Theme => "settings.appearance.theme.panel_borders_theme",
+        PanelBorders::Neutral => "settings.appearance.theme.panel_borders_neutral",
+        PanelBorders::Custom => "settings.appearance.theme.panel_borders_custom",
+    }
+}
+
+/// One line next to the border choice, as the catalog key of its summary.
+fn borders_summary_key(choice: PanelBorders) -> &'static str {
+    match choice {
+        PanelBorders::Off => "settings.appearance.theme.panel_borders_summary_off",
+        PanelBorders::Theme => "settings.appearance.theme.panel_borders_summary_theme",
+        PanelBorders::Neutral => "settings.appearance.theme.panel_borders_summary_neutral",
+        PanelBorders::Custom => "settings.appearance.theme.panel_borders_summary_custom",
+    }
+}
 
 /// Sharing themes: the link field and how the last import or export went.
 pub(super) struct ThemeShare {
@@ -35,10 +138,8 @@ pub(super) struct ThemeShare {
 
 impl ThemeShare {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
-        let url = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Paste a theme link (https://…/name.gentletheme)")
-        });
+        let placeholder = language::text(cx, "settings.appearance.theme.import_placeholder");
+        let url = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let subscription = cx.subscribe_in(
             &url,
             window,
@@ -71,20 +172,23 @@ impl SettingsView {
     }
 
     fn install_theme(&mut self, text: Result<String, String>, cx: &mut Context<Self>) {
+        let added = language::text(cx, "settings.appearance.theme.added");
+        let switched = language::text(cx, "settings.appearance.theme.added_hint");
         let result = text.and_then(|text| themes::install_shared(&text, cx));
         self.theme_note(
-            result.map(|name| format!("Added \u{201c}{name}\u{201d} and switched to it.")),
+            result.map(|name| format!("{added} \u{201c}{name}\u{201d} {switched}")),
             cx,
         );
     }
 
     /// Import… : pick `.gentletheme` (or theme `.json`) files.
     fn import_theme_files(&mut self, cx: &mut Context<Self>) {
+        let prompt = language::text(cx, "settings.appearance.theme.import_prompt");
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Import theme".into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
@@ -96,22 +200,27 @@ impl SettingsView {
     }
 
     fn import_theme_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let couldnt_read = language::text(cx, "settings.appearance.theme.couldnt_read");
         for path in paths {
             let text = std::fs::read_to_string(&path)
-                .map_err(|e| format!("Couldn't read {}: {e}", path.display()));
+                .map_err(|e| format!("{couldnt_read} {}: {e}", path.display()));
             self.install_theme(text, cx);
         }
     }
 
     fn import_theme_link(&mut self, link: String, cx: &mut Context<Self>) {
+        let couldnt_download = language::text(cx, "settings.appearance.theme.couldnt_download");
         if !(link.starts_with("https://") || link.starts_with("http://")) {
-            self.theme_note(Err("A theme link starts with https://".into()), cx);
+            self.theme_note(
+                Err(language::text(cx, "settings.appearance.theme.link_prefix")),
+                cx,
+            );
             return;
         }
         self.theme_share.busy = true;
         cx.notify();
         let download = cx.background_executor().spawn(async move {
-            let agent: ureq::Agent = ureq::Agent::config_builder()
+            let agent: ureq::Agent = crate::shared::http::config()
                 .http_status_as_error(false)
                 .timeout_global(Some(Duration::from_secs(30)))
                 .build()
@@ -119,19 +228,16 @@ impl SettingsView {
             let mut response = agent
                 .get(&link)
                 .call()
-                .map_err(|e| format!("Couldn't download the theme: {e}"))?;
+                .map_err(|e| format!("{couldnt_download}: {e}"))?;
             if !response.status().is_success() {
-                return Err(format!(
-                    "Couldn't download the theme: HTTP {}",
-                    response.status()
-                ));
+                return Err(format!("{couldnt_download}: HTTP {}", response.status()));
             }
             response
                 .body_mut()
                 .with_config()
                 .limit(MAX_DOWNLOAD)
                 .read_to_string()
-                .map_err(|e| format!("Couldn't download the theme: {e}"))
+                .map_err(|e| format!("{couldnt_download}: {e}"))
         });
         cx.spawn(async move |this, cx| {
             let text = download.await;
@@ -150,9 +256,15 @@ impl SettingsView {
         };
         let (stem, text) = match themes::share_text(&theme) {
             Some(Ok(shared)) => shared,
-            Some(Err(err)) => return self.theme_note(Err(format!("Couldn't share it: {err}")), cx),
+            Some(Err(err)) => {
+                let couldnt_share = language::text(cx, "settings.appearance.theme.couldnt_share");
+                return self.theme_note(Err(format!("{couldnt_share}: {err}")), cx);
+            }
             None => return,
         };
+        let saved = language::text(cx, "settings.appearance.theme.saved");
+        let saved_hint = language::text(cx, "settings.appearance.theme.saved_hint");
+        let couldnt_save = language::text(cx, "settings.appearance.theme.couldnt_save");
         let directory = dirs::download_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
@@ -162,13 +274,8 @@ impl SettingsView {
                 return;
             };
             let written = std::fs::write(&path, text)
-                .map(|()| {
-                    format!(
-                        "Saved {}: send it to anyone with the app, they import it here.",
-                        path.display()
-                    )
-                })
-                .map_err(|e| format!("Couldn't save it: {e}"));
+                .map(|()| format!("{saved} {}: {saved_hint}", path.display()))
+                .map_err(|e| format!("{couldnt_save}: {e}"));
             let _ = this.update(cx, |this, cx| {
                 if written.is_ok() {
                     cx.reveal_path(&path);
@@ -179,176 +286,163 @@ impl SettingsView {
         .detach();
     }
 
-    /// Tern-style theme grid: a card per theme drawn in its own colors;
-    /// clicking applies it to every window and remembers it. Above it, the
-    /// Transparency, Blur and Opacity sliders set the glass and a stepper
-    /// sets the interface size.
-    pub(super) fn theme_section(&self, cx: &mut Context<Self>) -> Div {
+    /// Visual effects: the window's glass (Transparency, Blur and Opacity
+    /// sliders), the theme's decorations and scene motion, motion in the
+    /// background, typing kisses and the panel edges.
+    pub(super) fn effects_section(&self, cx: &mut Context<Self>) -> Div {
         let state = cx.global::<themes::Themes>();
-        let groups = [
-            (themes::Source::Gentle, "Gentle Shell"),
-            (themes::Source::App, "Animated backgrounds"),
-            (themes::Source::Pi, "Your Pi themes"),
-            (themes::Source::Builtin, "Popular"),
-        ];
         let glass = state.glass;
-        let size = state.interface_size;
         let active = state.active_theme().clone();
+        let decorations = backdrop::decorations(cx);
+        let shown = backdrop::shown(cx);
         // Blur softens the theme's own picture or scene; a sky gradient is
         // already soft, and without a backdrop there is nothing to blur.
-        let blurrable = active
-            .background
-            .as_ref()
-            .is_some_and(|b| b.image.is_some() || b.scene.is_some());
-        let blur_note = match active.background.as_ref() {
-            _ if !blurrable => "This theme has no background picture to blur.",
+        let blurrable = shown.is_some_and(|b| b.image.is_some() || b.scene.is_some());
+        let moves = shown.is_some_and(backdrop::Backdrop::moves);
+        let blur_note = match shown {
+            None if active.background.is_some() => {
+                language::text(cx, "settings.appearance.theme.blur_hidden")
+            }
+            _ if !blurrable => language::text(cx, "settings.appearance.theme.blur_none"),
             Some(b) if b.scene.is_some() && b.image.is_none() => {
-                "Softens the theme's animated scene (scenes are faded, not blurred)."
+                language::text(cx, "settings.appearance.theme.blur_scene")
             }
             Some(b) if b.scene.is_some() => {
-                "Blurs the theme's picture; its animated scene is faded, not blurred."
+                language::text(cx, "settings.appearance.theme.blur_picture_and_scene")
             }
-            _ => "Blurs the theme's background picture.",
+            _ => language::text(cx, "settings.appearance.theme.blur_hint"),
         };
-        let mut card = section(IconName::Sparkles, "Theme")
-            .child(
-                div().pt_1().pb_1().child(ui::section_label("Window & interface")),
-            )
-            .child(glass_row(
-                "Transparency",
-                &self.glass.transparency,
-                glass.transparency,
-                "How much the desktop or the theme's background shows through the window.",
-                true,
+        let scene_stopped = language::text(cx, "settings.appearance.theme.scene_stopped");
+        section(
+            IconName::Droplets,
+            language::text(cx, "settings.appearance.theme.window_interface"),
+        )
+        .child(glass_row(
+            language::text(cx, "settings.appearance.theme.transparency"),
+            &self.glass.transparency,
+            glass.transparency,
+            language::text(cx, "settings.appearance.theme.transparency_hint"),
+            true,
+        ))
+        .child(glass_row(
+            language::text(cx, "settings.appearance.theme.blur"),
+            &self.glass.blur,
+            glass.blur,
+            blur_note,
+            blurrable,
+        ))
+        .child(glass_row(
+            language::text(cx, "settings.appearance.theme.opacity"),
+            &self.glass.opacity,
+            glass.opacity,
+            language::text(cx, "settings.appearance.theme.opacity_hint"),
+            true,
+        ))
+        // Only a theme with decorations has something to hide.
+        .when(active.background.is_some(), |d| {
+            let labels: Vec<String> = ThemeDecorations::ALL
+                .iter()
+                .map(|choice| language::text(cx, decorations_key(*choice)))
+                .collect();
+            d.child(setting(
+                language::text(cx, "settings.appearance.theme.decorations"),
+                Some(language::text(cx, decorations_summary_key(decorations)).into()),
+                ui::segmented(
+                    "theme-decorations",
+                    &labels,
+                    ThemeDecorations::ALL.iter().position(|c| *c == decorations),
+                    cx.listener(|_, index: &usize, _, cx| {
+                        backdrop::set_decorations(ThemeDecorations::ALL[*index], cx);
+                        cx.notify();
+                    }),
+                ),
             ))
-            .child(glass_row(
-                "Blur",
-                &self.glass.blur,
-                glass.blur,
-                blur_note,
-                blurrable,
-            ))
-            .child(glass_row(
-                "Opacity",
-                &self.glass.opacity,
-                glass.opacity,
-                "How solid the areas with text are. Raise it if text is hard to read over your desktop.",
-                true,
-            ))
-            .child(interface_size_row(size))
-            .child(div().pt_1().pb_1().child(ui::section_label("Fonts")))
-            // Above the rows, so a picker opening below never covers it.
-            .child(self.reading_desk(cx))
-            .children(self.fonts_rows(cx))
-            .when(active.background.as_ref().is_some_and(backdrop::Backdrop::moves), |d| {
-                let motion = backdrop::motion(cx);
-                let labels = backdrop::Motion::ALL.map(backdrop::Motion::label);
-                // One line, like the other rows: what the choice does, or why
-                // the power state overrides it; the rules sit in the tooltip.
-                let note = backdrop::power_note(cx).unwrap_or(motion.summary());
-                d.child(
-                    h_flex()
-                        .pb_2()
-                        .gap_3()
-                        .child(
-                            div()
-                                .w(rems(120. / 16.))
-                                .text_sm()
-                                .text_color(ui::muted())
-                                .child("Scene motion"),
-                        )
-                        .child(ui::segmented(
-                            "backdrop-motion",
-                            &labels,
-                            backdrop::Motion::ALL.iter().position(|m| *m == motion),
-                            cx.listener(|_, index: &usize, _, cx| {
-                                backdrop::set_motion(backdrop::Motion::ALL[*index], cx);
-                                cx.notify();
-                            }),
-                        ))
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(ui::faint())
-                                        .child(note),
-                                )
-                                .child(
-                                    // Informational only: no click, just the tooltip.
-                                    div()
-                                        .id("backdrop-motion-info")
-                                        .flex_none()
-                                        .child(
-                                            Icon::new(IconName::Info)
-                                                .xsmall()
-                                                .text_color(ui::faint()),
-                                        )
-                                        // Three short lines: the tooltip has no width of its own.
-                                        .tooltip(|window, cx| {
-                                            ui::tooltip(
-                                                "Scenes only move while this window is in front.\n\
-                                                 On battery, they move at Calm at most.\n\
-                                                 While saving power, they hold still.",
-                                            )
-                                            .build(window, cx)
-                                        }),
-                                ),
-                        ),
-                )
-            })
-            .child({
-                use gentle_core::typing_kisses::TypingKisses;
-                let choice = crate::shared::kisses::typing(cx);
-                let labels = TypingKisses::ALL.map(TypingKisses::label);
+        })
+        .when(moves, |d| {
+            let motion = backdrop::motion(cx);
+            let labels: Vec<String> = backdrop::Motion::ALL
+                .iter()
+                .map(|m| language::text(cx, m.label_key()))
+                .collect();
+            let motion_tooltip =
+                language::text(cx, "settings.appearance.theme.scene_motion_tooltip");
+            // What the choice does, or why
+            // the power state overrides it; the rules sit in the tooltip.
+            let note = language::text(
+                cx,
+                backdrop::power_note_key(cx).unwrap_or_else(|| motion.summary_key()),
+            );
+            d.child(setting(
+                language::text(cx, "settings.appearance.theme.scene_motion"),
+                Some(note.into()),
                 h_flex()
-                    .pb_2()
-                    .gap_3()
-                    .child(
-                        div()
-                            .w(rems(120. / 16.))
-                            .text_sm()
-                            .text_color(ui::muted())
-                            .child("Typing kisses"),
-                    )
+                    .gap_2()
                     .child(ui::segmented(
-                        "typing-kisses",
+                        "backdrop-motion",
                         &labels,
-                        TypingKisses::ALL.iter().position(|c| *c == choice),
+                        backdrop::Motion::ALL.iter().position(|m| *m == motion),
                         cx.listener(|_, index: &usize, _, cx| {
-                            crate::shared::kisses::set_typing(TypingKisses::ALL[*index], cx);
+                            backdrop::set_motion(backdrop::Motion::ALL[*index], cx);
                             cx.notify();
                         }),
                     ))
                     .child(
+                        // Informational only: no click, just the tooltip.
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(ui::faint())
-                            .child(choice.summary()),
-                    )
-            })
-            .child({
-                use gentle_core::panel_borders::PanelBorders;
-                let choice = crate::shared::panel_borders::choice(cx);
-                let labels = PanelBorders::ALL.map(PanelBorders::label);
+                            .id("backdrop-motion-info")
+                            .flex_none()
+                            .child(Icon::new(IconName::Info).xsmall().text_color(ui::faint()))
+                            // Three short lines: the tooltip has no width of its own.
+                            .tooltip(move |window, cx| {
+                                ui::tooltip(motion_tooltip.clone()).build(window, cx)
+                            }),
+                    ),
+            ))
+        })
+        // Always offered: it covers Agent UI motion too, not only scenes.
+        .child(setting(
+            language::text(cx, "settings.appearance.theme.animate_unfocused"),
+            Some(language::text(cx, "settings.appearance.theme.animate_unfocused_hint").into()),
+            switch(
+                "animate-unfocused",
+                backdrop::animate_unfocused(cx),
+                cx.listener(|_, on: &bool, _, cx| {
+                    backdrop::set_animate_unfocused(*on, cx);
+                    cx.notify();
+                }),
+            ),
+        ))
+        .child({
+            let choice = crate::shared::kisses::typing(cx);
+            let labels: Vec<String> = TypingKisses::ALL
+                .iter()
+                .map(|choice| language::text(cx, kisses_key(*choice)))
+                .collect();
+            setting(
+                language::text(cx, "settings.appearance.theme.typing_kisses"),
+                Some(language::text(cx, kisses_summary_key(choice)).into()),
+                ui::segmented(
+                    "typing-kisses",
+                    &labels,
+                    TypingKisses::ALL.iter().position(|c| *c == choice),
+                    cx.listener(|_, index: &usize, _, cx| {
+                        crate::shared::kisses::set_typing(TypingKisses::ALL[*index], cx);
+                        cx.notify();
+                    }),
+                ),
+            )
+        })
+        .child({
+            let choice = crate::shared::panel_borders::choice(cx);
+            let labels: Vec<String> = PanelBorders::ALL
+                .iter()
+                .map(|choice| language::text(cx, borders_key(*choice)))
+                .collect();
+            setting(
+                language::text(cx, "settings.appearance.theme.panel_borders"),
+                Some(language::text(cx, borders_summary_key(choice)).into()),
                 h_flex()
-                    .pb_2()
-                    .gap_3()
-                    .child(
-                        div()
-                            .w(rems(120. / 16.))
-                            .text_sm()
-                            .text_color(ui::muted())
-                            .child("Panel borders"),
-                    )
+                    .gap_2()
                     .child(ui::segmented(
                         "panel-borders",
                         &labels,
@@ -362,44 +456,133 @@ impl SettingsView {
                         row.child(
                             ColorPicker::new(&self.panel_border_color.picker)
                                 .small()
-                                .accessibility_label("Panel border color"),
+                                .accessibility_label(language::text(
+                                    cx,
+                                    "settings.appearance.theme.panel_border_color",
+                                )),
                         )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(ui::faint())
-                            .child(choice.summary()),
-                    )
-            })
-            .when(active.oled, |d| {
-                d.child(
+                    }),
+            )
+        })
+        .when(active.oled, |d| {
+            d.child(div().pt_2().child(note(
+                Tone::Info,
+                language::text(cx, "settings.appearance.theme.oled"),
+            )))
+        })
+        .when_some(backdrop::scene_error(&active.name), |d, error| {
+            d.child(
+                div()
+                    .pt_2()
+                    .child(note(Tone::Danger, format!("{scene_stopped}: {error}"))),
+            )
+        })
+    }
+
+    /// Typography: the interface size, the Reading Desk and the fonts.
+    pub(super) fn typography_section(&self, cx: &mut Context<Self>) -> Div {
+        let size = cx.global::<themes::Themes>().interface_size;
+        section(
+            IconName::ALargeSmall,
+            language::text(cx, "settings.appearance.theme.fonts"),
+        )
+        .child(interface_size_row(size, cx))
+        // Above the rows, so a picker opening below never covers it.
+        .child(self.reading_desk(cx))
+        .children(self.fonts_rows(cx))
+    }
+
+    /// Themes: the active one, then the library (a card per theme drawn in
+    /// its own colors; a click applies it to every window and remembers it),
+    /// searched by name and filtered by kind, and importing one.
+    pub(super) fn theme_library_section(&self, cx: &mut Context<Self>) -> Div {
+        let state = cx.global::<themes::Themes>();
+        let active = state.active_theme().clone();
+        let groups = [
+            (themes::Source::Gentle, "Gentle Shell".to_string()),
+            (
+                themes::Source::App,
+                language::text(cx, "settings.appearance.theme.group_animated"),
+            ),
+            (
+                themes::Source::Pi,
+                language::text(cx, "settings.appearance.theme.group_pi"),
+            ),
+            (
+                themes::Source::Builtin,
+                language::text(cx, "settings.appearance.theme.group_popular"),
+            ),
+        ];
+        let query = self.theme_search.read(cx).value().trim().to_lowercase();
+        let filter = self.theme_filter;
+        let kind = language::text(cx, ThemeFilter::of(&active).label_key());
+        let filters: Vec<String> = ThemeFilter::ALL
+            .iter()
+            .map(|f| language::text(cx, f.label_key()))
+            .collect();
+        let mut card = section(
+            IconName::Sparkles,
+            language::text(cx, "settings.appearance.theme.library"),
+        )
+        .child(
+            v_flex()
+                .debug_selector(|| "settings-active-theme".into())
+                .gap_0p5()
+                .p_3()
+                .mb_2()
+                .rounded_lg()
+                .bg(ui::well())
+                .child(ui::section_label(language::text(
+                    cx,
+                    "settings.appearance.themes.active",
+                )))
+                .child(
                     div()
-                        .pb_2()
-                        .text_xs()
-                        .text_color(ui::muted())
-                        .child("OLED Black stays solid black at any transparency, so an OLED screen keeps those pixels off."),
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ui::fg())
+                        .child(active.name.clone()),
                 )
-            })
-            .when_some(backdrop::scene_error(&active.name), |d, error| {
-                d.child(
-                    div()
-                        .pb_2()
-                        .text_xs()
-                        .text_color(ui::danger())
-                        .child(format!("This theme's scene stopped: {error}")),
+                .child(div().text_xs().text_color(ui::muted()).child(kind)),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .pb_1()
+                .flex_wrap()
+                .child(
+                    ui::field()
+                        .flex_1()
+                        .min_w(rems(160. / 16.))
+                        .child(Icon::new(IconName::Search).small().text_color(ui::faint()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&self.theme_search).appearance(false).small()),
+                        ),
                 )
-            });
+                .child(ui::segmented(
+                    "theme-filter",
+                    &filters,
+                    ThemeFilter::ALL.iter().position(|f| *f == filter),
+                    cx.listener(|this, index: &usize, _, cx| {
+                        this.theme_filter = ThemeFilter::ALL[*index];
+                        cx.notify();
+                    }),
+                )),
+        );
         let cards_of = |source: themes::Source, cx: &mut Context<Self>| -> Vec<Stateful<Div>> {
             let state = cx.global::<themes::Themes>();
             let entries: Vec<(usize, themes::Theme)> = state
                 .catalog
                 .iter()
                 .enumerate()
-                .filter(|(_, t)| t.source == source)
+                .filter(|(_, t)| {
+                    t.source == source
+                        && filter.admits(t)
+                        && (query.is_empty() || t.name.to_lowercase().contains(&query))
+                })
                 .map(|(i, t)| (i, t.clone()))
                 .collect();
             let active = state.active;
@@ -408,25 +591,27 @@ impl SettingsView {
                 .map(|(i, t)| theme_card(i, &t, i == active, cx))
                 .collect()
         };
-        card = card.child(
-            div()
-                .pt_3()
-                .pb_1()
-                .child(ui::section_label("Theme library")),
-        );
+        let mut shown = false;
         for (source, label) in groups {
             let cards = cards_of(source, cx);
             if cards.is_empty() {
                 continue;
             }
+            shown = true;
             card = card
                 .child(div().pt_2().pb_1p5().child(ui::section_label(label)))
-                .when(source == themes::Source::App, |d| {
-                    d.child(self.share_bar(cx))
-                })
                 .child(div().grid().grid_cols(4).gap_2().children(cards));
         }
-        card
+        if !shown {
+            card = card.child(
+                div()
+                    .py_3()
+                    .text_xs()
+                    .text_color(ui::muted())
+                    .child(language::text(cx, "settings.appearance.themes.no_match")),
+            );
+        }
+        card.child(div().pt_3().child(self.share_bar(cx)))
     }
 
     /// Above the animated themes: how to get more, and importing them.
@@ -439,29 +624,53 @@ impl SettingsView {
                 div()
                     .text_xs()
                     .text_color(ui::muted())
-                    .child("Ask an agent for one (\u{201c}a theme with koi in a pond, in my colors\u{201d}): it writes the theme and its scene to the app's themes folder and it shows up here. Share any of them with the share button on its card; import one you got with a link, Import\u{2026}, or by dropping its file here."),
+                    .child(language::text(
+                        cx,
+                        "settings.appearance.theme.share_description",
+                    )),
             )
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&share.url).small()))
+                    .child(
+                        div().flex_1().min_w_0().child(super::layout::field(
+                            h_flex()
+                                .gap_2()
+                                .child(Icon::new(IconName::Link).xsmall().text_color(ui::faint()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(Input::new(&share.url).appearance(false).small()),
+                                ),
+                            false,
+                        )),
+                    )
                     .when(share.busy, |d| {
-                        d.child(div().text_xs().text_color(ui::muted()).child("Downloading…"))
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(ui::muted())
+                                .child(language::text(cx, "settings.appearance.theme.downloading")),
+                        )
                     })
                     .child(
-                        Button::new("theme-import")
+                        ActionButton::new("theme-import")
                             .small()
                             .icon(Icon::new(IconName::Download))
-                            .label("Import…")
+                            .label(language::text(cx, "settings.appearance.theme.import"))
                             .on_click(cx.listener(|this, _, _, cx| this.import_theme_files(cx))),
                     )
                     .when_some(themes::app_themes_dir(), |d, dir| {
                         d.child(
-                            Button::new("theme-folder")
+                            ActionButton::new("theme-folder")
                                 .small()
-                                .ghost()
+                                .secondary()
                                 .icon(Icon::new(IconName::FolderOpen))
-                                .tooltip("Open the themes folder")
+                                .tooltip(language::text(
+                                    cx,
+                                    "settings.appearance.theme.open_folder",
+                                ))
                                 .on_click(move |_, _, cx| {
                                     let _ = std::fs::create_dir_all(&dir);
                                     cx.open_url(&format!("file://{}", dir.display()))
@@ -573,128 +782,111 @@ fn glass_slider(
 
 /// A labelled 0–100 % slider with a line saying what it does.
 fn glass_row(
-    label: &'static str,
+    label: impl Into<SharedString>,
     slider: &Entity<SliderState>,
     value: f32,
-    note: &'static str,
+    note: impl Into<SharedString>,
     enabled: bool,
 ) -> Div {
+    let label = label.into();
     let percent = (value * 100.).round();
-    v_flex()
-        .pb_2()
-        .gap_0p5()
-        .child(
-            h_flex()
-                .gap_3()
-                .child(
-                    div()
-                        .w(rems(120. / 16.))
-                        .text_sm()
-                        .text_color(ui::muted())
-                        .child(label),
-                )
-                .child(
-                    div().flex_1().child(
-                        Slider::new(slider)
-                            .horizontal()
-                            .disabled(!enabled)
-                            .accessibility_label(label),
-                    ),
-                )
-                .child(
-                    div()
-                        .w(rems(44. / 16.))
-                        .text_right()
-                        .text_size(ui::code_rems(14.))
-                        .font_family(ui::mono())
-                        .text_color(if enabled { ui::fg() } else { ui::faint() })
-                        .child(format!("{percent:.0}%")),
+    setting(
+        label.clone(),
+        Some(note.into()),
+        h_flex()
+            .w(rems(260. / 16.))
+            .max_w_full()
+            .gap_3()
+            .child(
+                div().flex_1().min_w_0().child(
+                    Slider::new(slider)
+                        .horizontal()
+                        .disabled(!enabled)
+                        .accessibility_label(label),
                 ),
-        )
-        .child(
-            div()
-                // Under the slider, past the label column and its gap.
-                .pl(rems(132. / 16.))
-                .text_xs()
-                .text_color(ui::faint())
-                .child(note),
-        )
+            )
+            .child(
+                div()
+                    .w(rems(44. / 16.))
+                    .text_right()
+                    .text_size(ui::code_rems(13.))
+                    .font_family(ui::mono())
+                    .text_color(if enabled { ui::fg() } else { ui::faint() })
+                    .child(format!("{percent:.0}%")),
+            ),
+    )
 }
 
 /// Interface size: smaller and bigger a step at a time (also via the
-/// platform's shortcut keys), back to 100 %, and the size now.
-fn interface_size_row(size: u16) -> Div {
+/// command key's shortcuts), back to 100 %, and the size now.
+fn interface_size_row(size: u16, cx: &App) -> Div {
+    use crate::app::shortcuts::command_hint;
     let keys = format!(
-        "{} bigger · {} smaller · {} resets",
-        ui::shortcut("="),
-        ui::shortcut("-"),
-        ui::shortcut("0")
+        "{} {} · {} {} · {} {}",
+        command_hint("=", cx),
+        language::text(cx, "settings.appearance.theme.size_keys_bigger"),
+        command_hint("-", cx),
+        language::text(cx, "settings.appearance.theme.size_keys_smaller"),
+        command_hint("0", cx),
+        language::text(cx, "settings.appearance.theme.size_keys_resets")
     );
-    h_flex()
-        .pb_2()
-        .gap_3()
-        .child(
-            div()
-                .w(rems(120. / 16.))
-                .text_sm()
-                .text_color(ui::muted())
-                .child("Interface size"),
-        )
-        .child(
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .child(
-                    Button::new("interface-smaller")
+    setting(
+        language::text(cx, "settings.appearance.theme.interface_size"),
+        Some(keys.into()),
+        h_flex()
+            .gap_2()
+            .when(size != interface_size::DEFAULT, |d| {
+                d.child(
+                    ActionButton::new("interface-reset")
                         .small()
-                        .icon(Icon::new(IconName::Minus))
-                        .tooltip("Smaller")
-                        .disabled(size <= interface_size::MIN)
-                        .on_click(move |_, _, cx| {
-                            themes::set_interface_size(interface_size::smaller(size), cx)
+                        .secondary()
+                        .label(language::text(cx, "settings.appearance.theme.size_reset"))
+                        .on_click(|_, _, cx| {
+                            themes::set_interface_size(interface_size::DEFAULT, cx)
                         }),
                 )
-                .child(
-                    Button::new("interface-bigger")
-                        .small()
-                        .icon(Icon::new(IconName::Plus))
-                        .tooltip("Bigger")
-                        .disabled(size >= interface_size::MAX)
-                        .on_click(move |_, _, cx| {
-                            themes::set_interface_size(interface_size::bigger(size), cx)
-                        }),
-                )
-                .when(size != interface_size::DEFAULT, |d| {
-                    d.child(
-                        Button::new("interface-reset")
-                            .small()
+            })
+            .child(
+                h_flex()
+                    .gap_1()
+                    .p_0p5()
+                    .rounded_lg()
+                    .bg(ui::well())
+                    .border_1()
+                    .border_color(ui::border())
+                    .child(
+                        ActionButton::new("interface-smaller")
+                            .xsmall()
                             .ghost()
-                            .label("Reset")
-                            .on_click(|_, _, cx| {
-                                themes::set_interface_size(interface_size::DEFAULT, cx)
+                            .icon(Icon::new(IconName::Minus))
+                            .tooltip(language::text(cx, "settings.appearance.theme.size_smaller"))
+                            .disabled(size <= interface_size::MIN)
+                            .on_click(move |_, _, cx| {
+                                themes::set_interface_size(interface_size::smaller(size), cx)
                             }),
                     )
-                })
-                .child(
-                    div()
-                        .pl_2()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(ui::faint())
-                        .child(keys),
-                ),
-        )
-        .child(
-            div()
-                .w(rems(44. / 16.))
-                .text_right()
-                .text_size(ui::code_rems(14.))
-                .font_family(ui::mono())
-                .text_color(ui::fg())
-                .child(format!("{size}%")),
-        )
+                    .child(
+                        div()
+                            .w(rems(48. / 16.))
+                            .text_center()
+                            .text_size(ui::code_rems(13.))
+                            .font_family(ui::mono())
+                            .text_color(ui::fg())
+                            .child(format!("{size}%")),
+                    )
+                    .child(
+                        ActionButton::new("interface-bigger")
+                            .xsmall()
+                            .ghost()
+                            .icon(Icon::new(IconName::Plus))
+                            .tooltip(language::text(cx, "settings.appearance.theme.size_bigger"))
+                            .disabled(size >= interface_size::MAX)
+                            .on_click(move |_, _, cx| {
+                                themes::set_interface_size(interface_size::bigger(size), cx)
+                            }),
+                    ),
+            ),
+    )
 }
 
 fn theme_card(
@@ -780,11 +972,11 @@ fn theme_card(
                 })
                 .when(shareable, |d| {
                     d.child(
-                        Button::new(("theme-share", index))
-                            .ghost()
+                        ActionButton::new(("theme-share", index))
+                            .secondary()
                             .xsmall()
                             .icon(Icon::new(IconName::Share2))
-                            .tooltip("Share: save it as one file")
+                            .tooltip(language::text(cx, "settings.appearance.theme.share"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.share_theme(index, cx);

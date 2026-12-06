@@ -5,6 +5,7 @@
 use super::super::badge::workspace_avatar;
 use super::super::menu::WorkspaceMenuSource;
 use super::*;
+use crate::shared::language;
 
 /// A row, as tall as a Files tree row.
 pub(super) const ROW: f32 = 26.;
@@ -31,11 +32,14 @@ impl Workspace {
             .hover(|d| d.bg(ui::surface_hover()))
             .tooltip(move |window, cx| {
                 Tooltip::new(ui::with_action_keys(
-                    if compact {
-                        "Expand workspace sidebar"
-                    } else {
-                        "Compact workspace sidebar"
-                    },
+                    &language::text(
+                        cx,
+                        if compact {
+                            "workspace.sidebar.expand"
+                        } else {
+                            "workspace.sidebar.compact"
+                        },
+                    ),
                     &ToggleCompactSidebar,
                     None,
                     cx,
@@ -91,7 +95,7 @@ impl Workspace {
                                 .layout
                                 .leaves()
                                 .iter()
-                                .any(|pane| saved_title(pane).to_lowercase().contains(&query))
+                                .any(|pane| saved_title(pane, cx).to_lowercase().contains(&query))
                         })
             });
         }
@@ -109,7 +113,10 @@ impl Workspace {
             .pt_2()
             .pb_1()
             .justify_between()
-            .child(ui::section_label("Workspaces"))
+            .child(ui::section_label(language::text(
+                cx,
+                "workspace.sidebar.workspaces",
+            )))
             .child(Self::new_workspace_button(
                 "sidebar-new-workspace",
                 IconName::FolderPlus,
@@ -117,34 +124,8 @@ impl Workspace {
             ))
     }
 
-    /// How many agents work and how many wait on you, across workspaces:
-    /// only the counts that aren't zero, and nothing while all are idle.
-    pub(super) fn global_activity_row(&self) -> Option<Div> {
-        let mut total = Activity::default();
-        for space in &self.spaces {
-            let activity = self.space_activity(space);
-            total.working += activity.working;
-            total.needs_you += activity.needs_you;
-        }
-        if total.working == 0 && total.needs_you == 0 {
-            return None;
-        }
-        let count = |n: usize, what: &str, color: Hsla| {
-            (n > 0).then(|| div().text_color(color).child(format!("{n} {what}")))
-        };
-        Some(
-            h_flex()
-                .px_3()
-                .py_1()
-                .gap_2()
-                .text_xs()
-                .children(count(total.working, "running", ui::accent()))
-                .children(count(total.needs_you, "waiting", ui::warning())),
-        )
-    }
-
     /// The row a search with no match leaves, at `indent`.
-    pub(super) fn quiet_row(text: &'static str, indent: f32) -> Div {
+    pub(super) fn quiet_row(text: String, indent: f32) -> Div {
         div()
             .flex_none()
             .h(rems(ROW / 16.))
@@ -166,10 +147,15 @@ impl Workspace {
         indent: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let tip = tab.tooltip();
+        let tip = tab.tooltip(cx);
         let selected = self.is_tab_selected(tab.space, tab.id);
         let id = tab.id;
-        let close_tip: SharedString = format!("Close tab \"{}\"", tab.title).into();
+        let close_tip: SharedString = format!(
+            "{} \"{}\"",
+            language::text(cx, "workspace.tabs.close_tip.prefix"),
+            tab.title
+        )
+        .into();
         let row = h_flex()
             .id(SharedString::from(format!(
                 "sidebar-tab-{}-{}",
@@ -177,6 +163,7 @@ impl Workspace {
             )))
             .group("sidebar-tab")
             .relative()
+            .child(self.track_tab_row(tab.id, TabListKind::Accordion))
             .flex_none()
             .w_full()
             .h(rems(ROW / 16.))
@@ -189,6 +176,10 @@ impl Workspace {
             .border_color(gpui_kit::transparent_black())
             .when(tab.shown || selected, |d| d.bg(ui::raised()))
             .when(selected, |d| d.border_color(ui::petal().opacity(0.45)))
+            .when(self.is_tab_highlighted(tab.id), |d| {
+                d.bg(ui::petal().opacity(0.18))
+                    .child(self.reveal_highlight(tab.space))
+            })
             .when(!tab.shown && !selected, |d| {
                 d.hover(|s| s.bg(ui::surface_hover()))
             })
@@ -298,7 +289,7 @@ impl Workspace {
                 .layout
                 .leaves()
                 .iter()
-                .map(|pane| (None, saved_title(pane), pane.kind, false, false))
+                .map(|pane| (None, saved_title(pane, cx), pane.kind, false, false))
                 .collect(),
         };
         items
@@ -374,7 +365,7 @@ impl Workspace {
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let tip = space.tooltip();
+        let tip = space.tooltip(cx);
         let index = space.index;
         let name = space.name.clone();
         h_flex()
@@ -461,7 +452,7 @@ impl Workspace {
                             )
                         }
                     })
-                    .when_some(space.dot(), |d, (color, _)| {
+                    .when_some(space.dot(cx), |d, (color, _)| {
                         d.child(
                             div()
                                 .size(rems(6. / 16.))
@@ -490,8 +481,11 @@ impl Workspace {
                     .hover(|d| d.bg(ui::surface_hover()))
                     .when(!self.popups_open(), |d| {
                         d.tooltip(|window, cx| {
-                            Tooltip::new("New agent or terminal in this workspace")
-                                .build(window, cx)
+                            Tooltip::new(language::text(
+                                cx,
+                                "workspace.sidebar.new_agent_or_terminal",
+                            ))
+                            .build(window, cx)
                         })
                     })
                     // Open the workspace-owned menu directly. Do not combine
@@ -515,6 +509,10 @@ impl Workspace {
             .drag_over::<TabDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
             .on_drop(cx.listener(move |this, drag: &TabDrag, window, cx| {
                 this.move_tab_to_workspace(drag.tab, index, window, cx);
+            }))
+            .drag_over::<PaneDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
+            .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| {
+                this.drop_pane_on_workspace(drag.pane, index, window, cx);
             }))
             .drag_over::<WorkspaceDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
             .on_drop(cx.listener(move |this, drag: &WorkspaceDrag, window, cx| {

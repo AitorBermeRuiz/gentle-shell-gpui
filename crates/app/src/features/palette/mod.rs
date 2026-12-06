@@ -9,10 +9,12 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
+use gentle_core::command_key;
 use gentle_core::commands::Screen;
 use gentle_core::fuzzy::{FileEntry, Needle};
 
 use crate::features::workspaces::{LayoutPreset, TabLayout};
+use crate::shared::language;
 
 mod commands;
 mod keyboard;
@@ -86,6 +88,8 @@ pub enum PaletteAction {
     ToggleSidebar,
     /// Compact the vertical tab sidebar to its icon rail, or expand it.
     ToggleCompactSidebar,
+    /// Move through the tab sidebar from the keyboard.
+    BrowseTabs,
     OpenFiles,
     OpenGit,
     SetLayoutPreset(LayoutPreset),
@@ -115,6 +119,8 @@ pub enum PaletteAction {
     /// A Gentle Shell command whose UI is terminal-only, opened natively.
     Screen(Screen),
     SwitchWorkspace(usize),
+    /// Show the tab with this id, in whichever workspace it is.
+    GoToTab(usize),
     RenameWorkspace {
         index: usize,
         name: String,
@@ -176,27 +182,49 @@ pub enum Category {
     All,
     Commands,
     Workspaces,
+    Tabs,
     Files,
     Branches,
 }
 
-const CATEGORIES: [(Category, &str); 5] = [
-    (Category::All, "All"),
-    (Category::Commands, "Commands"),
-    (Category::Workspaces, "Workspaces"),
-    (Category::Files, "Files"),
-    (Category::Branches, "Branches"),
+const CATEGORIES: [Category; 6] = [
+    Category::All,
+    Category::Commands,
+    Category::Workspaces,
+    Category::Tabs,
+    Category::Files,
+    Category::Branches,
 ];
 
 impl Category {
-    fn placeholder(self) -> &'static str {
-        match self {
-            Category::All => "Search commands, workspaces, files…",
-            Category::Commands => "Type a command or screen…",
-            Category::Workspaces => "Find or create a workspace…",
-            Category::Files => "Find a file…",
-            Category::Branches => "Find a branch…",
-        }
+    /// Its chip in the category row.
+    fn label(self, cx: &App) -> String {
+        language::text(
+            cx,
+            match self {
+                Category::All => "palette.category.all",
+                Category::Commands => "palette.category.commands",
+                Category::Workspaces => "palette.category.workspaces",
+                Category::Tabs => "palette.category.tabs",
+                Category::Files => "palette.category.files",
+                Category::Branches => "palette.category.branches",
+            },
+        )
+    }
+
+    /// The search field's prompt while this category is shown.
+    fn placeholder(self, cx: &App) -> String {
+        language::text(
+            cx,
+            match self {
+                Category::All => "palette.placeholder.all",
+                Category::Commands => "palette.placeholder.commands",
+                Category::Workspaces => "palette.placeholder.workspaces",
+                Category::Tabs => "palette.placeholder.tabs",
+                Category::Files => "palette.placeholder.files",
+                Category::Branches => "palette.placeholder.branches",
+            },
+        )
     }
 }
 
@@ -219,7 +247,20 @@ pub struct Activity {
     pub needs_you: usize,
 }
 
+/// A tab of any workspace as the palette lists it.
+#[derive(Clone, Debug)]
+pub struct TabRow {
+    /// The tab's id: its index may change while the palette is open.
+    pub id: usize,
+    pub title: String,
+    pub workspace: String,
+    pub icon: IconName,
+    /// The tab on screen.
+    pub current: bool,
+}
+
 pub struct PaletteInput {
+    pub tabs: Vec<TabRow>,
     /// Slash commands of the active agent pane.
     pub commands: Vec<gentle_core::commands::SlashCommand>,
     pub workspaces: Vec<WorkspaceRow>,
@@ -241,21 +282,24 @@ struct Row {
     title: String,
     meta: String,
     detail: String,
-    group: &'static str,
+    group: String,
     action: PaletteAction,
+    /// A command the backend lists but can't run yet: shown, never run.
+    pending: bool,
     /// Workspace rows get rename/delete buttons.
     workspace: Option<usize>,
     current: bool,
 }
 
 enum Line {
-    Header(&'static str),
+    Header(String),
     Row(usize),
 }
 
 pub(crate) const MAX_FILES: usize = 20_000;
 
 pub struct PaletteView {
+    tabs: Vec<TabRow>,
     query: Entity<InputState>,
     category: Category,
     selected: usize,
@@ -273,6 +317,8 @@ pub struct PaletteView {
     rows: Vec<Row>,
     lines: Vec<Line>,
     scroll: ScrollHandle,
+    /// The workspace switcher's keys, one cap each, for the footer.
+    switch_keys: Vec<SharedString>,
     _subscriptions: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -282,7 +328,7 @@ impl EventEmitter<PaletteEvent> for PaletteView {}
 impl PaletteView {
     pub fn new(input: PaletteInput, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query =
-            cx.new(|cx| InputState::new(window, cx).placeholder(input.category.placeholder()));
+            cx.new(|cx| InputState::new(window, cx).placeholder(input.category.placeholder(cx)));
         query.update(cx, |state, cx| state.focus(window, cx));
         let subscription = cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
@@ -292,9 +338,17 @@ impl PaletteView {
                 cx.notify();
             }
         });
-        let mut commands = input.browser_card.map(card_rows).unwrap_or_default();
+        let mut commands = input
+            .browser_card
+            .map(|card| card_rows(card, cx))
+            .unwrap_or_default();
         commands.extend(screen_rows(input.tab_layout, cx));
-        commands.extend(input.commands.into_iter().filter_map(command_row));
+        commands.extend(
+            input
+                .commands
+                .into_iter()
+                .filter_map(|command| command_row(command, cx)),
+        );
 
         let root = input.root.clone();
         let files = cx.spawn(async move |this, cx| {
@@ -327,6 +381,7 @@ impl PaletteView {
         });
 
         let mut this = Self {
+            tabs: input.tabs,
             query,
             category: input.category,
             selected: 0,
@@ -341,6 +396,7 @@ impl PaletteView {
             rows: Vec::new(),
             lines: Vec::new(),
             scroll: ScrollHandle::new(),
+            switch_keys: switch_keys(cx),
             _subscriptions: vec![subscription],
             _tasks: vec![files, branches],
         };
@@ -376,8 +432,9 @@ impl PaletteView {
         self.selected = 0;
         self.renaming = None;
         self.scroll.scroll_to_item(0);
+        let placeholder = category.placeholder(cx);
         self.query.update(cx, |state, cx| {
-            state.set_placeholder(category.placeholder(), window, cx);
+            state.set_placeholder(placeholder, window, cx);
             state.focus(window, cx);
         });
         self.refresh_rows(cx);
@@ -391,4 +448,18 @@ impl PaletteView {
         self.refresh_rows(cx);
         cx.notify();
     }
+}
+
+/// The workspace switcher's keys as caps: ⌃ ⌘ K on a Mac; elsewhere Ctrl Alt
+/// K, with the command key chosen in Ctrl's place (Super Alt K).
+fn switch_keys(cx: &App) -> Vec<SharedString> {
+    if cfg!(target_os = "macos") {
+        return ["⌃", "⌘", "K"].map(SharedString::from).to_vec();
+    }
+    let (command, desktop) = crate::shared::command_key::current(cx);
+    let keys = command_key::keys("ctrl-cmd-k", "ctrl-alt-k", command, desktop);
+    command_key::display(&keys, desktop)
+        .split('+')
+        .map(|cap| SharedString::from(cap.to_owned()))
+        .collect()
 }

@@ -27,10 +27,10 @@ use pi_rpc::desktop_rpc::{
     SessionPermission, SessionProject, SessionSection, SessionTodo, SessionTodoItem,
     SessionTodoProgress, SessionWorktree, SessionsScope, SetBackgroundSubagentsOutcome,
     SetConfigResult, SetPermissionModeResult, SetReviewModeOutcome, ShellChannel, ShellUpdate,
-    StatsRange, StatsScope, StatusSeverity, SubagentThread, SwitchSessionResult, ThreadItem,
-    UpdateState, UsageLimit, UsageLimitScope, UsageRefresh, UsageResetAt, UsageStatsDay,
-    UsageStatsModel, UsageStatsProvider, UsageStatsTotals, UsageStatsTruncated, UsageStatus,
-    UsageWindow, WIDGET_KEY, decode_payload, decode_widget,
+    StatsRange, StatsScope, StatusSeverity, SubagentThread, SwitchSessionResult, Telemetry,
+    TelemetryToggle, ThreadItem, UpdateState, UsageLimit, UsageLimitScope, UsageRefresh,
+    UsageResetAt, UsageStatsDay, UsageStatsModel, UsageStatsProvider, UsageStatsTotals,
+    UsageStatsTruncated, UsageStatus, UsageWindow, WIDGET_KEY, decode_payload, decode_widget,
 };
 use pi_rpc::{Response, UiMethod, UiRequest};
 use serde_json::{Value, json};
@@ -2145,6 +2145,56 @@ fn subscription_usage_decodes_providers_limits_and_windows() {
 }
 
 #[test]
+fn subscription_usage_and_rate_limit_allow_empty_window_label() {
+    // NaN Cloud's billing-period allowance intentionally carries an empty
+    // label (`NAN_PERIOD_LABEL = ""`), alongside an optional rolling window.
+    let nan = json!({
+        "provider": "nan",
+        "status": "ok",
+        "limits": [{
+            "name": "glm5.3-flash",
+            "limitReached": false,
+            "windows": [
+                {
+                    "label": "",
+                    "usedPercent": 25.0,
+                    "windowSeconds": 86400,
+                    "resetAt": 1789200000000u64,
+                    "used": 250.0,
+                    "budget": 1000.0,
+                },
+                {
+                    "label": "4h",
+                    "usedPercent": 10.0,
+                    "windowSeconds": 14400,
+                    "resetAt": null,
+                },
+            ],
+        }],
+    });
+
+    let provider = single_usage_provider(nan.clone());
+    assert_eq!(provider.provider, "nan");
+    assert_eq!(provider.limits.len(), 1);
+    assert_eq!(provider.limits[0].windows.len(), 2);
+    assert_eq!(provider.limits[0].windows[0].label, "");
+    assert_eq!(provider.limits[0].windows[1].label, "4h");
+
+    let event = record_event(
+        decode_widget(&widget(&event_line(
+            1,
+            "rate_limit",
+            json!({ "source": "refresh", "snapshots": [nan] }),
+        )))
+        .unwrap()
+        .unwrap(),
+    )
+    .rate_limit()
+    .unwrap();
+    assert_eq!(event.snapshots, vec![provider]);
+}
+
+#[test]
 fn subscription_usage_limits_default_to_empty_when_absent() {
     // A pending, failed or unavailable provider may omit `limits` entirely:
     // the typed accessor projects an empty list, never an error or invented
@@ -2360,7 +2410,9 @@ fn malformed_subscription_usage_payloads_are_rejected() {
         json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false }] }),
         json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": "nope" }] }),
         json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": [{}] }] }),
-        json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": [{ "label": "", "usedPercent": 1.0, "windowSeconds": 60, "resetAt": null }] }] }),
+        json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": [{ "usedPercent": 1.0, "windowSeconds": 60, "resetAt": null }] }] }),
+        json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": [{ "label": null, "usedPercent": 1.0, "windowSeconds": 60, "resetAt": null }] }] }),
+        json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": [{ "label": 7, "usedPercent": 1.0, "windowSeconds": 60, "resetAt": null }] }] }),
         json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": [{ "label": "w", "usedPercent": "full", "windowSeconds": 60, "resetAt": null }] }] }),
         json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": [{ "label": "w", "usedPercent": 1.0, "windowSeconds": "an hour", "resetAt": null }] }] }),
         json!({ "provider": "x", "status": "ok", "limits": [{ "name": "n", "limitReached": false, "windows": [{ "label": "w", "usedPercent": 1.0, "windowSeconds": 60 }] }] }),
@@ -4886,9 +4938,9 @@ fn capabilities_expose_the_profile_apply_method_and_event() {
 // --- Gentle Shell main additions: jobs output, subagent thread, sessions,
 // --- changes, review mode, usage stats, update status, session sections ---
 
-/// The `capabilities` methods of Gentle Shell 5.0.0, as the spec and a live
-/// backend list them.
-const MAIN_METHODS: [&str; 32] = [
+/// The `capabilities` methods of Gentle Shell 5.0.0 plus the telemetry
+/// slice of upstream main, as the spec and a live backend list them.
+const MAIN_METHODS: [&str; 34] = [
     "capabilities",
     "get_snapshot",
     "get_config",
@@ -4921,6 +4973,8 @@ const MAIN_METHODS: [&str; 32] = [
     "clear_profile_binding",
     "get_auth_status",
     "reload_credentials",
+    "get_telemetry",
+    "set_telemetry",
 ];
 const MAIN_EVENTS: [&str; 10] = [
     "config_changed",
@@ -4960,7 +5014,7 @@ const RELEASE_4_8_EVENTS: [&str; 7] = [
     "profile_applied",
     "agents_update",
 ];
-const NEW_METHODS: [DesktopMethod; 18] = [
+const NEW_METHODS: [DesktopMethod; 20] = [
     DesktopMethod::GetJobOutput,
     DesktopMethod::GetSubagentThread,
     DesktopMethod::ListSessions,
@@ -4979,6 +5033,8 @@ const NEW_METHODS: [DesktopMethod; 18] = [
     DesktopMethod::ClearProfileBinding,
     DesktopMethod::GetAuthStatus,
     DesktopMethod::ReloadCredentials,
+    DesktopMethod::GetTelemetry,
+    DesktopMethod::SetTelemetry,
 ];
 
 fn capabilities_of(methods: &[&str], events: &[&str]) -> Capabilities {
@@ -5137,6 +5193,7 @@ fn new_methods_with_required_params_only_come_from_their_typed_requests() {
         DesktopMethod::GetChangeDiff,
         DesktopMethod::SetReviewMode,
         DesktopMethod::SetBackgroundSubagents,
+        DesktopMethod::SetTelemetry,
     ] {
         assert_eq!(
             DesktopRequest::new("desktop-1", method, json!({})),
@@ -5160,6 +5217,7 @@ fn new_methods_with_required_params_only_come_from_their_typed_requests() {
         DesktopMethod::GetBackgroundSubagents,
         DesktopMethod::GetAuthStatus,
         DesktopMethod::ReloadCredentials,
+        DesktopMethod::GetTelemetry,
     ] {
         let mut session = DesktopSession::new();
         let request = session.issue(method).unwrap();
@@ -5289,6 +5347,212 @@ fn set_background_subagents_takes_two_calls_and_never_a_scope() {
         "background_subagents_unavailable".parse::<DesktopErrorCode>(),
         Ok(DesktopErrorCode::BackgroundSubagentsUnavailable)
     );
+}
+
+// --- get_telemetry, set_telemetry and telemetry_changed -----------------
+
+/// The doc's `get_telemetry` answer.
+fn telemetry_data() -> Value {
+    json!({ "enabled": false, "source": "default", "reason": "enrollment_pending",
+            "toggle": "on", "locked": false })
+}
+
+#[test]
+fn get_telemetry_decodes_every_row_of_the_derivation_table() {
+    let pending = ok_response(telemetry_data()).telemetry().unwrap();
+    assert_eq!(
+        pending,
+        Telemetry {
+            enabled: false,
+            source: "default".into(),
+            reason: "enrollment_pending".into(),
+            toggle: TelemetryToggle::On,
+            locked: false,
+        }
+    );
+    let mut enabled = telemetry_data();
+    enabled["enabled"] = json!(true);
+    enabled["reason"] = json!("enabled");
+    assert_eq!(
+        ok_response(enabled).telemetry().unwrap(),
+        Telemetry {
+            enabled: true,
+            source: "default".into(),
+            reason: "enabled".into(),
+            toggle: TelemetryToggle::On,
+            locked: false,
+        }
+    );
+    let mut opted_out = telemetry_data();
+    opted_out["source"] = json!("state");
+    opted_out["reason"] = json!("disabled");
+    opted_out["toggle"] = json!("off");
+    assert_eq!(
+        ok_response(opted_out).telemetry().unwrap(),
+        Telemetry {
+            enabled: false,
+            source: "state".into(),
+            reason: "disabled".into(),
+            toggle: TelemetryToggle::Off,
+            locked: false,
+        }
+    );
+    let mut locked = telemetry_data();
+    locked["source"] = json!("DO_NOT_TRACK");
+    locked["reason"] = json!("disabled");
+    locked["toggle"] = json!("off");
+    locked["locked"] = json!(true);
+    assert_eq!(
+        ok_response(locked).telemetry().unwrap(),
+        Telemetry {
+            enabled: false,
+            source: "DO_NOT_TRACK".into(),
+            reason: "disabled".into(),
+            toggle: TelemetryToggle::Off,
+            locked: true,
+        }
+    );
+    let mut unset = telemetry_data();
+    unset["source"] = json!("state");
+    unset["reason"] = json!("state_unavailable");
+    unset["toggle"] = json!("unset");
+    assert_eq!(
+        ok_response(unset).telemetry().unwrap(),
+        Telemetry {
+            enabled: false,
+            source: "state".into(),
+            reason: "state_unavailable".into(),
+            toggle: TelemetryToggle::Unset,
+            locked: false,
+        }
+    );
+}
+
+#[test]
+fn telemetry_rejects_malformed_payloads() {
+    for data in [
+        json!([]),
+        json!({ "enabled": "yes", "source": "default", "reason": "enabled", "toggle": "on", "locked": false }),
+        json!({ "enabled": true, "source": 1, "reason": "enabled", "toggle": "on", "locked": false }),
+        json!({ "enabled": true, "source": "default", "reason": "enabled", "toggle": "on" }),
+        json!({ "enabled": true, "source": "default", "reason": "enabled", "toggle": "maybe", "locked": false }),
+        json!({ "enabled": true, "source": "default", "reason": "enabled", "toggle": "on", "locked": "no" }),
+    ] {
+        let error = ok_response(data.clone()).telemetry().unwrap_err();
+        assert!(
+            matches!(error, DesktopRpcError::MalformedPayload(_)),
+            "{data}: {error}"
+        );
+    }
+    // `source` and `reason` are free text the client never interprets.
+    let mut odd = telemetry_data();
+    odd["source"] = json!("SOMETHING_NEW");
+    odd["reason"] = json!("whatever");
+    let odd = ok_response(odd).telemetry().unwrap();
+    assert_eq!(
+        (odd.source.as_str(), odd.reason.as_str()),
+        ("SOMETHING_NEW", "whatever")
+    );
+    assert_eq!(odd.toggle, TelemetryToggle::On);
+}
+
+#[test]
+fn set_telemetry_sends_exactly_enabled_and_refuses_any_other_input() {
+    let on = DesktopRequest::set_telemetry("desktop-9", true).unwrap();
+    assert_eq!(
+        on.payload(),
+        payload("desktop-9", "set_telemetry", r#"{"enabled":true}"#)
+    );
+    let mut session = DesktopSession::new();
+    let off = session.issue_set_telemetry(false).unwrap();
+    assert_eq!(
+        off.payload(),
+        payload("desktop-1", "set_telemetry", r#"{"enabled":false}"#)
+    );
+    // `set_telemetry` has no generic-params path: a missing or non-boolean
+    // `enabled` never produces a request.
+    assert_eq!(
+        DesktopRequest::new("d", DesktopMethod::SetTelemetry, json!({})),
+        Err(DesktopRpcError::TypedParamsRequired(
+            DesktopMethod::SetTelemetry
+        ))
+    );
+    assert_eq!(
+        DesktopRequest::new(
+            "d",
+            DesktopMethod::SetTelemetry,
+            json!({ "enabled": "true" })
+        ),
+        Err(DesktopRpcError::TypedParamsRequired(
+            DesktopMethod::SetTelemetry
+        ))
+    );
+    let mut session = DesktopSession::new();
+    assert_eq!(
+        session.issue(DesktopMethod::SetTelemetry),
+        Err(DesktopRpcError::TypedParamsRequired(
+            DesktopMethod::SetTelemetry
+        ))
+    );
+    assert_eq!(session.pending(), None);
+    // The answer is the re-read policy, in the `get_telemetry` shape.
+    let answered = ok_response(telemetry_data()).set_telemetry().unwrap();
+    assert_eq!(answered.toggle, TelemetryToggle::On);
+    assert_eq!(answered.reason, "enrollment_pending");
+}
+
+#[test]
+fn telemetry_changed_decodes_the_exact_event_name_and_payload() {
+    let event = some_event(
+        4,
+        "telemetry_changed",
+        json!({
+            "enabled": false, "source": "state", "reason": "disabled", "toggle": "off", "locked": false
+        }),
+    );
+    let changed = event.telemetry_changed().unwrap();
+    assert_eq!(changed.toggle, TelemetryToggle::Off);
+    assert!(!changed.locked);
+    let foreign = some_event(5, "get_telemetry", telemetry_data());
+    assert!(foreign.telemetry_changed().is_err());
+    let mut odd = telemetry_data();
+    odd["toggle"] = json!("sideways");
+    assert!(
+        some_event(6, "telemetry_changed", odd)
+            .telemetry_changed()
+            .is_err()
+    );
+}
+
+#[test]
+fn telemetry_errors_are_typed_and_never_retryable() {
+    for code in [
+        DesktopErrorCode::TelemetryBinaryMissing,
+        DesktopErrorCode::TelemetryTimeout,
+        DesktopErrorCode::TelemetryCommandFailed,
+        DesktopErrorCode::TelemetryOutputInvalid,
+        DesktopErrorCode::TelemetryPolicyUnsupported,
+    ] {
+        assert!(!code.is_retryable(), "{code}");
+        assert_eq!(code.as_str().parse::<DesktopErrorCode>(), Ok(code));
+        let error = record_response(
+            decode_widget(&widget(&error_line(
+                "desktop-3",
+                code.as_str(),
+                "it failed",
+            )))
+            .unwrap()
+            .unwrap(),
+        );
+        assert_eq!(error.error().unwrap().kind(), Some(code));
+        assert_eq!(
+            error.telemetry(),
+            Err(DesktopRpcError::RemoteError(DesktopErrorInfo {
+                code: code.as_str().into(),
+                message: "it failed".into(),
+            }))
+        );
+    }
 }
 
 // --- get_auth_status and reload_credentials -------------------------------
@@ -6803,6 +7067,11 @@ fn every_documented_error_code_is_typed() {
         "background_subagents_unavailable",
         "auth_unavailable",
         "reload_failed",
+        "telemetry_binary_missing",
+        "telemetry_timeout",
+        "telemetry_command_failed",
+        "telemetry_output_invalid",
+        "telemetry_policy_unsupported",
         "not_found",
         "internal_error",
     ];
