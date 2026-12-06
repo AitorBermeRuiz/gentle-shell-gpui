@@ -11,7 +11,8 @@ use gpui_kit::*;
 
 use super::layout::{Tone, actions, note, row, section, section_described, setting, switch};
 use super::{SettingsEvent, SettingsView};
-use crate::shared::{keymap, language, ui, vim_keys};
+use crate::shared::{command_key, keymap, language, ui, vim_keys};
+use gentle_core::command_key::{CommandKey, Desktop};
 
 /// The shortcuts list: its search, the key capture and the last save's
 /// error.
@@ -98,6 +99,41 @@ fn action_title(row: &ActionRow, cx: &App) -> String {
     language::text_or(cx, &core_keymap::action_text_key(&row.action), &row.label)
 }
 
+/// Configuration › Keyboard's command key: Ctrl or Super for the app's
+/// shortcuts, and the Super chords this desktop keeps for itself.
+fn command_key_setting(cx: &mut Context<SettingsView>) -> Div {
+    let (chosen, desktop) = command_key::current(cx);
+    let labels = [
+        language::text(cx, "settings.keyboard.command_key.ctrl"),
+        language::text(cx, "settings.keyboard.command_key.super"),
+    ];
+    let reserved = match desktop {
+        Desktop::Windows => "settings.keyboard.command_key.reserved.windows",
+        Desktop::Gnome => "settings.keyboard.command_key.reserved.gnome",
+        Desktop::Kde => "settings.keyboard.command_key.reserved.kde",
+        Desktop::Linux | Desktop::Mac => "settings.keyboard.command_key.reserved.linux",
+    };
+    v_flex()
+        .child(setting(
+            language::text(cx, "settings.keyboard.command_key"),
+            Some(language::text(cx, "settings.keyboard.command_key.hint").into()),
+            ui::segmented(
+                "command-key",
+                &labels,
+                CommandKey::ALL.iter().position(|key| *key == chosen),
+                cx.listener(|_, index: &usize, _, cx| {
+                    command_key::set(CommandKey::ALL[*index], cx);
+                    cx.notify();
+                }),
+            ),
+        ))
+        .child(
+            div()
+                .pb_3()
+                .child(note(Tone::Info, language::text(cx, reserved))),
+        )
+}
+
 impl SettingsView {
     /// One keystroke while "Change" waits: Esc cancels, a modifier alone
     /// waits for its key, anything else becomes the new keys. Returns
@@ -176,6 +212,10 @@ impl SettingsView {
             IconName::Keyboard,
             language::text(cx, "settings.keyboard.section"),
         )
+        // ⌘ is the command key on a Mac: the choice is only Windows' and Linux's.
+        .when(!cfg!(target_os = "macos"), |section| {
+            section.child(command_key_setting(cx))
+        })
         .child(setting(
             language::text(cx, "settings.keyboard.vim_keys"),
             Some(language::text(cx, "settings.keyboard.vim_hint").into()),
