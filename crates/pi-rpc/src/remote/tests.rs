@@ -1489,6 +1489,17 @@ mod remote_session {
         assert!(slow.following());
         assert!(matches!(poll(waiting.as_mut()), Poll::Ready(Err(_))));
         assert!(backlog.try_recv().is_err());
+        // One resync at a time: until its snapshot comes, nothing is queued
+        // and no other resync starts, however much the session sends.
+        for n in 0..2 * capacity {
+            slow.deliver(&relay::event(
+                "slow",
+                json!({"type":"message_update", "n":n}),
+            ));
+        }
+        assert!(backlog.try_recv().is_err());
+        // The host answers the resync's detach before its attach's snapshot;
+        // that `detached` is not another reason to attach.
         slow.deliver(&relay::detached("slow", "the device detached"));
         snapshot(&slow);
         let record = json!({"type":"message_update", "n":"after"});
@@ -1498,6 +1509,72 @@ mod remote_session {
         assert!(backlog.try_recv().is_err());
         assert!(slow.following());
         assert!(live.following());
+        // Exactly one detach and one attach went out for the resync.
+        assert!(first_within(served.incoming(), Duration::from_millis(200)).is_none());
+    }
+
+    #[test]
+    fn a_full_tab_nobody_reads_any_more_stops_following_instead_of_resyncing() {
+        let temp = TempDir::new("session-full-closed");
+        let (_host, _listener, client, served) = both_with(&temp, LIMITS);
+        // The machine keeps its connection.
+        let client = Arc::new(client);
+        let (tab, rx) = RemoteSession::new("s");
+        tab.attach(client.clone());
+        assert_eq!(next(&served), relay::attach("s"));
+        snapshot(&tab);
+        let room = rx.capacity().expect("unbounded tab backlog") - 2;
+        for n in 0..room - 1 {
+            tab.deliver(&relay::event("s", json!({"type":"message_update", "n":n})));
+        }
+        assert_eq!(rx.len(), room);
+        // The tab closes with its queue full.
+        drop(rx);
+        tab.deliver(&relay::event("s", json!({"type":"message_update"})));
+        assert_eq!(next(&served), relay::detach("s"));
+        assert!(!tab.following());
+        // The host's answers start nothing: no attach, ever.
+        tab.deliver(&relay::detached("s", "the device detached"));
+        snapshot(&tab);
+        tab.deliver(&relay::event("s", json!({"type":"message_update"})));
+        assert!(first_within(served.incoming(), Duration::from_millis(200)).is_none());
+    }
+
+    #[test]
+    fn a_full_tab_that_cannot_reattach_reconnects_instead_of_skipping_records() {
+        let temp = TempDir::new("session-full-unsent");
+        let (host, listener, client, served) = both_with(&temp, LIMITS);
+        let client = Arc::new(client);
+        let (tab, rx) = RemoteSession::new("s");
+        tab.attach(client.clone());
+        assert_eq!(next(&served), relay::attach("s"));
+        snapshot(&tab);
+        assert!(matches!(rx.try_recv(), Ok(Incoming::Event(v)) if v["type"] == SNAPSHOT));
+        let room = rx.capacity().expect("unbounded tab backlog") - 2;
+        for n in 0..room {
+            tab.deliver(&relay::event("s", json!({"type":"message_update", "n":n})));
+        }
+        // The connection is going: the resync's detach and attach can't go out.
+        client.finish();
+        tab.deliver(&relay::event(
+            "s",
+            json!({"type":"message_update", "n":"late"}),
+        ));
+        // The stale backlog goes and the tab waits for its machine, as on a
+        // lost connection: no record after the gap, no stop.
+        assert!(matches!(rx.try_recv(), Ok(Incoming::Event(v)) if v["type"] == RECONNECTING));
+        assert!(rx.try_recv().is_err());
+        assert!(tab.following());
+        tab.deliver(&relay::event("s", json!({"type":"message_update"})));
+        assert!(rx.try_recv().is_err());
+        // The machine's next connection attaches it for a fresh snapshot.
+        let again = reconnect(&host, &listener, &device(&temp, "phone")).unwrap();
+        tab.attach(Arc::new(again));
+        let peer = listener.connections().recv_blocking().unwrap();
+        assert_eq!(next(&peer), relay::attach("s"));
+        snapshot(&tab);
+        assert!(matches!(rx.try_recv(), Ok(Incoming::Event(v)) if v["type"] == SNAPSHOT));
+        assert!(rx.try_recv().is_err());
     }
 }
 

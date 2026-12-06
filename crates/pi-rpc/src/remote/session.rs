@@ -230,11 +230,9 @@ impl RemoteSession {
 
     fn emit(&self, link: &mut Link, item: Incoming) {
         if self.incoming.len() >= TAB_BACKLOG {
+            // The next snapshot covers `item` too.
             self.resync(link);
-            if link.connection.is_some() {
-                // Reattached: the snapshot that answers covers `item` too.
-                return;
-            }
+            return;
         }
         if self.incoming.try_send(item).is_err() {
             // The tab stopped reading: the host stops sending for it.
@@ -247,19 +245,28 @@ impl RemoteSession {
     /// dropped and the session attached again, so the snapshot that answers
     /// brings it up to date. The tab keeps following and is not told it is
     /// reconnecting: its connection is fine, and the snapshot only
-    /// continues the conversation it shows.
+    /// continues the conversation it shows. Until that snapshot comes,
+    /// nothing more is queued ([`Link::snapshot`]), so one resync is in
+    /// flight at a time. Without a connection to reattach through, the tab
+    /// waits for its machine's next one, as on a lost connection; a tab
+    /// nobody reads any more stops following.
     fn resync(&self, link: &mut Link) {
-        if let Some(queued) = self.queued.upgrade() {
-            while queued.try_recv().is_ok() {}
-        }
-        let Some(connection) = link.disconnect() else {
+        let Some(queued) = self.queued.upgrade() else {
+            self.notify_detach(link);
+            self.end_locked(link, "This tab stopped reading its session.".into());
             return;
         };
-        if connection.send(&wire::detach(&self.session)).is_ok()
+        while queued.try_recv().is_ok() {}
+        if let Some(connection) = link.disconnect()
+            && connection.send(&wire::detach(&self.session)).is_ok()
             && connection.send(&wire::attach(&self.session)).is_ok()
         {
             link.connection = Some(connection);
+            return;
         }
+        let _ = self
+            .incoming
+            .try_send(Incoming::Event(json!({"type": RECONNECTING})));
     }
 
     fn notify_detach(&self, link: &Link) {

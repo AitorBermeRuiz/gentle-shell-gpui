@@ -6934,3 +6934,70 @@ fn a_snapshot_of_the_conversation_shown_keeps_the_view(cx: &mut TestAppContext) 
     });
     assert_eq!(composer_text(&view, cx), "draft");
 }
+
+/// A snapshot that doesn't continue the conversation shown (the host
+/// compacted it, or its tab went to another session) starts the view over:
+/// cards and code opened by index would name other items.
+#[gpui::test]
+fn a_snapshot_of_another_conversation_resets_the_view(cx: &mut TestAppContext) {
+    use pi_rpc::Incoming;
+
+    let (view, cx) = tab(cx);
+    let pair = |n: usize| {
+        [
+            json!({"role": "user", "content": format!("question {n}")}),
+            json!({"role": "assistant", "stopReason": "stop", "content": [
+                {"type": "text", "text": format!("answer {n}")}
+            ]}),
+        ]
+    };
+    let shown: Vec<Value> = (0..10).flat_map(pair).collect();
+    let snapshot = |cx: &mut VisualTestContext, session: &str, messages: &[Value]| {
+        let event = json!({"type": pi_rpc::remote::SNAPSHOT, "messages": messages,
+            "state": {"sessionId": session}});
+        view.update_in(cx, |view, window, cx| {
+            view.handle_batch([Incoming::Event(event)], window, cx);
+        });
+        cx.run_until_parked();
+    };
+    let open = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, _| {
+            view.expanded.insert(3);
+            view.expanded_code.insert((1, 0, 0));
+        });
+    };
+    let kept = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| {
+            view.expanded.contains(&3) && view.expanded_code.contains(&(1, 0, 0))
+        })
+    };
+    snapshot(cx, "a", &shown);
+    open(cx);
+
+    // The same conversation, one answer further: the view stays.
+    let further: Vec<Value> = (0..11).flat_map(pair).collect();
+    snapshot(cx, "a", &further);
+    assert!(kept(cx));
+
+    // Compacted: its summary replaces the leading messages.
+    let compacted: Vec<Value> = std::iter::once(json!({"role": "user", "content": "summary"}))
+        .chain((5..12).flat_map(pair))
+        .collect();
+    snapshot(cx, "a", &compacted);
+    assert!(!kept(cx));
+    view.read_with(cx, |view, _| assert_eq!(view.transcript.items.len(), 15));
+
+    // Another session, even one that starts with the same messages.
+    open(cx);
+    let forked: Vec<Value> = compacted.iter().cloned().chain(pair(12)).collect();
+    snapshot(cx, "b", &forked);
+    assert!(!kept(cx));
+
+    // A session attached while still empty, whose conversation then grew
+    // by events: its next snapshot continues it.
+    snapshot(cx, "c", &[]);
+    view.update(cx, |view, _| view.apply_messages(&shown));
+    open(cx);
+    snapshot(cx, "c", &further);
+    assert!(kept(cx));
+}
