@@ -165,7 +165,7 @@ pub(crate) fn this_machine_server() -> anyhow::Result<(PathBuf, Vec<(String, std
     };
     let folder = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
     let beside = folder
         .as_deref()
         .map(|dir| dir.join(name))
