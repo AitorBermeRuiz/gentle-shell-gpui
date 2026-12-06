@@ -910,7 +910,7 @@ fn dropping_the_listener_frees_its_port_and_delivers_nothing_more() {
 /// `PATH` for a bare program name) holds a copy of every descriptor until it
 /// execs, the listener's included. Dropping the listener closes its port all
 /// the same: a connection is refused, and the port can be listened on again.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn dropping_the_listener_frees_its_port_while_a_forked_child_waits_to_exec() {
     use std::io::Write as _;
