@@ -28,7 +28,7 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use pi_rpc::remote::relay::{self as wire, DeviceMessage};
@@ -138,6 +138,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
     loop {
         let socket = listener.accept();
         if server.stopping() {
+            server.stop();
             break;
         }
         let Ok(socket) = socket else {
@@ -383,7 +384,10 @@ impl Server {
         });
         while let Ok(message) = messages.recv_blocking() {
             if message["type"] == "stop_server" {
-                self.stop();
+                self.state.lock().unwrap().stopping = true;
+                // The accept loop is blocked: one more connection wakes it,
+                // and it stops the server.
+                let _ = local::connect(&self.paths);
                 break;
             }
             if !self.handle(number, &message) {
@@ -397,18 +401,19 @@ impl Server {
             .retain(|client| client.number != number);
     }
 
-    /// Stop every session and the server: clients are told, the agents
-    /// asked to exit, and the listener woken so it returns.
+    /// Stop every session, once the server is stopping: clients are told,
+    /// and the agents asked to exit. The accept loop runs it before `serve`
+    /// returns, so the process outlives it: `stop` (the command) wakes that
+    /// loop again each time it checks whether the server is gone.
     fn stop(&self) {
         let (sessions, clients) = {
             let mut state = self.state.lock().unwrap();
-            state.stopping = true;
             (
                 std::mem::take(&mut state.sessions),
                 std::mem::take(&mut state.clients),
             )
         };
-        for client in clients {
+        for client in &clients {
             for attachment in &client.attached {
                 attachment.gate.close();
                 let _ = client
@@ -430,8 +435,14 @@ impl Server {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
-        // The accept loop is blocked: one more connection wakes it.
-        let _ = local::connect(&self.paths);
+        // `finish` only queues what the clients were told: it goes out on
+        // each connection's writer thread, which ends with this process.
+        let until = Instant::now() + STOP_GRACE;
+        for client in &clients {
+            while client.connection.unsent() > 0 && Instant::now() < until {
+                std::thread::sleep(WAIT_STEP);
+            }
+        }
     }
 
     /// Act on one message from client `number` and answer it: an error, and
