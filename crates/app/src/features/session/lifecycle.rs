@@ -1383,10 +1383,21 @@ mod tests {
             view.read_with(cx, |view, _| view.backend.is_ready())
         });
         assert!(started, "the tab never started once setup was done");
+        // Ready means spawned; the launcher notes its start on its own time.
+        let starts = || log(&dir).iter().filter(|line| *line == "rpc").count();
+        assert!(within(|| starts() >= 1), "the backend never started");
+        let pid = |view: &super::SessionView| match &view.backend.status {
+            BackendStatus::Ready(super::Link::Local(process)) => Some(process.pid()),
+            _ => None,
+        };
+        let first = view
+            .read_with(cx, |view, _| pid(view))
+            .expect("no backend process");
         cx.executor().advance_clock(super::SETUP_POLL * 3);
         cx.run_until_parked();
-        let starts = log(&dir).iter().filter(|line| *line == "rpc").count();
-        assert_eq!(starts, 1, "one backend, started once");
+        // A second start would replace the process, logged or not yet.
+        view.read_with(cx, |view, _| assert_eq!(pid(view), Some(first)));
+        assert_eq!(starts(), 1, "one backend, started once");
 
         stop(&view, cx);
         std::fs::remove_dir_all(&dir).unwrap();
