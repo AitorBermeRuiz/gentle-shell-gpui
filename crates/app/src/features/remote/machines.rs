@@ -640,6 +640,40 @@ pub(crate) fn set_this_machine(state: State, cx: &mut App) {
     );
 }
 
+/// Whether this machine's server, as it last listed its sessions, still
+/// runs `served`: listed, and its agent not stopped on a failure.
+pub fn serves(served: Option<&str>, cx: &App) -> bool {
+    let Some(served) = served else {
+        return false;
+    };
+    cx.try_global::<Remote>()
+        .and_then(|remote| {
+            remote
+                .machines
+                .list
+                .iter()
+                .find(|machine| machine.saved.is_this_machine())
+        })
+        .is_some_and(|machine| {
+            machine.listed
+                && machine.sessions.iter().any(|session| {
+                    session.id == served
+                        && session.activity != Some(pi_rpc::remote::relay::Activity::Error)
+                })
+        })
+}
+
+/// Put this machine first in the list, connected over `connection` and
+/// having listed `sessions`: what a local tab asks its server goes there.
+#[cfg(all(test, unix))]
+pub(crate) fn serve_this_machine(connection: Connection, sessions: Vec<SessionInfo>, cx: &mut App) {
+    set_this_machine(State::Connected, cx);
+    let machine = &mut cx.global_mut::<Remote>().machines.list[0];
+    machine.connection = Some(Arc::new(connection));
+    machine.sessions = sessions;
+    machine.listed = true;
+}
+
 /// Run a local tab's agent in this machine's server, started by `launch`
 /// in `cwd`, resuming `resume`: the session `served` again when the server
 /// still has it (just followed when `attach`, else restarted), else a new

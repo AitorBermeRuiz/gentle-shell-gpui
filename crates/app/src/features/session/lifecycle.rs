@@ -3,7 +3,7 @@
 //! the conversation state a fresh start or switch resets.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::App;
 use gpui_kit::component::WindowExt as _;
@@ -163,6 +163,10 @@ impl SessionView {
             self.backend.status,
             BackendStatus::Exited(_) | BackendStatus::Failed(_)
         ) {
+            // A session this machine's server still runs is followed again,
+            // on a fresh snapshot: restarting its agent would end its jobs
+            // and helpers.
+            self.attach_served = crate::features::remote::serves(self.served.as_deref(), cx);
             self.restart_backend(window, cx);
         }
     }
@@ -875,17 +879,18 @@ async fn apply_incoming(
     cx: &mut AsyncWindowContext,
 ) {
     while let Ok(first) = rx.recv().await {
-        // One update (and one frame) for what is already queued, up to
-        // `UPDATE_EVENTS`.
-        let batch = drain_queued(first, rx, UPDATE_EVENTS);
-        let full = batch.len() == UPDATE_EVENTS;
+        // One update (and one frame) for what is already queued, as much
+        // as `UPDATE_BUDGET` allows.
+        let deadline = Instant::now() + UPDATE_BUDGET;
         if this
-            .update_in(cx, |this, window, cx| this.handle_batch(batch, window, cx))
+            .update_in(cx, |this, window, cx| {
+                this.handle_batch(queued_until(first, rx, deadline), window, cx)
+            })
             .is_err()
         {
             break;
         }
-        if full {
+        if !rx.is_empty() {
             // A burst: let the loop handle input and draw before the rest
             // (`recv` would return at once without it).
             smol::future::yield_now().await;
@@ -893,22 +898,25 @@ async fn apply_incoming(
     }
 }
 
-/// The most `Incoming` items one update applies. A burst beyond it goes on in
-/// later updates, in order, after the event loop has drawn; the backend's
-/// channel itself stays unbounded.
-const UPDATE_EVENTS: usize = 128;
+/// How long one update goes on applying queued `Incoming` items. A burst
+/// beyond it goes on in later updates, in order, after the event loop has
+/// drawn; nothing is dropped.
+const UPDATE_BUDGET: Duration = Duration::from_millis(4);
 
-/// `first` plus what is already queued behind it, in arrival order, up to
-/// `cap` items in all; the rest stays queued.
-fn drain_queued<T>(first: T, rx: &async_channel::Receiver<T>, cap: usize) -> Vec<T> {
-    let mut batch = Vec::with_capacity(rx.len().saturating_add(1).min(cap));
-    batch.push(first);
-    while batch.len() < cap
-        && let Ok(next) = rx.try_recv()
-    {
-        batch.push(next);
-    }
-    batch
+/// `first` plus what is queued behind it, in arrival order, until
+/// `deadline`: each item is taken as the one before it was applied, so the
+/// budget counts applying them. Whatever is not taken stays queued.
+fn queued_until<T>(
+    first: T,
+    rx: &async_channel::Receiver<T>,
+    deadline: Instant,
+) -> impl Iterator<Item = T> + '_ {
+    std::iter::once(first).chain(std::iter::from_fn(move || {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        rx.try_recv().ok()
+    }))
 }
 
 /// What one picker selection should do, from the permission slice's answer to
@@ -947,7 +955,9 @@ fn mode_switch(cx: &App, mode: gentle_core::gentle_state::PermissionMode) -> Str
 mod tests {
     use pi_rpc::desktop_rpc::{AuthStatus, DesktopErrorInfo, DesktopRpcError, ReloadCredentials};
 
-    use super::{ModeAction, drain_queued, mode_action};
+    use std::time::{Duration, Instant};
+
+    use super::{ModeAction, mode_action, queued_until};
     use super::{ReadFailure, ReadOutcome, Report, Settled, credentials_settled};
 
     fn reloaded(reloaded: bool, aborted: bool) -> ReadOutcome {
@@ -986,36 +996,50 @@ mod tests {
     }
 
     #[test]
-    fn batches_drain_what_is_queued_in_order_up_to_the_cap() {
+    fn an_update_takes_what_is_queued_in_order_while_its_budget_lasts() {
+        let taken = |first, rx: &async_channel::Receiver<i32>, deadline| {
+            queued_until(first, rx, deadline).collect::<Vec<_>>()
+        };
+        let later = Instant::now() + Duration::from_secs(60);
         let (tx, rx) = async_channel::unbounded();
         for n in 1..=4 {
             tx.try_send(n).unwrap();
         }
-        let first = rx.try_recv().unwrap();
-        assert_eq!(drain_queued(first, &rx, 8), vec![1, 2, 3, 4]);
+        assert_eq!(taken(rx.try_recv().unwrap(), &rx, later), vec![1, 2, 3, 4]);
         assert!(rx.is_empty());
 
-        // Later messages start the next batch.
-        tx.try_send(5).unwrap();
-        assert_eq!(drain_queued(rx.try_recv().unwrap(), &rx, 8), vec![5]);
-
-        // A burst past the cap leaves the rest queued, in order, for the
-        // next update: nothing is dropped or reordered.
-        for n in 6..=12 {
+        // A burst well past the old 128-item update: all of it, in order.
+        for n in 0..1000 {
             tx.try_send(n).unwrap();
         }
-        assert_eq!(drain_queued(rx.try_recv().unwrap(), &rx, 3), vec![6, 7, 8]);
         assert_eq!(
-            drain_queued(rx.try_recv().unwrap(), &rx, 3),
-            vec![9, 10, 11]
+            taken(rx.try_recv().unwrap(), &rx, later),
+            (0..1000).collect::<Vec<_>>()
         );
-        assert_eq!(drain_queued(rx.try_recv().unwrap(), &rx, 3), vec![12]);
+
+        // Budget spent: only the item that woke the update; the rest stays
+        // queued, in order, for the next one. Nothing is dropped.
+        for n in 5..=7 {
+            tx.try_send(n).unwrap();
+        }
+        assert_eq!(taken(rx.try_recv().unwrap(), &rx, Instant::now()), vec![5]);
+        assert_eq!(taken(rx.try_recv().unwrap(), &rx, later), vec![6, 7]);
+
+        // An update that stops partway (a restart) leaves the rest queued.
+        for n in 8..=11 {
+            tx.try_send(n).unwrap();
+        }
+        let mut update = queued_until(rx.try_recv().unwrap(), &rx, later);
+        assert_eq!((update.next(), update.next()), (Some(8), Some(9)));
+        drop(update);
+        assert_eq!(rx.len(), 2);
+        assert_eq!(taken(rx.try_recv().unwrap(), &rx, later), vec![10, 11]);
 
         // A closed channel still yields what was queued before closing.
         tx.try_send(13).unwrap();
         tx.try_send(14).unwrap();
         drop(tx);
-        assert_eq!(drain_queued(rx.try_recv().unwrap(), &rx, 8), vec![13, 14]);
+        assert_eq!(taken(rx.try_recv().unwrap(), &rx, later), vec![13, 14]);
     }
 
     #[test]
@@ -1619,6 +1643,87 @@ mod tests {
         cx.update(|_, cx| set_this_machine(MachineState::Unreachable(down.into()), cx));
         view.update_in(cx, |view, window, cx| view.restart_stopped(window, cx));
         failed_with(local_agent_error(ServerTrouble::Down(down)), cx);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Restart on a stopped local tab follows its session again while this
+    /// machine's server still runs it (a fresh snapshot); restarting its
+    /// agent would end its jobs and helpers. A session whose agent failed
+    /// restarts, and one the server no longer lists opens anew, as before.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn restart_follows_again_a_session_this_machine_s_server_still_runs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::BackendStatus;
+        use pi_rpc::remote::relay::{Activity, SessionInfo};
+        use std::io::BufRead as _;
+
+        // The tab resolves a launcher before it asks the server.
+        if crate::features::workspace::isolated_with_shell(
+            "features::session::lifecycle::tests::restart_follows_again_a_session_this_machine_s_server_still_runs",
+            false,
+        ) {
+            return;
+        }
+        let dir = temp_dir("served");
+        cx.executor().allow_parking();
+        let (view, cx) = tab_on(&dir.join("gentle-shell"), cx);
+        cx.update(|_, cx| crate::features::remote::load(None, None, false, cx));
+        let sessions = vec![
+            SessionInfo::named("running", "running"),
+            SessionInfo {
+                activity: Some(Activity::Error),
+                error: Some("the agent exited with code 1".into()),
+                ..SessionInfo::named("failed", "failed")
+            },
+        ];
+        // What the server gets when the stopped tab of `served` restarts.
+        let mut restart = |served: &str| {
+            let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+            let connection = pi_rpc::remote::Connection::plain(
+                pi_rpc::remote::Stream::Unix(ours),
+                "this machine".into(),
+            )
+            .unwrap();
+            let (sent, received) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(theirs).lines() {
+                    let Ok(line) = line else { break };
+                    let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) else {
+                        continue;
+                    };
+                    // The tab's own requests to the agent don't count.
+                    let kind = message["type"].as_str().unwrap_or_default();
+                    if ["attach", "restart", "open"].contains(&kind) {
+                        let session = message["session"].as_str().unwrap_or_default();
+                        let _ = sent.send(format!("{kind} {session}").trim_end().to_string());
+                    }
+                }
+            });
+            cx.update(|_, cx| {
+                crate::features::remote::serve_this_machine(connection, sessions.clone(), cx)
+            });
+            view.update_in(cx, |view, window, cx| {
+                view.runs_on = Some(gentle_core::backend::Backend::Local);
+                view.served = Some(served.into());
+                view.backend.status = BackendStatus::Exited(None);
+                view.restart_stopped(window, cx);
+            });
+            let mut asked = Vec::new();
+            within(|| {
+                cx.run_until_parked();
+                asked.extend(received.try_iter());
+                asked
+                    .iter()
+                    .any(|sent: &String| sent.starts_with("attach") || sent == "open")
+            });
+            asked
+        };
+
+        assert_eq!(restart("running"), ["attach running"]);
+        assert_eq!(restart("failed"), ["restart failed", "attach failed"]);
+        assert_eq!(restart("gone"), ["open"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

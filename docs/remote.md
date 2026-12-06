@@ -4,7 +4,7 @@ How Gentle Shell Desktop runs agents in a `gentle-shell-server` that outlives th
 
 ## This computer's agents
 
-Like Rex, one server per account owns the agents, and the app is only a client: a local agent tab asks this computer's server to start its agent (`open`) and follows it (`attach`). The server finds `gentle-shell` itself and adds only what the tab gives it: variables from a fixed list (`relay::LAUNCH_ENV`: the Agent UI mode, where design pages open, the canvas, the app's instance record; never others such as `NODE_OPTIONS`), and the app's instructions, Pi extensions and toolchain folders, which only a client on this machine may send. Quitting or closing the window doesn't stop it; the next app start reattaches each saved tab to the same session. **This machine** is first under Machines.
+Like Rex, one server per account owns the agents, and the app is only a client: a local agent tab asks this computer's server to start its agent (`open`) and follows it (`attach`). The server finds `gentle-shell` itself and adds only what the tab gives it: variables from a fixed list (`relay::LAUNCH_ENV`: the Agent UI mode, where design pages open, the canvas, the app's instance record; never others such as `NODE_OPTIONS`), and the app's instructions, Pi extensions and toolchain folders, which only a client on this machine may send. Quitting or closing the window doesn't stop it; the next app start reattaches each saved tab to the same session. This machine's sessions list under Workspaces, each once: as its tab, or, with no tab, detached under the workspace whose folder holds its own; Machines lists only the other machines and isn't shown when there are none.
 
 ```mermaid
 sequenceDiagram
@@ -20,13 +20,14 @@ sequenceDiagram
   Server->>Agent: spawn
   Server-->>App: opened {session}
   Tab->>Server: attach → snapshot, events
-  Note over Tab,Server: Restart, /reload, a folder change: restart {session, launch, resume}
+  Note over Tab,Server: Restart on a stopped tab whose session is still listed and not failed: attach again (fresh snapshot)
+  Note over Tab,Server: /reload, a folder change, Restart of a failed session: restart {session, launch, resume}
   Note over App,Agent: App quits: detach; the agent keeps running
 ```
 
 - **Files, Git, Terminal and Browser** stay: the folder is on this computer. Only other machines' tabs are conversation-only.
 - **Agent UI** events go through the server tagged per attachment (`reply`), like the Desktop channel: only the client that sent one gets its outcome.
-- **Closing a tab** detaches; the agent goes on and is listed under This machine, where opening it gives a local tab again and × stops it. Quitting says how many agents keep working there, and where to stop them.
+- **Closing a tab** detaches; the agent goes on and lists as a detached session under the workspace whose folder holds its own (`gentle_core::remote_machines::place_sessions`; the deepest when workspaces nest), or, in no workspace's folder, under **Other folders** after the workspaces. Opening it gives a local tab attached to it again, in that workspace (one in no workspace's folder adds the workspace of its folder), and its × stops it. Quitting says how many agents keep working there, and that closing their tabs leaves them there to stop.
 - **Without the server** a local tab runs no agent: never inside the app. With the server off, opening the app starts it (the `stdio` bridge starts it when none runs). When it can't be reached (none beside the app nor on the PATH, it doesn't answer within 15 s, or it refuses to start the agent) the tab shows why, with **Try again**, which asks the server again (`gentle_core::remote_machines::local_agent_error`). A missing server says how to get it: reinstall or update the app, whose installers put it beside the app; a development build names `cargo build -p gentle-shell-server`.
 - **Versions:** an app newer than the running server stops it (its sessions come back, restored) and starts its own. The installers and the updater put the server beside the app.
 - **WSL and containers** (the `wsl` and command backends) still run their agents from the app for now. Where they are headed: a WSL distro or a container is just another machine, reached by the same transport as SSH with another prefix (`wsl.exe -d <distro> -- gentle-shell-server stdio`, `docker exec -i <container> gentle-shell-server stdio`), listed under Machines with its own server inside, which outlives the app like any other host. Nothing here should assume a machine is reached only by SSH or Tailscale.
@@ -218,8 +219,11 @@ sequenceDiagram
 
 | Place | What it shows |
 | --- | --- |
-| Sidebar → **Machines** (under Workspaces) | Each machine with its connection dot (green connected, amber unreachable, red refused, a spinner while connecting) and session count. A click selects the machine; **+** browses its folders to start a session; each session opens or shows its tab, and its **×** ends it there. |
+| Sidebar → **Workspaces** | This machine's sessions: each open tab with its agent's state (a spinner while it works, an amber dot while it waits for you, a red one once it stopped failing), then the sessions with no tab, detached; **Other folders** holds the detached ones in no workspace's folder. A detached session opens as a tab attached to it; its **×** stops it. |
+| Sidebar → **Machines** (under Workspaces, only with another machine) | Each other machine with its connection dot (green connected, amber unreachable, red refused, a spinner while connecting) and session count. A click selects the machine; **+** browses its folders to start a session; each session opens or shows its tab, and its **×** ends it there. |
 | Palette (⌘K) → **Workspaces** | The same machines and sessions, and **New session on …**. In **All**, once something is typed. |
+| Palette (⌘K) → **Tabs** | This machine's detached sessions too, after the tabs, marked detached: choosing one opens it. |
+| Palette (⌘K) → **Add a machine** | Opens Configuration → Remote access, where machines are added. |
 | Workspace menu (horizontal tabs) | The machines, their sessions and a new one. |
 | ⌘O with a machine selected | Browses that machine's folders instead of this computer's. |
 | Configuration → **Remote access** → Machines | Add a machine (pairing link) or a server (`ssh://…`, `tailscale://…`), rename, remove. While a pairing link is added, the code the other machine's owner confirms shows here. The result of an add shows under the form it came from. |
