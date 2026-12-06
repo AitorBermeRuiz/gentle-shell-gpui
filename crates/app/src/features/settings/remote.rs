@@ -246,7 +246,10 @@ impl SettingsView {
             (Some(address), _) => Some(status_line(
                 IconName::CircleCheck,
                 ui::success(),
-                format!("Listening on {address}. Paired devices can connect."),
+                format!(
+                    "Listening on {address}. Paired devices can connect, also after you \
+                     quit the app."
+                ),
             )),
             (None, Some(error)) => Some(status_line(
                 IconName::CircleAlert,
