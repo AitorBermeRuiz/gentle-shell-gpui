@@ -908,7 +908,8 @@ fn dropping_the_listener_frees_its_port_and_delivers_nothing_more() {
 
 /// A child started with fork (a `Command` with `pre_exec`, or one that sets
 /// `PATH` for a bare program name) holds a copy of every descriptor until it
-/// execs; the listener's must not be among them.
+/// execs, the listener's included. Dropping the listener closes its port all
+/// the same: a connection is refused, and the port can be listened on again.
 #[cfg(target_os = "macos")]
 #[test]
 fn dropping_the_listener_frees_its_port_while_a_forked_child_waits_to_exec() {
@@ -936,9 +937,16 @@ fn dropping_the_listener_frees_its_port_while_a_forked_child_waits_to_exec() {
     forked_seen.read_exact(&mut [0]).unwrap();
 
     drop(listener);
+    // Before the port is listened on again, which would accept it.
+    let refused = TcpStream::connect_timeout(&address, Duration::from_secs(2));
     let free = TcpListener::bind(address);
     go.write_all(b"g").unwrap();
     assert!(child.join().unwrap().unwrap().success());
+    assert_eq!(
+        refused.map(|_| ()).map_err(|error| error.kind()),
+        Err(ErrorKind::ConnectionRefused),
+        "the old port still accepts"
+    );
     free.expect("the port is still taken");
 }
 

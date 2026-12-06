@@ -223,7 +223,6 @@ impl Host {
         let listener =
             TcpListener::bind(address).with_context(|| format!("could not listen on {address}"))?;
         let local_addr = listener.local_addr()?;
-        close_on_fork(&listener);
         // Polled, so the thread notices a stop without a connection to wake
         // it, and dropping the listener can wait for the port to close.
         listener.set_nonblocking(true)?;
@@ -247,6 +246,7 @@ impl Host {
                     };
                     host.accept(socket, peer, &held, &admitted);
                 }
+                close_port(&listener);
             })?;
         Ok(Listener {
             local_addr,
@@ -362,36 +362,40 @@ impl Host {
     }
 }
 
-/// Keep `socket` out of children started with fork (a `Command` with
-/// `pre_exec`, or one that sets `PATH` for a bare program name). Such a child
-/// holds a copy of every descriptor until it execs, close-on-exec ones
-/// included, so a listener dropped meanwhile would keep its port. A macOS
-/// that doesn't know the flag ignores it or refuses it, and listening goes on
-/// as before.
+/// Close `socket`'s port now, not when its last descriptor closes. A child
+/// started with fork (a `Command` with `pre_exec`, or one that sets `PATH`
+/// for a bare program name) holds a copy of every descriptor until it execs,
+/// close-on-exec ones included, so closing ours alone would leave the port
+/// listening meanwhile. macOS's `disconnectx` (`<sys/socket.h>`, since 10.11)
+/// acts on the socket every copy shares: TCP closes a listening one, so the
+/// port is free and connections are refused. (`shutdown` refuses a listening
+/// socket there with `ENOTCONN`.) Should it fail, the port is free once those
+/// children exec.
 #[cfg(target_os = "macos")]
-fn close_on_fork(socket: &TcpListener) {
+fn close_port(socket: &TcpListener) {
     use std::ffi::c_int;
     use std::os::fd::AsRawFd as _;
     unsafe extern "C" {
-        fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+        fn disconnectx(socket: c_int, association: u32, connection: u32) -> c_int;
     }
-    // <sys/fcntl.h>
-    const F_GETFD: c_int = 1;
-    const F_SETFD: c_int = 2;
-    const FD_CLOFORK: c_int = 2;
-    let fd = socket.as_raw_fd();
-    // SAFETY: `fd` stays open while `socket` is borrowed, and these commands
-    // only read and set its descriptor flags.
-    unsafe {
-        let flags = fcntl(fd, F_GETFD);
-        if flags != -1 {
-            fcntl(fd, F_SETFD, flags | FD_CLOFORK);
-        }
+    // <sys/socket.h>: `sae_associd_t` and `sae_connid_t` are 32-bit.
+    const SAE_ASSOCID_ANY: u32 = 0;
+    const SAE_CONNID_ANY: u32 = 0;
+    // SAFETY: the descriptor stays open while `socket` is borrowed, and the
+    // call only changes the state of the socket it names.
+    let closed = unsafe { disconnectx(socket.as_raw_fd(), SAE_ASSOCID_ANY, SAE_CONNID_ANY) };
+    if closed == -1 {
+        let error = std::io::Error::last_os_error();
+        eprintln!(
+            "remote access: the listening port did not close at once ({error}); \
+             a child starting now keeps it until it execs"
+        );
     }
 }
 
+/// Elsewhere the port closes with the socket's last descriptor.
 #[cfg(not(target_os = "macos"))]
-fn close_on_fork(_: &TcpListener) {}
+fn close_port(_: &TcpListener) {}
 
 /// Tell the peer why it is refused; the error for the host's side.
 fn refuse(session: &mut Handshake, reason: &str) -> anyhow::Error {
