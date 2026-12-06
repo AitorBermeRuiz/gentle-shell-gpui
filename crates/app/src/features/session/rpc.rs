@@ -6,10 +6,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use gentle_core::skill_source::SkillSource;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use pi_rpc::PiProcess;
-use pi_rpc::desktop_rpc::{ConfigStore, ConfigWrite, DesktopMethod, ReviewScope};
+use pi_rpc::desktop_rpc::{ConfigStore, ConfigWrite, DesktopMethod, ReviewScope, Telemetry};
 use serde_json::{Value, json};
 
 use super::state::desktop::config::Applied as ConfigApplied;
@@ -20,7 +21,7 @@ use super::state::desktop::review::Applied as ReviewApplied;
 use super::state::desktop::subscription::Applied as SubscriptionApplied;
 use super::state::desktop::supervision::Applied as SupervisionApplied;
 use super::state::desktop::{self, Applied as DesktopApplied, Send as DesktopSend};
-use super::state::{BackendStatus, Link, ModelInfo, Preload};
+use super::state::{BackendStatus, Link, ModelInfo, Preload, Provisional};
 use super::{SessionEvent, SessionView, attachments, builtins};
 use crate::features::profiles::{
     ConfigChange, ConfigFailure, ConfigOutcome, ConfigSupport, ConfigTicket, ProfileApply,
@@ -76,6 +77,19 @@ fn parse_commands(data: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The messages Pi's `clear_queue` took out of the queue, joined as Pi's own
+/// Esc joins them: steering first, then follow-ups, a blank line apart. Pi
+/// returns their text only; images queued with them are not returned.
+fn queued_text(data: &Value) -> String {
+    ["steering", "followUp"]
+        .into_iter()
+        .filter_map(|key| data[key].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 impl SessionView {
     /// The backend's process, when the tab's backend is up on this computer.
     pub(crate) fn process(&self) -> Option<Arc<PiProcess>> {
@@ -125,6 +139,12 @@ impl SessionView {
         .detach();
     }
 
+    /// The last `telemetry_changed` policy the backend pushed, once, if one
+    /// arrived: the configuration screen re-renders its row from it.
+    pub(crate) fn take_telemetry_event(&mut self) -> Option<Telemetry> {
+        self.desktop.take_telemetry_event()
+    }
+
     /// The response data, or `None` with the error shown in the conversation.
     pub(super) fn report(&mut self, result: Result<Value>) -> Option<Value> {
         match result {
@@ -141,8 +161,9 @@ impl SessionView {
     /// path, then send whatever the channel asked for.
     pub(super) fn apply_desktop(&mut self, applied: DesktopApplied, cx: &mut Context<Self>) {
         if let Some(report) = applied.report {
+            let words = desktop::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
             cx.notify();
         }
         self.send_desktop(applied.sends, cx);
@@ -156,8 +177,9 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         if let Some(report) = applied.report {
+            let words = desktop::supervision::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
             cx.notify();
         }
         self.send_desktop(applied.sends, cx);
@@ -174,8 +196,9 @@ impl SessionView {
         if let Some(report) = &applied.report
             && !report.is_legacy()
         {
+            let words = desktop::subscription::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
             cx.notify();
         }
         self.send_desktop(applied.sends, cx);
@@ -189,8 +212,9 @@ impl SessionView {
         if let Some(report) = &applied.report
             && !report.is_legacy()
         {
+            let words = desktop::design::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
             cx.notify();
         }
         self.send_desktop(applied.sends, cx);
@@ -212,8 +236,9 @@ impl SessionView {
         if let Some(report) = &applied.report
             && !report.is_legacy()
         {
+            let words = desktop::config::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
         }
         if applied.profile_applied {
             self.refresh_model(cx);
@@ -253,8 +278,9 @@ impl SessionView {
     /// asked for, and redraw the chip and its confirmation.
     pub(super) fn apply_review(&mut self, applied: ReviewApplied, cx: &mut Context<Self>) {
         if let Some(report) = applied.report {
+            let words = desktop::review::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
         }
         self.send_desktop(applied.sends, cx);
         // A gap seen while the review request was in flight is due now that
@@ -475,8 +501,35 @@ impl SessionView {
 
     /// The Usage screen's snapshot of this session's subscription usage. Pure
     /// read: the screen decides how to render, never this session.
-    pub(crate) fn subscription_snapshot(&self) -> super::state::desktop::subscription::Snapshot {
-        self.desktop.subscription_snapshot()
+    pub(crate) fn subscription_snapshot(
+        &self,
+        cx: &App,
+    ) -> super::state::desktop::subscription::Snapshot {
+        self.desktop.subscription_snapshot(cx)
+    }
+
+    /// The providers this session spends from: its model's provider, then
+    /// each one its profile's routes name (orchestrator and agents), as
+    /// Gentle Shell's own usage panel scopes them. A bare model id counts
+    /// only when one provider in the catalog offers it.
+    pub(crate) fn usage_scope(&self) -> Vec<String> {
+        let current = self.models.current.as_ref().map(|m| m.provider.as_str());
+        gentle_core::usage::subscription::usage_scope(
+            current,
+            self.desktop.sections().profile_routes(),
+            |id| {
+                let mut providers = self
+                    .models
+                    .available
+                    .iter()
+                    .filter(|model| model.id == id)
+                    .map(|model| model.provider.as_str());
+                let first = providers.next()?;
+                providers
+                    .all(|other| other == first)
+                    .then(|| first.to_string())
+            },
+        )
     }
 
     /// Ask the server for the whole-account subscription usage once (the Usage
@@ -519,8 +572,9 @@ impl SessionView {
     /// for and reflect the server-confirmed mode into the picker.
     pub(super) fn apply_permission(&mut self, applied: PermissionApplied, cx: &mut Context<Self>) {
         if let Some(report) = applied.report {
+            let words = desktop::permission::Words::read(cx);
             self.transcript
-                .notice(NoticeLevel::Warning, report.message());
+                .notice(NoticeLevel::Warning, report.message(&words));
             cx.notify();
         }
         self.send_desktop(applied.sends, cx);
@@ -671,7 +725,9 @@ impl SessionView {
             | DesktopMethod::GetBackgroundSubagents
             | DesktopMethod::SetBackgroundSubagents
             | DesktopMethod::GetAuthStatus
-            | DesktopMethod::ReloadCredentials => {
+            | DesktopMethod::ReloadCredentials
+            | DesktopMethod::GetTelemetry
+            | DesktopMethod::SetTelemetry => {
                 let applied = self.desktop.reads_expire(generation);
                 self.apply_reads(applied, cx);
             }
@@ -748,7 +804,9 @@ impl SessionView {
             | DesktopMethod::GetBackgroundSubagents
             | DesktopMethod::SetBackgroundSubagents
             | DesktopMethod::GetAuthStatus
-            | DesktopMethod::ReloadCredentials => {
+            | DesktopMethod::ReloadCredentials
+            | DesktopMethod::GetTelemetry
+            | DesktopMethod::SetTelemetry => {
                 let applied = self.desktop.reads_outer(generation, handled);
                 self.apply_reads(applied, cx);
             }
@@ -784,6 +842,18 @@ impl SessionView {
                             path
                         };
                         Some((name.to_string(), dir))
+                    })
+                    .collect();
+                // Where each skill comes from, for both menus.
+                let home = dirs::home_dir();
+                this.skill_sources = data["commands"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|c| c["source"] == "skill")
+                    .filter_map(|c| {
+                        let source = SkillSource::from_info(&c["sourceInfo"], home.as_deref());
+                        Some((c["name"].as_str()?.to_string(), source))
                     })
                     .collect();
                 // The window shows which skills an agent has (Architecture docs).
@@ -838,6 +908,9 @@ impl SessionView {
     pub(super) fn refresh_state(&mut self, cx: &mut Context<Self>) {
         self.set_model_default(None, cx);
         self.request(json!({"type": "get_state"}), cx, |this, result, _| {
+            // The backend's answer names the model (or none): the default
+            // shown meanwhile goes, even when it failed.
+            this.models.provisional = Provisional::Off;
             if let Some(state) = this.report(result) {
                 let first_record = this.process().and_then(|p| p.first_record());
                 this.backend.startup.state_answered(first_record);
@@ -926,6 +999,7 @@ impl SessionView {
     /// or a model or thinking-level command.
     fn refresh_model(&mut self, cx: &mut Context<Self>) {
         self.request(json!({"type": "get_state"}), cx, |this, result, _| {
+            this.models.provisional = Provisional::Off;
             if let Some(state) = this.report(result) {
                 this.models.current = ModelInfo::parse(&state["model"]);
                 this.models.thinking = state["thinkingLevel"].as_str().unwrap_or("off").to_string();
@@ -1066,6 +1140,7 @@ impl SessionView {
         self.request(command, cx, move |this, result, cx| {
             if this.report(result).is_some() {
                 this.models.current = Some(model);
+                this.models.provisional = Provisional::Off;
                 this.refresh_stats(cx);
                 this.refresh_thinking_levels(cx);
                 this.request(json!({"type": "get_state"}), cx, |this, result, _| {
@@ -1080,8 +1155,20 @@ impl SessionView {
 
     /// Stop what is running: a `!command` with `abort_bash` (its `bash`
     /// response then settles the card), the turn with `abort` (the activity
-    /// line reads "stopping…" until it ends).
+    /// line reads "stopping…" until it ends). Messages queued for the turn
+    /// come out of the queue and wait in the composer, unsent, ahead of the
+    /// draft, as Pi's own Esc puts them back.
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
+        self.stop_then(false, cx);
+    }
+
+    /// [`Self::stop`], but the queued messages go as a new prompt once the
+    /// turn has stopped: Esc twice, to interrupt the agent with them.
+    pub(super) fn stop_and_send_queued(&mut self, cx: &mut Context<Self>) {
+        self.stop_then(true, cx);
+    }
+
+    fn stop_then(&mut self, send_queued: bool, cx: &mut Context<Self>) {
         if self.transcript.shells_running() {
             self.request(json!({"type": "abort_bash"}), cx, |this, result, _| {
                 this.report(result);
@@ -1090,11 +1177,43 @@ impl SessionView {
         if self.busy() {
             self.live.stopping = self.turn_since();
             cx.notify();
-            // Pi's Esc: drop queued messages first so abort does not resume them.
-            self.request(json!({"type": "clear_queue"}), cx, |_, _, _| {});
-            self.request(json!({"type": "abort"}), cx, |this, result, _| {
-                this.report(result);
-            });
+            // Pi's Esc: take the queued messages out first so abort does not
+            // resume them. A failed clear leaves them queued: abort resumes
+            // them then, so nothing is lost.
+            self.request(
+                json!({"type": "clear_queue"}),
+                cx,
+                move |this, result, cx| {
+                    let queued = result.map(|data| queued_text(&data)).unwrap_or_default();
+                    this.request(json!({"type": "abort"}), cx, move |this, result, cx| {
+                        let stopped = this.report(result).is_some();
+                        if queued.is_empty() {
+                            return;
+                        }
+                        if stopped && send_queued {
+                            // Pi answers `abort` once its turn has ended, maybe
+                            // before this tab has seen that turn end: a new
+                            // prompt, never a steer.
+                            this.send_prompt_as(queued, Vec::new(), false, cx);
+                        } else {
+                            // Not asked to send them, or the turn may still run
+                            // and a send could steer it: the messages wait in
+                            // the composer, unsent, ahead of the draft.
+                            this.in_window(cx, move |this, window, cx| {
+                                let draft = this.composer.read(cx).value().to_string();
+                                let text = [queued.as_str(), draft.as_str()]
+                                    .into_iter()
+                                    .filter(|part| !part.trim().is_empty())
+                                    .collect::<Vec<_>>()
+                                    .join("\n\n");
+                                let end = text.len();
+                                this.set_composer_text(text, end, window, cx);
+                                cx.notify();
+                            });
+                        }
+                    });
+                },
+            );
         }
     }
 
@@ -1332,6 +1451,17 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         let steer = self.transcript.running;
+        self.send_prompt_as(text, images, steer, cx);
+    }
+
+    /// RPC `prompt` with `images`, steering the running turn when `steer`.
+    fn send_prompt_as(
+        &mut self,
+        text: String,
+        images: Vec<attachments::Attachment>,
+        steer: bool,
+        cx: &mut Context<Self>,
+    ) {
         let command = attachments::prompt_command(&text, &images, steer);
         for image in &images {
             self.image_cache.insert(image);
@@ -1358,6 +1488,13 @@ impl SessionView {
         });
         self.request(command, cx, move |this, result, cx| {
             let reply = this.report(result);
+            // A command that answered on its own started no conversation.
+            if reply
+                .as_ref()
+                .is_some_and(|data| data["disposition"] != "handled")
+            {
+                cx.emit(SessionEvent::Activity);
+            }
             if reply.is_some() {
                 this.live.reply_acknowledged();
             } else {
