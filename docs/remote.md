@@ -20,7 +20,8 @@ sequenceDiagram
   Server->>Agent: spawn
   Server-->>App: opened {session}
   Tab->>Server: attach → snapshot, events
-  Note over Tab,Server: Restart, /reload, a folder change: restart {session, launch, resume}
+  Note over Tab,Server: Restart on a stopped tab whose session is still listed and not failed: attach again (fresh snapshot)
+  Note over Tab,Server: /reload, a folder change, Restart of a failed session: restart {session, launch, resume}
   Note over App,Agent: App quits: detach; the agent keeps running
 ```
 

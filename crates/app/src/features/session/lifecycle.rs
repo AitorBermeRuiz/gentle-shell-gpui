@@ -163,6 +163,10 @@ impl SessionView {
             self.backend.status,
             BackendStatus::Exited(_) | BackendStatus::Failed(_)
         ) {
+            // A session this machine's server still runs is followed again,
+            // on a fresh snapshot: restarting its agent would end its jobs
+            // and helpers.
+            self.attach_served = crate::features::remote::serves(self.served.as_deref(), cx);
             self.restart_backend(window, cx);
         }
     }
@@ -1619,6 +1623,87 @@ mod tests {
         cx.update(|_, cx| set_this_machine(MachineState::Unreachable(down.into()), cx));
         view.update_in(cx, |view, window, cx| view.restart_stopped(window, cx));
         failed_with(local_agent_error(ServerTrouble::Down(down)), cx);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Restart on a stopped local tab follows its session again while this
+    /// machine's server still runs it (a fresh snapshot); restarting its
+    /// agent would end its jobs and helpers. A session whose agent failed
+    /// restarts, and one the server no longer lists opens anew, as before.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn restart_follows_again_a_session_this_machine_s_server_still_runs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::BackendStatus;
+        use pi_rpc::remote::relay::{Activity, SessionInfo};
+        use std::io::BufRead as _;
+
+        // The tab resolves a launcher before it asks the server.
+        if crate::features::workspace::isolated_with_shell(
+            "features::session::lifecycle::tests::restart_follows_again_a_session_this_machine_s_server_still_runs",
+            false,
+        ) {
+            return;
+        }
+        let dir = temp_dir("served");
+        cx.executor().allow_parking();
+        let (view, cx) = tab_on(&dir.join("gentle-shell"), cx);
+        cx.update(|_, cx| crate::features::remote::load(None, None, false, cx));
+        let sessions = vec![
+            SessionInfo::named("running", "running"),
+            SessionInfo {
+                activity: Some(Activity::Error),
+                error: Some("the agent exited with code 1".into()),
+                ..SessionInfo::named("failed", "failed")
+            },
+        ];
+        // What the server gets when the stopped tab of `served` restarts.
+        let mut restart = |served: &str| {
+            let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+            let connection = pi_rpc::remote::Connection::plain(
+                pi_rpc::remote::Stream::Unix(ours),
+                "this machine".into(),
+            )
+            .unwrap();
+            let (sent, received) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(theirs).lines() {
+                    let Ok(line) = line else { break };
+                    let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) else {
+                        continue;
+                    };
+                    // The tab's own requests to the agent don't count.
+                    let kind = message["type"].as_str().unwrap_or_default();
+                    if ["attach", "restart", "open"].contains(&kind) {
+                        let session = message["session"].as_str().unwrap_or_default();
+                        let _ = sent.send(format!("{kind} {session}").trim_end().to_string());
+                    }
+                }
+            });
+            cx.update(|_, cx| {
+                crate::features::remote::serve_this_machine(connection, sessions.clone(), cx)
+            });
+            view.update_in(cx, |view, window, cx| {
+                view.runs_on = Some(gentle_core::backend::Backend::Local);
+                view.served = Some(served.into());
+                view.backend.status = BackendStatus::Exited(None);
+                view.restart_stopped(window, cx);
+            });
+            let mut asked = Vec::new();
+            within(|| {
+                cx.run_until_parked();
+                asked.extend(received.try_iter());
+                asked
+                    .iter()
+                    .any(|sent: &String| sent.starts_with("attach") || sent == "open")
+            });
+            asked
+        };
+
+        assert_eq!(restart("running"), ["attach running"]);
+        assert_eq!(restart("failed"), ["restart failed", "attach failed"]);
+        assert_eq!(restart("gone"), ["open"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
