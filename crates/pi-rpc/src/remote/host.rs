@@ -285,15 +285,22 @@ impl Host {
 
     /// Ask the owner about `request` and wait for the answer, up to the
     /// confirmation's lifetime. A request made meanwhile replaces it, and
-    /// `asked` hears each one come and end.
+    /// `asked` hears each one come and end. Refused at once when its
+    /// listener has `stopped`: checked under the lock [`Self::withdraw`]
+    /// takes after the listener sets it, so a request that spent its code
+    /// just before the listener went is never left for the owner to confirm.
     fn ask(
         &self,
         request: PairingRequest,
         asked: &async_channel::Sender<()>,
+        stopped: &AtomicBool,
     ) -> Result<(), &'static str> {
         let serial = self.requests.fetch_add(1, Ordering::Relaxed);
         let deadline = Instant::now() + self.limits.confirm_lifetime;
         let mut asking = self.asking.lock().unwrap();
+        if stopped.load(Ordering::SeqCst) {
+            return Err(STOPPED);
+        }
         *asking = Some(Asking {
             request,
             serial,
@@ -354,7 +361,7 @@ impl Host {
                             continue;
                         }
                     };
-                    host.accept(socket, peer, &held, &admitted, &asked);
+                    host.accept(socket, peer, &held, &admitted, &asked, &stop);
                 }
                 close_port(&listener);
             })?;
@@ -379,6 +386,7 @@ impl Host {
         slots: &Arc<Mutex<Slots>>,
         admitted: &async_channel::Sender<Connection>,
         asked: &async_channel::Sender<()>,
+        stopped: &Arc<AtomicBool>,
     ) {
         let start = Instant::now();
         let address = peer.ip().to_canonical();
@@ -391,12 +399,12 @@ impl Host {
             address,
         };
         let host = self.clone();
-        let (admitted, asked) = (admitted.clone(), asked.clone());
+        let (admitted, asked, stopped) = (admitted.clone(), asked.clone(), stopped.clone());
         // A thread that can't start drops the closure, and the slot with it.
         let _ = std::thread::Builder::new()
             .name("remote-admit".into())
             .spawn(move || {
-                let result = host.admit(socket, start, &asked);
+                let result = host.admit(socket, start, &asked, &stopped);
                 drop(slot);
                 if let Ok(connection) = result
                     && host.track(&connection)
@@ -414,6 +422,7 @@ impl Host {
         socket: TcpStream,
         start: Instant,
         asked: &async_channel::Sender<()>,
+        stopped: &AtomicBool,
     ) -> Result<Connection> {
         let tls = rustls::ServerConnection::new(self.config.clone())?;
         let deadline = start + self.limits.auth_deadline;
@@ -436,7 +445,7 @@ impl Host {
                     key: key.clone(),
                     code,
                 };
-                let answer = self.ask(request, asked);
+                let answer = self.ask(request, asked, stopped);
                 session.extend(Instant::now() + self.limits.auth_deadline);
                 if let Err(reason) = answer.and_then(|()| {
                     self.add_device(&name, &key, SystemTime::now())
@@ -588,5 +597,31 @@ impl Drop for Listener {
             let _ = accepting.join();
         }
         self.host.withdraw();
+    }
+}
+
+#[cfg(test)]
+mod asking_tests {
+    use super::*;
+
+    #[test]
+    fn a_request_made_after_its_listener_stopped_is_refused_and_never_listed() {
+        let dir = std::env::temp_dir().join(format!("pi-rpc-ask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = Host::open_with(&dir, LIMITS).unwrap();
+        let (asked, heard) = async_channel::unbounded();
+        let request = PairingRequest {
+            name: "phone".into(),
+            key: "key".into(),
+            code: "123 456".into(),
+        };
+        let stopped = AtomicBool::new(true);
+        assert_eq!(host.ask(request, &asked, &stopped), Err(STOPPED));
+        assert!(host.request().is_none());
+        assert!(!host.decide("key", true));
+        assert!(heard.try_recv().is_err());
+        assert!(host.devices().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
