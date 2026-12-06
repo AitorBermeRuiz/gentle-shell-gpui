@@ -1,10 +1,12 @@
-//! The command key off macOS: the modifier that runs the app's own shortcuts
+//! The command key on Linux: the modifier that runs the app's own shortcuts
 //! (⌘ on a Mac). Ctrl by default; the person can pick Super (the Windows
 //! key) in Configuration › Keyboard, saved in the app's `settings.json`
 //! ([`SETTINGS_KEY`]). With Super, a shortcut written with Ctrl uses Super in
 //! its place (Ctrl+K becomes Super+K), so Ctrl+letter reaches terminals and
 //! the composer; a chord the desktop keeps for itself ([`reserved`]) stays on
-//! Ctrl, since the system would take it before the app sees it.
+//! Ctrl, since the system would take it before the app sees it. Windows
+//! keeps Win with any letter or digit for itself, so there the choice
+//! doesn't exist and the app's shortcuts stay on Ctrl.
 
 use std::borrow::Cow;
 
@@ -17,7 +19,7 @@ pub const SETTINGS_KEY: &str = "commandKey";
 pub enum CommandKey {
     #[default]
     Ctrl,
-    /// The Windows key; Super (or Meta) on Linux desktops.
+    /// Super (or Meta), the Windows key on most keyboards.
     Super,
 }
 
@@ -45,8 +47,8 @@ impl CommandKey {
     }
 }
 
-/// The system around the window: which Super chords it keeps for itself,
-/// and what it calls that key.
+/// The system around the window: whether the person picks the command key,
+/// which Super chords it keeps for itself, and what it calls that key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Desktop {
     Mac,
@@ -60,6 +62,12 @@ pub enum Desktop {
 }
 
 impl Desktop {
+    /// Whether the command key is the person's choice: on Linux only (⌘ on
+    /// a Mac; Ctrl on Windows, which reserves Win with any letter or digit).
+    pub fn chooses_command_key(self) -> bool {
+        matches!(self, Desktop::Gnome | Desktop::Kde | Desktop::Linux)
+    }
+
     /// A Linux session's desktop from `XDG_CURRENT_DESKTOP`, a `:`-separated
     /// list such as `ubuntu:GNOME`.
     pub fn linux(current_desktop: Option<&str>) -> Self {
@@ -87,13 +95,13 @@ impl Desktop {
 
 /// The keys a command shortcut binds, given its macOS spelling (`cmd-…`)
 /// and its spelling elsewhere (`ctrl-…`): `mac` on a Mac; elsewhere `other`,
-/// or with [`CommandKey::Super`] `other` with Super in Ctrl's place, unless
-/// the desktop keeps one of those chords, or `other` has a keystroke
-/// without Ctrl (`alt-1` stays as it is).
+/// or on Linux with [`CommandKey::Super`] `other` with Super in Ctrl's
+/// place, unless the desktop keeps one of those chords, or `other` has a
+/// keystroke without Ctrl (`alt-1` stays as it is).
 pub fn keys<'a>(mac: &'a str, other: &'a str, key: CommandKey, desktop: Desktop) -> Cow<'a, str> {
     match (desktop, key) {
         (Desktop::Mac, _) => Cow::Borrowed(mac),
-        (_, CommandKey::Ctrl) => Cow::Borrowed(other),
+        (Desktop::Windows, _) | (_, CommandKey::Ctrl) => Cow::Borrowed(other),
         (_, CommandKey::Super) => {
             let mut spelled = Vec::new();
             for stroke in other.split_whitespace() {
@@ -170,8 +178,6 @@ const SHIFT: u8 = 4;
 
 /// Keys of a reserved chord.
 enum Keys {
-    /// `a` to `z`.
-    Letters,
     /// `0` to `9`.
     Digits,
     Some(&'static [&'static str]),
@@ -179,82 +185,14 @@ enum Keys {
 
 impl Keys {
     fn contains(&self, key: &str) -> bool {
-        let single = |range: std::ops::RangeInclusive<u8>| {
-            key.len() == 1 && range.contains(&key.as_bytes()[0])
-        };
         match self {
-            Keys::Letters => single(b'a'..=b'z'),
-            Keys::Digits => single(b'0'..=b'9'),
+            Keys::Digits => key.len() == 1 && key.as_bytes()[0].is_ascii_digit(),
             Keys::Some(keys) => keys.contains(&key),
         }
     }
 }
 
 const ARROWS: &[&str] = &["up", "down", "left", "right"];
-
-/// Windows 11's own Win chords (support.microsoft.com, "Keyboard shortcuts
-/// in Windows"): Win with any letter or digit, and many more.
-const WINDOWS: &[(u8, Keys)] = &[
-    (PLAIN, Keys::Letters),
-    (PLAIN, Keys::Digits),
-    (
-        PLAIN,
-        Keys::Some(&[
-            ",",
-            ".",
-            ";",
-            "/",
-            "=",
-            "+",
-            "-",
-            "tab",
-            "space",
-            "escape",
-            "home",
-            "pause",
-            "printscreen",
-            "up",
-            "down",
-            "left",
-            "right",
-        ]),
-    ),
-    (
-        SHIFT,
-        Keys::Some(&[
-            "a", "c", "m", "r", "s", "t", "v", "enter", "space", "=", "-", "up", "down", "left",
-            "right",
-        ]),
-    ),
-    (SHIFT, Keys::Digits),
-    (
-        CTRL,
-        Keys::Some(&[
-            "c", "d", "f", "n", "o", "q", "s", "v", "enter", "space", "left", "right", "f4",
-        ]),
-    ),
-    (CTRL, Keys::Digits),
-    (CTRL | SHIFT, Keys::Some(&["b"])),
-    (CTRL | SHIFT, Keys::Digits),
-    (
-        ALT,
-        Keys::Some(&[
-            "b",
-            "d",
-            "g",
-            "h",
-            "k",
-            "m",
-            "r",
-            "t",
-            "enter",
-            "printscreen",
-            "up",
-            "down",
-        ]),
-    ),
-    (ALT, Keys::Digits),
-];
 
 /// GNOME's defaults, with Ubuntu's (its dock takes Super+1…0 and Super+Q,
 /// its session Super+D).
@@ -324,7 +262,7 @@ const KDE: &[(u8, Keys)] = &[
     (ALT, Keys::Some(ARROWS)),
 ];
 
-/// Whether the desktop keeps `stroke` (one keystroke with Super) for
+/// Whether a Linux desktop keeps `stroke` (one keystroke with Super) for
 /// itself: the system acts on it before the app sees it.
 pub fn reserved(stroke: &str, desktop: Desktop) -> bool {
     let chord = Chord::parse(stroke);
@@ -333,8 +271,7 @@ pub fn reserved(stroke: &str, desktop: Desktop) -> bool {
     }
     let others = (chord.ctrl as u8 * CTRL) | (chord.alt as u8 * ALT) | (chord.shift as u8 * SHIFT);
     let rules: &[&[(u8, Keys)]] = match desktop {
-        Desktop::Mac => &[],
-        Desktop::Windows => &[WINDOWS],
+        Desktop::Mac | Desktop::Windows => &[],
         Desktop::Gnome => &[GNOME],
         Desktop::Kde => &[KDE],
         Desktop::Linux => &[GNOME, KDE],
@@ -408,6 +345,24 @@ mod tests {
         }
     }
 
+    /// Windows keeps Win with any letter or digit for itself: there the
+    /// choice doesn't exist, and a saved Super is ignored.
+    #[test]
+    fn only_linux_offers_the_choice_and_windows_stays_on_ctrl() {
+        for desktop in [Desktop::Gnome, Desktop::Kde, Desktop::Linux] {
+            assert!(desktop.chooses_command_key(), "{desktop:?}");
+        }
+        for desktop in [Desktop::Mac, Desktop::Windows] {
+            assert!(!desktop.chooses_command_key(), "{desktop:?}");
+        }
+        for other in ["ctrl-shift-w", "ctrl-k", "ctrl-]"] {
+            assert_eq!(
+                keys("cmd-x", other, CommandKey::Super, Desktop::Windows),
+                other
+            );
+        }
+    }
+
     #[test]
     fn ctrl_keeps_the_keys_written_for_windows_and_linux() {
         for desktop in ALL_OFF_MAC {
@@ -461,21 +416,6 @@ mod tests {
     /// before the app sees it.
     #[test]
     fn a_reserved_chord_stays_on_ctrl() {
-        // Win+L locks, Win+D shows the desktop, Win+K casts, Win+1 opens the
-        // first taskbar app, Win+Shift+S takes a screenshot.
-        for other in [
-            "ctrl-l",
-            "ctrl-d",
-            "ctrl-k",
-            "ctrl-1",
-            "ctrl-shift-s",
-            "ctrl-=",
-        ] {
-            assert_eq!(
-                keys("cmd-x", other, CommandKey::Super, Desktop::Windows),
-                other
-            );
-        }
         // GNOME: Super+L locks, Super+V lists notifications; KDE Plasma:
         // Super+W is the overview, Super+E opens Dolphin.
         assert_eq!(
@@ -507,30 +447,6 @@ mod tests {
 
     #[test]
     fn what_each_desktop_reserves() {
-        for stroke in [
-            "super-l",
-            "super-d",
-            "super-e",
-            "super-r",
-            "super-tab",
-            "super-k",
-            "super-shift-s",
-            "ctrl-super-d",
-            "super-ctrl-right",
-            "super-alt-r",
-            "super-9",
-            "super-,",
-        ] {
-            assert!(reserved(stroke, Desktop::Windows), "{stroke}");
-        }
-        for stroke in [
-            "super-shift-w",
-            "super-shift-o",
-            "super-]",
-            "super-alt-shift-t",
-        ] {
-            assert!(!reserved(stroke, Desktop::Windows), "{stroke}");
-        }
         for stroke in ["super-l", "super-tab", "super-space", "super-1"] {
             for desktop in [Desktop::Gnome, Desktop::Kde, Desktop::Linux] {
                 assert!(reserved(stroke, desktop), "{stroke} on {desktop:?}");
@@ -541,7 +457,7 @@ mod tests {
         }
         assert!(reserved("super-o", Desktop::Gnome));
         // Only chords with Super: Ctrl+L is the app's (and the shell's).
-        assert!(!reserved("ctrl-l", Desktop::Windows));
+        assert!(!reserved("ctrl-l", Desktop::Gnome));
         assert!(!reserved("super-l", Desktop::Mac));
     }
 
@@ -559,8 +475,6 @@ mod tests {
     #[test]
     fn a_shortcut_reads_with_the_platform_key_named_for_its_system() {
         assert_eq!(display("cmd-t", Desktop::Mac), "Cmd+T");
-        assert_eq!(display("super-k", Desktop::Windows), "Win+K");
-        assert_eq!(display("win-k", Desktop::Windows), "Win+K");
         assert_eq!(display("super-shift-t", Desktop::Gnome), "Super+Shift+T");
         assert_eq!(
             display("ctrl-alt-pagedown", Desktop::Kde),
@@ -568,6 +482,5 @@ mod tests {
         );
         assert_eq!(display("ctrl--", Desktop::Linux), "Ctrl+-");
         assert_eq!(display("g g", Desktop::Linux), "G G");
-        assert_eq!(display("escape", Desktop::Windows), "Esc");
     }
 }

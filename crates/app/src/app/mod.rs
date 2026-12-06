@@ -552,7 +552,7 @@ pub fn keymap_template(leader: &Option<String>, cx: &App) -> String {
 crate::app::shortcuts::define_shortcuts! {
     bind_app_shortcuts, shortcut_catalog;
     // `command(mac, other)`: a ⌘ chord, spelled with Ctrl off macOS, where
-    // Configuration › Keyboard › Command key can move it to Super
+    // on Linux Configuration › Keyboard › Command key can move it to Super
     // (`gentle_core::command_key`). Other keys are the same with either.
     ("Workspaces & tabs", "New agent tab", command("cmd-t", "ctrl-t"), NewTab, None),
     ("Workspaces & tabs", "Toggle floating terminal", "ctrl-`", workspace::ToggleFloatingTerminal, None),

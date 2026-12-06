@@ -108,10 +108,11 @@ fn command_key_setting(cx: &mut Context<SettingsView>) -> Div {
         language::text(cx, "settings.keyboard.command_key.super"),
     ];
     let reserved = match desktop {
-        Desktop::Windows => "settings.keyboard.command_key.reserved.windows",
         Desktop::Gnome => "settings.keyboard.command_key.reserved.gnome",
         Desktop::Kde => "settings.keyboard.command_key.reserved.kde",
-        Desktop::Linux | Desktop::Mac => "settings.keyboard.command_key.reserved.linux",
+        Desktop::Linux | Desktop::Mac | Desktop::Windows => {
+            "settings.keyboard.command_key.reserved.linux"
+        }
     };
     v_flex()
         .child(setting(
@@ -212,10 +213,12 @@ impl SettingsView {
             IconName::Keyboard,
             language::text(cx, "settings.keyboard.section"),
         )
-        // ⌘ is the command key on a Mac: the choice is only Windows' and Linux's.
-        .when(!cfg!(target_os = "macos"), |section| {
-            section.child(command_key_setting(cx))
-        })
+        // Linux only: ⌘ on a Mac, and Windows keeps Win with any letter or
+        // digit for itself, so there the app's shortcuts stay on Ctrl.
+        .when(
+            command_key::current(cx).1.chooses_command_key(),
+            |section| section.child(command_key_setting(cx)),
+        )
         .child(setting(
             language::text(cx, "settings.keyboard.vim_keys"),
             Some(language::text(cx, "settings.keyboard.vim_hint").into()),

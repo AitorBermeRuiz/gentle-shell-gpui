@@ -13,7 +13,7 @@ use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate};
 pub(crate) enum Keys {
     Same(&'static str),
     /// ⌘ on macOS (`mac`); elsewhere `other`, written with Ctrl, which the
-    /// command key setting can move to Super.
+    /// command key setting can move to Super on Linux.
     Command {
         mac: &'static str,
         other: &'static str,
@@ -224,8 +224,8 @@ mod tests {
         assert!(rows.iter().any(|row| row.group == "Canvas"));
     }
 
-    /// With Super as the command key the list shows (and finds) the keys
-    /// that moved, and the ones the desktop keeps on Ctrl.
+    /// With Super as the command key on Linux the list shows (and finds)
+    /// the keys that moved; on Windows a saved Super changes nothing.
     #[test]
     fn the_list_shows_the_chosen_command_key() {
         let rows = catalog();
@@ -234,13 +234,16 @@ mod tests {
         assert_eq!(row("Command palette").display(gnome), "Super+K");
         assert_eq!(row("New terminal tab").display(gnome), "Super+Shift+T");
         assert!(row("Command palette").matches_titled("Command palette", "super+k", gnome));
-        // Super takes Ctrl's place in the keys written for Windows and Linux.
+        // Super takes Ctrl's place in the keys written for Linux.
         assert_eq!(row("Focus composer").display(gnome), "Super+Shift+L");
         assert_eq!(row("Go to workspace 1").display(gnome), "Alt+1");
+        // KDE Plasma's Meta+W is its overview: Close pane stays on Ctrl.
+        let kde = (CommandKey::Super, Desktop::Kde);
+        assert_eq!(row("Close pane").display(kde), "Ctrl+W");
+        assert_eq!(row("Close tab").display(kde), "Super+Shift+W");
         let windows = (CommandKey::Super, Desktop::Windows);
-        // Win+K casts to a screen; Win+Shift+W is free.
         assert_eq!(row("Command palette").display(windows), "Ctrl+K");
-        assert_eq!(row("Close tab").display(windows), "Win+Shift+W");
+        assert_eq!(row("Close tab").display(windows), "Ctrl+Shift+W");
         let mac = (CommandKey::Super, Desktop::Mac);
         assert_eq!(row("Command palette").display(mac), "Cmd+K");
     }

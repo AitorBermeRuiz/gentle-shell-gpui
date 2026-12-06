@@ -1,7 +1,8 @@
-//! The command key off macOS (Configuration › Keyboard): Ctrl or Super for
+//! The command key on Linux (Configuration › Keyboard): Ctrl or Super for
 //! the app's own shortcuts, saved in the app's `settings.json`
 //! (`gentle_core::command_key::SETTINGS_KEY`), with the desktop whose
-//! reserved Super chords stay on Ctrl.
+//! reserved Super chords stay on Ctrl. ⌘ on a Mac and Ctrl on Windows,
+//! whatever the file says.
 
 use gentle_core::command_key::{CommandKey, Desktop, SETTINGS_KEY};
 use gpui_kit::{App, Global};
@@ -25,16 +26,19 @@ fn this_desktop() -> Desktop {
     }
 }
 
-/// Read the saved choice into a global; before the keymap is bound.
+/// Read the saved choice into a global; before the keymap is bound. Only
+/// Linux reads it: elsewhere the command key is not a choice.
 pub fn init(cx: &mut App) {
-    let key = crate::shared::themes::store_path()
-        .and_then(|path| crate::shared::themes::read_key(&path, SETTINGS_KEY))
-        .map(|value| CommandKey::from_json(&value))
-        .unwrap_or_default();
-    cx.set_global(CommandKeyChoice {
-        key,
-        desktop: this_desktop(),
-    });
+    let desktop = this_desktop();
+    let key = if desktop.chooses_command_key() {
+        crate::shared::themes::store_path()
+            .and_then(|path| crate::shared::themes::read_key(&path, SETTINGS_KEY))
+            .map(|value| CommandKey::from_json(&value))
+            .unwrap_or_default()
+    } else {
+        CommandKey::Ctrl
+    };
+    cx.set_global(CommandKeyChoice { key, desktop });
 }
 
 /// The command key and the desktop, as the keymap binds them. Without
