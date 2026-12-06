@@ -121,9 +121,11 @@ mod tests {
             state_dir(None, Platform::Unix(None), home()),
             Some("/home/me/.local/state/gentle-shell-server".into())
         );
+        // Absolute on the system the test runs on: `/xdg` isn't on Windows.
+        let xdg = if cfg!(windows) { "C:\\xdg" } else { "/xdg" };
         assert_eq!(
-            state_dir(None, Platform::Unix(Some("/xdg".into())), home()),
-            Some("/xdg/gentle-shell-server".into())
+            state_dir(None, Platform::Unix(Some(xdg.into())), home()),
+            Some(PathBuf::from(xdg).join("gentle-shell-server"))
         );
         // A relative XDG folder is ignored, as the spec says.
         assert_eq!(
