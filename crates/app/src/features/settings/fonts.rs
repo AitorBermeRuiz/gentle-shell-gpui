@@ -7,19 +7,20 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use crate::shared::button::ActionButton;
 use gentle_core::fonts::{self, MAX_SIZE, MIN_SIZE};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::SettingsView;
+use super::layout::setting;
 use crate::platform::font_metadata;
 use crate::shared::themes::{self, FontSlot, Fonts};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// `None` is the Default row, shown only with a blank search.
 fn picker_entries(
@@ -208,39 +209,29 @@ pub(super) struct FontsUi {
 
 impl FontsUi {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search fonts…"));
-        let weak = cx.entity().downgrade();
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "settings.appearance.fonts.search"))
+        });
         let applied = cx.global::<themes::Themes>().fonts.clone();
         let texts = FontSlot::ALL.map(|slot| format_size(applied.size(slot)));
         let sizes = texts
             .clone()
             .map(|text| cx.new(|cx| InputState::new(window, cx).default_value(text)));
-        let mut subscriptions = vec![
-            cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
-                if let InputEvent::Change = event
-                    && this.fonts.open.is_some()
-                {
-                    let query = this.fonts.search.read(cx).value().to_string();
-                    // Opening the picker also clears the input programmatically.
-                    if query != this.fonts.query {
-                        this.fonts.query = query;
-                        this.fonts.rebuild_entries();
-                        this.fonts.select_cursor(0);
-                        cx.notify();
-                    }
+        let mut subscriptions = vec![cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
+            if let InputEvent::Change = event
+                && this.fonts.open.is_some()
+            {
+                let query = this.fonts.search.read(cx).value().to_string();
+                // Opening the picker also clears the input programmatically.
+                if query != this.fonts.query {
+                    this.fonts.query = query;
+                    this.fonts.rebuild_entries();
+                    this.fonts.select_cursor(0);
+                    cx.notify();
                 }
-            }),
-            // ↑/↓/Enter/Esc in the open picker beat its focused search field
-            // and the workspace's Esc, which would close the whole screen.
-            cx.intercept_keystrokes(move |event, window, cx| {
-                let consumed = weak
-                    .update(cx, |this, cx| this.fonts_key(&event.keystroke, window, cx))
-                    .unwrap_or(false);
-                if consumed {
-                    cx.stop_propagation();
-                }
-            }),
-        ];
+            }
+        })];
         for (slot, input) in FontSlot::ALL.into_iter().zip(&sizes) {
             subscriptions.push(cx.subscribe_in(
                 input,
@@ -279,6 +270,18 @@ impl FontsUi {
         }
     }
 
+    /// A language chosen later: the picker's search keeps the prompt it was
+    /// made with until it is given the new one.
+    pub(super) fn refresh_placeholder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) {
+        let search = language::text(cx, "settings.appearance.fonts.search");
+        self.search
+            .update(cx, |state, cx| state.set_placeholder(search, window, cx));
+    }
+
     fn rebuild_entries(&mut self) {
         let monospace = match self.open {
             Some(FontSlot::Code | FontSlot::Terminal) => font_metadata::cached_monospace(),
@@ -293,16 +296,22 @@ impl FontsUi {
     }
 }
 
-/// A virtual list as tall as its rows, up to `max`, then scrolling. Inside
-/// a popover, which has no height of its own, a `uniform_list` alone either
-/// collapses to nothing or, sized from its rows, stops at its own cap while
-/// still stretching the popover to every row; the wrapper holds the cap.
-fn fit_rows(list: UniformList, max: Rems) -> Div {
-    v_flex().max_h(max).child(
-        list.with_sizing_behavior(ListSizingBehavior::Infer)
-            .flex_1()
-            .min_h_0(),
-    )
+/// A virtual list as tall as its rows, up to `max`, then scrolling under the
+/// window's scrollbar, tracking `scroll`. Inside a popover, which has no
+/// height of its own, a `uniform_list` alone either collapses to nothing or,
+/// sized from its rows, stops at its own cap while still stretching the
+/// popover to every row; the wrapper holds the cap.
+fn fit_rows(list: UniformList, max: Rems, scroll: &UniformListScrollHandle) -> Div {
+    v_flex()
+        .relative()
+        .max_h(max)
+        .child(
+            list.with_sizing_behavior(ListSizingBehavior::Infer)
+                .track_scroll(scroll)
+                .flex_1()
+                .min_h_0(),
+        )
+        .vertical_scrollbar(scroll)
 }
 
 fn slot_label(slot: FontSlot) -> &'static str {
@@ -314,10 +323,10 @@ fn slot_label(slot: FontSlot) -> &'static str {
 }
 
 /// What the Default entry says for `slot`.
-fn default_label(slot: FontSlot) -> &'static str {
+fn default_label(slot: FontSlot, cx: &App) -> String {
     match slot {
-        FontSlot::Terminal => "Same as code font",
-        _ => "Default",
+        FontSlot::Terminal => language::text(cx, "settings.appearance.fonts.same_as_code"),
+        _ => language::text(cx, "settings.appearance.fonts.default"),
     }
 }
 
@@ -383,7 +392,7 @@ impl SettingsView {
     }
 
     /// ↑/↓/Enter/Esc while a fonts picker is open.
-    fn fonts_key(
+    pub(super) fn fonts_key(
         &mut self,
         keystroke: &Keystroke,
         window: &mut Window,
@@ -561,18 +570,24 @@ impl SettingsView {
         FontSlot::ALL
             .into_iter()
             .map(|slot| {
-                h_flex()
-                    .pb_2()
-                    .gap_3()
-                    .child(
-                        div()
-                            .w(rems(120. / 16.))
-                            .text_sm()
-                            .text_color(ui::muted())
-                            .child(slot_label(slot)),
-                    )
-                    .child(div().flex_1().min_w_0().child(self.font_picker(slot, cx)))
-                    .child(self.size_field(slot))
+                let name = language::text(
+                    cx,
+                    match slot {
+                        FontSlot::Interface => "settings.appearance.fonts.interface",
+                        FontSlot::Code => "settings.appearance.fonts.code",
+                        FontSlot::Terminal => "settings.appearance.fonts.terminal",
+                    },
+                );
+                setting(
+                    name,
+                    None,
+                    h_flex()
+                        .w(rems(340. / 16.))
+                        .max_w_full()
+                        .gap_3()
+                        .child(div().flex_1().min_w_0().child(self.font_picker(slot, cx)))
+                        .child(self.size_field(slot)),
+                )
             })
             .collect()
     }
@@ -581,25 +596,34 @@ impl SettingsView {
     /// has no size of its own (Interface size, the zoom, sets it), so its row
     /// keeps the column empty to line the pickers up.
     fn size_field(&self, slot: FontSlot) -> Div {
-        let column = h_flex()
-            .w(rems(72. / 16.))
-            .flex_shrink_0()
-            .gap_1()
-            .items_center();
+        let column = h_flex().w(rems(80. / 16.)).flex_shrink_0().items_center();
         if !slot.has_size() {
             return column;
         }
         let input = &self.fonts.sizes[slot_index(slot)];
         let invalid = parse_size(&self.fonts.texts[slot_index(slot)]) == SizeInput::Invalid;
-        column
-            .child(
-                div()
-                    .w(rems(48. / 16.))
-                    .rounded_md()
-                    .when(invalid, |d| d.border_1().border_color(ui::danger()))
-                    .child(Input::new(input).small()),
+        // The unit sits inside the field, so the digits keep its width.
+        column.child(
+            super::layout::field(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(rems(28. / 16.))
+                            .child(Input::new(input).appearance(false).small()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(ui::faint())
+                            .child("px"),
+                    ),
+                invalid,
             )
-            .child(div().text_xs().text_color(ui::muted()).child("px"))
+            .px_2(),
+        )
     }
 
     fn font_picker(&self, slot: FontSlot, cx: &mut Context<Self>) -> impl IntoElement {
@@ -610,18 +634,12 @@ impl SettingsView {
             .fonts
             .get(slot)
             .map(|f| f.to_string());
-        let label = current
-            .clone()
-            .unwrap_or_else(|| default_label(slot).to_string());
-        let trigger = Button::new(SharedString::from(format!("font-{}", slot.key())))
+        let label = current.clone().unwrap_or_else(|| default_label(slot, cx));
+        let trigger = ActionButton::new(SharedString::from(format!("font-{}", slot.key())))
             .small()
-            .ghost()
+            .w_full()
             .label(label)
-            .text_color(if current.is_some() {
-                ui::fg()
-            } else {
-                ui::muted()
-            })
+            .muted(current.is_none())
             .dropdown_caret(true);
         // Share the cached entries with the popover without copying the list.
         let entries = if open {
@@ -648,6 +666,7 @@ impl SettingsView {
             .content(move |_, _, cx| {
                 let entries_for_list = entries.clone();
                 let current_for_list = current.clone();
+                let default_title: SharedString = default_label(slot, cx).into();
                 let weak_for_list = weak.clone();
                 let cursor_for_list = cursor;
                 let slot_for_list = slot;
@@ -665,7 +684,7 @@ impl SettingsView {
                                 let chosen = entry == current_for_list;
                                 let title: SharedString = match &entry {
                                     Some(name) => name.clone().into(),
-                                    None => default_label(slot_for_list).into(),
+                                    None => default_title.clone(),
                                 };
                                 let family = entry.clone();
                                 let hover_weak = weak_for_list.clone();
@@ -716,9 +735,8 @@ impl SettingsView {
                     },
                 )
                 .px(rems(6. / 16.))
-                .pb(rems(6. / 16.))
-                .track_scroll(&scroll);
-                let list = fit_rows(list, rems(320. / 16.));
+                .pb(rems(6. / 16.));
+                let list = fit_rows(list, rems(320. / 16.), &scroll);
 
                 let list = if entries.is_empty() || entries.as_ref() == [None] {
                     v_flex()
@@ -730,7 +748,7 @@ impl SettingsView {
                                 .py_1p5()
                                 .text_xs()
                                 .text_color(ui::faint())
-                                .child("No installed font matches."),
+                                .child(language::text(cx, "settings.appearance.fonts.no_match")),
                         )
                         .into_any_element()
                 } else {
@@ -762,12 +780,13 @@ mod tests {
     };
     use crate::shared::themes::Fonts;
     use crate::shared::ui;
+    use gpui_kit::component::scroll::{ScrollbarHandle as _, ScrollbarMode};
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
-    use gpui_kit::component::v_flex;
+    use gpui_kit::component::{Theme, v_flex};
     use gpui_kit::{
-        Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-        Styled as _, TestAppContext, VisualTestContext, Window, anchored, div, px, rems,
-        uniform_list,
+        Context, InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _,
+        Pixels, Render, Styled as _, TestAppContext, UniformListScrollHandle, VisualTestContext,
+        Window, anchored, div, point, px, rems, uniform_list,
     };
 
     fn texts(fonts: &Fonts) -> [String; 3] {
@@ -919,7 +938,7 @@ mod tests {
 
     /// A popover-like host: a content-sized column, positioned like the
     /// popover, with a header and the font list of `rows` 28 px rows.
-    struct ListHost(usize);
+    struct ListHost(usize, UniformListScrollHandle);
 
     impl Render for ListHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -935,15 +954,32 @@ mod tests {
                         .w(px(360.))
                         .debug_selector(|| "popover".into())
                         .child(div().h(px(30.)))
-                        .child(fit_rows(list, rems(20.)).debug_selector(|| "list".into())),
+                        .child(fit_rows(list, rems(20.), &self.1).debug_selector(|| "list".into())),
                 ),
             )
         }
     }
 
-    fn heights(rows: usize, cx: &mut TestAppContext) -> (Pixels, Pixels) {
-        let (_, cx) = cx.add_window_view(|_, _| ListHost(rows));
+    fn open(
+        rows: usize,
+        cx: &mut TestAppContext,
+    ) -> (UniformListScrollHandle, &mut VisualTestContext) {
+        let scroll = UniformListScrollHandle::new();
+        let host = scroll.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| ListHost(rows, host));
+        draw(cx);
+        (scroll, cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
         cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    fn heights(rows: usize, cx: &mut TestAppContext) -> (Pixels, Pixels) {
+        let (_, cx) = open(rows, cx);
         let height = |cx: &mut VisualTestContext, selector| {
             cx.debug_bounds(selector).expect("drawn").size.height
         };
@@ -952,11 +988,31 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_font_list_fits_its_rows_up_to_the_cap(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
         // Two rows: the list shows both, and the popover hugs them.
         assert_eq!(heights(2, cx), (px(62.), px(92.)));
         // Many rows: the list stops at 320 px and so does the popover,
         // instead of growing to every row.
         assert_eq!(heights(200, cx), (px(320.), px(350.)));
+    }
+
+    /// Past its cap the list shows the scrollbar: a press near the bottom of
+    /// its track scrolls the rows.
+    #[gpui_kit::test]
+    fn the_font_list_scrolls_from_its_scrollbar(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+        });
+        let (scroll, cx) = open(200, cx);
+        assert_eq!(scroll.offset().y, px(0.));
+        let list = cx.debug_bounds("list").expect("drawn");
+        let at = point(list.right() - px(6.), list.bottom() - px(8.));
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        draw(cx);
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert!(scroll.offset().y < px(0.), "{:?}", scroll.offset());
     }
 
     #[test]
@@ -966,5 +1022,55 @@ mod tests {
         let rows = picker_entries(&names, "ari", Some(&monospace));
         assert_eq!(rows, [Some("Arial".into())]);
         assert!(picker_entries(&names, "zzz", Some(&monospace)).is_empty());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod capture_tests {
+    use super::FontSlot;
+    use gpui_kit::{TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn floating_terminal_enter_does_not_choose_a_configuration_font(cx: &mut TestAppContext) {
+        use crate::features::workspace::{isolated_with_shell, settings_capture_window};
+        if isolated_with_shell(
+            "features::settings::fonts::capture_tests::floating_terminal_enter_does_not_choose_a_configuration_font",
+            true,
+        ) {
+            return;
+        }
+        let (settings, mut cx) = settings_capture_window(cx);
+        cx.update(|window, cx| {
+            settings.update(cx, |s, cx| {
+                s.navigate_to(
+                    crate::features::settings::SettingsPage::AppearanceTypography,
+                    cx,
+                );
+                s.set_fonts_menu(Some(FontSlot::Interface), window, cx);
+            });
+            let _ = window.draw(cx);
+        });
+        let picker =
+            |cx: &VisualTestContext| settings.read_with(cx, |s, _| (s.fonts.open, s.fonts.cursor));
+        let before = picker(&cx);
+        assert_eq!(before.0, Some(FontSlot::Interface));
+        cx.simulate_keystrokes("ctrl-`");
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert!(
+            cx.debug_bounds("floating-terminal").is_some(),
+            "float opens over font picker"
+        );
+        assert_eq!(picker(&cx), before, "picker still open after focus moved");
+        for key in ["down", "up", "enter", "escape"] {
+            cx.simulate_keystrokes(key);
+            assert_eq!(picker(&cx), before, "{key} changed the underlying picker");
+        }
+        cx.simulate_keystrokes("ctrl-` escape");
+        assert!(
+            picker(&cx).0.is_none(),
+            "Escape closes picker again after hiding"
+        );
     }
 }

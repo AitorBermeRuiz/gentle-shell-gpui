@@ -4,6 +4,7 @@
 
 use super::tab_panel::{MultiTabMenu, TabMenu, keyed_menu_item};
 use super::*;
+use crate::shared::language;
 
 /// A context menu built and positioned by the workspace. Kept here instead
 /// of gpui-kit's `ContextMenu` so the workspace knows when any menu is open.
@@ -117,16 +118,16 @@ impl Workspace {
         self.open_owned_menu(
             "workspace-add-menu",
             position,
-            move |menu, window, _| {
+            move |menu, window, cx| {
                 let mut menu = menu.min_w(rems(160. / 16.).to_pixels(window.rem_size()));
-                for (kind, label) in [
-                    (PaneKind::Agent, "New agent"),
-                    (PaneKind::Terminal, "New terminal"),
+                for (kind, key) in [
+                    (PaneKind::Agent, "workspace.menu.new_agent"),
+                    (PaneKind::Terminal, "workspace.menu.new_terminal"),
                 ] {
                     let weak = weak.clone();
                     let name = name.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(label)
+                        PopupMenuItem::new(language::text(cx, key))
                             .icon(Icon::new(kind.icon()))
                             .on_click(move |_, window, cx| {
                                 let name = name.clone();
@@ -186,7 +187,7 @@ impl Workspace {
         source: WorkspaceMenuSource,
         can_delete: bool,
         window: &Window,
-        _cx: &mut Context<PopupMenu>,
+        cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
         let rename = weak.clone();
         let badge = weak.clone();
@@ -198,7 +199,7 @@ impl Workspace {
         let delete = weak;
         menu.min_w(rems(220. / 16.).to_pixels(window.rem_size()))
             .item(
-                PopupMenuItem::new("Rename")
+                PopupMenuItem::new(language::text(cx, "workspace.menu.rename"))
                     .icon(Icon::new(IconName::Pencil))
                     .on_click(move |_, window, cx| {
                         let _ = rename.update(cx, |this, cx| {
@@ -207,7 +208,7 @@ impl Workspace {
                     }),
             )
             .item(
-                PopupMenuItem::new("Badge…")
+                PopupMenuItem::new(language::text(cx, "workspace.menu.badge"))
                     .icon(Icon::new(IconName::Palette))
                     .on_click(move |_, window, cx| {
                         let _ = badge.update(cx, |this, cx| {
@@ -220,7 +221,7 @@ impl Workspace {
             )
             .separator()
             .item(
-                PopupMenuItem::new("New agent tab")
+                PopupMenuItem::new(language::text(cx, "workspace.menu.new_agent_tab"))
                     .icon(Icon::new(IconName::Bot))
                     .on_click(move |_, window, cx| {
                         let _ = agent.update(cx, |this, cx| {
@@ -233,7 +234,7 @@ impl Workspace {
                     }),
             )
             .item(
-                PopupMenuItem::new("New terminal tab")
+                PopupMenuItem::new(language::text(cx, "workspace.menu.new_terminal_tab"))
                     .icon(Icon::new(IconName::SquareTerminal))
                     .on_click(move |_, window, cx| {
                         let _ = terminal.update(cx, |this, cx| {
@@ -246,7 +247,7 @@ impl Workspace {
                     }),
             )
             .item(
-                PopupMenuItem::new("New canvas tab")
+                PopupMenuItem::new(language::text(cx, "workspace.menu.new_canvas_tab"))
                     .icon(Icon::new(IconName::PenTool))
                     .on_click(move |_, window, cx| {
                         let _ = canvas.update(cx, |this, cx| {
@@ -259,7 +260,7 @@ impl Workspace {
                     }),
             )
             .item(
-                PopupMenuItem::new("New tower tab")
+                PopupMenuItem::new(language::text(cx, "workspace.menu.new_tower_tab"))
                     .icon(Icon::new(IconName::Building2))
                     .on_click(move |_, window, cx| {
                         let _ = tower.update(cx, |this, cx| {
@@ -276,7 +277,7 @@ impl Workspace {
             )
             .separator()
             .item(
-                PopupMenuItem::new("New workspace")
+                PopupMenuItem::new(language::text(cx, "workspace.menu.new_workspace"))
                     .icon(Icon::new(IconName::FolderPlus))
                     .on_click(move |_, window, cx| {
                         let _ = new_space
@@ -285,7 +286,7 @@ impl Workspace {
             )
             .separator()
             .item(
-                PopupMenuItem::new("Delete")
+                PopupMenuItem::new(language::text(cx, "workspace.menu.delete"))
                     .icon(Icon::new(IconName::Trash))
                     .disabled(!can_delete)
                     .on_click(move |_, window, cx| {
@@ -321,7 +322,7 @@ impl Workspace {
             self.open_owned_menu(
                 "tab-menu",
                 position,
-                move |menu, _, _cx| Self::multi_tab_actions_menu(menu, weak, selection),
+                move |menu, _, cx| Self::multi_tab_actions_menu(menu, weak, selection, cx),
                 window,
                 cx,
             );
@@ -329,7 +330,7 @@ impl Workspace {
             self.open_owned_menu(
                 "tab-menu",
                 position,
-                move |menu, _, _cx| Self::tab_actions_menu(menu, weak, tab),
+                move |menu, _, cx| Self::tab_actions_menu(menu, weak, tab, cx),
                 window,
                 cx,
             );
@@ -415,7 +416,7 @@ impl Workspace {
         self.open_owned_menu(
             "workspace-selector",
             position,
-            move |mut menu, _, _| {
+            move |mut menu, _, cx| {
                 for (index, name) in names {
                     let weak = workspace.clone();
                     menu = menu.item(
@@ -429,15 +430,18 @@ impl Workspace {
                 }
                 let weak = workspace.clone();
                 menu = menu.item(
-                    keyed_menu_item("Search workspaces…", &OpenWorkspaces).on_click(
-                        move |_, window, cx| {
-                            let _ =
-                                weak.update(cx, |ws, cx| ws.open_workspace_switcher(window, cx));
-                        },
-                    ),
+                    keyed_menu_item(
+                        language::text(cx, "workspace.selector.search"),
+                        &OpenWorkspaces,
+                    )
+                    .on_click(move |_, window, cx| {
+                        let _ = weak.update(cx, |ws, cx| ws.open_workspace_switcher(window, cx));
+                    }),
                 );
                 if !machines.is_empty() {
-                    menu = menu.separator().label("Machines");
+                    menu = menu
+                        .separator()
+                        .label(language::text(cx, "workspace.machines.section"));
                 }
                 for (fingerprint, name, connected, sessions) in machines {
                     let weak = workspace.clone();
@@ -480,17 +484,20 @@ impl Workspace {
                     if connected {
                         let weak = workspace.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(format!("New session on {name}…"))
-                                .icon(Icon::new(IconName::Plus))
-                                .on_click(move |_, window, cx| {
-                                    let _ = weak.update(cx, |ws, cx| {
-                                        ws.open_remote_explorer(fingerprint.clone(), window, cx)
-                                    });
-                                }),
+                            PopupMenuItem::new(
+                                language::text(cx, "workspace.machines.new_session_on")
+                                    .replace("{}", &name),
+                            )
+                            .icon(Icon::new(IconName::Plus))
+                            .on_click(move |_, window, cx| {
+                                let _ = weak.update(cx, |ws, cx| {
+                                    ws.open_remote_explorer(fingerprint.clone(), window, cx)
+                                });
+                            }),
                         );
                     }
                 }
-                Self::tab_placement_menu(menu.separator(), layout, compact, workspace)
+                Self::tab_placement_menu(menu.separator(), layout, compact, workspace, cx)
             },
             window,
             cx,
@@ -510,7 +517,7 @@ impl Workspace {
         self.open_owned_menu(
             "workspace-empty-area",
             position,
-            move |menu, _, _cx| Self::empty_area_menu(menu, weak, layout, compact),
+            move |menu, _, cx| Self::empty_area_menu(menu, weak, layout, compact, cx),
             window,
             cx,
         );

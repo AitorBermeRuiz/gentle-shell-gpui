@@ -7,6 +7,7 @@ use crate::features::terminal::TerminalView;
 use gentle_core::quit::Running;
 
 use super::*;
+use crate::shared::language;
 
 /// The question is up: another ⌘Q doesn't stack a second one.
 struct Asking(bool);
@@ -17,6 +18,13 @@ impl Workspace {
     /// What quitting now would interrupt or lose, in every workspace.
     fn running_work(&self, cx: &App) -> Running {
         let mut running = Running::default();
+        if self
+            .floating_terminal
+            .as_ref()
+            .is_some_and(|float| float.view.read(cx).running_command())
+        {
+            running.terminals += 1;
+        }
         for (id, pane) in &self.panes {
             if pane
                 .item
@@ -72,11 +80,11 @@ impl Workspace {
             return false;
         }
         cx.set_global(Asking(true));
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             alert
-                .title("Quit Gentle Shell?")
+                .title(language::text(cx, "workspace.quit.title"))
                 .description(description.clone())
-                .ok_text("Quit anyway")
+                .ok_text(language::text(cx, "workspace.quit.ok"))
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(|_, _, cx| {

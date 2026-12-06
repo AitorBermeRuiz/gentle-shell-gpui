@@ -12,6 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::SessionView;
+use crate::shared::language;
 use crate::shared::ui;
 use gentle_core::scroll;
 
@@ -478,7 +479,10 @@ impl SessionView {
                         .text_color(ui::muted())
                         .cursor_pointer()
                         .hover(|s| s.text_color(ui::fg()).bg(ui::surface_hover()))
-                        .tooltip(|window, cx| Tooltip::new("Latest output").build(window, cx))
+                        .tooltip(|window, cx| {
+                            Tooltip::new(language::text(cx, "session.rail.latest_output"))
+                                .build(window, cx)
+                        })
                         .on_click(cx.listener(|this, _, _, cx| this.start_glide(Target::End, cx)))
                         .child(Icon::new(IconName::ArrowDown).small()),
                 )

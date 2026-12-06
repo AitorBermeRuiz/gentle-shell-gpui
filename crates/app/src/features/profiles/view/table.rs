@@ -1,18 +1,19 @@
 //! The selected profile: its scope card, the notes the screen must show and
 //! the route table.
 
+use crate::shared::button::ActionButton;
 use gentle_core::profiles::{
     ORCHESTRATOR, OrchestratorMode, PinRead, format_selection, is_review_role, pin_notes,
     unmatched_notes,
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::profiles::{ALL_ROW, ProfilesView};
+use crate::shared::language;
 use crate::shared::ui;
 
 use super::{EFFORT_W, TIER_W, route_cells, route_columns, route_name_column};
@@ -20,13 +21,24 @@ use super::{EFFORT_W, TIER_W, route_cells, route_columns, route_name_column};
 impl ProfilesView {
     fn render_row(&self, key: &str, cx: &mut Context<Self>) -> AnyElement {
         let (label, hint) = match key {
-            ORCHESTRATOR => ("orchestrator".to_string(), Some("settings.json")),
-            ALL_ROW => ("every agent".to_string(), Some("sets all rows")),
-            k if is_review_role(k) => (k.to_string(), Some("review role")),
+            ORCHESTRATOR => (
+                language::text(cx, "profiles.row.orchestrator"),
+                Some("settings.json".to_string()),
+            ),
+            ALL_ROW => (
+                language::text(cx, "profiles.row.every_agent"),
+                Some(language::text(cx, "profiles.row.sets_all")),
+            ),
+            k if is_review_role(k) => (
+                k.to_string(),
+                Some(language::text(cx, "profiles.row.review_role")),
+            ),
             k => (k.to_string(), None),
         };
         let custom = self.custom_target.as_deref() == Some(key);
         let row = v_flex()
+            // An id, so the row lights up as the pointer enters it.
+            .id(SharedString::from(format!("route-row-{key}")))
             .rounded_lg()
             .hover(|s| s.bg(ui::surface_hover()))
             .when(custom, |d| d.bg(ui::raised()))
@@ -80,20 +92,19 @@ impl ProfilesView {
                                 .child(Input::new(&self.custom_input).appearance(false).small()),
                         )
                         .child(
-                            Button::new("custom-apply")
+                            ActionButton::new("custom-apply")
                                 .small()
                                 .outline()
                                 .icon(Icon::new(IconName::Check))
-                                .label("Set")
+                                .label(language::text(cx, "profiles.row.set"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.submit_custom(window, cx)
                                 })),
                         )
                         .child(
-                            Button::new("custom-cancel")
+                            ActionButton::new("custom-cancel")
                                 .small()
-                                .ghost()
-                                .label("Cancel")
+                                .label(language::text(cx, "profiles.cancel"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.custom_target = None;
                                     cx.notify();
@@ -108,19 +119,20 @@ impl ProfilesView {
     /// when the chosen one is not saved yet.
     fn workflow_option(
         &self,
+        cx: &App,
         id: String,
         label: &'static str,
         tooltip: &'static str,
         on: bool,
         edited: bool,
-    ) -> Button {
-        Button::new(SharedString::from(id))
+    ) -> ActionButton {
+        ActionButton::new(SharedString::from(id))
             .xsmall()
             .when(on, |b| b.outline().selected(true))
             .when(!on, |b| b.ghost())
             .when(on && edited, |b| b.text_color(ui::warning()))
-            .label(label)
-            .tooltip(tooltip)
+            .label(language::text(cx, label))
+            .tooltip(language::text(cx, tooltip))
             .disabled(self.busy)
     }
 
@@ -130,6 +142,7 @@ impl ProfilesView {
         let edited = self.draft_mode != self.stored_mode;
         let option = |mode: OrchestratorMode, label: &'static str, tooltip: &'static str| {
             self.workflow_option(
+                cx,
                 format!("mode-{}", mode.as_str()),
                 label,
                 tooltip,
@@ -143,19 +156,19 @@ impl ProfilesView {
         };
         let organic = option(
             OrchestratorMode::Organic,
-            "Organic",
-            "The orchestrator may implement small changes itself",
+            "profiles.mode.organic",
+            "profiles.mode.organic_tip",
         );
         let delegation = option(
             OrchestratorMode::FullDelegation,
-            "Full delegation",
-            "The orchestrator never implements: every change goes to a bounded writer",
+            "profiles.mode.full_delegation",
+            "profiles.mode.full_delegation_tip",
         );
         h_flex()
             .gap_2()
             .text_xs()
             .text_color(ui::muted())
-            .child("Orchestrator")
+            .child(language::text(cx, "profiles.mode.label"))
             .child(organic)
             .child(delegation)
     }
@@ -166,6 +179,7 @@ impl ProfilesView {
         let edited = self.draft_controlled != self.stored_controlled;
         let option = |enabled: bool, label: &'static str, tooltip: &'static str| {
             self.workflow_option(
+                cx,
                 format!("controlled-{label}"),
                 label,
                 tooltip,
@@ -177,48 +191,62 @@ impl ProfilesView {
                 cx.notify();
             }))
         };
-        let off = option(false, "Off", "No extra authoring rules");
-        let on = option(
-            true,
-            "On",
-            "Adds rules against unrequested machinery: to the orchestrator in Organic mode, and to writer and verify agents",
+        let off = option(
+            false,
+            "profiles.controlled.off",
+            "profiles.controlled.off_tip",
         );
+        let on = option(true, "profiles.controlled.on", "profiles.controlled.on_tip");
         h_flex()
             .gap_2()
             .text_xs()
             .text_color(ui::muted())
-            .child("Controlled Engineering")
+            .child(language::text(cx, "profiles.controlled.label"))
             .child(off)
             .child(on)
     }
 
     fn render_scope(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self.selected.clone().unwrap_or_default();
-        let mut parts: Vec<(&str, Hsla)> = Vec::new();
+        let mut parts: Vec<(String, Hsla)> = Vec::new();
         if self.in_session.as_deref() == Some(name.as_str()) {
-            parts.push(("Used in this session", ui::success()));
+            parts.push((
+                language::text(cx, "profiles.scope.used_in_session"),
+                ui::success(),
+            ));
         }
         if self.file.active.as_deref() == Some(name.as_str()) {
-            parts.push(("Default for new sessions", ui::accent()));
+            parts.push((
+                language::text(cx, "profiles.scope.default_new_sessions"),
+                ui::accent(),
+            ));
         }
         if self.pin_winner().as_deref() == Some(name.as_str()) {
-            parts.push(("Used in this repo", ui::warning()));
+            parts.push((
+                language::text(cx, "profiles.scope.used_in_repo"),
+                ui::warning(),
+            ));
         }
         let default_line = match &self.file.active {
-            Some(active) => format!("Global default: {active}"),
-            None => "No global default profile".into(),
+            Some(active) => format!(
+                "{} {active}",
+                language::text(cx, "profiles.scope.global_default_prefix")
+            ),
+            None => language::text(cx, "profiles.scope.no_global_default"),
         };
         let pin_line = match &self.pin {
-            None => "Repo pin: none (not inside a Git worktree)".to_string(),
+            None => language::text(cx, "profiles.scope.no_pin"),
             Some(status) => {
                 let layer = |read: &PinRead| match read {
-                    PinRead::Missing => "none".to_string(),
-                    PinRead::Invalid => "invalid file".to_string(),
+                    PinRead::Missing => language::text(cx, "profiles.scope.layer_none"),
+                    PinRead::Invalid => language::text(cx, "profiles.scope.layer_invalid"),
                     PinRead::Valid(p) => p.clone(),
                 };
                 format!(
-                    "Repo pin: local {} · declaration {}",
+                    "{}{}{}{}",
+                    language::text(cx, "profiles.scope.pin_prefix"),
                     layer(&status.local),
+                    language::text(cx, "profiles.scope.pin_mid"),
                     layer(&status.repo)
                 )
             }
@@ -244,7 +272,7 @@ impl ProfilesView {
                             div()
                                 .text_xs()
                                 .text_color(ui::muted())
-                                .child("Not in use. Pick a button below to use it."),
+                                .child(language::text(cx, "profiles.scope.no_parts")),
                         )
                     })
                     .children(parts.into_iter().map(|(part, color)| ui::chip(part, color))),
@@ -293,15 +321,17 @@ impl ProfilesView {
                 h_flex()
                     .px_1()
                     .gap_2()
-                    .child(ui::section_label("Routes"))
+                    .child(ui::section_label(language::text(
+                        cx,
+                        "profiles.table.routes",
+                    )))
                     .child(div().flex_1())
                     .child(
-                        Button::new("all-fast")
+                        ActionButton::new("all-fast")
                             .small()
-                            .ghost()
                             .icon(Icon::new(IconName::Zap))
-                            .label("All Fast")
-                            .tooltip("Set every compatible OpenAI route to Fast (draft only)")
+                            .label(language::text(cx, "profiles.table.all_fast"))
+                            .tooltip(language::text(cx, "profiles.table.all_fast_tip"))
                             .disabled(self.busy)
                             .on_click(cx.listener(|this, _, _, cx| this.all_fast(cx))),
                     ),
@@ -315,23 +345,33 @@ impl ProfilesView {
                             .px_2()
                             .pt_1p5()
                             .pb_1()
-                            .child(route_name_column().child(ui::section_label("Route")))
+                            .child(route_name_column().child(ui::section_label(language::text(
+                                cx,
+                                "profiles.table.route",
+                            ))))
                             .child(
                                 route_cells()
-                                    .child(div().flex_1().min_w_0().px_1().child(ui::section_label("Model")))
+                                    .child(div().flex_1().min_w_0().px_1().child(
+                                        ui::section_label(language::text(
+                                            cx,
+                                            "profiles.table.model",
+                                        )),
+                                    ))
                                     .child(
-                                        div()
-                                            .w(rems(EFFORT_W / 16.))
-                                            .flex_shrink_0()
-                                            .px_1()
-                                            .child(ui::section_label("Effort")),
+                                        div().w(rems(EFFORT_W / 16.)).flex_shrink_0().px_1().child(
+                                            ui::section_label(language::text(
+                                                cx,
+                                                "profiles.table.effort",
+                                            )),
+                                        ),
                                     )
                                     .child(
-                                        div()
-                                            .w(rems(TIER_W / 16.))
-                                            .flex_shrink_0()
-                                            .px_1()
-                                            .child(ui::section_label("Tier")),
+                                        div().w(rems(TIER_W / 16.)).flex_shrink_0().px_1().child(
+                                            ui::section_label(language::text(
+                                                cx,
+                                                "profiles.table.tier",
+                                            )),
+                                        ),
                                     ),
                             ),
                     )
@@ -344,7 +384,10 @@ impl ProfilesView {
                                     .px_2()
                                     .pt_0p5()
                                     .gap_2()
-                                    .child(ui::section_label("Agents"))
+                                    .child(ui::section_label(language::text(
+                                        cx,
+                                        "profiles.table.agents",
+                                    )))
                                     .child(
                                         div()
                                             .text_xs()
@@ -361,8 +404,13 @@ impl ProfilesView {
                     .text_xs()
                     .text_color(ui::faint())
                     .child(format!(
-                        "Pi default orchestrator now: {}. Fast applies only to openai / openai-codex GPT-5.6 / 6 / 6.1 models; the selector is a request, not a billing guarantee.",
-                        orchestrator_now.map_or_else(|| "not set".to_string(), |e| format_selection(Some(&e)))
+                        "{} {}{}",
+                        language::text(cx, "profiles.table.pi_default_prefix"),
+                        orchestrator_now.map_or_else(
+                            || language::text(cx, "profiles.table.not_set"),
+                            |e| { format_selection(Some(&e)) }
+                        ),
+                        language::text(cx, "profiles.table.notes_suffix")
                     )),
             )
     }

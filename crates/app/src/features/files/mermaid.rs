@@ -5,6 +5,7 @@
 //! it is drawn (off the UI thread), and stays source with the error under it
 //! when it can't be.
 
+use crate::shared::button::ActionButton;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write as _;
@@ -14,7 +15,6 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use gentle_core::markdown::mermaid_blocks;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::{
@@ -22,6 +22,7 @@ use gpui_kit::{
     IntoElement as _, ParentElement as _, SharedUri, Styled as _, Task, div,
 };
 
+use crate::features::setup::Words;
 use crate::shared::ui;
 
 /// How a document's images name a drawn diagram: `mermaid:<key>`.
@@ -120,8 +121,8 @@ pub fn banner(blocks: usize, id: impl Into<ElementId>, cx: &App) -> Option<Div> 
             })
             .child(div().flex_1().min_w_0().child(line))
             .children(action.map(|label| {
-                Button::new(id)
-                    .ghost()
+                ActionButton::new(id)
+                    .primary()
                     .xsmall()
                     .label(label)
                     .on_click(|_, _, cx| install(cx))
@@ -139,12 +140,16 @@ pub fn install(cx: &mut App) {
         cx.update_global::<RendererState, _>(|state, _| state.renderer = renderer);
     };
     set(Renderer::Installing("Starting the download…".into()), cx);
+    let words = Words::read(cx);
     let (tx, rx) = async_channel::unbounded::<String>();
     let task = cx.spawn(async move |cx| {
         let work = cx.background_executor().spawn(async move {
-            crate::features::setup::install_diagram_renderer(&move |line| {
-                let _ = tx.try_send(line);
-            })
+            crate::features::setup::install_diagram_renderer(
+                &move |line| {
+                    let _ = tx.try_send(line);
+                },
+                &words,
+            )
         });
         while let Ok(line) = rx.recv().await {
             let line = line.trim().to_string();

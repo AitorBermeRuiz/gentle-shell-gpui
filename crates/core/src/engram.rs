@@ -124,8 +124,61 @@ pub fn parse_sections(content: &str) -> Option<Vec<ContentSection>> {
 fn push_section(out: &mut Vec<ContentSection>, kind: SectionKind, lines: &[&str]) {
     let body = lines.join("\n").trim().to_string();
     if !body.is_empty() {
-        out.push(ContentSection { kind, body });
+        out.push(ContentSection {
+            kind,
+            body: separate_topic_labels(body),
+        });
     }
+}
+
+/// Give bold topic labels their own paragraph in the reader, without changing
+/// the stored Markdown. Only direct children of prose paragraphs qualify;
+/// lists, quotations, links and code keep their original structure.
+fn separate_topic_labels(body: String) -> String {
+    use markdown::mdast::Node;
+
+    if !(body.contains("**") || body.contains("__")) || !body.contains(':') {
+        return body;
+    }
+    let Ok(Node::Root(root)) = markdown::to_mdast(&body, &markdown::ParseOptions::gfm()) else {
+        return body;
+    };
+    let mut formatted = String::new();
+    let mut copied = 0;
+    for block in root.children {
+        let Node::Paragraph(paragraph) = block else {
+            continue;
+        };
+        for pair in paragraph.children.windows(2) {
+            let [previous, Node::Strong(label)] = pair else {
+                continue;
+            };
+            let (Some(pos), [Node::Text(text)]) = (&label.position, label.children.as_slice())
+            else {
+                continue;
+            };
+            let before = &body[copied..pos.start.offset];
+            let after = &body[pos.end.offset..];
+            let value = if text.value.ends_with(':') {
+                Some(after)
+            } else {
+                after.strip_prefix(':')
+            };
+            if !matches!(previous, Node::Break(_))
+                && before.ends_with(char::is_whitespace)
+                && value.is_some_and(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+            {
+                formatted.push_str(before.trim_end());
+                formatted.push_str("\n\n");
+                copied = pos.start.offset;
+            }
+        }
+    }
+    if copied == 0 {
+        return body;
+    }
+    formatted.push_str(&body[copied..]);
+    formatted
 }
 
 fn parse_section_header(line: &str) -> Option<(SectionKind, &str)> {
@@ -178,12 +231,92 @@ pub fn status_target(status: &str) -> Option<MemoryTarget> {
     })
 }
 
+/// The interface-text key for the state words gentle-engram writes in its
+/// status (`ready`, `✓ saved #42`, `✓ 3 results`) and the part the text
+/// takes at its `{}` (`42`, `3`; empty for `ready`), for showing the state in
+/// the interface language. `None` for a state this does not know: the status
+/// is shown as sent.
+pub fn state_text(state: &str) -> Option<(&'static str, &str)> {
+    let state = state.trim();
+    if state == "ready" {
+        return Some(("session.activity.memory_state.ready", ""));
+    }
+    let done = state.strip_prefix("✓ ")?;
+    for (verb, key) in [
+        ("saved #", "session.activity.memory_state.saved"),
+        ("updated #", "session.activity.memory_state.updated"),
+        ("observation #", "session.activity.memory_state.observation"),
+        ("reviewed #", "session.activity.memory_state.reviewed"),
+        ("deleted #", "session.activity.memory_state.deleted"),
+        ("prompt #", "session.activity.memory_state.prompt"),
+    ] {
+        if let Some(id) = done.strip_prefix(verb) {
+            return Some((key, id));
+        }
+    }
+    let count = done.strip_suffix(" results")?;
+    count
+        .parse::<u32>()
+        .ok()
+        .map(|_| ("session.activity.memory_state.results", count))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         ContentSection, MemoryTarget, SectionKind, encode, parse_observations, parse_sections,
-        recent_page, status_target,
+        recent_page, state_text, status_target,
     };
+
+    #[test]
+    fn known_states_map_to_text_keys_with_what_follows_the_word() {
+        assert_eq!(
+            state_text("ready"),
+            Some(("session.activity.memory_state.ready", ""))
+        );
+        assert_eq!(
+            state_text("✓ saved #42"),
+            Some(("session.activity.memory_state.saved", "42"))
+        );
+        assert_eq!(
+            state_text("✓ 3 results"),
+            Some(("session.activity.memory_state.results", "3"))
+        );
+        assert_eq!(
+            state_text("✓ saved #"),
+            Some(("session.activity.memory_state.saved", ""))
+        );
+        assert_eq!(state_text("starting"), None);
+    }
+
+    /// Each state word has its text in both languages, and English text
+    /// rebuilds the state exactly as gentle-engram sent it.
+    #[test]
+    fn state_texts_exist_in_both_languages_and_english_is_the_original() {
+        let catalog = crate::locale::Catalog::builtin();
+        for state in [
+            "ready",
+            "✓ saved #42",
+            "✓ updated #7",
+            "✓ observation #3",
+            "✓ reviewed #9",
+            "✓ deleted #4",
+            "✓ prompt #5",
+            "✓ 3 results",
+        ] {
+            let (key, part) = state_text(state).expect(state);
+            assert_eq!(
+                catalog.lookup("en", key).unwrap().replace("{}", part),
+                state
+            );
+            assert_ne!(catalog.lookup("es", key), None, "{key}");
+        }
+        assert_eq!(
+            catalog.lookup("es", state_text("ready").unwrap().0),
+            Some("listo")
+        );
+        assert_eq!(state_text("✓ many results"), None);
+    }
 
     #[test]
     fn observations_and_search_results_parse() {
@@ -303,6 +436,16 @@ Learned: preload() avoids the N+1.";
                     body: "preload() avoids the N+1.".to_string(),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn memory_detail_separates_topic_labels_but_preserves_other_markdown() {
+        let body = "Intro with **ordinary emphasis**. **Decisions:** Keep it.\n**Fact-check**: Verified.\n\n- Keep **Note:** in a list.\n\n`**Example:**` stays code.\n\n```md\nText **Example:** literal.\n```";
+        let sections = parse_sections(&format!("**Why:** {body}")).unwrap();
+        assert_eq!(
+            sections[0].body,
+            "Intro with **ordinary emphasis**.\n\n**Decisions:** Keep it.\n\n**Fact-check**: Verified.\n\n- Keep **Note:** in a list.\n\n`**Example:**` stays code.\n\n```md\nText **Example:** literal.\n```"
         );
     }
 

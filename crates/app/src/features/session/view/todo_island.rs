@@ -9,7 +9,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::session::SessionView;
+use crate::shared::language;
 use crate::shared::ui;
+use crate::shared::ui::ScrollArea as _;
 
 impl SessionView {
     /// The todo island: a Dynamic-Island-style pill at the top of the
@@ -85,12 +87,12 @@ impl SessionView {
             .when(t > 0.02, |d| d.border_b_1().border_color(ui::border()))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_todo(cx)))
             .tooltip({
-                let tip = if self.todo.open {
-                    "Hide tasks"
+                let key = if self.todo.open {
+                    "session.todo.hide"
                 } else {
-                    "Show tasks"
+                    "session.todo.show"
                 };
-                move |window, cx| Tooltip::new(tip).build(window, cx)
+                move |window, cx| Tooltip::new(language::text(cx, key)).build(window, cx)
             })
             .child(badge)
             .child(
@@ -99,7 +101,7 @@ impl SessionView {
                     .text_size(rems(11.5 / 16.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ui::fg())
-                    .child("Todos"),
+                    .child(language::text(cx, "session.todo.title")),
             )
             .child(
                 div()
@@ -126,7 +128,10 @@ impl SessionView {
                     .text_color(ui::faint())
                     .hover(|d| d.text_color(ui::fg()).bg(ui::surface_hover()))
                     .child(Icon::new(IconName::ListChecks).xsmall())
-                    .tooltip(|window, cx| Tooltip::new("Show as checklist").build(window, cx))
+                    .tooltip(|window, cx| {
+                        Tooltip::new(language::text(cx, "session.todo.show_as_checklist"))
+                            .build(window, cx)
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
@@ -154,7 +159,7 @@ impl SessionView {
                 v_flex()
                     .id("todo-island-list")
                     .size_full()
-                    .overflow_y_scroll()
+                    .scroll_y()
                     .p(rems(TODO_LIST_PAD / 16.))
                     .gap(rems(TODO_ROW_GAP / 16.))
                     .children(todo_rows(&self.todo, 0..self.todo.tasks.len())),
