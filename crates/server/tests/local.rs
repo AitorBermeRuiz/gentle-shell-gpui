@@ -3,13 +3,25 @@
 //! `stdio`, `status`, `stop`. No agent is started.
 
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use pi_rpc::remote::{Connection, Stream, plain};
 use serde_json::json;
 
 const SERVER: &str = env!("CARGO_BIN_EXE_gentle-shell-server");
+
+/// How long one command may take to end and close its output. One that
+/// doesn't (a server it started holding that output open, say) fails the
+/// test instead of hanging it.
+const DEADLINE: Duration = Duration::from_secs(30);
+
+/// `command`'s output, or `None` when it isn't all in within [`DEADLINE`].
+fn finish(mut command: Command) -> Option<Output> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(command.output()));
+    receiver.recv_timeout(DEADLINE).ok().map(Result::unwrap)
+}
 
 struct State(PathBuf);
 
@@ -27,7 +39,8 @@ impl State {
     }
 
     fn output(&self, arg: &str) -> String {
-        let output = self.command(arg).output().unwrap();
+        let output = finish(self.command(arg))
+            .unwrap_or_else(|| panic!("{arg}: its output did not close within {DEADLINE:?}"));
         assert!(output.status.success(), "{arg}: {output:?}");
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
@@ -35,7 +48,7 @@ impl State {
 
 impl Drop for State {
     fn drop(&mut self) {
-        let _ = self.command("stop").output();
+        let _ = finish(self.command("stop"));
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
