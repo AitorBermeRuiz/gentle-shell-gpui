@@ -167,16 +167,20 @@ fn a_session_started_over_stdio_outlives_its_client_and_answers_the_next() {
     );
 
     // Closing it stops the agent: attached clients are told, and it leaves
-    // the list.
+    // the list. Either may come first: the server says each from its own
+    // thread (the attachment's forwarder, the session's follower).
     second.send(&relay::close(&session)).unwrap();
-    assert_eq!(next(&second, "detached")["session"], session);
-    loop {
-        if next(&second, "sessions")["sessions"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-        {
-            break;
+    let (mut detached, mut unlisted) = (false, false);
+    while !(detached && unlisted) {
+        let message = plain::first_message(&second, Duration::from_secs(10))
+            .unwrap_or_else(|| panic!("closed, detached: {detached}, unlisted: {unlisted}"));
+        match message["type"].as_str() {
+            Some("detached") => {
+                assert_eq!(message["session"], session);
+                detached = true;
+            }
+            Some("sessions") => unlisted |= message["sessions"] == json!([]),
+            _ => {}
         }
     }
 }
