@@ -45,6 +45,13 @@
 //! - `{"type":"browse","id":"…","path":"…"}`: list the host's folder `path`
 //!   (`~` or empty is the account's home); the host answers `folder` with
 //!   the device's `id`, so a device can pick where to `open`.
+//! - To a server, from a client on its own machine only, its pairing host
+//!   (paired devices, a phone's way in): `{"type":"host"}` asks how it
+//!   stands and `{"type":"host","enabled":true,"address":"0.0.0.0","port":47470}`
+//!   sets it ([`HostSetting`]), answered `hosting`;
+//!   `{"type":"pair","id":"…","reach":"<host name>"}` mints a one-time code,
+//!   answered `pairing`; `{"type":"devices"}` and
+//!   `{"type":"revoke","key":"…"}` are answered `devices`.
 //!
 //! The host sends:
 //!
@@ -258,6 +265,59 @@ pub enum DeviceMessage {
     Close {
         session: String,
     },
+    /// `None` asks how the pairing host stands.
+    Host {
+        setting: Option<HostSetting>,
+    },
+    /// `reach` is the address or host name devices dial.
+    Pair {
+        id: String,
+        reach: String,
+    },
+    Devices,
+    Revoke {
+        key: String,
+    },
+}
+
+/// Whether a server's pairing host listens, and where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostSetting {
+    pub enabled: bool,
+    pub address: std::net::IpAddr,
+    pub port: u16,
+}
+
+impl HostSetting {
+    pub fn to_json(&self) -> Value {
+        json!({"enabled": self.enabled, "address": self.address.to_string(), "port": self.port})
+    }
+
+    pub fn parse(value: &Value) -> Result<Self, String> {
+        Ok(Self {
+            enabled: value["enabled"]
+                .as_bool()
+                .ok_or("a host setting needs enabled")?,
+            address: value["address"]
+                .as_str()
+                .and_then(|address| address.parse().ok())
+                .ok_or("a host setting needs an IP address")?,
+            port: value["port"]
+                .as_u64()
+                .and_then(|port| u16::try_from(port).ok())
+                .filter(|port| *port != 0)
+                .ok_or("a host setting needs a port of 1 to 65535")?,
+        })
+    }
+}
+
+/// How a server's pairing host stands (`hosting`): its setting, where it
+/// listens while it does, and why not when it should and can't.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hosting {
+    pub setting: HostSetting,
+    pub listening: Option<std::net::SocketAddr>,
+    pub error: Option<String>,
 }
 
 impl DeviceMessage {
@@ -312,6 +372,23 @@ impl DeviceMessage {
             },
             "close" => Self::Close {
                 session: id(message, "session")?,
+            },
+            "host" if message.get("enabled").is_none() => Self::Host { setting: None },
+            "host" => Self::Host {
+                setting: Some(HostSetting::parse(message)?),
+            },
+            "pair" => Self::Pair {
+                id: id(message, "id")?,
+                reach: match message["reach"].as_str() {
+                    Some(reach) if !reach.trim().is_empty() && reach.len() <= ID_LIMIT => {
+                        reach.trim().to_string()
+                    }
+                    _ => return Err(format!("reach must be text of 1 to {ID_LIMIT} bytes")),
+                },
+            },
+            "devices" => Self::Devices,
+            "revoke" => Self::Revoke {
+                key: id(message, "key")?,
             },
             other => return Err(format!("unknown message type {other:?}")),
         })
@@ -675,6 +752,67 @@ pub fn restart(session: &str, cwd: &str, launch: Option<&Launch>, resume: Option
 /// `close`, from a device: stop the session's agent.
 pub fn close(session: &str) -> Value {
     json!({"type": "close", "session": session})
+}
+
+/// `host`, to a server: set its pairing host, or with `None` ask how it
+/// stands.
+pub fn host(setting: Option<&HostSetting>) -> Value {
+    match setting {
+        Some(setting) => {
+            let mut message = setting.to_json();
+            message["type"] = json!("host");
+            message
+        }
+        None => json!({"type": "host"}),
+    }
+}
+
+/// `pair`, to a server: a one-time code for devices that dial `reach`.
+pub fn pair(id: &str, reach: &str) -> Value {
+    json!({"type": "pair", "id": id, "reach": reach})
+}
+
+/// `revoke`, to a server: forget the paired device with this key.
+pub fn revoke(key: &str) -> Value {
+    json!({"type": "revoke", "key": key})
+}
+
+/// `hosting`, from a server.
+pub fn hosting(status: &Hosting) -> Value {
+    let mut message = status.setting.to_json();
+    message["type"] = json!("hosting");
+    message["listening"] = json!(status.listening.map(|address| address.to_string()));
+    message["error"] = json!(status.error);
+    message
+}
+
+/// A `hosting` message read back.
+pub fn parse_hosting(message: &Value) -> Option<Hosting> {
+    Some(Hosting {
+        setting: HostSetting::parse(message).ok()?,
+        listening: message["listening"].as_str().and_then(|a| a.parse().ok()),
+        error: message["error"].as_str().map(str::to_string),
+    })
+}
+
+/// `pairing`, from a server: the link for `pair` `id`.
+pub fn pairing(id: &str, link: &str) -> Value {
+    json!({"type": "pairing", "id": id, "link": link})
+}
+
+/// `devices`, from a server: its paired devices, oldest first.
+pub fn devices(list: &[super::Device]) -> Value {
+    json!({"type": "devices", "devices": list})
+}
+
+/// A `devices` message read back; entries that can't be read are skipped.
+pub fn parse_devices(message: &Value) -> Vec<super::Device> {
+    message["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|device| serde_json::from_value(device.clone()).ok())
+        .collect()
 }
 
 /// `browse`, from a device: list the host's folder `path` (empty or `~`:

@@ -428,6 +428,10 @@ fn act(number: u64, message: DeviceMessage, cx: &mut App) -> Result<Option<Value
         }
         DeviceMessage::Open { .. } => Err("this window starts its agents as it chooses".into()),
         DeviceMessage::Restart { .. } => Err("this window restarts its own agents".into()),
+        DeviceMessage::Host { .. }
+        | DeviceMessage::Pair { .. }
+        | DeviceMessage::Devices
+        | DeviceMessage::Revoke { .. } => Err("a device can't manage this window's pairing".into()),
         DeviceMessage::Browse { id, path } => {
             let connection = relay
                 .peer(number)
