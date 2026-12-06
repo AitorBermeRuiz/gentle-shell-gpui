@@ -958,14 +958,19 @@ impl SessionView {
         let messages = all.filter(|messages| !messages.is_empty());
         let session = &snapshot["state"]["sessionId"];
         // An empty conversation is the start of any one of the same session.
+        // The previous snapshot's last message is left out: taken mid-turn,
+        // it was still being written and comes back finished.
+        let settled = |messages: &[Value]| messages.len().saturating_sub(1);
         let continues = !self.transcript.items.is_empty()
             && all
                 .zip(self.remote_shown)
                 .is_some_and(|(messages, (count, key))| {
                     messages.len() >= count && conversation_key(session, &messages[..count]) == key
                 });
-        self.remote_shown =
-            all.map(|messages| (messages.len(), conversation_key(session, messages)));
+        self.remote_shown = all.map(|messages| {
+            let count = settled(messages);
+            (count, conversation_key(session, &messages[..count]))
+        });
         if !continues {
             self.reset_conversation();
         }

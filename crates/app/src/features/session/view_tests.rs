@@ -7000,4 +7000,15 @@ fn a_snapshot_of_another_conversation_resets_the_view(cx: &mut TestAppContext) {
     open(cx);
     snapshot(cx, "c", &further);
     assert!(kept(cx));
+
+    // Taken mid-turn, the last message was still being written: the next
+    // snapshot brings it finished and still continues the view.
+    let mut partial: Vec<Value> = (0..11).flat_map(pair).collect();
+    partial.push(pair(11)[0].clone());
+    partial.push(json!({"role": "assistant", "content": [{"type": "text", "text": "answ"}]}));
+    snapshot(cx, "d", &partial);
+    open(cx);
+    let finished: Vec<Value> = (0..12).flat_map(pair).collect();
+    snapshot(cx, "d", &finished);
+    assert!(kept(cx));
 }

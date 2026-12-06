@@ -203,8 +203,9 @@ pub struct SessionView {
     remote: Option<crate::features::remote::SessionRef>,
     /// The connection to that machine was lost and the tab waits for it.
     reconnecting: bool,
-    /// The last snapshot of that session: how many messages it had, and a
-    /// hash of its session id and them (`rpc::conversation_key`).
+    /// The last snapshot of that session: how many of its messages were
+    /// settled (all but the last, which may have been mid-turn), and a hash
+    /// of its session id and them (`rpc::conversation_key`).
     remote_shown: Option<(usize, u64)>,
     composer: Entity<TextareaState>,
     /// The composer has the keyboard: its border takes the accent.
