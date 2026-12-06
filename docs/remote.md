@@ -4,7 +4,7 @@ How Gentle Shell Desktop runs agents in a `gentle-shell-server` that outlives th
 
 ## This computer's agents
 
-Like Rex, one server per account owns the agents, and the app is only a client: a local agent tab asks this computer's server to start its agent (`open` with the exact command the app built: its `--append-system-prompt`, extensions, PATH and per-tab environment) and follows it (`attach`). Quitting or closing the window doesn't stop it; the next app start reattaches each saved tab to the same session. **This machine** is first under Machines.
+Like Rex, one server per account owns the agents, and the app is only a client: a local agent tab asks this computer's server to start its agent (`open`) and follows it (`attach`). The server finds `gentle-shell` itself and adds only what the tab gives it: variables from a fixed list (`relay::LAUNCH_ENV`: the Agent UI mode, where design pages open, the canvas, the app's instance record; never others such as `NODE_OPTIONS`), and the app's instructions, Pi extensions and toolchain folders, which only a client on this machine may send. Quitting or closing the window doesn't stop it; the next app start reattaches each saved tab to the same session. **This machine** is first under Machines.
 
 ```mermaid
 sequenceDiagram
@@ -15,7 +15,7 @@ sequenceDiagram
   participant Agent as gentle-shell --mode rpc
   App->>Bridge: spawn, hello (older server? stop_server, start ours)
   Bridge->>Server: local socket (starts it when none runs)
-  Tab->>App: start: launch spec, resume file
+  Tab->>App: start: variables, the app's options, resume file
   App->>Server: open {cwd, launch, resume}
   Server->>Agent: spawn
   Server-->>App: opened {session}
@@ -25,9 +25,11 @@ sequenceDiagram
 ```
 
 - **Files, Git, Terminal and Browser** stay: the folder is on this computer. Only other machines' tabs are conversation-only.
-- **Closing a tab** detaches; the agent goes on and is listed under This machine, where opening it gives a local tab again and × stops it. Quitting asks nothing about agents in the server.
+- **Agent UI** events go through the server tagged per attachment (`reply`), like the Desktop channel: only the client that sent one gets its outcome.
+- **Closing a tab** detaches; the agent goes on and is listed under This machine, where opening it gives a local tab again and × stops it. Quitting says how many agents keep working there, and where to stop them.
 - **Without the server** (none beside the app nor on the PATH, or it doesn't answer within 15 s), a tab runs its agent inside the app as before.
 - **Versions:** an app newer than the running server stops it (its sessions come back, restored) and starts its own. The installers and the updater put the server beside the app.
+- **WSL and containers** (the `wsl` and command backends) still run their agents from the app for now. Where they are headed: a WSL distro or a container is just another machine, reached by the same transport as SSH with another prefix (`wsl.exe -d <distro> -- gentle-shell-server stdio`, `docker exec -i <container> gentle-shell-server stdio`), listed under Machines with its own server inside, which outlives the app like any other host. Nothing here should assume a machine is reached only by SSH or Tailscale.
 
 ## The pieces
 
