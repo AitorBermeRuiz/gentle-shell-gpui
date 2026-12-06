@@ -305,12 +305,12 @@ impl SettingsView {
     pub(super) fn remote_pairing_section(&self, cx: &mut Context<Self>) -> Div {
         let section = section(IconName::Link, "Pair a device");
         let Some(state) = remote::get(cx).filter(|remote| remote.listening().is_some()) else {
-            return section.child(
-                div()
-                    .text_xs()
-                    .text_color(ui::muted())
-                    .child("Switch this machine on as a host to pair a device."),
-            );
+            let on = remote::get(cx).is_some_and(|remote| remote.setting().enabled);
+            return section.child(div().text_xs().text_color(ui::muted()).child(if on {
+                "A device can pair once this machine listens."
+            } else {
+                "Switch this machine on as a host to pair a device."
+            }));
         };
         let shown = state.pairing();
         let code: AnyElement = match shown {
