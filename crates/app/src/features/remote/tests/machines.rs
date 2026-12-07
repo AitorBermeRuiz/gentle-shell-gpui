@@ -528,3 +528,180 @@ fn the_last_add_replaces_the_outcome_before_it(cx: &mut TestAppContext) {
     cx.update(|cx| add_machine("", "laptop", cx));
     assert_eq!(outcome(cx), (Some(ENTER.to_string()), None));
 }
+
+/// Make host: the machine list kept by one machine, read and changed
+/// through it. Its servers are played by the test over socket pairs.
+#[cfg(unix)]
+mod host_role {
+    use super::super::super::make_host;
+    use super::*;
+
+    /// A server's connection whose other end records what the app sends.
+    fn recorded() -> (Connection, std::sync::mpsc::Receiver<serde_json::Value>) {
+        use std::io::BufRead as _;
+
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let connection =
+            Connection::plain(pi_rpc::remote::Stream::Unix(ours), "here".into()).unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(theirs).lines() {
+                let Ok(line) = line else { break };
+                if let Ok(message) = serde_json::from_str(&line) {
+                    let _ = sent.send(message);
+                }
+            }
+        });
+        (connection, received)
+    }
+
+    /// The next message of `kind` the app sent; `None` when none comes soon.
+    fn sent(
+        received: &std::sync::mpsc::Receiver<serde_json::Value>,
+        kind: &str,
+    ) -> Option<serde_json::Value> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match received.recv_timeout(left) {
+                Ok(message) if message["type"] == kind => return Some(message),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        None
+    }
+
+    /// The server at ssh://me@`name`, connected, its `hello` saying it runs on
+    /// `os`; what the app sends it comes on the receiver.
+    fn server(
+        name: &str,
+        os: &str,
+        cx: &mut TestAppContext,
+    ) -> (Saved, std::sync::mpsc::Receiver<serde_json::Value>) {
+        let address = remote_machines::SshAddress::parse(&format!("me@{name}")).unwrap();
+        let saved = Saved::over_ssh(&address);
+        let (connection, received) = recorded();
+        let hello = json!({"type": "hello", "version": 1, "os": os});
+        cx.update(|cx| {
+            super::super::super::serve_machine(saved.clone(), connection, &hello, Vec::new(), cx)
+        });
+        (saved, received)
+    }
+
+    /// Save `list` as this computer's machines, as an add would have.
+    fn save_machines(scratch: &Scratch, list: &[Saved]) {
+        std::fs::create_dir_all(scratch.0.join("remote")).unwrap();
+        std::fs::write(
+            scratch.0.join("remote/machines.json"),
+            remote_machines::to_text(list),
+        )
+        .unwrap();
+    }
+
+    fn host(cx: &mut TestAppContext) -> Option<String> {
+        cx.update(|cx| get(cx).unwrap().host().map(str::to_string))
+    }
+
+    #[gpui_kit::test]
+    fn making_a_machine_host_gives_it_the_list_and_the_previous_host_steps_down(
+        cx: &mut TestAppContext,
+    ) {
+        let scratch = Scratch::new("machines-make-host");
+        start(&scratch, cx);
+        let (alpha, from_alpha) = server("alpha", "linux", cx);
+        let (beta, from_beta) = server("beta", "macos", cx);
+        save_machines(&scratch, &[alpha.clone(), beta.clone()]);
+        let list = serde_json::to_value([&alpha, &beta]).unwrap();
+
+        cx.update(|cx| make_host(&beta.fingerprint, cx)).unwrap();
+        let made = sent(&from_beta, "make_host").expect("make_host to beta");
+        assert_eq!(made["machines"], list);
+        assert_eq!(host(cx), Some(beta.fingerprint.clone()));
+
+        // Another one made host: beta steps down, pointing to it.
+        cx.update(|cx| make_host(&alpha.fingerprint, cx)).unwrap();
+        assert_eq!(
+            sent(&from_alpha, "make_host").expect("make_host to alpha")["machines"],
+            list
+        );
+        assert_eq!(
+            sent(&from_beta, "step_down"),
+            Some(json!({"type": "step_down", "host": "ssh://me@alpha"}))
+        );
+        assert_eq!(host(cx), Some(alpha.fingerprint.clone()));
+    }
+
+    #[gpui_kit::test]
+    fn once_a_machine_is_host_the_list_is_read_and_written_through_it(cx: &mut TestAppContext) {
+        use pi_rpc::remote::relay::{self as wire, MachineList};
+
+        let scratch = Scratch::new("machines-through-host");
+        start(&scratch, cx);
+        let (home, from_home) = server("home", "linux", cx);
+        save_machines(&scratch, std::slice::from_ref(&home));
+        cx.update(|cx| make_host(&home.fingerprint, cx)).unwrap();
+        sent(&from_home, "make_host").expect("make_host");
+
+        // Another computer added a machine there: it shows and is kept here.
+        let far = Saved {
+            name: "far".into(),
+            host: "127.0.0.1".into(),
+            port: free_port(),
+            fingerprint: "SHA256:far".into(),
+        };
+        let listed = |machines: &[&Saved]| {
+            wire::machine_list(&MachineList {
+                host: true,
+                moved: None,
+                machines: machines
+                    .iter()
+                    .map(|saved| serde_json::to_value(saved).unwrap())
+                    .collect(),
+            })
+        };
+        cx.update(|cx| {
+            super::super::super::machines::route(&home.fingerprint, &listed(&[&home, &far]), cx)
+        });
+        let names = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let machines = get(cx).unwrap().machines();
+                machines
+                    .iter()
+                    .map(|m| m.saved.name.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(names(cx), ["home", "far"]);
+        assert_eq!(saved(&scratch), [home.clone(), far.clone()]);
+
+        // A change here goes to the host.
+        cx.update(|cx| rename_machine(&far.fingerprint, "Far", cx))
+            .unwrap();
+        let put = sent(&from_home, "put_machines").expect("put_machines to the host");
+        assert_eq!(put["machines"][1]["name"], "Far");
+
+        // Gone from the host's list: gone here too.
+        cx.update(|cx| {
+            super::super::super::machines::route(&home.fingerprint, &listed(&[&home]), cx)
+        });
+        assert_eq!(names(cx), ["home"]);
+        assert_eq!(saved(&scratch), [home]);
+    }
+
+    #[gpui_kit::test]
+    fn a_windows_machine_is_not_offered_as_host(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("machines-windows-host");
+        start(&scratch, cx);
+        let (pc, from_pc) = server("pc", "windows", cx);
+        save_machines(&scratch, std::slice::from_ref(&pc));
+        cx.update(|cx| {
+            assert_eq!(
+                get(cx).unwrap().machines()[0].host_offer(),
+                remote_machines::HostOffer::Windows
+            )
+        });
+        assert!(cx.update(|cx| make_host(&pc.fingerprint, cx)).is_err());
+        assert_eq!(sent(&from_pc, "make_host"), None);
+        assert_eq!(host(cx), None);
+    }
+}

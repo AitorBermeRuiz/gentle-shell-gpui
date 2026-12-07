@@ -74,7 +74,16 @@ pub fn read(path: &Path) -> Result<Vec<Saved>> {
 /// renamed over it, so a crash leaves the old list or the new one, owner
 /// only.
 pub fn write(path: &Path, list: &[Saved]) -> Result<()> {
-    let text = Value::Array(list.iter().map(Saved::to_json).collect()).to_string();
+    write_private(
+        path,
+        &Value::Array(list.iter().map(Saved::to_json).collect()).to_string(),
+    )
+}
+
+/// Replace the file at `path` (a `.json`) with `text`: written beside it
+/// and renamed over it, so a crash leaves the old text or the new one,
+/// owner only.
+pub fn write_private(path: &Path, text: &str) -> Result<()> {
     let temporary = path.with_extension("json.tmp");
     {
         let mut options = std::fs::OpenOptions::new();

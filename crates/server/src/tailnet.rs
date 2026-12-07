@@ -6,9 +6,14 @@
 //! `--tailnet-allow-identified`, anyone Tailscale identifies (the tailnet's
 //! access rules then decide who can reach the port). A tagged machine has
 //! no owner, so it lets in nobody without that option.
+//!
+//! Besides `--tailnet`, this machine's own programs switch the listener on
+//! and off while the server runs (Configuration → Remote access, "Reachable
+//! from the tailnet"); the switch is kept in `<server state>/tailnet.json`
+//! ([`Switch`]), so the server listens again when it starts.
 
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -17,6 +22,42 @@ use serde_json::Value;
 
 /// How long a `tailscale` command may take.
 const CLI_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Whether the server listens on the tailnet, and on which port, as this
+/// machine's programs last switched it: `{"enabled":bool,"port":n}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Switch {
+    pub enabled: bool,
+    pub port: u16,
+}
+
+impl Switch {
+    fn file(state: &Path) -> PathBuf {
+        state.join("tailnet.json")
+    }
+
+    /// The switch saved in `state`; off on the default port when there is
+    /// none or it can't be read.
+    pub fn load(state: &Path) -> Self {
+        let saved = std::fs::read_to_string(Self::file(state))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let saved = saved.as_ref();
+        Self {
+            enabled: saved.is_some_and(|saved| saved["enabled"] == true),
+            port: saved
+                .and_then(|saved| saved["port"].as_u64())
+                .and_then(|port| u16::try_from(port).ok())
+                .filter(|port| *port > 0)
+                .unwrap_or(pi_rpc::remote::tailnet::DEFAULT_PORT),
+        }
+    }
+
+    pub fn save(&self, state: &Path) -> Result<()> {
+        let text = serde_json::json!({"enabled": self.enabled, "port": self.port});
+        crate::saved::write_private(&Self::file(state), &text.to_string())
+    }
+}
 
 /// The Tailscale CLI of this machine.
 pub struct Tailscale {

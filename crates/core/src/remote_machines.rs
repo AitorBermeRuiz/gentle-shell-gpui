@@ -158,6 +158,54 @@ pub fn place_sessions(
         .collect()
 }
 
+/// Whether a machine's row offers Make host: making it the machine that
+/// keeps the machine list every computer shares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostOffer {
+    Offered,
+    /// Its server runs on Windows, only while someone is signed in there:
+    /// it can't serve the other devices while the person is away.
+    Windows,
+    /// It was paired from a link: this computer is one of its paired
+    /// devices there, which may not make it host.
+    Never,
+}
+
+/// Whether `machine`'s row offers Make host, its server running on `os`
+/// (as its `hello` says; `None` before it connects).
+pub fn host_offer(machine: &Machine, os: Option<&str>) -> HostOffer {
+    if !machine.is_server() {
+        HostOffer::Never
+    } else if os == Some("windows") {
+        HostOffer::Windows
+    } else {
+        HostOffer::Offered
+    }
+}
+
+/// Where the other computers reach `machine` once it is the host: its
+/// address, or for this machine `this_machine` (how it is reached).
+pub fn reached_at(machine: &Machine, this_machine: &str) -> String {
+    if machine.is_this_machine() {
+        this_machine.to_string()
+    } else {
+        machine.fingerprint.clone()
+    }
+}
+
+/// The machine in `list` a host that stepped down says the host `moved`
+/// to ([`reached_at`]); this machine when it is how this machine is reached
+/// (`this_machine`).
+pub fn moved_host<'a>(list: &'a [Machine], moved: &str, this_machine: &str) -> Option<&'a Machine> {
+    list.iter().find(|machine| {
+        if machine.is_this_machine() {
+            moved == this_machine
+        } else {
+            machine.fingerprint == moved
+        }
+    })
+}
+
 /// What the person types to add a server: an SSH or a tailnet address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerAddress {
@@ -653,6 +701,42 @@ mod tests {
         ];
         let listed: Vec<_> = paired.iter().filter(|m| in_machines(m)).collect();
         assert_eq!(listed, [&paired[1]]);
+    }
+
+    #[test]
+    fn a_server_reached_as_its_owner_offers_make_host_unless_it_runs_windows() {
+        let ssh = ServerAddress::parse("me@vps").unwrap().machine();
+        let tailnet = ServerAddress::parse("tailscale://box").unwrap().machine();
+        assert_eq!(host_offer(&ssh, Some("linux")), HostOffer::Offered);
+        assert_eq!(host_offer(&tailnet, Some("macos")), HostOffer::Offered);
+        assert_eq!(
+            host_offer(&Machine::this_machine(), Some("macos")),
+            HostOffer::Offered
+        );
+        // Not connected yet: its system isn't known.
+        assert_eq!(host_offer(&ssh, None), HostOffer::Offered);
+        // Its server runs only while someone is signed in.
+        assert_eq!(host_offer(&ssh, Some("windows")), HostOffer::Windows);
+        assert_eq!(
+            host_offer(&Machine::this_machine(), Some("windows")),
+            HostOffer::Windows
+        );
+        // Paired from a link: this computer is one of its devices there.
+        let paired = machine("studio", "studio.local", "SHA256:a");
+        assert_eq!(host_offer(&paired, Some("linux")), HostOffer::Never);
+    }
+
+    #[test]
+    fn the_host_is_named_by_its_address_and_found_where_it_moved() {
+        let vps = ServerAddress::parse("me@vps").unwrap().machine();
+        let here = Machine::this_machine();
+        let at = "tailscale://laptop.tail1.ts.net:47471";
+        assert_eq!(reached_at(&vps, at), "ssh://me@vps");
+        assert_eq!(reached_at(&here, at), at);
+        let list = [here.clone(), vps.clone()];
+        assert_eq!(moved_host(&list, "ssh://me@vps", at), Some(&vps));
+        assert_eq!(moved_host(&list, at, at), Some(&here));
+        assert_eq!(moved_host(&list, "ssh://me@elsewhere", at), None);
     }
 
     #[test]
