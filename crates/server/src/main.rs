@@ -6,7 +6,9 @@
 //! Other machines reach it over SSH: Gentle Shell Desktop runs
 //! `ssh HOST gentle-shell-server stdio`, which joins this socket, starting
 //! the server when none runs. With `--tailnet` it also listens on the
-//! machine's Tailscale addresses, for its owner (`tailnet.rs`).
+//! machine's Tailscale addresses, for its owner (`tailnet.rs`). From a
+//! terminal, `list` names its sessions and `rpc <id>` speaks Pi's RPC
+//! protocol for one of them (`rpc.rs`).
 //!
 //! ```text
 //! gentle-shell-server run [OPTIONS]      serve in the foreground (systemd runs this)
@@ -14,6 +16,8 @@
 //! gentle-shell-server stop               stop the server and its sessions
 //! gentle-shell-server status             whether one serves, and its sessions
 //! gentle-shell-server stdio              bridge stdin and stdout to the server (SSH)
+//! gentle-shell-server list [--json]      this machine's sessions
+//! gentle-shell-server rpc <id>           one session in Pi's RPC protocol, on stdin and stdout
 //! gentle-shell-server install [OPTIONS]  start at boot and keep running logged out
 //! gentle-shell-server uninstall          undo install
 //! gentle-shell-server version
@@ -24,6 +28,7 @@ mod host;
 mod local;
 mod pairing;
 mod paths;
+mod rpc;
 mod saved;
 mod service;
 mod tailnet;
@@ -44,6 +49,12 @@ Commands:
   status     Say whether a server runs, and list its sessions
   stdio      Bridge stdin and stdout to the server, starting it if needed;
              Gentle Shell Desktop runs this over SSH
+  list       List this machine's sessions: id, state, title, folder
+             (--json: a JSON array)
+  rpc <id>   Speak Pi's RPC protocol (JSONL) on stdin and stdout for the
+             session <id>, as one more client, starting the server if
+             needed; end of input or Ctrl+C detaches, the agent runs on.
+             From another machine: ssh HOST gentle-shell-server rpc <id>
   install    Start the server with this machine or session, and now, with
              the options given (systemd, launchd, or the Windows Run key)
   uninstall  Undo install
@@ -100,6 +111,15 @@ fn run(command: &str) -> anyhow::Result<()> {
         "stop" => service::stop(&paths),
         "status" => service::status(&paths),
         "stdio" => bridge::stdio(&paths),
+        "list" => match arguments().as_slice() {
+            [] => service::list(&paths, false),
+            [json] if json == "--json" => service::list(&paths, true),
+            _ => anyhow::bail!("usage: gentle-shell-server list [--json]"),
+        },
+        "rpc" => match arguments().as_slice() {
+            [session] if !session.starts_with('-') => rpc::rpc(&paths, session),
+            _ => anyhow::bail!("usage: gentle-shell-server rpc <session id>"),
+        },
         "install" => service::install(&paths, &options()?),
         "uninstall" => service::uninstall(&paths),
         other => anyhow::bail!("unknown command {other:?}; see gentle-shell-server help"),
@@ -108,5 +128,10 @@ fn run(command: &str) -> anyhow::Result<()> {
 
 /// The options after the command.
 fn options() -> anyhow::Result<host::Options> {
-    host::Options::parse(&std::env::args().skip(2).collect::<Vec<_>>())
+    host::Options::parse(&arguments())
+}
+
+/// What follows the command.
+fn arguments() -> Vec<String> {
+    std::env::args().skip(2).collect()
 }

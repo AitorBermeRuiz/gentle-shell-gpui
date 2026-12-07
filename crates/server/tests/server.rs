@@ -1106,3 +1106,265 @@ fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
         pi_rpc::remote::connect("127.0.0.1", setting.port, &link.fingerprint, &identity).is_err()
     );
 }
+
+/// `gentle-shell-server list` as a person or a script runs it.
+fn list(scratch: &Scratch, json: bool) -> std::process::Output {
+    let mut command = scratch.command("list");
+    if json {
+        command.arg("--json");
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn list_names_this_machines_sessions_and_fails_when_no_server_answers() {
+    let scratch = Scratch::new("list");
+    let none = list(&scratch, false);
+    assert!(!none.status.success());
+    let said = String::from_utf8_lossy(&none.stderr);
+    assert!(said.contains("no server runs here"), "{said}");
+    // It doesn't start one to answer.
+    let status = scratch.command("status").output().unwrap();
+    assert!(String::from_utf8_lossy(&status.stdout).starts_with("not running"));
+
+    let client = scratch.client();
+    let empty = list(&scratch, true);
+    assert!(empty.status.success());
+    assert_eq!(String::from_utf8_lossy(&empty.stdout).trim(), "[]");
+
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let cwd = project.to_str().unwrap();
+    client.send(&relay::open("o1", cwd)).unwrap();
+    let session = next(&client, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let listed = list(&scratch, true);
+    assert!(listed.status.success());
+    let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(
+        listed,
+        json!([{"id": session, "state": "idle", "title": "project", "cwd": cwd}])
+    );
+    let table = list(&scratch, false);
+    assert!(table.status.success());
+    let table = String::from_utf8_lossy(&table.stdout);
+    let row = table.lines().find(|line| line.starts_with(&session));
+    let row = row.unwrap_or_else(|| panic!("no row for {session}: {table}"));
+    let columns: Vec<&str> = row.split_whitespace().collect();
+    assert_eq!(columns, [session.as_str(), "idle", "project", cwd]);
+}
+
+/// `gentle-shell-server rpc <session>` as a Pi RPC client runs it: lines go
+/// to its stdin, and each line of its stdout must be a JSON record.
+struct Bridge {
+    child: std::process::Child,
+    input: Option<std::process::ChildStdin>,
+    lines: std::sync::mpsc::Receiver<Value>,
+}
+
+impl Bridge {
+    fn start(scratch: &Scratch, session: &str) -> Self {
+        let mut child = scratch
+            .command("rpc")
+            .arg(session)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take();
+        let output = std::io::BufReader::new(child.stdout.take().unwrap());
+        let (sent, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead as _;
+            for line in output.lines() {
+                let line = line.unwrap();
+                let record = serde_json::from_str(&line)
+                    .unwrap_or_else(|_| panic!("not a JSON record: {line}"));
+                if sent.send(record).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            child,
+            input,
+            lines,
+        }
+    }
+
+    fn send(&mut self, line: &str) {
+        use std::io::Write as _;
+        writeln!(self.input.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    /// The next line it writes, within ten seconds.
+    fn next(&self) -> Value {
+        self.lines
+            .recv_timeout(Duration::from_secs(10))
+            .expect("no line came")
+    }
+
+    fn close_input(&mut self) {
+        drop(self.input.take());
+    }
+
+    /// How it ended, within ten seconds, and what it said on stderr.
+    fn wait(mut self) -> (std::process::ExitStatus, String) {
+        let mut status = None;
+        for _ in 0..100 {
+            status = self.child.try_wait().unwrap();
+            if status.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let Some(status) = status else {
+            let _ = self.child.kill();
+            panic!("the bridge did not end");
+        };
+        let mut said = String::new();
+        use std::io::Read as _;
+        self.child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut said)
+            .unwrap();
+        (status, said)
+    }
+}
+
+#[test]
+fn rpc_speaks_pi_rpc_for_one_session_as_one_more_attachment() {
+    let scratch = Scratch::new("rpc");
+    let project = scratch.project().join("project");
+    let first = scratch.client();
+    first
+        .send(&relay::open("o1", project.to_str().unwrap()))
+        .unwrap();
+    let session = next(&first, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    first.send(&relay::attach(&session)).unwrap();
+    next(&first, "snapshot");
+    let ask = json!({"type": "ask", "tag": "q1"});
+    first.send(&relay::request(&session, "r1", ask)).unwrap();
+    next(&first, "response");
+
+    let mut bridge = Bridge::start(&scratch, &session);
+    // The question already open comes first, as Pi asks it; the
+    // conversation doesn't (a client asks with get_messages).
+    let asked = bridge.next();
+    assert_eq!(asked["type"], "extension_ui_request", "{asked}");
+    assert_eq!(asked["id"], "q1");
+    assert_eq!(asked["method"], "confirm");
+
+    // A command comes back under the client's own id.
+    bridge.send(r#"{"id":"a","type":"get_state"}"#);
+    let state = bridge.next();
+    assert_eq!(state["type"], "response", "{state}");
+    assert_eq!(state["id"], "a");
+    assert_eq!(state["success"], true);
+    assert_eq!(state["data"]["isStreaming"], false);
+
+    // A line that isn't JSON gets Pi's parse error, and the bridge goes on.
+    bridge.send("not json");
+    let refused = bridge.next();
+    assert_eq!(refused["type"], "response", "{refused}");
+    assert_eq!(refused["command"], "parse");
+    assert_eq!(refused["success"], false);
+    assert!(refused.get("id").is_none(), "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("Failed to parse command: "),
+        "{refused}"
+    );
+    // A command the server refuses is a failed response, under its id.
+    bridge.send(r#"{"id":"c","type":"prompt","message":"/gentle:desktop {}"}"#);
+    let refused = bridge.next();
+    assert_eq!(refused["type"], "response", "{refused}");
+    assert_eq!(refused["id"], "c");
+    assert_eq!(refused["command"], "prompt");
+    assert_eq!(refused["success"], false);
+    assert_eq!(
+        refused["error"],
+        "Desktop channel requests are sent as desktop messages"
+    );
+
+    // The agent's records go out as it writes them.
+    bridge.send(r#"{"id":"b","type":"ask","tag":"q2"}"#);
+    let asked = bridge.next();
+    assert_eq!(asked["type"], "extension_ui_request", "{asked}");
+    assert_eq!(asked["id"], "q2");
+    assert_eq!(bridge.next()["id"], "b");
+
+    // Its answer to a question is the relay's answer: every client sees it
+    // resolved.
+    bridge.send(r#"{"type":"extension_ui_response","id":"q1","confirmed":true}"#);
+    assert_eq!(next(&first, "resolved")["id"], "q1");
+
+    // Its input ends: it detaches, and the agent runs on for the others.
+    bridge.close_input();
+    let (status, said) = bridge.wait();
+    assert!(status.success(), "{status}: {said}");
+    let listed: Value = serde_json::from_slice(&list(&scratch, true).stdout).unwrap();
+    assert_eq!(listed[0]["id"], session.as_str(), "{listed}");
+    first
+        .send(&relay::request(
+            &session,
+            "r2",
+            json!({"type": "get_state"}),
+        ))
+        .unwrap();
+    assert_eq!(next(&first, "response")["id"], "r2");
+
+    // Interrupted, it detaches too. Only the question still open comes.
+    let bridge = Bridge::start(&scratch, &session);
+    assert_eq!(bridge.next()["id"], "q2");
+    let interrupted = Command::new("kill")
+        .args(["-INT", &bridge.child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(interrupted.success());
+    let (status, said) = bridge.wait();
+    assert!(status.success(), "{status}: {said}");
+
+    // Input that ends right after a command still gets its response.
+    let mut bridge = Bridge::start(&scratch, &session);
+    bridge.send(r#"{"id":"d","type":"get_state"}"#);
+    bridge.close_input();
+    assert_eq!(bridge.next()["id"], "q2");
+    assert_eq!(bridge.next()["id"], "d");
+    let (status, said) = bridge.wait();
+    assert!(status.success(), "{status}: {said}");
+
+    // A session that ends ends its bridge, which says so.
+    let bridge = Bridge::start(&scratch, &session);
+    assert_eq!(bridge.next()["id"], "q2");
+    first.send(&relay::close(&session)).unwrap();
+    let (status, said) = bridge.wait();
+    assert!(!status.success());
+    assert!(
+        said.contains(&format!(
+            "session {session} ended: the session's agent stopped"
+        )),
+        "{said}"
+    );
+}
+
+#[test]
+fn rpc_to_a_session_that_is_not_there_fails_after_starting_the_server() {
+    let scratch = Scratch::new("rpcx");
+    let output = scratch.command("rpc").arg("nope").output().unwrap();
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("there is no such session"), "{said}");
+    assert!(output.stdout.is_empty());
+    let status = scratch.command("status").output().unwrap();
+    assert!(String::from_utf8_lossy(&status.stdout).starts_with("running"));
+}
