@@ -496,9 +496,13 @@ fn is_ntfy_url(url: &str) -> bool {
     else {
         return false;
     };
+    // No credentials in the URL (they go in the token, never echoed), and a
+    // topic before any query.
+    let path = topic.split('?').next().unwrap_or_default();
     url.len() <= NTFY_URL_LIMIT
         && !server.is_empty()
-        && !topic.trim_matches('/').is_empty()
+        && !server.contains('@')
+        && !path.trim_matches('/').is_empty()
         && url.chars().all(|c| c.is_ascii_graphic() && c != '#')
 }
 
@@ -1670,6 +1674,8 @@ mod tests {
             json!({"type": "notify", "ntfy": "https://ntfy.sh/x"}),
             json!({"type": "notify", "ntfy": {"url": "http://ntfy.sh/x"}}),
             json!({"type": "notify", "ntfy": {"url": "https://ntfy.sh/"}}),
+            json!({"type": "notify", "ntfy": {"url": "https://user:pass@ntfy.sh/x"}}),
+            json!({"type": "notify", "ntfy": {"url": "https://ntfy.sh/?topic=x"}}),
             json!({"type": "notify", "ntfy": {"url": "https://ntfy.sh"}}),
             json!({"type": "notify", "ntfy": {"url": "https://ntfy.sh/a b"}}),
             json!({"type": "notify", "ntfy": {"url": "https://ntfy.sh/x", "token": "a\r\nX: y"}}),
