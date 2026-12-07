@@ -5,6 +5,7 @@
 //! follows. The servers say it (`clients`), and say it again as it changes.
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -96,6 +97,32 @@ impl SettingsView {
         let Some(state) = remote::get(cx) else {
             return section;
         };
+        let hide = self.remote.hide_addresses;
+        let (icon, label, tip) = if hide {
+            (
+                IconName::Eye,
+                "settings.remote.connections.show",
+                "settings.remote.connections.show_tip",
+            )
+        } else {
+            (
+                IconName::EyeOff,
+                "settings.remote.connections.hide",
+                "settings.remote.connections.hide_tip",
+            )
+        };
+        let toggle = h_flex().pt_2().child(
+            Button::new("remote-hide-addresses")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(icon))
+                .label(language::text(cx, label))
+                .tooltip(language::text(cx, tip))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.remote.hide_addresses = !this.remote.hide_addresses;
+                    cx.notify();
+                })),
+        );
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
@@ -106,8 +133,10 @@ impl SettingsView {
             .map(|machine| {
                 let name = machine.saved.name.clone();
                 match &machine.clients {
-                    Some(clients) => machine_tree(&name, clients, &machine.sessions, now_ms, cx)
-                        .into_any_element(),
+                    Some(clients) => {
+                        machine_tree(&name, clients, &machine.sessions, now_ms, hide, cx)
+                            .into_any_element()
+                    }
                     None => div()
                         .pt_2()
                         .text_xs()
@@ -129,7 +158,9 @@ impl SettingsView {
                     .child(language::text(cx, "settings.remote.connections.none")),
             );
         }
-        section.child(v_flex().pt_3().gap_5().children(trees))
+        section
+            .child(toggle)
+            .child(v_flex().pt_3().gap_5().children(trees))
     }
 }
 
@@ -139,6 +170,7 @@ fn machine_tree(
     clients: &[ClientInfo],
     sessions: &[SessionInfo],
     now_ms: i64,
+    hide: bool,
     cx: &App,
 ) -> Div {
     let count = if clients.len() == 1 {
@@ -196,7 +228,7 @@ fn machine_tree(
             );
         let nodes = members
             .into_iter()
-            .map(|client| branch(client_node(client, &way, sessions, now_ms, cx)));
+            .map(|client| branch(client_node(client, &way, sessions, now_ms, hide, cx)));
         Some(branch(
             v_flex().gap_2().child(head).child(trunk().children(nodes)),
         ))
@@ -214,6 +246,7 @@ fn client_node(
     way: &Way,
     sessions: &[SessionInfo],
     now_ms: i64,
+    hide: bool,
     cx: &App,
 ) -> Div {
     let name = client
@@ -225,7 +258,11 @@ fn client_node(
     });
     let mut details: Vec<String> = Vec::new();
     if let Some(address) = &client.address {
-        details.push(address.clone());
+        details.push(if hide {
+            gentle_core::remote_machines::hide_addresses(address)
+        } else {
+            address.clone()
+        });
     }
     details.push(language::text(cx, "settings.remote.connections.since").replace("{time}", &since));
     details.push(if client.sessions.is_empty() {

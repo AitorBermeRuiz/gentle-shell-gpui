@@ -94,6 +94,11 @@ pub(super) struct RemoteUi {
     name_refused: Option<&'static str>,
     /// The add count last seen: a newer one clears `machine_add`.
     seen_adds: u64,
+    /// Who's connected shows addresses hidden ([`hide_addresses`]), for a
+    /// screen others see.
+    ///
+    /// [`hide_addresses`]: gentle_core::remote_machines::hide_addresses
+    pub(super) hide_addresses: bool,
     _inputs: Vec<Subscription>,
 }
 
@@ -163,6 +168,7 @@ impl RemoteUi {
             renaming: None,
             name_refused: None,
             seen_adds: remote::get(cx).map_or(0, |state| state.adds()),
+            hide_addresses: false,
             _inputs: subscriptions,
         }
     }
