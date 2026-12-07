@@ -528,7 +528,8 @@ function tableView(spec) {
       return (typeof x === 'number' && typeof y === 'number' ? x - y : str(x).localeCompare(str(y))) * dir;
     });
   }
-  const align = (c) => c.align || (c.type === 'number' ? 'right' : null);
+  const ALIGN = new Set(['left', 'center', 'right']);
+  const align = (c) => (ALIGN.has(c.align) ? c.align : c.type === 'number' ? 'right' : null);
   return h('div', { class: 'tbl', role: 'region', 'aria-label': 'Table', tabindex: '0' },
     h('table', {},
       h('thead', {}, h('tr', {}, columns.map((c) => h('th', { style: align(c) ? `text-align:${align(c)}` : null }, str(c.label || c.key))))),
@@ -647,17 +648,27 @@ function checklistView(snap, ctx) {
       }
     };
     visit(next.items);
-    return ctx.send?.([{ op: 'toggle', item: item.id, done }], [`${done ? 'Checked' : 'Unchecked'} “${str(item.label)}”`], next);
+    return ctx.send([{ op: 'toggle', item: item.id, done }], [`${done ? 'Checked' : 'Unchecked'} “${str(item.label)}”`], next);
+  };
+  const error = h('p', { class: 'err', role: 'alert' });
+  // The agent answers an edit with the surface's next version; until then
+  // the control waits, and a failed send gives it back.
+  const sending = async (control, send) => {
+    control.disabled = true;
+    error.textContent = '';
+    try {
+      await send();
+    } catch (err) {
+      error.textContent = `Not sent: ${err.message}`;
+      control.disabled = false;
+    }
   };
   const row = (item) => {
     const status = statusOf(item);
     const done = status === 'done';
     const box = ctx.send
       ? h('button', { class: `ck ${status}`, type: 'button', role: 'checkbox', 'aria-checked': String(done), 'aria-label': str(item.label),
-        onclick: (e) => {
-          e.currentTarget.disabled = true;
-          toggle(item, !done);
-        } }, STATUS_MARK[status] || '')
+        onclick: (e) => sending(e.currentTarget, () => toggle(item, !done)) }, STATUS_MARK[status] || '')
       : h('span', { class: `ck ${status}`, role: 'img', 'aria-label': status }, STATUS_MARK[status] || '');
     return h('li', { class: status },
       h('div', { class: 'ck-row' }, box, h('span', { class: 'ck-label' }, str(item.label)), item.note ? h('span', { class: 'ck-note' }, str(item.note)) : null),
@@ -668,7 +679,8 @@ function checklistView(snap, ctx) {
   const done = all.filter((i) => statusOf(i) === 'done').length;
   return h('div', {},
     h('p', { class: 'ck-count' }, `${done} of ${all.length} done`),
-    h('ul', { class: 'checklist' }, items.map(row)));
+    h('ul', { class: 'checklist' }, items.map(row)),
+    error);
 }
 
 function kanbanView(snap, ctx) {
@@ -683,9 +695,10 @@ function kanbanView(snap, ctx) {
     next.cards.push(moved);
     const order = next.cards.filter((c) => c.column === column.id).map((c) => c.id);
     const from = columns.find((c) => c.id === card.column);
-    return ctx.send?.([{ op: 'order', column: column.id, cards: order }], [`Moved “${str(card.title)}” from ${str(from?.label || card.column)} to ${str(column.label || column.id)}`], next);
+    return ctx.send([{ op: 'order', column: column.id, cards: order }], [`Moved “${str(card.title)}” from ${str(from?.label || card.column)} to ${str(column.label || column.id)}`], next);
   };
-  return h('div', { class: 'kanban' }, columns.map((col) => {
+  const error = h('p', { class: 'err', role: 'alert' });
+  const board = h('div', { class: 'kanban' }, columns.map((col) => {
     const mine = cards.filter((c) => c.column === col.id);
     return h('section', { class: 'kb-col' },
       h('h4', {}, str(col.label || col.id), h('span', { class: 'count' }, col.limit ? `${mine.length}/${col.limit}` : String(mine.length))),
@@ -694,19 +707,31 @@ function kanbanView(snap, ctx) {
         card.description ? h('p', { class: 'kb-desc' }, str(card.description)) : null,
         h('p', { class: 'kb-meta' }, arr(card.tags).map((t) => h('span', { class: 'tag' }, str(t))), card.assignee ? h('span', { class: 'who' }, str(card.assignee)) : null),
         ctx.send && columns.length > 1 ? h('label', { class: 'kb-move' }, h('span', { class: 'sr' }, `Move ${str(card.title)} to`),
-          h('select', { onchange: (e) => {
-            const to = columns.find((c) => c.id === e.target.value);
-            if (to && to.id !== card.column) {
-              e.target.disabled = true;
-              move(card, to);
+          h('select', { onchange: async (e) => {
+            const select = e.target;
+            const to = columns.find((c) => c.id === select.value);
+            if (!to || to.id === card.column) return;
+            select.disabled = true;
+            error.textContent = '';
+            try {
+              await move(card, to);
+            } catch (err) {
+              error.textContent = `Not moved: ${err.message}`;
+              select.value = card.column;
+              select.disabled = false;
             }
           } }, columns.map((c) => h('option', { value: c.id, selected: c.id === card.column }, c.id === card.column ? `In ${str(c.label || c.id)}` : `Move to ${str(c.label || c.id)}`)))) : null))));
   }));
+  return h('div', {}, board, error);
 }
 
 function formView(snap, ctx) {
   const spec = snap.spec;
-  const values = { ...(spec.values || {}) };
+  // What the reader sees is what is sent: each field's default stands until
+  // changed.
+  const values = {};
+  for (const f of arr(spec.fields)) if (f && f.id != null && f.default !== undefined) values[f.id] = f.default;
+  Object.assign(values, spec.values || {});
   const submitted = spec.submitted === true;
   const fields = arr(spec.fields).filter((f) => f && f.id != null);
   const error = h('p', { class: 'err', role: 'alert' });
@@ -810,7 +835,7 @@ const hunkLine = (line) => {
   return { kind: t[0] === '+' ? 'add' : t[0] === '-' ? 'del' : 'ctx', text: t.slice(1) };
 };
 
-function diffBlock(lines) {
+export function diffBlock(lines) {
   return h('ul', { class: 'diff u' }, lines.map((l) => h('li', { class: l.kind }, h('span', { class: 'sg' }, l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ' '), h('span', {}, l.text))));
 }
 

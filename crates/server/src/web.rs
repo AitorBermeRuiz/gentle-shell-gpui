@@ -65,6 +65,10 @@ const BODY_LIMIT: usize = 1024 * 1024;
 /// body may be larger, and take longer to arrive over a phone's network.
 const COMMAND_LIMIT: usize = 24 * 1024 * 1024;
 const COMMAND_DEADLINE: Duration = Duration::from_secs(120);
+/// At most this many bodies larger than [`BODY_LIMIT`] are read at once;
+/// another gets 503, so memory stays bounded.
+const LARGE_BODIES: usize = 2;
+static LARGE_READING: AtomicUsize = AtomicUsize::new(0);
 
 /// The Desktop requests the phone may make of a session: what it reads, and
 /// the few changes the composer offers (cancel a subagent or a job, refresh
@@ -566,6 +570,11 @@ fn read_body(
     if length > limit {
         return Err((413, format!("a body may be at most {limit} bytes")));
     }
+    let _large = if length > BODY_LIMIT {
+        Some(Large::take().ok_or((503, "too many large requests at once".to_string()))?)
+    } else {
+        None
+    };
     let mut chunk = [0u8; 4096];
     while body.len() < length {
         let read = receive(stream, &mut chunk, deadline)?;
@@ -573,6 +582,26 @@ fn read_body(
     }
     body.truncate(length);
     Ok(body)
+}
+
+/// One of the [`LARGE_BODIES`] bodies being read, until dropped.
+struct Large;
+
+impl Large {
+    fn take() -> Option<Self> {
+        LARGE_READING
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |reading| {
+                (reading < LARGE_BODIES).then_some(reading + 1)
+            })
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for Large {
+    fn drop(&mut self) {
+        LARGE_READING.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// A request target's path and its query's fields, decoded.
@@ -781,6 +810,13 @@ fn desktop_allowed(method: &str, params: &Value) -> Result<(), (u16, String)> {
     }
     if method == "get_config" && params["store"] != "profiles" {
         return Err((403, "the phone reads only the profiles".into()));
+    }
+    // A profile applies to this session only, never as the default.
+    if method == "apply_profile" && params["mode"] != "session" {
+        return Err((
+            403,
+            "the phone applies a profile to its session only".into(),
+        ));
     }
     Ok(())
 }
@@ -1151,7 +1187,7 @@ mod tests {
         // The modules app.js imports are served too.
         let app = String::from_utf8(FILES[1].2.to_vec()).unwrap();
         for module in ["dom.js", "rich.js", "surfaces.js"] {
-            assert!(app.contains(&format!("'./{module}'")) || module == "dom.js");
+            assert!(app.contains(&format!("'./{module}'")), "{module}");
             assert!(
                 FILES
                     .iter()
@@ -1169,11 +1205,14 @@ mod tests {
             "get_changes",
             "get_change_diff",
             "cancel_job",
-            "apply_profile",
             "get_subscription_usage",
         ] {
             assert_eq!(desktop_allowed(method, &json!({})), Ok(()), "{method}");
         }
+        assert_eq!(
+            desktop_allowed("apply_profile", &json!({"profile": "x", "mode": "session"})),
+            Ok(())
+        );
         assert_eq!(
             desktop_allowed("get_config", &json!({"store": "profiles"})),
             Ok(())
@@ -1185,6 +1224,11 @@ mod tests {
             ("switch_session", json!({})),
             ("get_config", json!({"store": "settings"})),
             ("get_config", json!({})),
+            (
+                "apply_profile",
+                json!({"profile": "deep", "mode": "default"}),
+            ),
+            ("apply_profile", json!({"profile": "deep"})),
         ] {
             assert_eq!(
                 desktop_allowed(method, &params).map_err(|(status, _)| status),

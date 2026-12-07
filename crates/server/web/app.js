@@ -6,7 +6,7 @@
 
 import { h, append, icon } from './dom.js';
 import { markdown } from './rich.js';
-import { surface, snapshotOf, eventMessage, kindName } from './surfaces.js';
+import { surface, snapshotOf, eventMessage, kindName, diffBlock } from './surfaces.js';
 
 // Absent when the unit tests import the pure helpers below.
 const screen = globalThis.document?.getElementById('screen');
@@ -283,8 +283,9 @@ function openSheet(title, content, { full = false } = {}) {
   return { close, body };
 }
 
-// Shrink a picked or pasted image to at most `max` px a side, as base64
-// JPEG (PNG kept when small): what a prompt's `images` carry.
+// A picked or pasted image as a prompt's `images` carry it, base64. One
+// larger than IMAGE_SIDE px a side, or heavier than 1.5 MB, is redrawn at
+// most that size as JPEG; any other keeps its type and bytes.
 const IMAGE_SIDE = 1600;
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 async function readImage(file) {
@@ -315,6 +316,10 @@ async function readImage(file) {
   const url = await dataUrl(blob);
   return { type: 'image', mimeType: type, data: url.slice(url.indexOf(',') + 1), url };
 }
+
+// Whether a subagent or a background process is still going.
+const isLiveAgent = (a) => /run|queue|start|active/i.test(String(a?.status || ''));
+const isLiveJob = (j) => /run/i.test(String(j?.status || ''));
 
 const percentText = (p) => (typeof p === 'number' && Number.isFinite(p) ? `${Math.round(p)}%` : '—');
 const money = (n) => (typeof n === 'number' && Number.isFinite(n) ? `$${n.toFixed(n < 1 ? 3 : 2)}` : '');
@@ -646,14 +651,21 @@ export function diffRows(diff) {
 }
 
 // A git unified diff as rows: hunk heads, added, removed and context lines.
+// Only the lines before the first hunk are the file's header: a removed
+// line that reads `-- comment` stays.
+export function unifiedRows(text) {
+  const lines = String(text).split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  const first = lines.findIndex((l) => l.startsWith('@@'));
+  return (first < 0 ? lines : lines.slice(first)).map((l) => (l.startsWith('@@')
+    ? { kind: 'gap', text: l }
+    : { kind: l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : 'ctx', text: l.slice(1) }));
+}
+
 function unifiedDiff(text) {
-  const rows = String(text).split('\n').filter((l, i, all) => l || i < all.length - 1)
-    .filter((l) => !/^(diff --git|index |--- |\+\+\+ )/.test(l));
+  const rows = unifiedRows(text);
   if (!rows.length) return h('p', { class: 'line' }, 'No difference.');
-  return h('ul', { class: 'diff u' }, rows.slice(0, 3000).map((l) => {
-    const kind = l.startsWith('@@') ? 'gap' : l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : 'ctx';
-    return h('li', { class: kind }, h('span', { class: 'sg' }, kind === 'add' ? '+' : kind === 'del' ? '−' : ' '), h('span', {}, kind === 'gap' ? l : l.slice(1)));
-  }));
+  return diffBlock(rows.slice(0, 3000));
 }
 
 // The profiles `get_config` answers: their names, the active one, and a
@@ -1106,7 +1118,7 @@ function conversation(machineId, sessionId) {
   // The composer bar: what the agent runs with, and what the session's
   // Gentle Shell extension reports (null: not asked yet; `desktop` false:
   // the session has no extension that answers).
-  const bar = { model: null, thinking: null, levels: null, percent: null, cost: null, stats: null, agents: null, jobs: null, changes: null, profile: null, desktop: null };
+  const bar = { model: null, thinking: null, levels: null, percent: null, stats: null, agents: null, jobs: null, changes: null, profiles: null, profile: null };
   const images = []; // {type, mimeType, data, url} waiting to be sent
   const rctx = {
     get surfaces() { return c.surfaces; },
@@ -1369,7 +1381,8 @@ function conversation(machineId, sessionId) {
   function paste(e) {
     const files = [...(e.clipboardData?.items || [])].filter((x) => x.kind === 'file' && x.type.startsWith('image/')).map((x) => x.getAsFile()).filter(Boolean);
     if (!files.length) return;
-    e.preventDefault();
+    // Text copied with an image (a page, a sheet) still pastes as text.
+    if (!e.clipboardData.getData('text/plain')) e.preventDefault();
     addImages(files);
   }
 
@@ -1417,11 +1430,11 @@ function conversation(machineId, sessionId) {
     if (model) items.push(chip('brain', model.name || model.id, `Model: ${model.name || model.id}. Change it`, showModels));
     if (thinking) items.push(chip('gauge', thinking, `Effort: ${thinking}. Change it`, showLevels));
     items.push(chip('gauge', percentText(bar.percent), `Context used: ${percentText(bar.percent)}. Session stats`, showStats, bar.percent >= 80 ? 'warn' : ''));
-    if (bar.desktop !== false) {
+    {
       items.push(chip('profile', bar.profile || 'Profile', 'Profiles', showProfiles));
-      const running = (bar.agents || []).filter((a) => /run|queue|start|active/i.test(a.status)).length;
+      const running = (bar.agents || []).filter(isLiveAgent).length;
       items.push(chip('agents', bar.agents ? `${running || bar.agents.length}` : '…', `Subagents: ${bar.agents ? bar.agents.length : 'loading'}`, showAgents, running ? 'live' : ''));
-      const jobsRunning = (bar.jobs || []).filter((j) => /run/i.test(j.status)).length;
+      const jobsRunning = (bar.jobs || []).filter(isLiveJob).length;
       items.push(chip('jobs', bar.jobs ? `${jobsRunning || bar.jobs.length}` : '…', `Background processes: ${bar.jobs ? bar.jobs.length : 'loading'}`, showJobs, jobsRunning ? 'live' : ''));
       const files = bar.changes?.files || [];
       const added = files.reduce((a, f) => a + (Number(f.added) || 0), 0);
@@ -1445,35 +1458,27 @@ function conversation(machineId, sessionId) {
       const stats = (await command({ type: 'get_session_stats' }))?.data;
       bar.stats = stats || null;
       bar.percent = stats?.contextUsage?.percent ?? bar.percent;
-      bar.cost = stats?.cost ?? bar.cost;
     } catch { /* no stats */ }
     drawBar();
   }
 
+  // A read that fails keeps what was last read: the chip stays, and its
+  // sheet says why when opened.
   let desktopBusy = false;
   async function refreshDesktop() {
-    if (bar.desktop === false || desktopBusy || c.ended || c.gone) return;
+    if (desktopBusy || c.ended || c.gone) return;
     desktopBusy = true;
-    const read = async (method, params) => {
-      try {
-        const data = await ask(method, params);
-        bar.desktop = true;
-        return data;
-      } catch (error) {
-        if (/not offered|unknown|no such|not available|did not answer/i.test(error.message) && bar.desktop == null) bar.desktop = false;
-        return undefined;
-      }
-    };
+    const read = (method, params) => ask(method, params).catch(() => undefined);
     const agents = await read('list_subagents');
-    if (bar.desktop !== false) {
-      if (agents !== undefined) bar.agents = Array.isArray(agents?.agents) ? agents.agents : [];
-      const jobs = await read('list_jobs');
-      if (jobs !== undefined) bar.jobs = Array.isArray(jobs?.jobs) ? jobs.jobs : [];
-      const changes = await read('get_changes');
-      if (changes !== undefined) bar.changes = changes || { files: [], roots: [] };
-      const profiles = await read('get_config', { store: 'profiles' });
-      if (profiles !== undefined) bar.profiles = profileList(profiles);
-      bar.profile = bar.profiles?.active || bar.profile;
+    if (agents !== undefined) bar.agents = Array.isArray(agents?.agents) ? agents.agents : [];
+    const jobs = await read('list_jobs');
+    if (jobs !== undefined) bar.jobs = Array.isArray(jobs?.jobs) ? jobs.jobs : [];
+    const changes = await read('get_changes');
+    if (changes !== undefined) bar.changes = changes || { files: [], roots: [] };
+    const profiles = await read('get_config', { store: 'profiles' });
+    if (profiles !== undefined) {
+      bar.profiles = profileList(profiles);
+      bar.profile = bar.profiles.active || bar.profile;
     }
     desktopBusy = false;
     drawBar();
@@ -1610,7 +1615,7 @@ function conversation(machineId, sessionId) {
         bar.agents = agents;
         drawBar();
         refill(sheet.body, agents.length ? h('ul', { class: 'runs' }, agents.map((a) => {
-          const live = /run|queue|start|active/i.test(a.status);
+          const live = isLiveAgent(a);
           return h('li', { class: live ? 'live' : '' },
             h('div', { class: 'rh' }, h('b', {}, a.agent || a.id), h('span', { class: `st ${live ? 'wait' : a.status === 'failed' ? 'off' : 'on'}` }, a.status)),
             h('p', { class: 'd' }, [a.lastStep?.label || a.lastStep?.text || a.label, a.activeTool ? `running ${a.activeTool}` : ''].filter(Boolean).join(' · ')),
@@ -1640,7 +1645,7 @@ function conversation(machineId, sessionId) {
         bar.jobs = jobs;
         drawBar();
         refill(sheet.body, jobs.length ? h('ul', { class: 'runs' }, jobs.map((j) => {
-          const live = /run/i.test(j.status);
+          const live = isLiveJob(j);
           const out = h('div', { class: 'tool-detail', hidden: true });
           return h('li', { class: live ? 'live' : '' },
             h('div', { class: 'rh' }, h('b', {}, j.label || j.id), h('span', { class: `st ${live ? 'wait' : j.exitCode && j.exitCode !== 0 ? 'off' : 'on'}` }, j.exitCode != null && !live ? `${j.status} · ${typeof j.exitCode === 'object' ? JSON.stringify(j.exitCode) : j.exitCode}` : j.status)),
@@ -1700,7 +1705,7 @@ function conversation(machineId, sessionId) {
               diff.append(h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading the diff…'));
               try {
                 const data = await ask('get_change_diff', { root: f.root, path: f.path });
-                diff.replaceChildren(unifiedDiff(data?.diff || ''), data?.truncated ? h('p', { class: 'line' }, 'The diff was cut at 256 KiB.') : null);
+                diff.replaceChildren(unifiedDiff(data?.diff || ''), data?.truncated ? h('p', { class: 'line' }, 'The diff was cut short; see the rest on the computer.') : null);
               } catch (error) {
                 diff.replaceChildren(h('p', { class: 'err' }, error.message));
               }
@@ -1713,7 +1718,7 @@ function conversation(machineId, sessionId) {
             return h('li', { class: 'tool' }, button, diff);
           })),
         ]),
-        changes.truncated ? h('p', { class: 'line' }, 'Showing the first 200 changed files.') : null,
+        changes.truncated ? h('p', { class: 'line' }, `Showing the first ${files.length} changed files.`) : null,
       ]);
     } catch (error) {
       refill(sheet.body, h('p', { class: 'err' }, error.message));
@@ -2083,7 +2088,7 @@ function statsScreen() {
   function usageCard(p) {
     return h('section', { class: 'usage' },
       h('h3', {}, PROVIDER_NAMES[p.provider] || p.provider, p.plan ? h('span', { class: 'tag' }, p.plan) : null),
-      p.status && !/^ok|ready|fresh$/i.test(p.status) ? h('p', { class: 'line warn' }, p.status) : null,
+      p.status && !/^(ok|ready|fresh)$/i.test(p.status) ? h('p', { class: 'line warn' }, p.status) : null,
       p.limits.map((l) => h('div', { class: 'limit' },
         (l.name && l.name !== (PROVIDER_NAMES[p.provider] || p.provider)) || l.reached
           ? h('p', { class: 'lname' }, l.name, l.reached ? h('span', { class: 'tag bad' }, 'Limit reached') : null) : null,
