@@ -283,7 +283,7 @@ ssh host gentle-shell-server rpc <id>       # the same from another machine
 > {"type":"extension_ui_response","id":"q1","confirmed":true}
 ```
 
-End of input (once the commands sent have their responses), Ctrl+C or SIGTERM detach and exit with 0: the agent runs on. If the session ends (closed, its agent stopped, the server stopped), `rpc` says so on stderr and exits with 1. It never starts an agent of its own and never opens the session's file. Not done: Gentle Shell using the server by itself, or the server opening terminal panes (tmux, herdr).
+End of input (once the commands sent have their responses), and on Unix Ctrl+C or SIGTERM, detach and exit with 0: the agent runs on (on Windows Ctrl+C ends it at once, see the Windows notes above). If the session ends (closed, its agent stopped, the server stopped), `rpc` says so on stderr and exits with 1. It never starts an agent of its own and never opens the session's file. Not done: Gentle Shell using the server by itself, or the server opening terminal panes (tmux, herdr).
 
 ## Security in one table
 

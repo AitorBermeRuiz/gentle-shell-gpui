@@ -1324,15 +1324,19 @@ fn rpc_speaks_pi_rpc_for_one_session_as_one_more_attachment() {
     assert_eq!(next(&first, "response")["id"], "r2");
 
     // Interrupted, it detaches too. Only the question still open comes.
-    let bridge = Bridge::start(&scratch, &session);
-    assert_eq!(bridge.next()["id"], "q2");
-    let interrupted = Command::new("kill")
-        .args(["-INT", &bridge.child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(interrupted.success());
-    let (status, said) = bridge.wait();
-    assert!(status.success(), "{status}: {said}");
+    // Unix only: Windows has no SIGINT for it to catch.
+    #[cfg(unix)]
+    {
+        let bridge = Bridge::start(&scratch, &session);
+        assert_eq!(bridge.next()["id"], "q2");
+        let interrupted = Command::new("kill")
+            .args(["-INT", &bridge.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(interrupted.success());
+        let (status, said) = bridge.wait();
+        assert!(status.success(), "{status}: {said}");
+    }
 
     // Input that ends right after a command still gets its response.
     let mut bridge = Bridge::start(&scratch, &session);
