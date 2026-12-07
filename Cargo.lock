@@ -2456,12 +2456,14 @@ version = "0.1.31"
 dependencies = [
  "anyhow",
  "async-channel",
+ "base64 0.22.1",
  "dunce",
  "httparse",
  "pi-rpc",
  "ring",
  "serde_json",
  "subtle",
+ "ureq",
 ]
 
 [[package]]

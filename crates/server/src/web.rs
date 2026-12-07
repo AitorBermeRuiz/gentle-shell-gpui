@@ -183,6 +183,7 @@ pub struct Bound {
     port: u16,
     prefix: String,
     listeners: Vec<TcpListener>,
+    state: std::path::PathBuf,
 }
 
 /// Take loopback `port` for the phone, with the prefix kept in `state`.
@@ -204,6 +205,7 @@ pub fn bind(port: u16, state: &Path) -> Result<Bound> {
         port,
         prefix,
         listeners,
+        state: state.to_path_buf(),
     })
 }
 
@@ -211,10 +213,24 @@ impl Bound {
     /// Serve `hub`'s machines; `local`: without `Tailscale-User-Login` too
     /// (`--web-local`). Failing, nothing it started is left listening.
     pub fn serve(self, hub: Arc<Hub>, local: bool) -> Result<Running> {
+        // Notifications: a phone that subscribed hears of what needs its
+        // owner while phone access serves.
+        let push = match crate::push::Sender::new(&self.state) {
+            Ok(sender) => {
+                let sender = Arc::new(sender);
+                let _ = crate::push::start(hub.clone(), sender.clone());
+                Some(sender)
+            }
+            Err(error) => {
+                eprintln!("phone access: no notifications: {error:#}");
+                None
+            }
+        };
         let auth = Arc::new(Auth {
             local,
             prefix: self.prefix.clone(),
             machine: Mutex::default(),
+            push,
         });
         let open = Arc::new(AtomicUsize::new(0));
         let mut running = Running {
@@ -292,6 +308,8 @@ struct Auth {
     prefix: String,
     /// What Tailscale says of this machine, and when it was read.
     machine: Mutex<Option<(Instant, Machine)>>,
+    /// Web Push, when its key could be read or made.
+    push: Option<Arc<crate::push::Sender>>,
 }
 
 /// This machine as Tailscale says it.
@@ -723,10 +741,12 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("GET", "/api/browse") => browse(hub, &request),
         ("POST", "/api/open") => open(hub, &request),
         ("POST", "/api/desktop") => desktop(hub, &request),
+        ("POST", "/api/approve") => approve(hub, &request),
+        ("GET", "/api/push") => push_state(auth, &request),
+        ("POST", "/api/push") => push_change(auth, &request),
         (_, "/api/events" | "/api/session" | "/api/browse")
-        | (_, "/api/command" | "/api/answer" | "/api/open" | "/api/desktop") => {
-            Err((405, "that method is not served there".into()))
-        }
+        | (_, "/api/command" | "/api/answer" | "/api/open" | "/api/desktop")
+        | (_, "/api/approve" | "/api/push") => Err((405, "that method is not served there".into())),
         (_, path) if path.starts_with("/api/") => Err((404, "no such API".into())),
         ("GET", path) => {
             let _ = match FILES.iter().find(|(served, _, _)| *served == path) {
@@ -792,6 +812,61 @@ fn answer(hub: &Hub, request: &Request) -> Answer {
         Ok(()) => Ok(json!({"ok": true})),
         Err(failure) => failed(failure),
     }
+}
+
+/// `POST /api/approve` `{machine, session, confirmed}`: answer the yes/no
+/// question the session waits on, from a notification's Approve or Deny.
+fn approve(hub: &Hub, request: &Request) -> Answer {
+    let body = body(request)?;
+    let (machine, session) = (text(&body, "machine")?, text(&body, "session")?);
+    let confirmed = body["confirmed"]
+        .as_bool()
+        .ok_or((400, "confirmed must be true or false".to_string()))?;
+    match hub.approve(machine, session, confirmed) {
+        Ok(()) => Ok(json!({"ok": true})),
+        Err(failure) => failed(failure),
+    }
+}
+
+/// `GET /api/push?endpoint=…`: the key to subscribe with, and whether that
+/// subscription is kept.
+fn push_state(auth: &Auth, request: &Request) -> Answer {
+    let push = auth
+        .push
+        .as_ref()
+        .ok_or((503, "notifications are not available".to_string()))?;
+    let subscribed = request.query("endpoint").is_some_and(|e| push.store.has(e));
+    Ok(json!({"key": push.vapid.public(), "subscribed": subscribed}))
+}
+
+/// `POST /api/push` `{subscribe: <PushSubscription>}`, `{unsubscribe:
+/// <endpoint>}` or `{test: <endpoint>}`.
+fn push_change(auth: &Auth, request: &Request) -> Answer {
+    let push = auth
+        .push
+        .as_ref()
+        .ok_or((503, "notifications are not available".to_string()))?;
+    let body = body(request)?;
+    if body["subscribe"].is_object() {
+        let subscription = crate::push::Subscription::parse(&body["subscribe"])
+            .map_err(|error| (400, format!("{error:#}")))?;
+        push.store
+            .add(subscription)
+            .map_err(|error| (500, format!("{error:#}")))?;
+        return Ok(json!({"ok": true}));
+    }
+    if let Some(endpoint) = body["unsubscribe"].as_str() {
+        push.store
+            .remove(endpoint)
+            .map_err(|error| (500, format!("{error:#}")))?;
+        return Ok(json!({"ok": true}));
+    }
+    if body["test"].is_string() {
+        let message = json!({"title": "Gentle Shell", "body": "Notifications work on this phone.", "state": "test"});
+        let sent = push.send_all(&message, false);
+        return Ok(json!({"ok": true, "sent": sent}));
+    }
+    Err((400, "say subscribe, unsubscribe or test".into()))
 }
 
 /// `POST /api/desktop`: one of [`DESKTOP_METHODS`] for a session, answered
@@ -1085,6 +1160,7 @@ mod tests {
             local: false,
             prefix: String::new(),
             machine: Mutex::default(),
+            push: None,
         };
         let start = Instant::now();
         let reads = std::cell::Cell::new(0);

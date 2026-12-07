@@ -2261,12 +2261,115 @@ function settingsScreen() {
         ? state.machines.map(row)
         : h('p', { class: 'hint' }, 'No machines yet. Add them in Gentle Shell on a computer: Settings › Remote access.')),
       h('h2', { class: 'label eyebrow' }, 'Notifications'),
-      h('div', { class: 'sgroup' }, h('button', { class: 'srow', type: 'button', disabled: true },
-        h('span', { class: 'ci' }, icon('bell')), h('b', {}, 'Notifications · coming soon'))),
+      notes,
     ]);
   };
+  // Notifications on this phone: the host pushes a session's title and
+  // state when it needs you, stops with an error or finishes.
+  const notes = h('div', { class: 'sgroup' });
+  const push = { status: null, busy: false, error: '', note: '' };
+  async function readPush() {
+    try {
+      push.status = await pushStatus();
+    } catch (error) {
+      push.status = { supported: true, error: error.message };
+    }
+    drawNotes();
+  }
+  async function act(fn) {
+    push.busy = true;
+    push.error = '';
+    push.note = '';
+    drawNotes();
+    try {
+      push.note = (await fn()) || '';
+    } catch (error) {
+      push.error = error.message;
+    }
+    push.busy = false;
+    await readPush();
+  }
+  function drawNotes() {
+    const st = push.status;
+    if (!st) {
+      refill(notes, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Checking this phone…'));
+      return;
+    }
+    if (!st.supported) {
+      refill(notes, h('p', { class: 'hint' }, 'This browser can’t receive notifications here. On Android use Chrome; on an iPhone, add this page to the Home Screen first.'));
+      return;
+    }
+    const on = Boolean(st.subscribed);
+    refill(notes, [
+      h('button', { class: 'srow', type: 'button', role: 'switch', 'aria-checked': String(on), disabled: push.busy, 'data-key': 'push',
+        onclick: () => act(on ? pushOff : pushOn) },
+      h('span', { class: 'ci' }, icon('bell')),
+      h('b', {}, 'Notify this phone'),
+      h('span', { class: 'd' }, st.permission === 'denied' ? 'Blocked in the browser’s site settings' : 'When a session needs you, stops with an error or finishes. Only its title and state; Approve or Deny right from the notification.'),
+      h('span', { class: `toggle${on ? ' on' : ''}`, 'aria-hidden': 'true' })),
+      on ? h('button', { class: 'btn sec small', type: 'button', disabled: push.busy, onclick: () => act(pushTest) }, 'Send a test') : null,
+      push.note ? h('p', { class: 'hint', role: 'status' }, push.note) : null,
+      push.error || st.error ? h('p', { class: 'err', role: 'alert' }, push.error || st.error) : null,
+    ]);
+  }
   draw();
+  readPush();
   return { machines: draw };
+}
+
+// The base64url `key` as the bytes `subscribe` takes.
+function keyBytes(key) {
+  const text = atob(key.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (key.length % 4)) % 4));
+  return Uint8Array.from(text, (c) => c.charCodeAt(0));
+}
+
+function pushReady() {
+  return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && window.isSecureContext;
+}
+
+// Whether this phone is subscribed with the host's current key.
+async function pushStatus() {
+  if (!pushReady()) return { supported: false };
+  const registration = await navigator.serviceWorker.ready;
+  const subscription = await registration.pushManager.getSubscription();
+  const info = await request(`api/push${subscription ? `?endpoint=${encodeURIComponent(subscription.endpoint)}` : ''}`);
+  return { supported: true, permission: Notification.permission, subscription, key: info.key, subscribed: Boolean(subscription && info.subscribed) };
+}
+
+async function pushOn() {
+  const permission = await Notification.requestPermission();
+  if (permission !== 'granted') throw new Error('Notifications are blocked for this site. Allow them in the browser’s site settings, then try again.');
+  const { key } = await request('api/push');
+  const registration = await navigator.serviceWorker.ready;
+  const wanted = keyBytes(key);
+  let subscription = await registration.pushManager.getSubscription();
+  const current = subscription?.options?.applicationServerKey;
+  // A subscription made for another host key can't be used: start over.
+  if (subscription && current && !new Uint8Array(current).every((b, i) => b === wanted[i])) {
+    await subscription.unsubscribe();
+    subscription = null;
+  }
+  subscription ||= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: wanted });
+  await request('api/push', { subscribe: subscription.toJSON() });
+  return 'This phone will be notified.';
+}
+
+async function pushOff() {
+  const registration = await navigator.serviceWorker.ready;
+  const subscription = await registration.pushManager.getSubscription();
+  if (subscription) {
+    await request('api/push', { unsubscribe: subscription.endpoint });
+    await subscription.unsubscribe();
+  }
+  return 'Notifications are off on this phone.';
+}
+
+async function pushTest() {
+  const registration = await navigator.serviceWorker.ready;
+  const subscription = await registration.pushManager.getSubscription();
+  if (!subscription) throw new Error('This phone isn’t subscribed.');
+  const answer = await request('api/push', { test: subscription.endpoint });
+  return answer.sent ? 'Sent. It should arrive in a few seconds.' : 'The push service didn’t take it; try turning notifications off and on.';
 }
 
 // ---------------------------------------------------------------------------
@@ -2281,6 +2384,10 @@ function boot() {
   route();
   if ('serviceWorker' in navigator && window.isSecureContext) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
+    // A notification tapped while the app is open opens its session here.
+    navigator.serviceWorker.addEventListener('message', (event) => {
+      if (typeof event.data?.open === 'string') location.href = event.data.open;
+    });
   }
 }
 

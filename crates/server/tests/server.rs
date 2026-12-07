@@ -2027,6 +2027,54 @@ fn phone_access_streams_machines_and_sessions_and_drives_them() {
         (&json!(true), &json!([]))
     );
     assert_eq!(desktop("set_config", json!({})).0, 403);
+
+    // Notifications: the key to subscribe with, a subscription kept and
+    // dropped, and a yes/no question approved from a notification.
+    let (status, push) = http(port, "GET", "/api/push", None, None);
+    assert_eq!(status, 200, "{push}");
+    let key = push["key"].as_str().unwrap().to_string();
+    assert_eq!((key.len(), push["subscribed"].clone()), (87, json!(false)));
+    let subscription = json!({"endpoint": "https://push.invalid/send/1", "keys": {
+        "p256dh": key, "auth": "BTBZMqHH6r4Tts7J_aSIgg"}});
+    let body = json!({"subscribe": subscription});
+    assert_eq!(
+        http(port, "POST", "/api/push", None, Some(&body)).1,
+        json!({"ok": true})
+    );
+    let kept = http(
+        port,
+        "GET",
+        "/api/push?endpoint=https%3A%2F%2Fpush.invalid%2Fsend%2F1",
+        None,
+        None,
+    )
+    .1;
+    assert_eq!(kept["subscribed"], true);
+    let body = json!({"subscribe": {"endpoint": "http://push.invalid/x", "keys": {}}});
+    assert_eq!(http(port, "POST", "/api/push", None, Some(&body)).0, 400);
+    let body = json!({"unsubscribe": "https://push.invalid/send/1"});
+    assert_eq!(
+        http(port, "POST", "/api/push", None, Some(&body)).1,
+        json!({"ok": true})
+    );
+    let approve = |confirmed: bool| {
+        let body = json!({"machine": "this", "session": session, "confirmed": confirmed});
+        http(port, "POST", "/api/approve", None, Some(&body))
+    };
+    assert_eq!(
+        approve(true).1["error"],
+        "nothing waits for an approval there now"
+    );
+    assert_eq!(
+        command(json!({"type": "ask", "tag": "q9"})).1["success"],
+        true
+    );
+    loop {
+        if events.next_of("machines")[0]["sessions"][0]["state"] == "waiting" {
+            break;
+        }
+    }
+    assert_eq!(approve(false), (200, json!({"ok": true})));
     assert_eq!(desktop("get_config", json!({"store": "settings"})).0, 403);
 
     // A message with an image may be larger than any other request.

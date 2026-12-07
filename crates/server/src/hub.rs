@@ -531,6 +531,31 @@ impl Hub {
         reply
     }
 
+    /// The id of the yes/no question `session` on `machine` waits on, if
+    /// any: read from a snapshot of its own.
+    pub fn confirm_question(&self, machine: &str, session: &str) -> Option<String> {
+        let watching = self.view(machine, session).ok()?;
+        watching.snapshot["questions"]
+            .as_array()?
+            .iter()
+            .find(|question| question["method"] == "confirm")?["id"]
+            .as_str()
+            .map(str::to_string)
+    }
+
+    pub fn asks_to_confirm(&self, machine: &str, session: &str) -> bool {
+        self.confirm_question(machine, session).is_some()
+    }
+
+    /// Approve or deny the yes/no question `session` on `machine` waits on
+    /// now: what a notification's Approve and Deny do, the question unseen.
+    pub fn approve(&self, machine: &str, session: &str, confirmed: bool) -> Result<(), Failure> {
+        let id = self
+            .confirm_question(machine, session)
+            .ok_or_else(|| Failure::Refused("nothing waits for an approval there now".into()))?;
+        self.answer(machine, session, &id, &json!({"confirmed": confirmed}))
+    }
+
     /// Answer `session`'s question `id` on `machine` with `answer`'s
     /// `value`, `confirmed` or `cancelled`.
     pub fn answer(
