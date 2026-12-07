@@ -5,15 +5,15 @@
 //! follows. The servers say it (`clients`), and say it again as it changes.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pi_rpc::remote::relay::{ClientInfo, SessionInfo, Via};
 
 use super::SettingsView;
-use super::layout::section_described;
+use super::layout::{item, section_described};
 use crate::features::remote;
+use crate::shared::button::ActionButton;
 use crate::shared::{language, ui};
 
 /// The ways in, in the order they show.
@@ -81,7 +81,7 @@ fn branch(node: impl IntoElement) -> Div {
                 .mt(px(STUB_DROP))
                 .w(px(STUB))
                 .h(px(1.))
-                .bg(ui::border_strong()),
+                .bg(ui::border()),
         )
         .child(div().flex_1().min_w_0().pl_2().child(node))
 }
@@ -89,10 +89,10 @@ fn branch(node: impl IntoElement) -> Div {
 /// A trunk: its children hang off a line on its left.
 fn trunk() -> Div {
     v_flex()
-        .ml(px(11.))
+        .ml(px(14.))
         .gap_2()
         .border_l_1()
-        .border_color(ui::border_strong())
+        .border_color(ui::border())
         .py_1()
 }
 
@@ -120,8 +120,8 @@ impl SettingsView {
                 "settings.remote.connections.hide_tip",
             )
         };
-        let toggle = h_flex().pt_2().child(
-            Button::new("remote-hide-addresses")
+        let toggle = h_flex().justify_end().child(
+            ActionButton::new("remote-hide-addresses")
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(icon))
@@ -153,8 +153,7 @@ impl SettingsView {
                 Some(clients) => self
                     .machine_tree(machine, clients, now_ms, hide, cx)
                     .into_any_element(),
-                None => div()
-                    .pt_2()
+                None => item()
                     .text_xs()
                     .text_color(ui::muted())
                     .child(
@@ -173,9 +172,7 @@ impl SettingsView {
                     .child(language::text(cx, "settings.remote.connections.none")),
             );
         }
-        section
-            .child(toggle)
-            .child(v_flex().pt_3().gap_5().children(trees))
+        section.child(toggle).children(trees)
     }
 }
 

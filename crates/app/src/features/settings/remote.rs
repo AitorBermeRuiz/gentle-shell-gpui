@@ -9,16 +9,19 @@
 use gentle_core::remote_host::{RemoteHost, parse_listen, parse_port, parse_reach};
 use gentle_core::remote_machines::NewMachine;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::SettingsView;
-use super::layout::{control, field, section, stacked};
+use super::layout::{
+    Tone, actions, field, item, list_row, note, section, section_described, setting, stacked,
+    switch,
+};
 use crate::features::remote;
+use crate::shared::button::ActionButton;
 use crate::shared::{language, qr, ui};
 
 /// The fields a person types into, in the order shown.
@@ -47,6 +50,15 @@ impl Field {
             Field::Address => "settings.remote.field.listen",
             Field::Port => "settings.remote.field.port",
             Field::Reach => "settings.remote.field.reach",
+        }
+    }
+
+    /// The catalog key of what it is for.
+    fn hint(self) -> &'static str {
+        match self {
+            Field::Address => "settings.remote.field.listen_hint",
+            Field::Port => "settings.remote.field.port_hint",
+            Field::Reach => "settings.remote.field.reach_hint",
         }
     }
 
@@ -217,89 +229,75 @@ impl SettingsView {
     }
 
     pub(super) fn remote_host_section(&self, cx: &mut Context<Self>) -> Div {
+        let section = section(
+            IconName::Server,
+            language::text(cx, "settings.remote.this_machine"),
+        );
         let Some(state) = remote::get(cx) else {
-            return section(
-                IconName::Server,
-                language::text(cx, "settings.remote.this_machine"),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(ui::muted())
-                    .child(language::text(cx, "settings.remote.unavailable")),
-            );
+            return section.child(note(
+                Tone::Info,
+                language::text(cx, "settings.remote.unavailable"),
+            ));
         };
-        let setting = state.setting().clone();
-        let listening = state.listening();
-        let error = state.error().map(str::to_string);
+        let setting_now = state.setting().clone();
+        let status = match (state.listening(), state.error()) {
+            (Some(address), _) => Some(note(
+                Tone::Success,
+                language::text(cx, "settings.remote.listening").replace("{}", &address.to_string()),
+            )),
+            (None, Some(error)) => Some(note(
+                Tone::Danger,
+                language::text(cx, "settings.remote.not_listening").replace("{}", error),
+            )),
+            (None, None) => None,
+        };
         let unsaved = state.save_error().map(|error| {
-            status_line(
-                IconName::CircleAlert,
-                ui::danger(),
+            note(
+                Tone::Danger,
                 language::text(cx, "settings.remote.unsaved").replace("{}", error),
             )
         });
         // Switching on with no address to be reached at is refused under
         // that field, as a typed value is.
-        let switch = cx.listener(|this, index: &usize, _, cx| {
-            if let Some(setting) = remote::get(cx).map(|remote| remote.setting().clone()) {
-                match setting.switched(*index == 1) {
-                    Ok(setting) => remote::set(setting, cx),
-                    Err(reason) => this.remote.refused[Field::Reach.index()] = Some(reason),
+        let host = switch(
+            "remote-host",
+            setting_now.enabled,
+            cx.listener(|this, on: &bool, _, cx| {
+                if let Some(setting) = remote::get(cx).map(|remote| remote.setting().clone()) {
+                    match setting.switched(*on) {
+                        Ok(setting) => remote::set(setting, cx),
+                        Err(reason) => this.remote.refused[Field::Reach.index()] = Some(reason),
+                    }
                 }
-            }
-            cx.notify();
-        });
-        let status = match (listening, error) {
-            (Some(address), _) => Some(status_line(
-                IconName::CircleCheck,
-                ui::success(),
-                language::text(cx, "settings.remote.listening").replace("{}", &address.to_string()),
-            )),
-            (None, Some(error)) => Some(status_line(
-                IconName::CircleAlert,
-                ui::danger(),
-                language::text(cx, "settings.remote.not_listening").replace("{}", &error),
-            )),
-            (None, None) => None,
-        };
-        section(
-            IconName::Server,
-            language::text(cx, "settings.remote.this_machine"),
-        )
-        .child(control(
-            language::text(cx, "settings.remote.host"),
-            false,
-            ui::segmented(
-                "remote-host",
-                &[
-                    language::text(cx, "settings.toggle.off"),
-                    language::text(cx, "settings.toggle.on"),
-                ],
-                Some(usize::from(setting.enabled)),
-                switch,
-            ),
-        ))
-        .children(unsaved)
-        .children(status)
-        .children(Field::ALL.map(|field| self.remote_field(field, cx)))
-        .child(
-            div()
-                .pt_2()
-                .text_xs()
-                .text_color(ui::faint())
-                .child(language::text(cx, "settings.remote.hint")),
-        )
+                cx.notify();
+            }),
+        );
+        section
+            .child(setting(
+                language::text(cx, "settings.remote.host"),
+                Some(language::text(cx, "settings.remote.host_hint").into()),
+                host,
+            ))
+            .children(
+                status
+                    .into_iter()
+                    .chain(unsaved)
+                    .map(|line| div().pb_2().child(line)),
+            )
+            .children(Field::ALL.map(|field| self.remote_field(field, cx)))
     }
 
-    /// A field over the page's width (in a row of its own, an input
-    /// shrinks to nothing), its refusal under it.
+    /// One of the host's fields: its name and what it is for, the field at
+    /// its right (Enter or leaving it applies it), and why a value was
+    /// refused under it.
     fn remote_field(&self, which: Field, cx: &App) -> Div {
         let refused = self.remote.refused[which.index()];
-        stacked(
+        setting(
             language::text(cx, which.label()),
-            None,
+            Some(language::text(cx, which.hint()).into()),
             v_flex()
+                .w(rems(240. / 16.))
+                .max_w_full()
                 .gap_1()
                 .child(field(
                     Input::new(&self.remote.inputs[which.index()])
@@ -314,175 +312,93 @@ impl SettingsView {
     }
 
     pub(super) fn remote_pairing_section(&self, cx: &mut Context<Self>) -> Div {
-        let section = section(
+        let section = section_described(
             IconName::Link,
             language::text(cx, "settings.remote.pair.section"),
+            language::text(cx, "settings.remote.pair.description"),
         );
         let Some(state) = remote::get(cx).filter(|remote| remote.listening().is_some()) else {
             let on = remote::get(cx).is_some_and(|remote| remote.setting().enabled);
-            return section.child(
-                div()
-                    .text_xs()
-                    .text_color(ui::muted())
-                    .child(language::text(
-                        cx,
-                        if on {
-                            "settings.remote.pair.until_listening"
-                        } else {
-                            "settings.remote.pair.switch_on"
-                        },
-                    )),
-            );
+            return section.child(note(
+                Tone::Info,
+                language::text(
+                    cx,
+                    if on {
+                        "settings.remote.pair.until_listening"
+                    } else {
+                        "settings.remote.pair.switch_on"
+                    },
+                ),
+            ));
         };
         let asking = state
             .pairing_request()
             .map(|request| pairing_request(request, cx));
         let shown = state.pairing();
-        let code: AnyElement = match shown {
-            None => div().into_any_element(),
-            Some(Err(error)) => {
-                status_line(IconName::CircleAlert, ui::danger(), error.clone()).into_any_element()
-            }
-            Some(Ok(pairing)) => {
-                let link = pairing.link.clone();
-                let copied = language::text(cx, "session.view.copied");
-                h_flex()
-                    .pt_3()
-                    .gap_4()
-                    .flex_wrap()
-                    .items_start()
-                    .child(qr::view(pairing.qr.clone(), rems(184. / 16.)))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(rems(200. / 16.))
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(ui::muted())
-                                    .child(language::text(cx, "settings.remote.pair.scan")),
-                            )
-                            .child(
-                                div()
-                                    .id("remote-pairing-link")
-                                    .p_2()
-                                    .rounded_md()
-                                    .bg(ui::well())
-                                    .text_size(ui::code_rems(12.))
-                                    .font_family(ui::mono())
-                                    .text_color(ui::fg())
-                                    .child(link.clone()),
-                            )
-                            .child(
-                                h_flex().child(
-                                    Button::new("remote-copy-link")
-                                        .ghost()
-                                        .small()
-                                        .icon(Icon::new(IconName::Copy))
-                                        .label(language::text(cx, "settings.remote.pair.copy_link"))
-                                        .on_click(move |_, window, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                link.clone(),
-                                            ));
-                                            window.push_notification(
-                                                Notification::success(copied.clone()),
-                                                cx,
-                                            );
-                                        }),
-                                ),
-                            )
-                            .child(div().text_xs().text_color(ui::faint()).child(
-                                language::text(cx, "settings.remote.pair.valid_for").replace(
-                                    "{}",
-                                    &(pi_rpc::remote::CODE_LIFETIME.as_secs() / 60).to_string(),
-                                ),
-                            )),
-                    )
-                    .into_any_element()
-            }
+        let code: Option<AnyElement> = match shown {
+            None => None,
+            Some(Err(error)) => Some(note(Tone::Danger, error.clone()).into_any_element()),
+            Some(Ok(pairing)) => Some(
+                shareable(
+                    "remote-pairing",
+                    pairing.qr.clone(),
+                    pairing.link.clone(),
+                    language::text(cx, "settings.remote.pair.scan"),
+                    language::text(cx, "settings.remote.pair.copy_link"),
+                    Some(
+                        language::text(cx, "settings.remote.pair.valid_for").replace(
+                            "{}",
+                            &(pi_rpc::remote::CODE_LIFETIME.as_secs() / 60).to_string(),
+                        ),
+                    ),
+                    cx,
+                )
+                .into_any_element(),
+            ),
+        };
+        let has_code = matches!(shown, Some(Ok(_)));
+        let create = ActionButton::new("remote-new-code")
+            .small()
+            .icon(Icon::new(IconName::Link))
+            .label(language::text(
+                cx,
+                if has_code {
+                    "settings.remote.pair.new_code"
+                } else {
+                    "settings.remote.pair.create"
+                },
+            ))
+            .on_click(|_, _, cx| remote::new_pairing(cx));
+        let create = if has_code {
+            create.secondary()
+        } else {
+            create.primary()
         };
         section
             .children(asking)
-            .child(
-                h_flex().child(
-                    Button::new("remote-new-code")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::Link))
-                        .label(language::text(
-                            cx,
-                            if matches!(shown, Some(Ok(_))) {
-                                "settings.remote.pair.new_code"
-                            } else {
-                                "settings.remote.pair.create"
-                            },
-                        ))
-                        .on_click(|_, _, cx| remote::new_pairing(cx)),
-                ),
-            )
-            .child(code)
+            .children(code)
+            .child(actions().child(create))
     }
 
     /// Where the tailnet reaches this machine's server, as a QR another of
     /// the owner's devices scans; only while it listens there.
     pub(super) fn remote_tailnet_section(&self, cx: &mut Context<Self>) -> Option<Div> {
         let tailnet = remote::get(cx)?.tailnet()?;
-        let address = tailnet.address.clone();
-        let copied = language::text(cx, "session.view.copied");
+        let (qr, address) = (tailnet.qr.clone(), tailnet.address.clone());
         Some(
             section(
                 IconName::Globe,
                 language::text(cx, "settings.remote.tailnet.section"),
             )
-            .child(
-                h_flex()
-                    .gap_4()
-                    .flex_wrap()
-                    .items_start()
-                    .child(qr::view(tailnet.qr.clone(), rems(184. / 16.)))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(rems(200. / 16.))
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(ui::muted())
-                                    .child(language::text(cx, "settings.remote.tailnet.hint")),
-                            )
-                            .child(
-                                div()
-                                    .id("remote-tailnet-address")
-                                    .p_2()
-                                    .rounded_md()
-                                    .bg(ui::well())
-                                    .text_size(ui::code_rems(12.))
-                                    .font_family(ui::mono())
-                                    .text_color(ui::fg())
-                                    .child(address.clone()),
-                            )
-                            .child(
-                                h_flex().child(
-                                    Button::new("remote-copy-tailnet")
-                                        .ghost()
-                                        .small()
-                                        .icon(Icon::new(IconName::Copy))
-                                        .label(language::text(cx, "settings.remote.tailnet.copy"))
-                                        .on_click(move |_, window, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                address.clone(),
-                                            ));
-                                            window.push_notification(
-                                                Notification::success(copied.clone()),
-                                                cx,
-                                            );
-                                        }),
-                                ),
-                            ),
-                    ),
-            ),
+            .child(shareable(
+                "remote-tailnet",
+                qr,
+                address,
+                language::text(cx, "settings.remote.tailnet.hint"),
+                language::text(cx, "settings.remote.tailnet.copy"),
+                None,
+                cx,
+            )),
         )
     }
 
@@ -497,63 +413,75 @@ impl SettingsView {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
-        let rows = state.devices().iter().enumerate().map(|(ix, device)| {
-            let key = device.key.clone();
-            let short: String = device.key.chars().take(12).collect();
-            let added =
-                gentle_core::sessions::relative_time(now_ms, device.added as i64 * 1000, &|key| {
-                    language::text(cx, key)
-                });
-            let added = language::text(cx, "settings.remote.devices.added")
-                .replace("{added}", &added)
-                .replace("{key}", &short);
-            h_flex()
-                .py_1()
-                .gap_2()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .truncate()
-                                .text_sm()
-                                .text_color(ui::fg())
-                                .child(device.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(ui::faint())
-                                .child(added),
-                        ),
-                )
-                .child(
-                    Button::new(("remote-revoke", ix))
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(IconName::Unlink))
-                        .label(language::text(cx, "settings.remote.devices.revoke"))
-                        .tooltip(language::text(cx, "settings.remote.devices.revoke_tip"))
-                        .on_click(move |_, _, cx| remote::revoke(&key, cx)),
-                )
-        });
+        let rows: Vec<Stateful<Div>> = state
+            .devices()
+            .iter()
+            .enumerate()
+            .map(|(ix, device)| {
+                let key = device.key.clone();
+                let short: String = device.key.chars().take(12).collect();
+                let added = gentle_core::sessions::relative_time(
+                    now_ms,
+                    device.added as i64 * 1000,
+                    &|key| language::text(cx, key),
+                );
+                let added = language::text(cx, "settings.remote.devices.added")
+                    .replace("{added}", &added)
+                    .replace("{key}", &short);
+                list_row(("remote-device", ix))
+                    .py_1p5()
+                    .child(
+                        Icon::new(IconName::Smartphone)
+                            .small()
+                            .text_color(ui::muted()),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(ui::fg())
+                                    .child(device.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(ui::faint())
+                                    .child(added),
+                            ),
+                    )
+                    .child(
+                        ActionButton::new(("remote-revoke", ix))
+                            .xsmall()
+                            .secondary()
+                            .icon(Icon::new(IconName::Unlink))
+                            .label(language::text(cx, "settings.remote.devices.revoke"))
+                            .tooltip(language::text(cx, "settings.remote.devices.revoke_tip"))
+                            .on_click(move |_, _, cx| remote::revoke(&key, cx)),
+                    )
+            })
+            .collect();
+        let empty = rows.is_empty();
         section
             .children(
                 state
                     .devices_error()
-                    .map(|error| status_line(IconName::CircleAlert, ui::danger(), error.into())),
+                    .map(|error| div().pb_2().child(note(Tone::Danger, error.to_string()))),
             )
-            .when(state.devices().is_empty(), |section| {
+            .when(empty, |section| {
                 section.child(
                     div()
+                        .py_2()
                         .text_xs()
                         .text_color(ui::muted())
                         .child(language::text(cx, "settings.remote.devices.none")),
                 )
             })
-            .children(rows)
+            .child(v_flex().gap_0p5().children(rows))
     }
 }
 
@@ -582,9 +510,10 @@ impl SettingsView {
     }
 
     pub(super) fn remote_machines_section(&self, cx: &mut Context<Self>) -> Div {
-        let section = section(
+        let section = section_described(
             IconName::Monitor,
             language::text(cx, "settings.remote.machines.section"),
+            language::text(cx, "settings.remote.machines.hint"),
         );
         let Some(state) = remote::get(cx) else {
             return section;
@@ -610,38 +539,26 @@ impl SettingsView {
         let adding = state.adding_machine();
         // While the other machine's owner confirms this computer.
         let confirming = state.confirming().map(|code| {
-            status_line(
-                IconName::Smartphone,
-                ui::muted(),
+            note(
+                Tone::Info,
                 language::text(cx, "settings.remote.machines.confirming").replace("{}", code),
             )
         });
         // The last add's outcome, under the field.
         let outcome = state
             .add_machine_error()
-            .map(|error| status_line(IconName::CircleAlert, ui::danger(), error.to_string()))
+            .map(|error| note(Tone::Danger, error.to_string()))
             .or_else(|| {
-                state.added_machine().map(|added| {
-                    status_line(IconName::CircleCheck, ui::success(), added.to_string())
-                })
+                state
+                    .added_machine()
+                    .map(|added| note(Tone::Success, added.to_string()))
             });
         let list_error = state.machines_error().map(str::to_string);
-        // This machine shows how its server stands only: its sessions list
-        // under Workspaces in the sidebar, where new ones start too.
-        let rows: Vec<Div> = machines
+        let items: Vec<Div> = machines
             .iter()
             .enumerate()
             .map(|(ix, (saved, connection, sessions, open_error))| {
-                v_flex()
-                    .child(self.machine_row(ix, saved, connection, cx))
-                    .when(!saved.is_this_machine(), |rows| {
-                        rows.children(self.new_session_row(ix, saved, open_error.as_deref(), cx))
-                            .children(sessions.iter().enumerate().map(
-                                |(n, (id, title, status))| {
-                                    session_row((ix, n), saved, id, title, status.as_ref(), cx)
-                                },
-                            ))
-                    })
+                self.machine_item(ix, saved, connection, sessions, open_error.as_deref(), cx)
             })
             .collect();
         // This computer's name there matters only when pairing.
@@ -655,19 +572,19 @@ impl SettingsView {
                 h_flex()
                     .gap_2()
                     .child(
-                        div().flex_1().min_w_0().child(field(
-                            Input::new(&self.remote.machine_add)
-                                .appearance(false)
-                                .small(),
-                            false,
-                        )),
+                        ui::field()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Icon::new(IconName::Plus).small().text_color(ui::faint()))
+                            .child(
+                                Input::new(&self.remote.machine_add)
+                                    .appearance(false)
+                                    .small(),
+                            ),
                     )
                     .child(
-                        Button::new("remote-add-machine")
-                            .ghost()
-                            .small()
-                            .flex_none()
-                            .icon(Icon::new(IconName::Plus))
+                        ActionButton::new("remote-add-machine")
+                            .primary()
                             .label(language::text(cx, "settings.remote.machines.add"))
                             .loading(adding)
                             .disabled(adding)
@@ -676,85 +593,53 @@ impl SettingsView {
             )
             .when(pairing, |add| {
                 add.child(
-                    v_flex()
-                        .gap_1()
+                    h_flex()
+                        .gap_3()
+                        .flex_wrap()
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(ui::muted())
                                 .child(language::text(cx, "settings.remote.machines.device")),
                         )
-                        .child(field(
-                            Input::new(&self.remote.machine_device)
-                                .appearance(false)
-                                .small(),
-                            false,
-                        )),
+                        .child(
+                            div().flex_1().min_w(rems(180. / 16.)).child(field(
+                                Input::new(&self.remote.machine_device)
+                                    .appearance(false)
+                                    .small(),
+                                false,
+                            )),
+                        ),
                 )
             })
             .children(confirming)
             .children(outcome);
         section
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(ui::muted())
-                    .child(language::text(cx, "settings.remote.machines.hint")),
-            )
-            .children(
-                list_error.map(|error| status_line(IconName::CircleAlert, ui::danger(), error)),
-            )
-            .children(rows)
+            .children(list_error.map(|error| div().pb_2().child(note(Tone::Danger, error))))
+            .children(items)
             .child(stacked(
                 language::text(cx, "settings.remote.machines.add_title"),
-                None,
+                Some(language::text(cx, "settings.remote.machines.add_hint").into()),
                 add,
             ))
     }
 
-    /// Under a machine: New session, which opens the folder explorer on that
-    /// machine, and why the last one didn't start.
-    fn new_session_row(
-        &self,
-        ix: usize,
-        saved: &remote::SavedMachine,
-        open_error: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let fingerprint = saved.fingerprint.clone();
-        let opening = remote::opening_session(&fingerprint, cx);
-        let row = h_flex().pl_4().child(
-            Button::new(("remote-new-session", ix))
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(IconName::Plus))
-                .label(language::text(cx, "settings.remote.machines.new_session"))
-                .loading(opening)
-                .disabled(opening)
-                .tooltip(language::text(
-                    cx,
-                    "settings.remote.machines.new_session_tip",
-                ))
-                .on_click(cx.listener(move |_, _, window, cx| {
-                    window.dispatch_action(Box::new(remote::BrowseMachine(fingerprint.clone())), cx)
-                })),
-        );
-        Some(v_flex().py_0p5().child(row).children(open_error.map(|why| {
-            div()
-                .pl_4()
-                .text_xs()
-                .text_color(ui::danger())
-                .child(why.to_string())
-        })))
-    }
-
-    /// One machine: its name (or the field renaming it), where it is and how
-    /// its connection stands, then Rename and Remove, which never yield.
-    fn machine_row(
+    /// One machine: a dot and a chip for how its connection stands, its name
+    /// (or the field renaming it) and where it is, Rename and Remove; then
+    /// its sessions with Open, and New session. This machine shows how its
+    /// server stands only: its sessions are under Workspaces in the sidebar,
+    /// where new ones start too.
+    fn machine_item(
         &self,
         ix: usize,
         saved: &remote::SavedMachine,
         connection: &remote::MachineState,
+        sessions: &[(
+            String,
+            String,
+            Option<gentle_core::remote_machines::SessionStatus>,
+        )],
+        open_error: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Div {
         let fingerprint = saved.fingerprint.clone();
@@ -769,23 +654,24 @@ impl SettingsView {
             remote::MachineState::Unreachable(why) => (
                 "settings.remote.machines.unreachable",
                 ui::warning(),
-                Some(why),
+                Some((Tone::Warning, why)),
             ),
-            remote::MachineState::Refused(why) => {
-                ("settings.remote.machines.refused", ui::danger(), Some(why))
-            }
+            remote::MachineState::Refused(why) => (
+                "settings.remote.machines.refused",
+                ui::danger(),
+                Some((Tone::Danger, why)),
+            ),
         };
         let label = language::text(cx, label);
         let name: AnyElement = if renaming {
             v_flex()
                 .gap_1()
-                .child(
-                    ui::field().w_full().h(rems(30. / 16.)).child(
-                        Input::new(&self.remote.machine_name)
-                            .appearance(false)
-                            .small(),
-                    ),
-                )
+                .child(field(
+                    Input::new(&self.remote.machine_name)
+                        .appearance(false)
+                        .small(),
+                    self.remote.name_refused.is_some(),
+                ))
                 .children(
                     self.remote
                         .name_refused
@@ -796,6 +682,7 @@ impl SettingsView {
             div()
                 .truncate()
                 .text_sm()
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(ui::fg())
                 .child(saved.name.clone())
                 .into_any_element()
@@ -812,46 +699,61 @@ impl SettingsView {
                 cx.notify();
             })
         };
-        h_flex()
-            .py_1()
-            .gap_2()
-            .items_start()
+        let head = h_flex()
+            .gap_3()
+            .items_center()
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(name)
+                div()
+                    .flex_none()
+                    .size(rems(30. / 16.))
+                    .rounded_lg()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(ui::well())
                     .child(
-                        div()
-                            .truncate()
-                            .text_xs()
-                            .text_color(ui::faint())
-                            .child(saved.address()),
-                    )
-                    .children(
-                        reason
-                            .map(|why| div().text_xs().text_color(ui::muted()).child(why.clone())),
+                        Icon::new(if saved.is_this_machine() {
+                            IconName::Monitor
+                        } else {
+                            IconName::Server
+                        })
+                        .small()
+                        .text_color(ui::muted()),
                     ),
+            )
+            .child(
+                v_flex().flex_1().min_w_0().gap_0p5().child(name).child(
+                    div()
+                        .truncate()
+                        .text_color(ui::faint())
+                        // An address in the code font; This machine's line is words.
+                        .when(saved.is_this_machine(), |line| line.text_xs())
+                        .when(!saved.is_this_machine(), |line| {
+                            line.text_size(ui::code_rems(11.)).font_family(ui::mono())
+                        })
+                        .child(saved.address()),
+                ),
             )
             .child(
                 h_flex()
                     .flex_none()
-                    .gap_1()
+                    .gap_1p5()
+                    .items_center()
                     .child(ui::chip(label, color))
                     // This machine is always there, under its own name.
                     .when(!saved.is_this_machine(), |row| {
                         row.child(
-                            Button::new(("remote-rename-machine", ix))
-                                .ghost()
+                            ActionButton::new(("remote-rename-machine", ix))
                                 .xsmall()
+                                .ghost()
                                 .icon(Icon::new(IconName::Pencil))
                                 .tooltip(language::text(cx, "settings.remote.machines.rename"))
                                 .on_click(rename),
                         )
                         .child(
-                            Button::new(("remote-remove-machine", ix))
-                                .ghost()
+                            ActionButton::new(("remote-remove-machine", ix))
                                 .xsmall()
+                                .ghost()
                                 .icon(Icon::new(IconName::Trash))
                                 .tooltip(language::text(
                                     cx,
@@ -864,7 +766,43 @@ impl SettingsView {
                                 .on_click(move |_, _, cx| remote::remove_machine(&fingerprint, cx)),
                         )
                     }),
-            )
+            );
+        let reason = reason.map(|(tone, why)| note(tone, why.clone()));
+        let sessions = (!saved.is_this_machine()).then(|| {
+            let opening = remote::opening_session(&saved.fingerprint, cx);
+            let browse = saved.fingerprint.clone();
+            v_flex()
+                .gap_0p5()
+                .pl(rems(42. / 16.))
+                .children(sessions.iter().enumerate().map(|(n, (id, title, status))| {
+                    session_row((ix, n), saved, id, title, status.as_ref(), cx)
+                }))
+                .child(
+                    h_flex().pt_1().child(
+                        ActionButton::new(("remote-new-session", ix))
+                            .xsmall()
+                            .secondary()
+                            .icon(Icon::new(IconName::Plus))
+                            .label(language::text(cx, "settings.remote.machines.new_session"))
+                            .loading(opening)
+                            .disabled(opening)
+                            .tooltip(language::text(
+                                cx,
+                                "settings.remote.machines.new_session_tip",
+                            ))
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                window.dispatch_action(
+                                    Box::new(remote::BrowseMachine(browse.clone())),
+                                    cx,
+                                )
+                            })),
+                    ),
+                )
+                .children(
+                    open_error.map(|why| div().pt_1().child(note(Tone::Danger, why.to_string()))),
+                )
+        });
+        item().child(head).children(reason).children(sessions)
     }
 }
 
@@ -890,60 +828,118 @@ fn session_row(
     title: &str,
     status: Option<&gentle_core::remote_machines::SessionStatus>,
     cx: &App,
-) -> Div {
+) -> Stateful<Div> {
     let at = remote::SessionRef {
         machine: machine.fingerprint.clone(),
         machine_name: machine.name.clone(),
         session: id.to_string(),
         title: title.to_string(),
     };
-    h_flex()
-        .pl_4()
-        .py_0p5()
-        .gap_2()
-        .child(
-            Icon::new(IconName::MessageSquare)
-                .xsmall()
-                .text_color(ui::muted()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_xs()
-                .text_color(ui::fg())
-                .child(title.to_string()),
-        )
-        .children(status.map(|status| {
-            let detail: SharedString = status.detail.clone().into();
-            div()
-                .id(SharedString::from(format!(
-                    "remote-session-status-{}-{}",
-                    ix.0, ix.1
-                )))
-                .flex_none()
-                .text_xs()
-                .text_color(remote::status_color(status.tone))
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(window, cx)
-                })
-                .child(status.short.clone())
-        }))
-        .child(
-            Button::new(SharedString::from(format!(
-                "remote-open-session-{}-{}",
+    list_row(SharedString::from(format!(
+        "remote-session-{}-{}",
+        ix.0, ix.1
+    )))
+    .items_center()
+    .child(
+        Icon::new(IconName::MessageSquare)
+            .xsmall()
+            .text_color(ui::muted()),
+    )
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_xs()
+            .text_color(ui::fg())
+            .child(title.to_string()),
+    )
+    .children(status.map(|status| {
+        let detail: SharedString = status.detail.clone().into();
+        div()
+            .id(SharedString::from(format!(
+                "remote-session-status-{}-{}",
                 ix.0, ix.1
             )))
-            .ghost()
-            .xsmall()
             .flex_none()
-            .icon(Icon::new(IconName::ExternalLink))
-            .label(language::text(cx, "settings.remote.machines.open"))
-            .tooltip(language::text(cx, "settings.remote.machines.open_tip"))
-            .on_click(move |_, window, cx| {
-                window.dispatch_action(Box::new(remote::OpenSession(at.clone())), cx)
-            }),
+            .text_xs()
+            .text_color(remote::status_color(status.tone))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(window, cx)
+            })
+            .child(status.short.clone())
+    }))
+    .child(
+        ActionButton::new(SharedString::from(format!(
+            "remote-open-session-{}-{}",
+            ix.0, ix.1
+        )))
+        .xsmall()
+        .secondary()
+        .flex_none()
+        .icon(Icon::new(IconName::ExternalLink))
+        .label(language::text(cx, "settings.remote.machines.open"))
+        .tooltip(language::text(cx, "settings.remote.machines.open_tip"))
+        .on_click(move |_, window, cx| {
+            window.dispatch_action(Box::new(remote::OpenSession(at.clone())), cx)
+        }),
+    )
+}
+
+/// Something another device takes by scanning or pasting (a pairing link,
+/// the tailnet address): its QR, what to do with it, the text in a well,
+/// Copy, and an optional line under it.
+fn shareable(
+    id: &'static str,
+    qr: std::rc::Rc<qr::Qr>,
+    text: String,
+    hint: String,
+    copy: String,
+    footnote: Option<String>,
+    cx: &App,
+) -> Div {
+    let copied = language::text(cx, "session.view.copied");
+    let copy_text = text.clone();
+    h_flex()
+        .gap_4()
+        .flex_wrap()
+        .items_start()
+        .child(
+            div()
+                .flex_none()
+                .p_2()
+                .rounded_lg()
+                .bg(ui::well())
+                .child(qr::view(qr, rems(168. / 16.))),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w(rems(220. / 16.))
+                .gap_2()
+                .child(div().text_xs().text_color(ui::muted()).child(hint))
+                .child(
+                    ui::well_box()
+                        .id(id)
+                        .px_3()
+                        .py_2()
+                        .text_color(ui::fg())
+                        .child(text),
+                )
+                .child(
+                    h_flex().child(
+                        ActionButton::new(SharedString::from(format!("{id}-copy")))
+                            .xsmall()
+                            .secondary()
+                            .icon(Icon::new(IconName::Copy))
+                            .label(copy)
+                            .on_click(move |_, window, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                                window.push_notification(Notification::success(copied.clone()), cx);
+                            }),
+                    ),
+                )
+                .children(footnote.map(|line| div().text_xs().text_color(ui::faint()).child(line))),
         )
 }
 
@@ -952,20 +948,38 @@ fn session_row(
 fn pairing_request(request: &pi_rpc::remote::PairingRequest, cx: &App) -> Div {
     let (confirm, deny) = (request.key.clone(), request.key.clone());
     v_flex()
-        .mt_3()
-        .p_3()
-        .gap_2()
+        .mb_3()
+        .p_4()
+        .gap_3()
         .rounded_lg()
-        .bg(ui::well())
+        .bg(ui::accent().opacity(0.06))
+        .border_1()
+        .border_color(ui::accent().opacity(0.35))
         .child(
-            div().text_sm().text_color(ui::fg()).child(
-                language::text(cx, "settings.remote.pair.asks").replace("{}", &request.name),
-            ),
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    Icon::new(IconName::Smartphone)
+                        .small()
+                        .text_color(ui::accent()),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ui::fg())
+                        .child(
+                            language::text(cx, "settings.remote.pair.asks")
+                                .replace("{}", &request.name),
+                        ),
+                ),
         )
         .child(
             div()
                 .font_family(ui::mono())
-                .text_size(ui::code_rems(20.))
+                .text_size(ui::code_rems(26.))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ui::fg())
                 .child(request.code.clone()),
         )
@@ -978,33 +992,22 @@ fn pairing_request(request: &pi_rpc::remote::PairingRequest, cx: &App) -> Div {
         .child(
             h_flex()
                 .gap_2()
+                .justify_end()
                 .child(
-                    Button::new("remote-confirm-device")
-                        .primary()
+                    ActionButton::new("remote-deny-device")
                         .small()
-                        .icon(Icon::new(IconName::Check))
-                        .label(language::text(cx, "settings.remote.pair.confirm"))
-                        .on_click(move |_, _, cx| remote::decide(&confirm, true, cx)),
-                )
-                .child(
-                    Button::new("remote-deny-device")
-                        .ghost()
-                        .small()
+                        .secondary()
                         .icon(Icon::new(IconName::X))
                         .label(language::text(cx, "settings.remote.pair.deny"))
                         .on_click(move |_, _, cx| remote::decide(&deny, false, cx)),
+                )
+                .child(
+                    ActionButton::new("remote-confirm-device")
+                        .small()
+                        .primary()
+                        .icon(Icon::new(IconName::Check))
+                        .label(language::text(cx, "settings.remote.pair.confirm"))
+                        .on_click(move |_, _, cx| remote::decide(&confirm, true, cx)),
                 ),
         )
-}
-
-/// A status line under a control: an icon and wrapping text in `color`.
-fn status_line(icon: IconName, color: Hsla, text: String) -> Div {
-    h_flex()
-        .pt_2()
-        .gap_2()
-        .items_start()
-        .text_xs()
-        .text_color(color)
-        .child(Icon::new(icon).xsmall().flex_none())
-        .child(div().flex_1().min_w_0().child(text))
 }
