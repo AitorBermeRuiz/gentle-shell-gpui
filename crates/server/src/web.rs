@@ -589,12 +589,21 @@ struct Large;
 
 impl Large {
     fn take() -> Option<Self> {
-        LARGE_READING
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |reading| {
-                (reading < LARGE_BODIES).then_some(reading + 1)
-            })
-            .ok()
-            .map(|_| Self)
+        let mut reading = LARGE_READING.load(Ordering::SeqCst);
+        loop {
+            if reading >= LARGE_BODIES {
+                return None;
+            }
+            match LARGE_READING.compare_exchange_weak(
+                reading,
+                reading + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Some(Self),
+                Err(now) => reading = now,
+            }
+        }
     }
 }
 
