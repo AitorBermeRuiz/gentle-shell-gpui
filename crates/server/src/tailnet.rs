@@ -105,6 +105,15 @@ pub struct Policy {
     allow_identified: bool,
 }
 
+impl Status {
+    /// Its Tailscale machine name: its MagicDNS name's first label (not
+    /// `Self.HostName`, the OS's hostname); `None` without MagicDNS.
+    pub fn machine(&self) -> Option<&str> {
+        let name = self.name.as_deref()?.split('.').next()?;
+        (!name.is_empty()).then_some(name)
+    }
+}
+
 impl Tailscale {
     /// `$GENTLE_SHELL_TAILSCALE`, else `tailscale` on the PATH, else the
     /// macOS app's CLI.
@@ -309,11 +318,13 @@ mod tests {
     fn the_status_names_the_machine_by_its_magicdns_name() {
         let mut named = status(json!(null));
         assert_eq!(parse_status(&named).unwrap().name, None);
+        assert_eq!(parse_status(&named).unwrap().machine(), None);
         named["Self"]["DNSName"] = json!("box.tail1234.ts.net.");
-        assert_eq!(
-            parse_status(&named).unwrap().name.as_deref(),
-            Some("box.tail1234.ts.net")
-        );
+        // Its OS hostname is not its Tailscale machine name.
+        named["Self"]["HostName"] = json!("gentleman");
+        let parsed = parse_status(&named).unwrap();
+        assert_eq!(parsed.name.as_deref(), Some("box.tail1234.ts.net"));
+        assert_eq!(parsed.machine(), Some("box"));
         named["Self"]["DNSName"] = json!("");
         assert_eq!(parse_status(&named).unwrap().name, None);
     }

@@ -260,7 +260,7 @@ pub struct Hub {
     paths: Paths,
     /// This run of the server (`hello`'s `instance`).
     instance: String,
-    /// This machine's name, read when first asked for.
+    /// This machine's name, read once, when first asked for.
     name: OnceLock<String>,
     links: Mutex<Vec<Arc<Link>>>,
     /// Told when what `machines` says may have changed.
@@ -327,7 +327,7 @@ impl Hub {
 
     /// Every machine, as `/api/events`' `machines` says them.
     pub fn machines(&self) -> Value {
-        // Out of the lock: it may run `hostname`.
+        // Out of the lock: it may run `tailscale status` and `hostname`.
         let this_name = self.name.get_or_init(host_name);
         let links = self.links.lock().unwrap();
         let list: Vec<Value> = links
@@ -749,16 +749,30 @@ fn dispatch(
     pending.lock().unwrap().clear();
 }
 
-/// This machine's name, as `hostname` says, without its domain.
+/// This machine's name: its Tailscale machine name, else what `hostname`
+/// says, without its domain.
 fn host_name() -> String {
-    let mut command = std::process::Command::new("hostname");
-    command.stdin(std::process::Stdio::null());
-    pi_rpc::output_within(&mut command, Duration::from_secs(5))
-        .filter(|(ok, _)| *ok)
-        .and_then(|(_, out)| {
-            let name = out.trim().split('.').next()?.to_string();
-            (!name.is_empty()).then_some(name)
-        })
+    let status = crate::tailnet::Tailscale::find().and_then(|tailscale| tailscale.status());
+    named(
+        status.as_ref().ok().and_then(|status| status.machine()),
+        || {
+            let mut command = std::process::Command::new("hostname");
+            command.stdin(std::process::Stdio::null());
+            pi_rpc::output_within(&mut command, Duration::from_secs(5))
+                .filter(|(ok, _)| *ok)
+                .and_then(|(_, out)| {
+                    let name = out.trim().split('.').next()?.to_string();
+                    (!name.is_empty()).then_some(name)
+                })
+        },
+    )
+}
+
+/// `tailnet`, the Tailscale machine name, else what `hostname` reads.
+fn named(tailnet: Option<&str>, hostname: impl FnOnce() -> Option<String>) -> String {
+    tailnet
+        .map(str::to_string)
+        .or_else(hostname)
         .unwrap_or_else(|| "This machine".into())
 }
 
@@ -772,6 +786,14 @@ mod tests {
             since: Some(500),
             ..SessionInfo::named(id, id)
         }
+    }
+
+    #[test]
+    fn this_machine_goes_by_its_tailscale_name_else_its_hostname() {
+        let unasked = || -> Option<String> { panic!("hostname run with a tailnet name") };
+        assert_eq!(named(Some("bee"), unasked), "bee");
+        assert_eq!(named(None, || Some("gentleman".into())), "gentleman");
+        assert_eq!(named(None, || None), "This machine");
     }
 
     #[test]
