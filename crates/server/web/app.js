@@ -90,7 +90,7 @@ const state = {
   machines: null, // null until the first `machines` event
   linked: false, // the events stream is open
   tried: false, // a connection attempt finished, either way
-  doneOpen: false,
+  openShown: false, // the Open group, folded until asked
   latest: new Map(), // `${machine}\n${session}` -> {lead, code} seen in its records
 };
 
@@ -384,12 +384,13 @@ const GROUPS = [
   { id: 'need', label: 'Needs you', states: ['waiting'] },
   { id: 'error', label: 'Error', states: ['error'] },
   { id: 'working', label: 'Working', states: ['working'] },
-  { id: 'done', label: 'Done', states: ['idle'], collapsible: true },
+  // Idle but still open: ready for a message, not over.
+  { id: 'open', label: 'Open', states: ['idle'], collapsible: true },
 ];
 
-// The inbox group of a session state; an unknown state counts as done.
+// The inbox group of a session state; an unknown state counts as open.
 export function groupOf(sessionState) {
-  return GROUPS.find((g) => g.states.includes(sessionState))?.id || 'done';
+  return GROUPS.find((g) => g.states.includes(sessionState))?.id || 'open';
 }
 
 const sinceOf = (session) => (validTime(session.since) ? session.since : 0);
@@ -397,7 +398,7 @@ const sinceOf = (session) => (validTime(session.since) ? session.since : 0);
 const STATE_WORDS = {
   waiting: 'Waiting for you',
   working: 'Working…',
-  idle: 'Finished',
+  idle: 'Open · ready for a message',
   error: 'Stopped with an error',
 };
 
@@ -458,11 +459,11 @@ function inbox() {
       const count = h('span', { class: 'count' }, String(items.length));
       const cards = h('ul', { class: 'cards', id }, items.map((x) => h('li', {}, card(x))));
       if (group.collapsible) {
-        cards.hidden = !state.doneOpen;
+        cards.hidden = !state.openShown;
         sections.push(h('h2', {}, h('button', {
-          class: 'shead', 'aria-expanded': String(state.doneOpen), 'aria-controls': id, 'data-key': id,
+          class: 'shead', 'aria-expanded': String(state.openShown), 'aria-controls': id, 'data-key': id,
           onclick: () => {
-            state.doneOpen = !state.doneOpen;
+            state.openShown = !state.openShown;
             draw();
           },
         }, label, count, icon('chev', 'tw'))), cards);
@@ -500,7 +501,7 @@ function stateMark(group, off) {
   if (group === 'need') return h('span', { class: 'dot need', role: 'img', 'aria-label': 'Needs you' });
   if (group === 'error') return icon('error', 'error', 'Error');
   if (group === 'working') return icon('spin', 'spin', 'Working');
-  return h('span', { class: 'dot done', role: 'img', 'aria-label': 'Done' });
+  return h('span', { class: 'dot open', role: 'img', 'aria-label': 'Open' });
 }
 
 function actionLine(machine, session) {

@@ -150,7 +150,7 @@ test('a malformed hash routes to the inbox and an invalid time reads as unknown'
 });
 
 test('groupOf maps states to inbox groups, unknown ones to done', () => {
-  assert.deepEqual(['waiting', 'error', 'working', 'idle', 'odd'].map(groupOf), ['need', 'error', 'working', 'done', 'done']);
+  assert.deepEqual(['waiting', 'error', 'working', 'idle', 'odd'].map(groupOf), ['need', 'error', 'working', 'open', 'open']);
 });
 
 // The declarations of the stylesheet's rule for exactly `selector`.

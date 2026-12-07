@@ -145,7 +145,7 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .mark { grid-column: 2; grid-row: 1 / 3; display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 3px; min-width: 14px }
 .dot { width: 10px; height: 10px; border-radius: 50% }
 .dot.need { background: var(--warning) }
-.dot.done { background: var(--success) }
+.dot.open { background: var(--info) }
 .mark .error { color: var(--error) }
 .mark .off { color: var(--muted) }
 .spin { width: 14px; height: 14px; color: var(--petal); animation: spin 1s linear infinite }
