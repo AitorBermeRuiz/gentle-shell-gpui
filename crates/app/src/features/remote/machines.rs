@@ -132,9 +132,20 @@ pub(super) struct Machines {
     /// The key of the machine that keeps the shared list, once one was
     /// made host.
     pub(super) host: Option<String>,
+    /// The Make host sent and not answered yet.
+    making: Option<Making>,
     /// Numbers `open` requests.
     opens: u64,
     _adding: Task<()>,
+}
+
+/// A machine asked to be the host, and the previous host to step down to it.
+struct Making {
+    name: String,
+    fingerprint: String,
+    id: String,
+    previous: Option<Arc<Connection>>,
+    at: String,
 }
 
 impl Machines {
@@ -152,6 +163,7 @@ impl Machines {
             confirming: None,
             identity: None,
             host: None,
+            making: None,
             opens: 0,
             _adding: Task::ready(()),
         };
@@ -445,6 +457,7 @@ pub(super) fn route(fingerprint: &str, message: &Value, cx: &mut App) {
     if fingerprint == remote_machines::THIS_MACHINE && super::heard_from_this_machine(message, cx) {
         return;
     }
+    made_host(fingerprint, message, cx);
     if message["type"] == "machines" {
         let from_host = cx
             .try_global::<Remote>()
@@ -553,6 +566,35 @@ pub(super) fn route(fingerprint: &str, message: &Value, cx: &mut App) {
             }
         }
     }
+}
+
+/// `message` from `fingerprint` answering its Make host: the host now (the
+/// previous one steps down), or refused, why shown and the host unchanged.
+fn made_host(fingerprint: &str, message: &Value, cx: &mut App) {
+    if !cx.has_global::<Remote>() {
+        return;
+    }
+    let machines = &mut cx.global_mut::<Remote>().machines;
+    let Some(making) = machines.making.take_if(|making| {
+        making.fingerprint == fingerprint
+            && (message["type"] == "machines" && message["host"] == true
+                || message["type"] == "error" && message["id"] == making.id.as_str())
+    }) else {
+        return;
+    };
+    if message["type"] == "error" {
+        let why = message["message"].as_str().unwrap_or_default();
+        let error = language::text(cx, "settings.remote.machines.host_refused")
+            .replacen("{}", &making.name, 1)
+            .replacen("{}", why, 1);
+        cx.global_mut::<Remote>().machines.error = Some(error);
+    } else {
+        if let Some(previous) = making.previous {
+            let _ = previous.send(&wire::step_down(&making.at));
+        }
+        machines.set_host(Some(making.fingerprint));
+    }
+    cx.refresh_windows();
 }
 
 /// How the other computers reach this machine, were it the host: its
@@ -722,16 +764,23 @@ pub fn make_host(fingerprint: &str, cx: &mut App) -> Result<(), String> {
         .host_connection()
         .filter(|_| machines.host.as_deref() != Some(fingerprint));
     let at = remote_machines::reached_at(&target.saved, &this_machine);
+    let name = target.saved.name.clone();
+    let machines = &mut cx.global_mut::<Remote>().machines;
+    machines.opens += 1;
+    let id = format!("host-{}", machines.opens);
+    let mut message = wire::make_host(&entries(&list));
+    message["id"] = json!(id);
     connection
-        .send(&wire::make_host(&entries(&list)))
+        .send(&message)
         .map_err(|err| format!("{err:#}"))?;
-    if let Some(previous) = previous {
-        let _ = previous.send(&wire::step_down(&at));
-    }
-    cx.global_mut::<Remote>()
-        .machines
-        .set_host(Some(fingerprint.to_string()));
-    cx.refresh_windows();
+    let fingerprint = fingerprint.to_string();
+    machines.making = Some(Making {
+        name,
+        fingerprint,
+        id,
+        previous,
+        at,
+    });
     Ok(())
 }
 

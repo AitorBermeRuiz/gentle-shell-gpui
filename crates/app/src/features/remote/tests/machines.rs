@@ -602,6 +602,11 @@ mod host_role {
         cx.update(|cx| get(cx).unwrap().host().map(str::to_string))
     }
 
+    /// `saved`'s server says `answer` to the app.
+    fn answer(saved: &Saved, answer: serde_json::Value, cx: &mut TestAppContext) {
+        cx.update(|cx| super::super::super::machines::route(&saved.fingerprint, &answer, cx));
+    }
+
     #[gpui_kit::test]
     fn making_a_machine_host_gives_it_the_list_and_the_previous_host_steps_down(
         cx: &mut TestAppContext,
@@ -616,6 +621,10 @@ mod host_role {
         cx.update(|cx| make_host(&beta.fingerprint, cx)).unwrap();
         let made = sent(&from_beta, "make_host").expect("make_host to beta");
         assert_eq!(made["machines"], list);
+        // The host once its server says it keeps the list.
+        assert_eq!(host(cx), None);
+        let kept = json!({"type": "machines", "host": true, "machines": list});
+        answer(&beta, kept.clone(), cx);
         assert_eq!(host(cx), Some(beta.fingerprint.clone()));
 
         // Another one made host: beta steps down, pointing to it.
@@ -624,11 +633,40 @@ mod host_role {
             sent(&from_alpha, "make_host").expect("make_host to alpha")["machines"],
             list
         );
+        answer(&alpha, kept, cx);
         assert_eq!(
             sent(&from_beta, "step_down"),
             Some(json!({"type": "step_down", "host": "ssh://me@alpha"}))
         );
         assert_eq!(host(cx), Some(alpha.fingerprint.clone()));
+    }
+
+    #[gpui_kit::test]
+    fn a_server_that_refuses_make_host_leaves_the_host_and_says_why(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("machines-host-refused");
+        start(&scratch, cx);
+        let (alpha, from_alpha) = server("alpha", "linux", cx);
+        let (beta, from_beta) = server("beta", "macos", cx);
+        save_machines(&scratch, &[alpha.clone(), beta.clone()]);
+        cx.update(|cx| make_host(&alpha.fingerprint, cx)).unwrap();
+        let made = sent(&from_alpha, "make_host").expect("make_host to alpha");
+        let kept = json!({"type": "machines", "host": true, "machines": made["machines"]});
+        answer(&alpha, kept, cx);
+        assert_eq!(host(cx), Some(alpha.fingerprint.clone()));
+
+        // An older server doesn't know Make host.
+        cx.update(|cx| make_host(&beta.fingerprint, cx)).unwrap();
+        let made = sent(&from_beta, "make_host").expect("make_host to beta");
+        let why = "unknown message type \"make_host\"";
+        answer(
+            &beta,
+            json!({"type": "error", "id": made["id"], "message": why}),
+            cx,
+        );
+        assert_eq!(host(cx), Some(alpha.fingerprint.clone()));
+        assert_eq!(sent(&from_alpha, "step_down"), None);
+        let error = cx.update(|cx| get(cx).unwrap().machines_error().map(str::to_string));
+        assert_eq!(error, Some(format!("beta couldn't become the host: {why}")));
     }
 
     #[gpui_kit::test]

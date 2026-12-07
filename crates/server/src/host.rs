@@ -26,7 +26,7 @@
 //! (`make_host`), it keeps the owner's machine list ([`crate::role`]).
 
 use std::collections::HashMap;
-use std::net::{SocketAddr, TcpListener};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
@@ -100,6 +100,9 @@ const WINDOW: usize = 1024 * 1024;
 
 /// How often a forwarder waiting on its client looks again.
 const WAIT_STEP: Duration = Duration::from_millis(20);
+
+/// How long a tailnet listener sleeps with nothing to accept: its stop's wait.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
 /// How long a client has to say `hello`.
 const HELLO_DEADLINE: Duration = Duration::from_secs(10);
@@ -214,6 +217,8 @@ fn listen_on_tailnet(port: u16, allow_identified: bool) -> Result<Bound> {
         let listener = TcpListener::bind((*ip, port))
             .with_context(|| format!("could not listen on {ip} port {port}"))?;
         eprintln!("listening on the tailnet at {}", listener.local_addr()?);
+        // Polled, so a stop needs no caller to wake it.
+        listener.set_nonblocking(true)?;
         listeners.push(listener);
     }
     eprintln!("{}", policy.describe());
@@ -251,9 +256,8 @@ struct Tailnet {
 struct Listening {
     /// Where the tailnet reaches it, with MagicDNS.
     address: Option<String>,
-    /// Tells its threads to stop at their next caller.
+    /// Tells its threads to stop, which they check between callers.
     stop: Arc<AtomicBool>,
-    bound: Vec<SocketAddr>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
@@ -261,10 +265,6 @@ impl Listening {
     /// Stop listening: once this returns, nothing listens on its port.
     fn stop(self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Each thread waits for a caller: one more wakes it, and it stops.
-        for address in &self.bound {
-            let _ = std::net::TcpStream::connect_timeout(address, Duration::from_secs(1));
-        }
         for thread in self.threads {
             let _ = thread.join();
         }
@@ -602,9 +602,8 @@ impl Server {
         let (tailscale, policy, listeners, address) = bound;
         let tailscale = Arc::new(tailscale);
         let stop = Arc::new(AtomicBool::new(false));
-        let (mut addresses, mut threads) = (Vec::new(), Vec::new());
+        let mut threads = Vec::new();
         for listener in listeners {
-            addresses.extend(listener.local_addr().ok());
             let (server, tailscale, stop) = (self.clone(), tailscale.clone(), stop.clone());
             match std::thread::Builder::new()
                 .name("tailnet".into())
@@ -617,7 +616,6 @@ impl Server {
         Listening {
             address,
             stop,
-            bound: addresses,
             threads,
         }
     }
@@ -626,7 +624,7 @@ impl Server {
     /// switched; how it stands then. Switched off, the listener stops and
     /// whoever came in that way is let go. Every local client is told.
     fn apply_tailnet(self: &Arc<Self>, enabled: Option<bool>) -> wire::Hosting {
-        let on = {
+        let (on, stopped) = {
             let mut tailnet = self.tailnet.lock().unwrap();
             if let Some(enabled) = enabled {
                 tailnet.switch.enabled = enabled;
@@ -634,12 +632,10 @@ impl Server {
                     eprintln!("could not save the tailnet switch: {error:#}");
                 }
             }
+            let mut stopped = None;
             if !tailnet.switch.enabled {
                 tailnet.error = None;
-                if let Some(listening) = tailnet.listening.take() {
-                    listening.stop();
-                    eprintln!("stopped listening on the tailnet");
-                }
+                stopped = tailnet.listening.take();
             } else if tailnet.listening.is_none() {
                 match listen_on_tailnet(tailnet.switch.port, tailnet.allow_identified) {
                     Ok(bound) => {
@@ -652,8 +648,13 @@ impl Server {
                     }
                 }
             }
-            tailnet.switch.enabled
+            (tailnet.switch.enabled, stopped)
         };
+        // Out of the lock: how it stands is read meanwhile.
+        if let Some(listening) = stopped {
+            listening.stop();
+            eprintln!("stopped listening on the tailnet");
+        }
         if !on {
             for client in &self.state.lock().unwrap().clients {
                 if client.via == Via::Tailnet {
@@ -668,7 +669,7 @@ impl Server {
 
     /// Take tailnet callers on `listener`: each is served once the
     /// machine's Tailscale names it and `policy` lets it in, and refused
-    /// with why otherwise. Ends at the first caller after `stop`.
+    /// with why otherwise. Ends within a pause of `stop`.
     fn serve_tailnet(
         self: Arc<Self>,
         listener: &TcpListener,
@@ -676,13 +677,15 @@ impl Server {
         policy: tailnet::Policy,
         stop: &AtomicBool,
     ) {
-        for socket in listener.incoming() {
-            if stop.load(Ordering::SeqCst) {
-                break;
-            }
-            let Ok(socket) = socket else {
+        while !stop.load(Ordering::SeqCst) {
+            let Ok((socket, _)) = listener.accept() else {
+                std::thread::sleep(ACCEPT_PAUSE);
                 continue;
             };
+            // Accepted sockets may inherit the listener's non-blocking mode.
+            if socket.set_nonblocking(false).is_err() {
+                continue;
+            }
             let (server, tailscale) = (self.clone(), tailscale.clone());
             let _ = std::thread::Builder::new()
                 .name("tailnet-client".into())

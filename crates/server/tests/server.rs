@@ -530,9 +530,11 @@ fn the_tailnet_switch_listens_and_stops_at_once_and_is_kept_across_a_restart() {
             .contains("only a client on this machine"),
     );
 
-    // Off: nothing listens, and who came in that way is let go.
+    // Off: nothing listens, and who came in that way is let go, promptly.
+    let asked = std::time::Instant::now();
     local.send(&relay::tailnet(Some(false))).unwrap();
     assert_eq!(hosting_of(&local).tailnet, None);
+    assert!(asked.elapsed() < Duration::from_secs(1));
     assert!(
         dial_tailnet(port).is_err(),
         "the tailnet port still answers"
