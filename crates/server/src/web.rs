@@ -19,22 +19,31 @@
 //! - `POST /api/open` `{machine,cwd}`: `{session}`.
 //!
 //! Who gets in ([`admit`]): only connections from this machine, naming it
-//! (`127.0.0.1`, `localhost`, `::1`) or its tailnet (`*.ts.net`) as the
-//! host, so a web page elsewhere can't reach it by renaming itself to
-//! loopback. `tailscale serve` adds `Tailscale-User-Login`, which must be
-//! this machine's owner in Tailscale; a request without it is served only
-//! with `--web-local`, for testing on this machine. No CORS: a page of
-//! another origin gets nothing. API answers are never cached. Any process on
-//! this machine can send those headers, so the prefix, which only the owner
-//! and `tailscale serve` know, is what keeps another account out.
+//! (`127.0.0.1`, `localhost`, `::1`) or its own MagicDNS name as the host,
+//! so a web page elsewhere can't reach it by renaming itself to loopback.
+//! `tailscale serve` adds `Tailscale-User-Login`, which must be this
+//! machine's owner in Tailscale; a request without it is served only with
+//! `--web-local`, for testing on this machine. That is read from Tailscale
+//! again after [`MACHINE_FOR`]. No CORS, and no change a page of another
+//! site asks for ([`same_site`], any method but `GET`): `Sec-Fetch-Site:
+//! cross-site`, or an `Origin` other than this server's own, gets 403, and a `POST` must be
+//! `application/json` (415), which a page elsewhere can't send without
+//! CORS. API answers are never cached. Any process on this machine can
+//! send those headers, so the prefix, which only the owner and `tailscale
+//! serve` know, is what keeps another account out.
+//!
+//! Limits: [`CONNECTIONS`] at once (one more is closed at once), a request's
+//! head and body within [`READ_DEADLINE`] in all, its head read and let in
+//! before its body is, up to [`HEADERS`] headers (431 past them), and a body
+//! only with a `Content-Length` (411).
 
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use serde_json::{Value, json};
@@ -53,12 +62,23 @@ const KEEP_ALIVE: Duration = Duration::from_secs(15);
 const HEAD_LIMIT: usize = 16 * 1024;
 const BODY_LIMIT: usize = 1024 * 1024;
 
-/// How long a request may take to arrive, and a write to be taken.
+/// The most headers a request may have.
+const HEADERS: usize = 64;
+
+/// How long a request, head and body, may take to arrive in all, and a
+/// write to be taken.
 const READ_DEADLINE: Duration = Duration::from_secs(10);
 const WRITE_DEADLINE: Duration = Duration::from_secs(30);
 
 /// How long a listener sleeps with nothing to accept: its stop's wait.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
+
+/// The most connections served at once, event streams included.
+const CONNECTIONS: usize = 64;
+
+/// How long what Tailscale says of this machine (its owner, its name) is
+/// kept before it is read again.
+const MACHINE_FOR: Duration = Duration::from_secs(5 * 60);
 
 /// The client, by path: its type and its bytes, from `crates/server/web/`,
 /// which is committed with the server and built into it (no build step).
@@ -115,10 +135,15 @@ impl Running {
     }
 }
 
-/// Listen on loopback `port` for the phone, serving `hub`'s machines under
-/// the prefix kept in `state`; `local`: without `Tailscale-User-Login` too
-/// (`--web-local`).
-pub fn start(port: u16, hub: Arc<Hub>, local: bool, state: &Path) -> Result<Running> {
+/// Phone access bound to its port, not serving yet.
+pub struct Bound {
+    port: u16,
+    prefix: String,
+    listeners: Vec<TcpListener>,
+}
+
+/// Take loopback `port` for the phone, with the prefix kept in `state`.
+pub fn bind(port: u16, state: &Path) -> Result<Bound> {
     let prefix = prefix(state)?;
     let mut listeners = vec![
         TcpListener::bind((Ipv4Addr::LOCALHOST, port))
@@ -128,45 +153,92 @@ pub fn start(port: u16, hub: Arc<Hub>, local: bool, state: &Path) -> Result<Runn
         Ok(listener) => listeners.push(listener),
         Err(error) => eprintln!("phone access: not on [::1]:{port}: {error}"),
     }
-    let auth = Arc::new(Auth {
-        local,
-        prefix: prefix.clone(),
-        owner: Mutex::default(),
-    });
-    let stop = Arc::new(AtomicBool::new(false));
-    let mut threads = Vec::new();
-    for listener in listeners {
+    for listener in &listeners {
         // Polled, so a stop needs no caller to wake it.
         listener.set_nonblocking(true)?;
-        let (hub, auth, stop) = (hub.clone(), auth.clone(), stop.clone());
-        threads.push(
-            std::thread::Builder::new()
-                .name("web".into())
-                .spawn(move || accept(&listener, &hub, &auth, &stop))?,
-        );
     }
-    eprintln!("phone access: listening on 127.0.0.1 port {port}");
-    Ok(Running {
+    Ok(Bound {
         port,
         prefix,
-        stop,
-        threads,
+        listeners,
     })
 }
 
-fn accept(listener: &TcpListener, hub: &Arc<Hub>, auth: &Arc<Auth>, stop: &Arc<AtomicBool>) {
+impl Bound {
+    /// Serve `hub`'s machines; `local`: without `Tailscale-User-Login` too
+    /// (`--web-local`). Failing, nothing it started is left listening.
+    pub fn serve(self, hub: Arc<Hub>, local: bool) -> Result<Running> {
+        let auth = Arc::new(Auth {
+            local,
+            prefix: self.prefix.clone(),
+            machine: Mutex::default(),
+        });
+        let open = Arc::new(AtomicUsize::new(0));
+        let mut running = Running {
+            port: self.port,
+            prefix: self.prefix,
+            stop: Arc::new(AtomicBool::new(false)),
+            threads: Vec::new(),
+        };
+        for listener in self.listeners {
+            let (hub, auth, stop, open) = (
+                hub.clone(),
+                auth.clone(),
+                running.stop.clone(),
+                open.clone(),
+            );
+            let spawned = std::thread::Builder::new()
+                .name("web".into())
+                .spawn(move || accept(&listener, &hub, &auth, &stop, &open));
+            match spawned {
+                Ok(thread) => running.threads.push(thread),
+                Err(error) => {
+                    running.stop();
+                    return Err(error).context("could not serve phone access");
+                }
+            }
+        }
+        eprintln!("phone access: listening on 127.0.0.1 port {}", running.port);
+        Ok(running)
+    }
+}
+
+/// One connection served, counted while it is held.
+struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn accept(
+    listener: &TcpListener,
+    hub: &Arc<Hub>,
+    auth: &Arc<Auth>,
+    stop: &Arc<AtomicBool>,
+    open: &Arc<AtomicUsize>,
+) {
     while !stop.load(Ordering::SeqCst) {
         let Ok((socket, peer)) = listener.accept() else {
             std::thread::sleep(ACCEPT_PAUSE);
             continue;
         };
+        // Past the cap, closed at once.
+        let slot = Slot(open.clone());
+        if open.fetch_add(1, Ordering::SeqCst) >= CONNECTIONS {
+            continue;
+        }
         if socket.set_nonblocking(false).is_err() {
             continue;
         }
         let (hub, auth, stop) = (hub.clone(), auth.clone(), stop.clone());
         let _ = std::thread::Builder::new()
             .name("web-request".into())
-            .spawn(move || serve(socket, peer, &hub, &auth, &stop));
+            .spawn(move || {
+                let _slot = slot;
+                serve(socket, peer, &hub, &auth, &stop);
+            });
     }
 }
 
@@ -175,23 +247,46 @@ struct Auth {
     /// `--web-local`: requests without `Tailscale-User-Login` too.
     local: bool,
     prefix: String,
-    /// This machine's owner's login in Tailscale, once read.
-    owner: Mutex<Option<String>>,
+    /// What Tailscale says of this machine, and when it was read.
+    machine: Mutex<Option<(Instant, Machine)>>,
+}
+
+/// This machine as Tailscale says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Machine {
+    /// Its owner's login; empty for a tagged machine.
+    owner: String,
+    /// Its MagicDNS name, without the trailing dot.
+    name: Option<String>,
 }
 
 impl Auth {
-    fn owner(&self) -> Result<String, String> {
-        if let Some(owner) = self.owner.lock().unwrap().clone() {
-            return Ok(owner);
+    fn machine(&self) -> Result<Machine, String> {
+        self.machine_at(Instant::now(), || {
+            let status = Tailscale::find()
+                .and_then(|tailscale| tailscale.status())
+                .map_err(|error| format!("{error:#}"))?;
+            Ok(Machine {
+                owner: status.owner_login,
+                name: status.name,
+            })
+        })
+    }
+
+    /// What was read within [`MACHINE_FOR`] of `now`, else what `read` says.
+    fn machine_at(
+        &self,
+        now: Instant,
+        read: impl FnOnce() -> Result<Machine, String>,
+    ) -> Result<Machine, String> {
+        if let Some((at, machine)) = self.machine.lock().unwrap().as_ref()
+            && now.saturating_duration_since(*at) < MACHINE_FOR
+        {
+            return Ok(machine.clone());
         }
-        let status = Tailscale::find()
-            .and_then(|tailscale| tailscale.status())
-            .map_err(|error| format!("{error:#}"))?;
-        if status.owner_login.is_empty() {
-            return Err("this machine is tagged in Tailscale, so it has no owner to let in".into());
-        }
-        *self.owner.lock().unwrap() = Some(status.owner_login.clone());
-        Ok(status.owner_login)
+        let machine = read()?;
+        *self.machine.lock().unwrap() = Some((now, machine.clone()));
+        Ok(machine)
     }
 }
 
@@ -220,32 +315,50 @@ fn under<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 /// Whether a request from `peer` naming `host`, with the
-/// `Tailscale-User-Login` `login`, is served; why not. `owner` reads this
-/// machine's owner in Tailscale.
+/// `Tailscale-User-Login` `login`, is served; why not. `machine` reads this
+/// machine as Tailscale says it.
 fn admit(
     peer: IpAddr,
     host: Option<&str>,
     login: Option<&str>,
     local: bool,
-    owner: impl FnOnce() -> Result<String, String>,
+    machine: impl Fn() -> Result<Machine, String>,
 ) -> Result<(), String> {
     if !peer.is_loopback() {
         return Err("phone access answers only on this machine".into());
     }
-    if !host.is_some_and(served_host) {
-        return Err("phone access answers only as this machine or its tailnet name".into());
+    let name = host.map(host_name).unwrap_or_default();
+    let named = match name.as_str() {
+        "127.0.0.1" | "localhost" | "::1" => true,
+        "" => false,
+        name => machine().is_ok_and(|machine| {
+            machine
+                .name
+                .is_some_and(|own| own.eq_ignore_ascii_case(name))
+        }),
+    };
+    if !named {
+        return Err("phone access answers only as this machine or its own tailnet name".into());
     }
     match login {
-        Some(login) if login == owner()? => Ok(()),
-        Some(login) => Err(format!("{login} is not this machine's owner in Tailscale")),
+        Some(login) => {
+            let owner = machine()?.owner;
+            if owner.is_empty() {
+                Err("this machine is tagged in Tailscale, so it has no owner to let in".into())
+            } else if owner == login {
+                Ok(())
+            } else {
+                Err(format!("{login} is not this machine's owner in Tailscale"))
+            }
+        }
         None if local => Ok(()),
         None => Err("phone access answers through tailscale serve, to this machine's owner".into()),
     }
 }
 
-/// Whether `host` (a `Host` header: a name, an IPv4 or a bracketed IPv6
-/// address, and maybe a port) names this machine or its tailnet.
-fn served_host(host: &str) -> bool {
+/// The name in `host` (a `Host` header: a name, an IPv4 or a bracketed IPv6
+/// address, and maybe a port), lowercase.
+fn host_name(host: &str) -> String {
     let name = match host.strip_prefix('[') {
         Some(bracketed) => bracketed.split(']').next().unwrap_or_default(),
         None => match host.rsplit_once(':') {
@@ -253,8 +366,41 @@ fn served_host(host: &str) -> bool {
             _ => host,
         },
     };
-    let name = name.to_ascii_lowercase();
-    matches!(name.as_str(), "127.0.0.1" | "localhost" | "::1") || name.ends_with(".ts.net")
+    name.to_ascii_lowercase()
+}
+
+/// Why `request` looks sent by a page of another site, which isn't
+/// served: the browser says so (`Sec-Fetch-Site`), or names an `Origin`
+/// that isn't this server's own (`http` or `https` with its `Host`).
+fn same_site(request: &Request) -> Result<(), String> {
+    let refused = || Err("phone access answers only its own pages".to_string());
+    if request
+        .header("sec-fetch-site")
+        .is_some_and(|site| site.trim().eq_ignore_ascii_case("cross-site"))
+    {
+        return refused();
+    }
+    let Some(origin) = request.header("origin") else {
+        return Ok(());
+    };
+    let host = request.header("host").unwrap_or_default().trim();
+    let own = origin
+        .trim()
+        .split_once("://")
+        .is_some_and(|(scheme, authority)| {
+            ["http", "https"].contains(&scheme.to_ascii_lowercase().as_str())
+                && !host.is_empty()
+                && authority.eq_ignore_ascii_case(host)
+        });
+    if own { Ok(()) } else { refused() }
+}
+
+/// Whether `request`'s body is JSON, as its `Content-Type` says.
+fn is_json(request: &Request) -> bool {
+    request
+        .header("content-type")
+        .and_then(|kind| kind.split(';').next())
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
 }
 
 /// A request as read.
@@ -279,74 +425,114 @@ impl Request {
     }
 }
 
-/// Read one request from `stream`; the status and why, when it can't be.
-fn read(stream: &mut TcpStream) -> Result<Request, (u16, String)> {
+/// The request head at the start of `buffer`: its length and the request,
+/// without its body; none while it is cut short.
+fn parse_head(buffer: &[u8]) -> Result<Option<(usize, Request)>, (u16, String)> {
     let bad = |why: &str| (400, why.to_string());
+    let mut headers = [httparse::EMPTY_HEADER; HEADERS];
+    let mut parsed = httparse::Request::new(&mut headers);
+    let head = match parsed.parse(buffer) {
+        Ok(httparse::Status::Complete(head)) => head,
+        Ok(httparse::Status::Partial) if buffer.len() < HEAD_LIMIT => return Ok(None),
+        Ok(httparse::Status::Partial) => {
+            return Err((431, "the request head is too long".into()));
+        }
+        Err(httparse::Error::TooManyHeaders) => {
+            return Err((431, format!("a request may have at most {HEADERS} headers")));
+        }
+        Err(_) => return Err(bad("not an HTTP request")),
+    };
+    let target = parsed.path.unwrap_or_default();
+    let (path, query) = split_target(target).ok_or_else(|| bad("a bad request path"))?;
+    let request = Request {
+        method: parsed.method.unwrap_or_default().to_string(),
+        path,
+        query,
+        headers: parsed
+            .headers
+            .iter()
+            .map(|header| {
+                let value = String::from_utf8_lossy(header.value).into_owned();
+                (header.name.to_string(), value)
+            })
+            .collect(),
+        body: Vec::new(),
+    };
+    Ok(Some((head, request)))
+}
+
+/// Read what comes next on `stream` into `chunk`, by `deadline`.
+fn receive(
+    stream: &mut TcpStream,
+    chunk: &mut [u8],
+    deadline: Instant,
+) -> Result<usize, (u16, String)> {
+    let late = || (408, "the request took too long".to_string());
+    let left = deadline
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+        .ok_or_else(late)?;
+    stream.set_read_timeout(Some(left)).map_err(|_| late())?;
+    match stream.read(chunk) {
+        Ok(0) => Err((400, "the request ended early".into())),
+        Ok(read) => Ok(read),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            Err(late())
+        }
+        Err(_) => Err((400, "the request did not arrive".into())),
+    }
+}
+
+/// Read one request's head from `stream` by `deadline`: the request, and
+/// what came after its head; the status and why, when it can't be.
+fn read_head(
+    stream: &mut TcpStream,
+    deadline: Instant,
+) -> Result<(Request, Vec<u8>), (u16, String)> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
-    let (head, request) = loop {
-        let read = stream
-            .read(&mut chunk)
-            .map_err(|_| bad("the request did not arrive"))?;
-        if read == 0 {
-            return Err(bad("the request ended early"));
-        }
+    loop {
+        let read = receive(stream, &mut chunk, deadline)?;
         buffer.extend_from_slice(&chunk[..read]);
-        let mut headers = [httparse::EMPTY_HEADER; 32];
-        let mut parsed = httparse::Request::new(&mut headers);
-        match parsed.parse(&buffer) {
-            Ok(httparse::Status::Complete(head)) => {
-                let request = Request {
-                    method: parsed.method.unwrap_or_default().to_string(),
-                    path: String::new(),
-                    query: HashMap::new(),
-                    headers: parsed
-                        .headers
-                        .iter()
-                        .map(|header| {
-                            let value = String::from_utf8_lossy(header.value).into_owned();
-                            (header.name.to_string(), value)
-                        })
-                        .collect(),
-                    body: Vec::new(),
-                };
-                let target = parsed.path.unwrap_or_default().to_string();
-                break (head, (request, target));
-            }
-            Ok(httparse::Status::Partial) if buffer.len() < HEAD_LIMIT => {}
-            Ok(httparse::Status::Partial) => {
-                return Err((431, "the request head is too long".into()));
-            }
-            Err(_) => return Err(bad("not an HTTP request")),
+        if let Some((head, request)) = parse_head(&buffer)? {
+            return Ok((request, buffer.split_off(head)));
         }
-    };
-    let (mut request, target) = request;
-    let (path, query) = split_target(&target).ok_or_else(|| bad("a bad request path"))?;
-    request.path = path;
-    request.query = query;
+    }
+}
+
+/// Read `request`'s body, which starts with `body`, from `stream` by
+/// `deadline`.
+fn read_body(
+    stream: &mut TcpStream,
+    deadline: Instant,
+    request: &Request,
+    mut body: Vec<u8>,
+) -> Result<Vec<u8>, (u16, String)> {
+    if request.header("transfer-encoding").is_some() {
+        return Err((411, "a body must come with a Content-Length".into()));
+    }
     let length = match request.header("content-length") {
         None => 0,
         Some(length) => length
             .trim()
             .parse::<usize>()
-            .map_err(|_| bad("a bad Content-Length"))?,
+            .map_err(|_| (400, "a bad Content-Length".to_string()))?,
     };
     if length > BODY_LIMIT {
         return Err((413, format!("a body may be at most {BODY_LIMIT} bytes")));
     }
-    let mut body = buffer.split_off(head);
+    let mut chunk = [0u8; 4096];
     while body.len() < length {
-        let read = stream
-            .read(&mut chunk)
-            .map_err(|_| bad("the body did not arrive"))?;
-        if read == 0 {
-            return Err(bad("the body ended early"));
-        }
+        let read = receive(stream, &mut chunk, deadline)?;
         body.extend_from_slice(&chunk[..read]);
     }
     body.truncate(length);
-    request.body = body;
-    Ok(request)
+    Ok(body)
 }
 
 /// A request target's path and its query's fields, decoded.
@@ -388,30 +574,45 @@ fn decode(text: &str) -> Option<String> {
 
 /// Answer one request on `stream`.
 fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: &AtomicBool) {
-    let _ = stream.set_read_timeout(Some(READ_DEADLINE));
     let _ = stream.set_write_timeout(Some(WRITE_DEADLINE));
-    let request = match read(&mut stream) {
-        Ok(request) => request,
-        Err((status, why)) => {
-            let _ = reply(&mut stream, status, &json!({"error": why}));
-            return;
-        }
+    let deadline = Instant::now() + READ_DEADLINE;
+    let failed = |stream: &mut TcpStream, (status, why): (u16, String)| {
+        let _ = reply(stream, status, &json!({"error": why}));
     };
-    let Some(path) = under(&request.path, &auth.prefix) else {
-        let _ = reply(&mut stream, 404, &json!({"error": "not found"}));
-        return;
+    let (mut request, rest) = match read_head(&mut stream, deadline) {
+        Ok(read) => read,
+        Err(error) => return failed(&mut stream, error),
     };
+    let Some(path) = under(&request.path, &auth.prefix).map(str::to_string) else {
+        return failed(&mut stream, (404, "not found".into()));
+    };
+    let path = path.as_str();
+    // Let in from the head, before its body is read.
     let admitted = admit(
         peer.ip(),
         request.header("host"),
         request.header("tailscale-user-login"),
         auth.local,
-        || auth.owner(),
-    );
+        || auth.machine(),
+    )
+    // Only what changes something needs to come from its own pages: a GET
+    // from a link elsewhere (the URL in a chat) opens the app, and another
+    // site can't read what a GET answers without CORS.
+    .and_then(|()| match request.method.as_str() {
+        "GET" => Ok(()),
+        _ => same_site(&request),
+    });
     if let Err(why) = admitted {
         eprintln!("phone access: refused {} {path}: {why}", request.method);
-        let _ = reply(&mut stream, 403, &json!({"error": why}));
-        return;
+        return failed(&mut stream, (403, why));
+    }
+    if request.method == "POST" && !is_json(&request) {
+        let why = "a request body must be application/json".to_string();
+        return failed(&mut stream, (415, why));
+    }
+    match read_body(&mut stream, deadline, &request, rest) {
+        Ok(body) => request.body = body,
+        Err(error) => return failed(&mut stream, error),
     }
     // `/<prefix>` alone: the client's relative URLs need the trailing slash.
     if request.path.len() == auth.prefix.len() + 1 {
@@ -609,6 +810,12 @@ fn session(mut stream: TcpStream, hub: &Hub, request: &Request, stop: &AtomicBoo
                 _ => Ok(()),
             },
             Err(mpsc::RecvTimeoutError::Timeout) => keep_alive(&mut stream),
+            // Too far behind: closed without `ended`, so the client comes
+            // back for a fresh snapshot.
+            Err(mpsc::RecvTimeoutError::Disconnected) if watching.fell_behind() => {
+                let _ = stream.write_all(b": fell behind, reconnect for a fresh snapshot\n\n");
+                return;
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 ended(&mut stream, "the connection to the machine closed");
                 return;
@@ -663,7 +870,10 @@ fn send(
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        411 => "Length Required",
         413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
         431 => "Request Header Fields Too Large",
         _ => "Bad Gateway",
     };
@@ -686,16 +896,23 @@ fn send(
 mod tests {
     use super::*;
 
+    fn machine(owner: &str) -> Result<Machine, String> {
+        Ok(Machine {
+            owner: owner.into(),
+            name: Some("box.tail1.ts.net".into()),
+        })
+    }
+
     #[test]
-    fn only_this_machine_named_as_itself_or_its_tailnet_gets_in() {
+    fn only_this_machine_named_as_itself_or_its_own_tailnet_name_gets_in() {
         let loopback: IpAddr = "127.0.0.1".parse().unwrap();
-        let owner = || Ok("me@example.com".to_string());
+        let owner = || machine("me@example.com");
         let local = Some("127.0.0.1:47472");
         // The owner through tailscale serve.
         assert!(
             admit(
                 loopback,
-                Some("box.tail1.ts.net"),
+                Some("Box.Tail1.ts.net"),
                 Some("me@example.com"),
                 false,
                 owner
@@ -712,6 +929,17 @@ mod tests {
             )
             .is_ok()
         );
+        // Another machine of the tailnet is not this one.
+        assert_eq!(
+            admit(
+                loopback,
+                Some("other.tail1.ts.net"),
+                Some("me@example.com"),
+                false,
+                owner
+            ),
+            Err("phone access answers only as this machine or its own tailnet name".into())
+        );
         // Someone else, or nobody without --web-local.
         assert_eq!(
             admit(loopback, local, Some("you@example.com"), true, owner),
@@ -723,9 +951,106 @@ mod tests {
         assert!(admit("100.64.0.2".parse().unwrap(), local, None, true, owner).is_err());
         assert!(admit(loopback, Some("evil.example:47472"), None, true, owner).is_err());
         assert!(admit(loopback, None, None, true, owner).is_err());
-        // Tailscale can't say who owns the machine: nobody.
-        let unknown = || Err("tagged".to_string());
+        // Tailscale can't say who owns the machine, or it is tagged: nobody.
+        let unknown = || Err("tailscale is not running".to_string());
         assert!(admit(loopback, local, Some("me@example.com"), false, unknown).is_err());
+        assert!(admit(loopback, Some("box.tail1.ts.net"), None, true, unknown).is_err());
+        let tagged = || machine("");
+        assert!(admit(loopback, local, Some(""), false, tagged).is_err());
+    }
+
+    #[test]
+    fn what_tailscale_says_of_this_machine_is_read_again_after_five_minutes() {
+        let auth = Auth {
+            local: false,
+            prefix: String::new(),
+            machine: Mutex::default(),
+        };
+        let start = Instant::now();
+        let reads = std::cell::Cell::new(0);
+        let read = |owner: &'static str| {
+            let reads = &reads;
+            move || {
+                reads.set(reads.get() + 1);
+                machine(owner)
+            }
+        };
+        assert_eq!(auth.machine_at(start, read("a@x")).unwrap().owner, "a@x");
+        let later = start + MACHINE_FOR - Duration::from_secs(1);
+        assert_eq!(auth.machine_at(later, read("b@x")).unwrap().owner, "a@x");
+        assert_eq!(reads.get(), 1);
+        let stale = start + MACHINE_FOR;
+        assert_eq!(auth.machine_at(stale, read("b@x")).unwrap().owner, "b@x");
+        assert_eq!(reads.get(), 2);
+        // A failed read keeps nothing.
+        let failed = stale + MACHINE_FOR;
+        assert!(auth.machine_at(failed, || Err("down".to_string())).is_err());
+        assert_eq!(auth.machine_at(failed, read("c@x")).unwrap().owner, "c@x");
+    }
+
+    fn request(headers: &[(&str, &str)]) -> Request {
+        Request {
+            method: "POST".into(),
+            path: "/api/open".into(),
+            query: HashMap::new(),
+            headers: headers
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+            body: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_request_a_page_of_another_site_sends_is_refused() {
+        let host = ("Host", "box.tail1.ts.net");
+        assert!(same_site(&request(&[host])).is_ok());
+        assert!(same_site(&request(&[host, ("Origin", "https://box.tail1.ts.net")])).is_ok());
+        assert!(same_site(&request(&[host, ("Sec-Fetch-Site", "same-origin")])).is_ok());
+        let local = [
+            ("Host", "127.0.0.1:47472"),
+            ("Origin", "http://127.0.0.1:47472"),
+        ];
+        assert!(same_site(&request(&local)).is_ok());
+        for refused in [
+            [host, ("Origin", "https://evil.example")],
+            [host, ("Origin", "null")],
+            [host, ("Origin", "https://box.tail1.ts.net:8443")],
+            [host, ("Sec-Fetch-Site", "cross-site")],
+        ] {
+            assert_eq!(
+                same_site(&request(&refused)),
+                Err("phone access answers only its own pages".into()),
+                "{refused:?}"
+            );
+        }
+        assert!(is_json(&request(&[(
+            "Content-Type",
+            "application/json; charset=utf-8"
+        )])));
+        assert!(!is_json(&request(&[("Content-Type", "text/plain")])));
+        assert!(!is_json(&request(&[])));
+    }
+
+    #[test]
+    fn a_request_head_has_at_most_its_headers() {
+        let head = |count: usize| {
+            let mut head = "GET /x HTTP/1.1\r\n".to_string();
+            for n in 0..count {
+                head.push_str(&format!("X-{n}: y\r\n"));
+            }
+            head + "\r\n"
+        };
+        let (length, parsed) = parse_head(head(HEADERS).as_bytes()).unwrap().unwrap();
+        assert_eq!(
+            (length, parsed.headers.len()),
+            (head(HEADERS).len(), HEADERS)
+        );
+        assert_eq!(
+            parse_head(head(HEADERS + 1).as_bytes()).err().map(|e| e.0),
+            Some(431)
+        );
+        assert!(parse_head(b"GET /x HTTP/1.1\r\n").unwrap().is_none());
     }
 
     #[test]

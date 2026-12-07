@@ -18,11 +18,14 @@
 //!
 //! A phone viewing a session ([`Hub::view`]) is one more client of that
 //! machine's server, on a connection of its own, attached to the session:
-//! it never starts an agent, and closing it detaches.
+//! it never starts an agent, and closing it detaches. Up to
+//! [`VIEW_BACKLOG`] of its records wait for the phone; one further behind
+//! is let go ([`Watching::fell_behind`]) and comes back for a fresh
+//! snapshot.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow};
@@ -49,6 +52,9 @@ const ANSWER_DEADLINE: Duration = Duration::from_secs(30);
 
 /// How long this machine's own server has to say `hello`.
 const HELLO_DEADLINE: Duration = Duration::from_secs(10);
+
+/// How many records may wait for a phone viewing a session.
+const VIEW_BACKLOG: usize = 256;
 
 /// How the hub reaches a machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,8 +260,8 @@ pub struct Hub {
     paths: Paths,
     /// This run of the server (`hello`'s `instance`).
     instance: String,
-    /// This machine's name.
-    name: String,
+    /// This machine's name, read when first asked for.
+    name: OnceLock<String>,
     links: Mutex<Vec<Arc<Link>>>,
     /// Told when what `machines` says may have changed.
     watchers: Mutex<Vec<mpsc::SyncSender<()>>>,
@@ -270,7 +276,7 @@ impl Hub {
         let hub = Arc::new(Self {
             paths,
             instance,
-            name: host_name(),
+            name: OnceLock::new(),
             links: Mutex::default(),
             watchers: Mutex::default(),
             viewers: Mutex::default(),
@@ -284,16 +290,7 @@ impl Hub {
     /// Follow `machines`, the host's list now: a machine no longer in it is
     /// let go, a new one is connected.
     pub fn set_machines(self: &Arc<Self>, machines: &[Value]) {
-        let wanted: Vec<(String, String, Target)> = machines
-            .iter()
-            .filter(|entry| entry["fingerprint"] != THIS_MACHINE)
-            .filter_map(|entry| {
-                let target = Target::of(entry)?;
-                let id = entry["fingerprint"].as_str()?.to_string();
-                let name = entry["name"].as_str().unwrap_or(&id).to_string();
-                Some((id, name, target))
-            })
-            .collect();
+        let wanted = wanted(machines);
         let mut new = Vec::new();
         {
             let mut links = self.links.lock().unwrap();
@@ -330,6 +327,8 @@ impl Hub {
 
     /// Every machine, as `/api/events`' `machines` says them.
     pub fn machines(&self) -> Value {
+        // Out of the lock: it may run `hostname`.
+        let this_name = self.name.get_or_init(host_name);
         let links = self.links.lock().unwrap();
         let list: Vec<Value> = links
             .iter()
@@ -337,7 +336,7 @@ impl Hub {
             .map(|link| {
                 let this = link.target == Target::This;
                 let name = if this {
-                    self.name.clone()
+                    this_name.clone()
                 } else {
                     link.name.lock().unwrap().clone()
                 };
@@ -412,13 +411,15 @@ impl Hub {
             .reach(&link.target)
             .map_err(|error| Failure::Unreachable(format!("{error:#}")))?;
         let pending = Pending::default();
-        let (records, received) = mpsc::channel();
+        let (records, received) = mpsc::sync_channel(VIEW_BACKLOG);
+        let behind = Arc::new(AtomicBool::new(false));
         {
             let incoming = connection.incoming();
             let (pending, session) = (pending.clone(), session.to_string());
+            let behind = behind.clone();
             std::thread::Builder::new()
                 .name("web-viewer".into())
-                .spawn(move || dispatch(&incoming, &pending, &session, &records))
+                .spawn(move || dispatch(&incoming, &pending, &session, records, &behind))
                 .map_err(|error| Failure::Unreachable(error.to_string()))?;
         }
         connection
@@ -447,6 +448,7 @@ impl Hub {
             viewer,
             snapshot,
             records: received,
+            behind,
         })
     }
 
@@ -544,6 +546,26 @@ impl Hub {
             Target::Tailnet { host, port } => pi_rpc::remote::tailnet::connect(host, *port),
         }
     }
+}
+
+/// The machines of the list the hub follows, by fingerprint: their id,
+/// name and how to reach them; the first of two with one fingerprint.
+fn wanted(machines: &[Value]) -> Vec<(String, String, Target)> {
+    let mut wanted: Vec<(String, String, Target)> = Vec::new();
+    for entry in machines {
+        if entry["fingerprint"] == THIS_MACHINE {
+            continue;
+        }
+        let (Some(target), Some(id)) = (Target::of(entry), entry["fingerprint"].as_str()) else {
+            continue;
+        };
+        if wanted.iter().any(|(listed, _, _)| listed == id) {
+            continue;
+        }
+        let name = entry["name"].as_str().unwrap_or(id).to_string();
+        wanted.push((id.to_string(), name, target));
+    }
+    wanted
 }
 
 /// The refusal in `reply`, an `error`.
@@ -651,6 +673,15 @@ pub struct Watching {
     pub viewer: Arc<Viewer>,
     pub snapshot: Value,
     pub records: mpsc::Receiver<Value>,
+    behind: Arc<AtomicBool>,
+}
+
+impl Watching {
+    /// Whether `records` ended because the phone fell [`VIEW_BACKLOG`]
+    /// records behind.
+    pub fn fell_behind(&self) -> bool {
+        self.behind.load(Ordering::SeqCst)
+    }
 }
 
 /// One attachment of the phone to one session; dropping it detaches.
@@ -678,12 +709,15 @@ impl Viewer {
 
 /// Pass what a viewer's server sends: answers to whoever waits for them,
 /// and `session`'s own messages to `records`, until the connection ends.
+/// With `records` full, it lets them go and says the phone is `behind`.
 fn dispatch(
     incoming: &async_channel::Receiver<Value>,
     pending: &Pending,
     session: &str,
-    records: &mpsc::Sender<Value>,
+    records: mpsc::SyncSender<Value>,
+    behind: &AtomicBool,
 ) {
+    let mut records = Some(records);
     while let Ok(message) = incoming.recv_blocking() {
         let waiter = message["id"]
             .as_str()
@@ -701,8 +735,15 @@ fn dispatch(
             // Its attach refused: no `id`, its session.
             || kind == "error" && message.get("id").is_none();
         // Nobody reads them for a command's own attachment: dropped.
-        if ours && record {
-            let _ = records.send(message);
+        if ours
+            && record
+            && let Some(sink) = &records
+            && let Err(error) = sink.try_send(message)
+        {
+            if matches!(error, mpsc::TrySendError::Full(_)) {
+                behind.store(true, Ordering::SeqCst);
+            }
+            records = None;
         }
     }
     pending.lock().unwrap().clear();
@@ -785,6 +826,49 @@ mod tests {
             (&json!("connected"), &json!(10_000), &json!("linux"))
         );
         assert_eq!(entry["sessions"][0]["state"], "working");
+    }
+
+    #[test]
+    fn a_fingerprint_listed_twice_is_followed_once_as_first_listed() {
+        let entry = |name: &str, fingerprint: &str| json!({"name": name, "host": "me@box", "port": 22, "fingerprint": fingerprint});
+        let wanted = wanted(&[
+            entry("box", "ssh://me@box"),
+            entry("this", THIS_MACHINE),
+            entry("again", "ssh://me@box"),
+            entry("other", "ssh://me@other"),
+        ]);
+        let listed: Vec<(&str, &str)> = wanted
+            .iter()
+            .map(|(id, name, _)| (id.as_str(), name.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [("ssh://me@box", "box"), ("ssh://me@other", "other")]
+        );
+    }
+
+    #[test]
+    fn a_phone_that_falls_too_far_behind_a_session_is_let_go() {
+        let forward = |count: usize| {
+            let (sender, incoming) = async_channel::unbounded();
+            for n in 0..count {
+                sender
+                    .send_blocking(json!({"type": "event", "session": "s", "record": {"n": n}}))
+                    .unwrap();
+            }
+            drop(sender);
+            let (records, received) = mpsc::sync_channel(VIEW_BACKLOG);
+            let behind = AtomicBool::new(false);
+            dispatch(&incoming, &Pending::default(), "s", records, &behind);
+            let got: Vec<Value> = received.try_iter().collect();
+            assert!(matches!(
+                received.try_recv(),
+                Err(mpsc::TryRecvError::Disconnected)
+            ));
+            (got.len(), behind.load(Ordering::SeqCst))
+        };
+        assert_eq!(forward(VIEW_BACKLOG), (VIEW_BACKLOG, false));
+        assert_eq!(forward(VIEW_BACKLOG + 50), (VIEW_BACKLOG, true));
     }
 
     #[test]

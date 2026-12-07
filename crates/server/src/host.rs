@@ -117,6 +117,11 @@ impl Options {
 /// Why phone access is off although it is switched on.
 const NOT_HOST: &str = "this machine isn't the host: make it the host to serve phone access";
 
+/// How often phone access switched on, on the host, but not serving (its
+/// port taken) is tried again, until it serves, is switched off, the
+/// machine steps down or the server stops.
+const WEB_RETRY: Duration = Duration::from_secs(30);
+
 /// How many of a session's records may wait for one client. One that falls
 /// this far behind is dropped: its connection closes.
 const BACKLOG: usize = 256;
@@ -211,6 +216,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
             local: options.web_local,
             running: None,
             error: None,
+            retry: None,
         }),
     });
     server.restore();
@@ -322,6 +328,8 @@ struct Web {
     running: Option<web::Running>,
     /// Why it doesn't serve although it is switched on.
     error: Option<String>,
+    /// While it is tried again ([`WEB_RETRY`]); dropped to stop that.
+    retry: Option<mpsc::Sender<()>>,
 }
 
 /// The tailnet listener: how it is switched, and while it listens, where.
@@ -987,9 +995,10 @@ impl Server {
     }
 
     /// Serve the phone as `enabled` and `port` switch it (saved), or as it
-    /// is switched, while this machine is the host. Every local client is
-    /// told how it stands.
-    fn apply_web(&self, enabled: Option<bool>, port: Option<u16>) {
+    /// is switched, while this machine is the host. Its hub runs only while
+    /// it serves; failing to (its port taken), it is tried again every
+    /// [`WEB_RETRY`]. Every local client is told how it stands.
+    fn apply_web(self: &Arc<Self>, enabled: Option<bool>, port: Option<u16>) {
         let stopped = {
             let mut web = self.web.lock().unwrap();
             let before = web.switch;
@@ -1004,34 +1013,45 @@ impl Server {
             {
                 eprintln!("could not save the phone access switch: {error:#}");
             }
-            let port = web.switch.port;
-            let serving = web.running.as_ref().map(|running| running.port);
-            match self.apply_role(web.switch.enabled) {
-                Some(hub) if web.switch.enabled => {
-                    if serving == Some(port) {
-                        None
-                    } else {
-                        let stopped = web.running.take();
-                        if let Some(stopped) = stopped {
-                            stopped.stop();
+            let (port, local) = (web.switch.port, web.local);
+            let host = self.role.lock().unwrap().list().host;
+            if !(web.switch.enabled && host) {
+                self.apply_role(false);
+                web.retry = None;
+                web.error = web.switch.enabled.then(|| NOT_HOST.to_string());
+                web.running.take()
+            } else if web
+                .running
+                .as_ref()
+                .is_some_and(|running| running.port == port)
+            {
+                self.apply_role(true);
+                None
+            } else {
+                let stale = web.running.take();
+                // The port first: the hub starts only once it is taken.
+                let started = web::bind(port, &self.paths.dir).and_then(|bound| {
+                    let hub = self
+                        .apply_role(true)
+                        .ok_or_else(|| anyhow::anyhow!(NOT_HOST))?;
+                    bound.serve(hub, local)
+                });
+                match started {
+                    Ok(running) => {
+                        web.running = Some(running);
+                        web.error = None;
+                        web.retry = None;
+                    }
+                    Err(error) => {
+                        eprintln!("phone access: {error:#}");
+                        self.apply_role(false);
+                        web.error = Some(format!("{error:#}"));
+                        if web.retry.is_none() {
+                            web.retry = self.retry_web();
                         }
-                        match web::start(port, hub, web.local, &self.paths.dir) {
-                            Ok(running) => {
-                                web.running = Some(running);
-                                web.error = None;
-                            }
-                            Err(error) => {
-                                eprintln!("phone access: {error:#}");
-                                web.error = Some(format!("{error:#}"));
-                            }
-                        }
-                        None
                     }
                 }
-                _ => {
-                    web.error = web.switch.enabled.then(|| NOT_HOST.to_string());
-                    web.running.take()
-                }
+                stale
             }
         };
         // Out of the lock: how it stands is read meanwhile.
@@ -1040,6 +1060,34 @@ impl Server {
             eprintln!("phone access: stopped");
         }
         self.tell_local(&self.hosting_message());
+    }
+
+    /// Try phone access again every [`WEB_RETRY`] until the sender returned
+    /// is dropped (it serves, is switched off, or this machine steps down)
+    /// or the server stops.
+    fn retry_web(self: &Arc<Self>) -> Option<mpsc::Sender<()>> {
+        let (cancel, cancelled) = mpsc::channel::<()>();
+        let server = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new()
+            .name("web-retry".into())
+            .spawn(move || {
+                while let Err(mpsc::RecvTimeoutError::Timeout) = cancelled.recv_timeout(WEB_RETRY) {
+                    let Some(server) = server.upgrade() else {
+                        return;
+                    };
+                    if server.stopping() {
+                        return;
+                    }
+                    server.apply_web(None, None);
+                }
+            });
+        match spawned {
+            Ok(_) => Some(cancel),
+            Err(error) => {
+                eprintln!("could not try phone access again: {error}");
+                None
+            }
+        }
     }
 
     /// How its pairing host stands, and its tailnet listener.
@@ -1074,7 +1122,7 @@ impl Server {
     /// Change the machine list with `change`; every client but paired
     /// devices hears the list that follows, and the hub follows it.
     fn change_role(
-        &self,
+        self: &Arc<Self>,
         change: impl FnOnce(&mut Role) -> Result<(), String>,
     ) -> Result<Option<Value>, String> {
         let list = {
@@ -1106,7 +1154,11 @@ impl Server {
         // Before the local endpoint closes and `stop` (the command) returns,
         // so a server started next can listen on the same port.
         self.pairing.lock().unwrap().close();
-        let serving = self.web.lock().unwrap().running.take();
+        let serving = {
+            let mut web = self.web.lock().unwrap();
+            web.retry = None;
+            web.running.take()
+        };
         if let Some(serving) = serving {
             serving.stop();
         }
