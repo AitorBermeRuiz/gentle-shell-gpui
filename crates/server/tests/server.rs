@@ -583,6 +583,153 @@ fn the_tailnet_switch_listens_and_stops_at_once_and_is_kept_across_a_restart() {
     assert!(dial_tailnet(port).is_err());
 }
 
+/// `--tailnet=PORT` keeps its port: switched on later from this machine,
+/// after a restart without it, the server listens there again.
+#[test]
+fn the_tailnet_port_given_at_start_is_the_one_switched_on_later() {
+    let scratch = Scratch::new("tport");
+    let tailscale = stand_in_tailscale(&scratch);
+    tailnet_status(&scratch, json!(null));
+    tailnet_caller(&scratch, 7);
+    let port = free_port();
+    let start = |extra: &[String]| {
+        let started = scratch
+            .command("start")
+            .args(extra)
+            .env("GENTLE_SHELL_TAILSCALE", &tailscale)
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "{started:?}");
+    };
+    start(&[format!("--tailnet={port}")]);
+    assert!(scratch.command("stop").output().unwrap().status.success());
+
+    start(&[]);
+    let local = scratch.client();
+    local.send(&relay::tailnet(None)).unwrap();
+    assert_eq!(hosting_of(&local).tailnet, None);
+    local.send(&relay::tailnet(Some(true))).unwrap();
+    let address = hosting_of(&local)
+        .tailnet
+        .and_then(|tailnet| tailnet.address);
+    assert_eq!(
+        address,
+        Some(format!("tailscale://box.tail1234.ts.net:{port}"))
+    );
+    assert!(dial_tailnet(port).unwrap().1.unwrap().is_some());
+}
+
+/// Switched on, but Tailscale isn't running yet when the server starts:
+/// it says why, keeps trying in the background, and listens once
+/// Tailscale runs, telling this machine's clients.
+#[test]
+fn a_switched_on_tailnet_listens_once_tailscale_runs_after_the_server_started() {
+    let scratch = Scratch::new("tretry");
+    let tailscale = stand_in_tailscale(&scratch);
+    tailnet_status(&scratch, json!(null));
+    tailnet_caller(&scratch, 7);
+    let port = free_port();
+    let start = |extra: &[String]| {
+        let started = scratch
+            .command("start")
+            .args(extra)
+            .env("GENTLE_SHELL_TAILSCALE", &tailscale)
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "{started:?}");
+    };
+    // Switched on, on this port.
+    start(&[format!("--tailnet={port}")]);
+    let local = scratch.client();
+    local.send(&relay::tailnet(Some(true))).unwrap();
+    hosting_of(&local);
+    assert!(scratch.command("stop").output().unwrap().status.success());
+    drop(local);
+
+    // Tailscale isn't up yet when the server starts.
+    let stopped = json!({"BackendState": "Stopped", "Self": {}});
+    std::fs::write(scratch.0.join("status.json"), stopped.to_string()).unwrap();
+    start(&[]);
+    let local = scratch.client();
+    local.send(&relay::tailnet(None)).unwrap();
+    let waiting = hosting_of(&local).tailnet.expect("switched on");
+    assert_eq!(waiting.address, None);
+    let why = waiting.error.unwrap_or_default();
+    assert!(why.contains("tailscale up"), "{why}");
+    assert!(dial_tailnet(port).is_err());
+
+    // Tailscale comes up: the server listens without being asked again.
+    tailnet_status(&scratch, json!(null));
+    let address = format!("tailscale://box.tail1234.ts.net:{port}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let tailnet = hosting_of(&local).tailnet.expect("switched on");
+        if tailnet.address.as_deref() == Some(address.as_str()) {
+            assert_eq!(tailnet.error, None);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never listened");
+    }
+    assert!(dial_tailnet(port).unwrap().1.unwrap().is_some());
+}
+
+/// The machine list is written only by this machine's own programs or by
+/// its owner over the tailnet: someone let in only by
+/// `--tailnet-allow-identified` reads it but can't change it.
+#[test]
+fn only_the_owner_writes_the_machine_list_from_the_tailnet() {
+    let scratch = Scratch::new("towner");
+    let tailscale = stand_in_tailscale(&scratch);
+    tailnet_status(&scratch, json!(null));
+    let port = free_port();
+    let started = scratch
+        .command("start")
+        .arg(format!("--tailnet={port}"))
+        .arg("--tailnet-allow-identified")
+        .env("GENTLE_SHELL_TAILSCALE", &tailscale)
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let local = scratch.client();
+    let studio = machine("studio", "ssh://me@studio");
+    local
+        .send(&relay::make_host(std::slice::from_ref(&studio)))
+        .unwrap();
+    assert!(machines_of(&local).host);
+
+    tailnet_caller(&scratch, 8);
+    let (stranger, greeted) = dial_tailnet(port).unwrap();
+    assert!(greeted.unwrap().is_some());
+    stranger.send(&relay::machines()).unwrap();
+    assert_eq!(
+        machines_of(&stranger).machines,
+        std::slice::from_ref(&studio)
+    );
+    for (message, what) in [
+        (relay::make_host(&[]), "make this machine the host"),
+        (relay::put_machines(&[]), "change the machine list"),
+        (
+            relay::step_down("ssh://me@vps"),
+            "change which machine is the host",
+        ),
+    ] {
+        stranger.send(&message).unwrap();
+        assert_eq!(
+            next(&stranger, "error")["message"],
+            format!("only this machine's owner may {what}")
+        );
+    }
+    local.send(&relay::machines()).unwrap();
+    assert_eq!(machines_of(&local).machines, [studio]);
+
+    // Its owner may.
+    tailnet_caller(&scratch, 7);
+    let (owner, greeted) = dial_tailnet(port).unwrap();
+    assert!(greeted.unwrap().is_some());
+    owner.send(&relay::put_machines(&[])).unwrap();
+    assert!(machines_of(&owner).machines.is_empty());
+}
+
 fn machine(name: &str, fingerprint: &str) -> Value {
     json!({"name": name, "host": name, "port": 22, "fingerprint": fingerprint})
 }
@@ -1133,9 +1280,12 @@ fn a_bridge_ends_when_its_client_goes_while_attached_to_a_quiet_agent() {
 }
 
 /// A loopback port nothing listens on, from 20000-29999 (no system hands
-/// those out for port 0), so a parallel test can't take it first.
+/// those out for port 0), so a parallel test can't take it first; each
+/// call starts further on, so two tests of this run get different ones.
 fn free_port() -> u16 {
-    let start = (std::process::id() % 10_000) as u16;
+    static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let start = ((std::process::id() + call * 101) % 10_000) as u16;
     (0..10_000)
         .map(|step| 20_000 + (start + step * 7) % 10_000)
         .find(|port| std::net::TcpStream::connect(("127.0.0.1", *port)).is_err())

@@ -16,8 +16,14 @@
 //! the machine list every computer shares. This computer remembers which
 //! one (`<remote>/machines-host`), reads the list from it whenever it
 //! connects and sends it each change made here; `machines.json` stays as
-//! the copy read at start and used while the host is unreachable. A
-//! computer that knows no host takes the one whose `hello` says it is.
+//! the copy read at start and used while the host is unreachable. The
+//! host's list as last heard (`<remote>/machines-shared.json`) tells what
+//! changed here since: a list from the host is merged with those changes
+//! (`remote_machines::merge_shared`), never taken over them, and the
+//! host is sent the result when it differs, so an add or a removal made
+//! while the host was unreachable reaches it once it is back. A computer
+//! that knows no host takes the one whose `hello` says it is, its own
+//! machines joining the host's.
 //!
 //! A connected machine lists its sessions, and a tab follows one through
 //! the machine's connection ([`follow`]): what the host sends for a session
@@ -47,6 +53,9 @@ const FILE: &str = "machines.json";
 
 /// The key of the machine that is the host, beside the list.
 const HOST_FILE: &str = "machines-host";
+
+/// The host's machine list as this computer last heard it, beside the list.
+const SHARED_FILE: &str = "machines-shared.json";
 
 /// How long a machine waits before it is tried again.
 const RETRY: Duration = Duration::from_secs(5);
@@ -139,13 +148,14 @@ pub(super) struct Machines {
     _adding: Task<()>,
 }
 
-/// A machine asked to be the host, and the previous host to step down to it.
+/// A machine asked to be the host, and the previous host (its name and
+/// connection) to step down to it, at its address when it has one.
 struct Making {
     name: String,
     fingerprint: String,
     id: String,
-    previous: Option<Arc<Connection>>,
-    at: String,
+    previous: Option<(String, Arc<Connection>)>,
+    at: Option<String>,
 }
 
 impl Machines {
@@ -173,7 +183,7 @@ impl Machines {
             .and_then(|dir| std::fs::read_to_string(dir.join(HOST_FILE)).ok())
             .map(|host| host.trim().to_string())
             .filter(|host| !host.is_empty());
-        let saved = match machines.dir.as_deref().map(read) {
+        let saved = match machines.dir.as_deref().map(|dir| read(dir, FILE)) {
             None => Vec::new(),
             Some(Ok(saved)) => saved,
             Some(Err(error)) => {
@@ -221,30 +231,40 @@ impl Machines {
     /// Read the saved list, `edit` it and save it; the list saved.
     fn change(&self, edit: impl FnOnce(&mut Vec<Saved>)) -> Result<Vec<Saved>, String> {
         let dir = self.dir.as_deref().ok_or(NO_DIR)?;
-        let mut list = read(dir)?;
+        let mut list = read(dir, FILE)?;
         edit(&mut list);
-        write(dir, &list)?;
+        write(dir, FILE, &list)?;
         Ok(list)
     }
 
-    /// Remember `host` as the machine that keeps the list, or none.
+    /// Remember `host` as the machine that keeps the list, or none: then the
+    /// host's list heard last goes too, so a host taken later gets all of
+    /// this computer's machines.
     fn set_host(&mut self, host: Option<String>) {
         if self.host == host {
             return;
         }
         if let Some(dir) = self.dir.as_deref() {
-            let path = dir.join(HOST_FILE);
+            let removed = |file: &str| {
+                let path = dir.join(file);
+                std::fs::remove_file(&path)
+                    .or_else(|error| match error.kind() {
+                        std::io::ErrorKind::NotFound => Ok(()),
+                        _ => Err(error),
+                    })
+                    .map_err(|error| format!("Couldn't save {}: {error}", path.display()))
+            };
             let saved = match &host {
                 Some(host) => {
-                    std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, host))
+                    let path = dir.join(HOST_FILE);
+                    std::fs::create_dir_all(dir)
+                        .and_then(|()| std::fs::write(&path, host))
+                        .map_err(|error| format!("Couldn't save {}: {error}", path.display()))
                 }
-                None => std::fs::remove_file(&path).or_else(|error| match error.kind() {
-                    std::io::ErrorKind::NotFound => Ok(()),
-                    _ => Err(error),
-                }),
+                None => removed(HOST_FILE).and_then(|()| removed(SHARED_FILE)),
             };
             if let Err(error) = saved {
-                self.error = Some(format!("Couldn't save {}: {error}", path.display()));
+                self.error = Some(error);
             }
         }
         self.host = host;
@@ -458,6 +478,9 @@ pub(super) fn route(fingerprint: &str, message: &Value, cx: &mut App) {
         return;
     }
     made_host(fingerprint, message, cx);
+    if step_down_refused(fingerprint, message, cx) {
+        return;
+    }
     if message["type"] == "machines" {
         let from_host = cx
             .try_global::<Remote>()
@@ -589,24 +612,62 @@ fn made_host(fingerprint: &str, message: &Value, cx: &mut App) {
             .replacen("{}", why, 1);
         cx.global_mut::<Remote>().machines.error = Some(error);
     } else {
-        if let Some(previous) = making.previous {
-            let _ = previous.send(&wire::step_down(&making.at));
-        }
         machines.set_host(Some(making.fingerprint));
+        if let Some((previous, connection)) = making.previous {
+            // Told where the host is now, or the person told why not.
+            let stepped = match making.at {
+                Some(at) => {
+                    machines.opens += 1;
+                    let mut message = wire::step_down(&at);
+                    message["id"] = json!(format!("{STEP_DOWN}{}", machines.opens));
+                    connection.send(&message).map_err(|err| {
+                        language::text(cx, "settings.remote.machines.step_down_failed")
+                            .replacen("{}", &previous, 1)
+                            .replacen("{}", &format!("{err:#}"), 1)
+                    })
+                }
+                None => Err(
+                    language::text(cx, "settings.remote.machines.step_down_no_address")
+                        .replace("{}", &previous),
+                ),
+            };
+            if let Err(error) = stepped {
+                cx.global_mut::<Remote>().machines.error = Some(error);
+            }
+        }
     }
     cx.refresh_windows();
 }
 
+/// The start of a `step_down`'s id.
+const STEP_DOWN: &str = "step-down-";
+
+/// Whether `message` is `fingerprint`'s refusal to step down; then said.
+fn step_down_refused(fingerprint: &str, message: &Value, cx: &mut App) -> bool {
+    let refused = message["type"] == "error"
+        && message["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with(STEP_DOWN));
+    if !refused {
+        return false;
+    }
+    let Some(name) = machine(fingerprint, cx).map(|machine| machine.saved.name.clone()) else {
+        return true;
+    };
+    let why = message["message"].as_str().unwrap_or_default();
+    let error = language::text(cx, "settings.remote.machines.step_down_failed")
+        .replacen("{}", &name, 1)
+        .replacen("{}", why, 1);
+    cx.global_mut::<Remote>().machines.error = Some(error);
+    cx.refresh_windows();
+    true
+}
+
 /// How the other computers reach this machine, were it the host: its
-/// tailnet address while its server listens there, else the address the
-/// pairing link carries (Reached at).
-fn this_machine_at(cx: &App) -> String {
-    cx.try_global::<Remote>()
-        .map(|remote| match remote.tailnet() {
-            Some(tailnet) => tailnet.address.clone(),
-            None => remote.setting().reach.clone(),
-        })
-        .unwrap_or_default()
+/// tailnet address while its server listens there; none otherwise (the
+/// pairing link's address is a bare host, where no server is reached).
+fn this_machine_at(cx: &App) -> Option<String> {
+    Some(cx.try_global::<Remote>()?.tailnet()?.address.clone())
 }
 
 /// The host's machine list `list` came from `from`: this computer's list
@@ -629,7 +690,7 @@ fn heard_list(from: &str, list: MachineList, cx: &mut App) {
     let moved = list
         .moved
         .as_deref()
-        .and_then(|moved| remote_machines::moved_host(&known, moved, &this_machine))
+        .and_then(|moved| remote_machines::moved_host(&known, moved, this_machine.as_deref()))
         .map(|machine| machine.fingerprint.clone())
         .filter(|moved| moved != from);
     machines.set_host(moved);
@@ -639,12 +700,40 @@ fn heard_list(from: &str, list: MachineList, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Take `list`, the host's, as this computer's machines: saved as the
-/// copy read at start, the machines it no longer has forgotten, the new
-/// ones connected. The host itself stays, whatever its list says.
-fn adopt(mut list: Vec<Saved>, cx: &mut App) {
+/// Take `heard`, the host's list, merged with what changed here since the
+/// host's list was last heard, as this computer's machines: saved as the
+/// copy read at start, the machines gone from it forgotten, the new ones
+/// connected, and sent to the host when it differs from `heard`. The host
+/// itself stays, whatever its list says.
+fn adopt(heard: Vec<Saved>, cx: &mut App) {
     let machines = &mut cx.global_mut::<Remote>().machines;
     let host = machines.host.clone();
+    let (local, mut base) = match machines.dir.as_deref() {
+        Some(dir) => match read(dir, FILE) {
+            // Not heard yet, or unreadable: every machine here is kept.
+            Ok(local) => (local, read(dir, SHARED_FILE).unwrap_or_default()),
+            Err(error) => {
+                // This computer's list unread: nothing is replaced.
+                machines.error = Some(error);
+                cx.refresh_windows();
+                return;
+            }
+        },
+        None => (Vec::new(), Vec::new()),
+    };
+    // The host is never one this computer added: kept here, never sent
+    // to it for that.
+    if let Some(own) = local
+        .iter()
+        .find(|saved| Some(&saved.fingerprint) == host.as_ref())
+        && !base
+            .iter()
+            .any(|saved| saved.fingerprint == own.fingerprint)
+    {
+        base.push(own.clone());
+    }
+    let shared = remote_machines::merge_shared(&base, &local, &heard);
+    let mut list = shared.clone();
     let kept = machines.list.iter().find(|machine| {
         !machine.saved.is_this_machine() && Some(&machine.saved.fingerprint) == host.as_ref()
     });
@@ -656,10 +745,14 @@ fn adopt(mut list: Vec<Saved>, cx: &mut App) {
         list.push(kept.saved.clone());
     }
     if let Some(dir) = machines.dir.as_deref()
-        && let Err(error) = write(dir, &list)
+        && let Err(error) = write(dir, FILE, &list).and_then(|()| write(dir, SHARED_FILE, &heard))
     {
         machines.error = Some(error);
     }
+    if shared != heard {
+        share(&shared, cx);
+    }
+    let machines = &mut cx.global_mut::<Remote>().machines;
     let listed = |machine: &Machine| {
         machine.saved.is_this_machine()
             || list
@@ -757,13 +850,18 @@ pub fn make_host(fingerprint: &str, cx: &mut App) -> Result<(), String> {
             .replace("{}", &target.saved.name)
     })?;
     let list = match machines.dir.as_deref() {
-        Some(dir) => read(dir)?,
+        Some(dir) => read(dir, FILE)?,
         None => Vec::new(),
     };
     let previous = machines
-        .host_connection()
-        .filter(|_| machines.host.as_deref() != Some(fingerprint));
-    let at = remote_machines::reached_at(&target.saved, &this_machine);
+        .host
+        .as_deref()
+        .filter(|host| *host != fingerprint)
+        .and_then(|host| {
+            let machine = machines.list.iter().find(|m| m.saved.fingerprint == host)?;
+            Some((machine.saved.name.clone(), machine.connection.clone()?))
+        });
+    let at = remote_machines::reached_at(&target.saved, this_machine.as_deref());
     let name = target.saved.name.clone();
     let machines = &mut cx.global_mut::<Remote>().machines;
     machines.opens += 1;
@@ -1051,6 +1149,21 @@ pub(crate) fn serve_machine(
     machine.os = plain::server_os(hello).map(str::to_string);
     machine.list(sessions);
     cx.global_mut::<Remote>().machines.list.push(machine);
+}
+
+/// The machine whose key is `fingerprint` loses its connection, and with
+/// `connection` has it back after its server's `hello`.
+#[cfg(all(test, unix))]
+pub(crate) fn reconnect(
+    fingerprint: &str,
+    connection: Option<Connection>,
+    hello: &Value,
+    cx: &mut App,
+) {
+    lost(fingerprint, cx);
+    if let Some(connection) = connection {
+        attached(fingerprint, Arc::new(connection), hello, cx);
+    }
 }
 
 /// Run a local tab's agent in this machine's server, started by `launch`
@@ -1456,9 +1569,9 @@ pub fn rename(fingerprint: &str, name: &str, cx: &mut App) -> Result<(), &'stati
     Ok(())
 }
 
-/// The saved machines; none when the file doesn't exist yet.
-fn read(dir: &Path) -> Result<Vec<Saved>, String> {
-    let path = dir.join(FILE);
+/// The machines saved in `file`; none when it doesn't exist yet.
+fn read(dir: &Path, file: &str) -> Result<Vec<Saved>, String> {
+    let path = dir.join(file);
     match std::fs::read_to_string(&path) {
         Ok(text) => remote_machines::parse(&text).map_err(|e| format!("{} is {e}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -1466,10 +1579,10 @@ fn read(dir: &Path) -> Result<Vec<Saved>, String> {
     }
 }
 
-/// Save `list` atomically: a temp file renamed over the list.
-fn write(dir: &Path, list: &[Saved]) -> Result<(), String> {
-    let path = dir.join(FILE);
-    let temp = dir.join(format!(".{FILE}.{}.tmp", std::process::id()));
+/// Save `list` in `file` atomically: a temp file renamed over it.
+fn write(dir: &Path, file: &str, list: &[Saved]) -> Result<(), String> {
+    let path = dir.join(file);
+    let temp = dir.join(format!(".{file}.{}.tmp", std::process::id()));
     let written = std::fs::create_dir_all(dir)
         .and_then(|()| std::fs::write(&temp, remote_machines::to_text(list)))
         .and_then(|()| std::fs::rename(&temp, &path));

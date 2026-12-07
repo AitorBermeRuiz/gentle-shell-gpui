@@ -60,8 +60,10 @@
 //!   `hosting` that follows. `{"type":"tailnet"}` asks whether it listens
 //!   on the machine's tailnet addresses and `{"type":"tailnet","enabled":true}`
 //!   switches that on or off, kept across restarts, answered `hosting`.
-//! - To a server, from any client but a paired device, the machine list it
-//!   keeps as the host ([`MachineList`]): `{"type":"make_host","machines":[…]}`
+//! - To a server, the machine list it keeps as the host ([`MachineList`]),
+//!   read by any client but a paired device and changed only by the
+//!   machine's own programs or its owner over the tailnet:
+//!   `{"type":"make_host","machines":[…]}`
 //!   makes it the host with that list (machines as the app saves them:
 //!   `name`, `host`, `port`, `fingerprint`); `{"type":"machines"}` reads the
 //!   list and `{"type":"put_machines","machines":[…]}` replaces it, on the

@@ -417,6 +417,8 @@
   "settings.remote.machines.host_paired": "A machine paired from a link can't be made host. Add it by its SSH or tailnet address.",
   "settings.remote.machines.host_not_connected": "{} isn't connected right now, so it can't be made host.",
   "settings.remote.machines.host_refused": "{} couldn't become the host: {}",
+  "settings.remote.machines.step_down_failed": "{} didn't step down as the host: {}",
+  "settings.remote.machines.step_down_no_address": "{} wasn't told to step down: this machine has no tailnet address your other computers reach it at. Switch on Reachable from the tailnet, then Make host again.",
   "settings.nav.find": "Find a setting…",
   "settings.nav.categories": "Categories",
   "settings.nav.category": "Category",

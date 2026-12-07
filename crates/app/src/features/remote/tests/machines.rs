@@ -634,11 +634,151 @@ mod host_role {
             list
         );
         answer(&alpha, kept, cx);
-        assert_eq!(
-            sent(&from_beta, "step_down"),
-            Some(json!({"type": "step_down", "host": "ssh://me@alpha"}))
-        );
+        let step_down = sent(&from_beta, "step_down").expect("step_down to beta");
+        assert_eq!(step_down["host"], "ssh://me@alpha");
         assert_eq!(host(cx), Some(alpha.fingerprint.clone()));
+
+        // Beta refusing to step down is said, not dropped.
+        let why = "unknown message type \"step_down\"";
+        answer(
+            &beta,
+            json!({"type": "error", "id": step_down["id"], "message": why}),
+            cx,
+        );
+        let error = cx.update(|cx| get(cx).unwrap().machines_error().map(str::to_string));
+        assert_eq!(
+            error,
+            Some(format!("beta didn't step down as the host: {why}"))
+        );
+    }
+
+    /// This machine made host while it has no address the other computers
+    /// reach (not on the tailnet): the previous host isn't sent a bare
+    /// host name to step down to, and the person is told why.
+    #[gpui_kit::test]
+    fn this_machine_made_host_off_the_tailnet_says_the_previous_host_stays(
+        cx: &mut TestAppContext,
+    ) {
+        let scratch = Scratch::new("machines-host-here");
+        start(&scratch, cx);
+        let (here, from_here) = recorded();
+        cx.update(|cx| super::super::super::serve_this_machine(here, Vec::new(), cx));
+        let (beta, from_beta) = server("beta", "linux", cx);
+        save_machines(&scratch, std::slice::from_ref(&beta));
+        cx.update(|cx| make_host(&beta.fingerprint, cx)).unwrap();
+        let made = sent(&from_beta, "make_host").expect("make_host to beta");
+        let kept = json!({"type": "machines", "host": true, "machines": made["machines"]});
+        answer(&beta, kept.clone(), cx);
+
+        let here = remote_machines::THIS_MACHINE;
+        cx.update(|cx| make_host(here, cx)).unwrap();
+        sent(&from_here, "make_host").expect("make_host to this machine");
+        cx.update(|cx| super::super::super::machines::route(here, &kept, cx));
+        assert_eq!(host(cx).as_deref(), Some(here));
+        assert_eq!(sent(&from_beta, "step_down"), None);
+        let error = cx.update(|cx| get(cx).unwrap().machines_error().map(str::to_string));
+        assert_eq!(
+            error,
+            Some(
+                "beta wasn't told to step down: this machine has no tailnet address your \
+                 other computers reach it at. Switch on Reachable from the tailnet, then \
+                 Make host again."
+                    .to_string()
+            )
+        );
+    }
+
+    /// A computer with its own machines takes a host another computer made
+    /// (its `hello` says so): its machines stay, and the host gets the
+    /// union.
+    #[gpui_kit::test]
+    fn a_computer_that_takes_a_host_keeps_its_machines_and_the_host_gets_them(
+        cx: &mut TestAppContext,
+    ) {
+        let scratch = Scratch::new("machines-take-host");
+        start(&scratch, cx);
+        let (home, _) = server("home", "linux", cx);
+        let mine = Saved {
+            name: "mine".into(),
+            host: "127.0.0.1".into(),
+            port: free_port(),
+            fingerprint: "SHA256:mine".into(),
+        };
+        save_machines(&scratch, &[home.clone(), mine.clone()]);
+        assert_eq!(host(cx), None);
+
+        let (connection, from_home) = recorded();
+        let hello = json!({"type": "hello", "version": 1, "os": "linux", "host": true});
+        cx.update(|cx| {
+            super::super::super::machines::reconnect(
+                &home.fingerprint,
+                Some(connection),
+                &hello,
+                cx,
+            )
+        });
+        assert_eq!(host(cx), Some(home.fingerprint.clone()));
+        sent(&from_home, "machines").expect("the host asked for its list");
+        let far = Saved {
+            name: "far".into(),
+            host: "127.0.0.1".into(),
+            port: free_port(),
+            fingerprint: "SHA256:far".into(),
+        };
+        let theirs = serde_json::to_value([&home, &far]).unwrap();
+        answer(
+            &home,
+            json!({"type": "machines", "host": true, "machines": theirs}),
+            cx,
+        );
+        let union = [home.clone(), far.clone(), mine.clone()];
+        assert_eq!(saved(&scratch), union);
+        let put = sent(&from_home, "put_machines").expect("the union to the host");
+        assert_eq!(put["machines"], serde_json::to_value(&union).unwrap());
+    }
+
+    /// A machine added while the host is unreachable reaches the host once
+    /// it is back, instead of being dropped by the list it sends.
+    #[gpui_kit::test]
+    fn an_add_made_while_the_host_is_unreachable_reaches_it_on_reconnect(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("machines-add-offline");
+        start(&scratch, cx);
+        let (home, from_home) = server("home", "linux", cx);
+        save_machines(&scratch, std::slice::from_ref(&home));
+        cx.update(|cx| make_host(&home.fingerprint, cx)).unwrap();
+        let made = sent(&from_home, "make_host").expect("make_host");
+        let theirs = json!({"type": "machines", "host": true, "machines": made["machines"]});
+        answer(&home, theirs.clone(), cx);
+        assert_eq!(host(cx), Some(home.fingerprint.clone()));
+
+        // The host is unreachable while a machine is added here.
+        let hello = json!({"type": "hello", "version": 1, "os": "linux", "host": true});
+        cx.update(|cx| {
+            super::super::super::machines::reconnect(&home.fingerprint, None, &hello, cx)
+        });
+        let other = Other::new(&scratch, "studio");
+        assert_eq!(add(&other.link(), cx), None);
+        let studio = saved(&scratch)[1].clone();
+        assert_eq!(studio.fingerprint, other.host.identity().fingerprint());
+
+        // Back: its list lacks the new machine, which stays and is sent.
+        let (connection, from_home) = recorded();
+        cx.update(|cx| {
+            super::super::super::machines::reconnect(
+                &home.fingerprint,
+                Some(connection),
+                &hello,
+                cx,
+            )
+        });
+        sent(&from_home, "machines").expect("the host asked for its list");
+        answer(&home, theirs, cx);
+        assert_eq!(saved(&scratch), [home.clone(), studio.clone()]);
+        let put = sent(&from_home, "put_machines").expect("the add to the host");
+        assert_eq!(
+            put["machines"],
+            serde_json::to_value([&home, &studio]).unwrap()
+        );
     }
 
     #[gpui_kit::test]

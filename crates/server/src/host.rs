@@ -104,6 +104,13 @@ const WAIT_STEP: Duration = Duration::from_millis(20);
 /// How long a tailnet listener sleeps with nothing to accept: its stop's wait.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
+/// How often a tailnet switched on but not listening at start (Tailscale
+/// not running yet) is tried again, at first and then after
+/// [`TAILNET_RETRY_FAST_FOR`].
+const TAILNET_RETRY: Duration = Duration::from_secs(5);
+const TAILNET_RETRY_FAST_FOR: Duration = Duration::from_secs(180);
+const TAILNET_RETRY_SLOW: Duration = Duration::from_secs(60);
+
 /// How long a client has to say `hello`.
 const HELLO_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -125,11 +132,19 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
     let mut switch = tailnet::Switch::load(&paths.dir);
     let tailnet = match options.tailnet {
         Some(port) => {
+            let bound = listen_on_tailnet(port, options.allow_identified)?;
+            // Its port is kept, for when the switch is turned on later.
+            if switch.port != port {
+                let kept = tailnet::Switch { port, ..switch };
+                if let Err(error) = kept.save(&paths.dir) {
+                    eprintln!("could not save the tailnet switch: {error:#}");
+                }
+            }
             switch = tailnet::Switch {
                 enabled: true,
                 port,
             };
-            Some(listen_on_tailnet(port, options.allow_identified)?)
+            Some(bound)
         }
         None => None,
     };
@@ -161,6 +176,9 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         }
         None if switch.enabled => {
             server.apply_tailnet(None);
+            if server.tailnet.lock().unwrap().listening.is_none() {
+                server.retry_tailnet();
+            }
         }
         None => {}
     }
@@ -277,8 +295,9 @@ enum Via {
     /// The local endpoint: a program of this account on this machine (the
     /// app, or `stdio` over SSH).
     Local,
-    /// The tailnet listener, as whom its policy lets in.
-    Tailnet,
+    /// The tailnet listener, as whom its policy lets in: the machine's
+    /// owner in Tailscale, or not (`--tailnet-allow-identified`).
+    Tailnet { owner: bool },
     /// The pairing host, as a paired device.
     Paired,
 }
@@ -620,6 +639,40 @@ impl Server {
         }
     }
 
+    /// Switched on but not listening at start: try again in the background,
+    /// every [`TAILNET_RETRY`] and after [`TAILNET_RETRY_FAST_FOR`] every
+    /// [`TAILNET_RETRY_SLOW`], until it listens, the switch is turned off or
+    /// the server stops. Each try tells this machine's clients how it stands.
+    fn retry_tailnet(self: &Arc<Self>) {
+        let server = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new()
+            .name("tailnet-retry".into())
+            .spawn(move || {
+                let started = Instant::now();
+                loop {
+                    std::thread::sleep(if started.elapsed() < TAILNET_RETRY_FAST_FOR {
+                        TAILNET_RETRY
+                    } else {
+                        TAILNET_RETRY_SLOW
+                    });
+                    let Some(server) = server.upgrade() else {
+                        return;
+                    };
+                    let waiting = {
+                        let tailnet = server.tailnet.lock().unwrap();
+                        tailnet.switch.enabled && tailnet.listening.is_none()
+                    };
+                    if !waiting || server.stopping() {
+                        return;
+                    }
+                    server.apply_tailnet(None);
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("could not try the tailnet again: {error}");
+        }
+    }
+
     /// Listen on the tailnet as `enabled` switches it (saved), or as it is
     /// switched; how it stands then. Switched off, the listener stops and
     /// whoever came in that way is let go. Every local client is told.
@@ -657,7 +710,7 @@ impl Server {
         }
         if !on {
             for client in &self.state.lock().unwrap().clients {
-                if client.via == Via::Tailnet {
+                if matches!(client.via, Via::Tailnet { .. }) {
                     client.connection.finish();
                 }
             }
@@ -700,6 +753,7 @@ impl Server {
                             Some(format!("Tailscale could not say who {peer} is: {error:#}"))
                         }
                     };
+                    let owner = caller.as_ref().is_ok_and(|caller| policy.is_owner(caller));
                     let label = match &caller {
                         Ok(caller) => format!("{} on {}", caller.login, caller.node),
                         Err(_) => peer.to_string(),
@@ -711,7 +765,7 @@ impl Server {
                             .map_or("connected".into(), |why| format!("refused: {why}"))
                     );
                     if let Ok(connection) = Connection::plain(Stream::Tcp(socket), label) {
-                        server.admit(connection, Via::Tailnet, refusal);
+                        server.admit(connection, Via::Tailnet { owner }, refusal);
                     }
                 });
         }
@@ -959,12 +1013,21 @@ impl Server {
             state.client(number).map(|client| client.via)
         };
         let local = || via() == Some(Via::Local);
-        // The machine list is the owner's: any client but a paired device.
-        let owner = |what: &str| {
+        // The machine list is the owner's: read by any client but a
+        // paired device, changed only by this machine's programs or its
+        // owner over the tailnet.
+        let unpaired = |what: &str| {
             if via() == Some(Via::Paired) {
                 Err(format!("a paired device may not {what}"))
             } else {
                 Ok(())
+            }
+        };
+        let owner = |what: &str| {
+            unpaired(what)?;
+            match via() {
+                Some(Via::Local | Via::Tailnet { owner: true }) => Ok(()),
+                _ => Err(format!("only this machine's owner may {what}")),
             }
         };
         let choose = |launch: &Option<Launch>, resume: &Option<String>| {
@@ -1117,7 +1180,7 @@ impl Server {
                 self.change_role(|role| role.make_host(machines))
             }
             DeviceMessage::Machines => {
-                owner("read the machine list")?;
+                unpaired("read the machine list")?;
                 Ok(Some(wire::machine_list(self.role.lock().unwrap().list())))
             }
             DeviceMessage::PutMachines { machines } => {

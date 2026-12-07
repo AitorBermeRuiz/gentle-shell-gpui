@@ -184,26 +184,65 @@ pub fn host_offer(machine: &Machine, os: Option<&str>) -> HostOffer {
 }
 
 /// Where the other computers reach `machine` once it is the host: its
-/// address, or for this machine `this_machine` (how it is reached).
-pub fn reached_at(machine: &Machine, this_machine: &str) -> String {
+/// address, or for this machine `this_machine` (its tailnet address);
+/// none when this machine has none.
+pub fn reached_at(machine: &Machine, this_machine: Option<&str>) -> Option<String> {
     if machine.is_this_machine() {
-        this_machine.to_string()
+        this_machine.map(str::to_string)
     } else {
-        machine.fingerprint.clone()
+        Some(machine.fingerprint.clone())
     }
 }
 
 /// The machine in `list` a host that stepped down says the host `moved`
 /// to ([`reached_at`]); this machine when it is how this machine is reached
 /// (`this_machine`).
-pub fn moved_host<'a>(list: &'a [Machine], moved: &str, this_machine: &str) -> Option<&'a Machine> {
+pub fn moved_host<'a>(
+    list: &'a [Machine],
+    moved: &str,
+    this_machine: Option<&str>,
+) -> Option<&'a Machine> {
     list.iter().find(|machine| {
         if machine.is_this_machine() {
-            moved == this_machine
+            this_machine == Some(moved)
         } else {
             machine.fingerprint == moved
         }
     })
+}
+
+/// The shared list once the host sends `host`, with what this computer
+/// changed since it last heard the host's list (`base`; its own list is
+/// `local`) applied: a machine added or changed here is kept as it is
+/// here, one removed here stays removed, one the host no longer lists
+/// that was heard before is gone (removed on another computer), and the
+/// host's new ones come in. The host's order, then the ones added here.
+pub fn merge_shared(base: &[Machine], local: &[Machine], host: &[Machine]) -> Vec<Machine> {
+    fn find<'a>(list: &'a [Machine], fingerprint: &str) -> Option<&'a Machine> {
+        list.iter()
+            .find(|machine| machine.fingerprint == fingerprint)
+    }
+    let mut merged: Vec<Machine> = host
+        .iter()
+        .filter_map(|theirs| {
+            let before = find(base, &theirs.fingerprint);
+            match find(local, &theirs.fingerprint) {
+                Some(ours) if before != Some(ours) => Some(ours.clone()),
+                Some(_) => Some(theirs.clone()),
+                None if before.is_some() => None,
+                None => Some(theirs.clone()),
+            }
+        })
+        .collect();
+    merged.extend(
+        local
+            .iter()
+            .filter(|ours| {
+                find(host, &ours.fingerprint).is_none() && find(base, &ours.fingerprint).is_none()
+            })
+            .cloned(),
+    );
+    merged
 }
 
 /// What the person types to add a server: an SSH or a tailnet address.
@@ -731,12 +770,54 @@ mod tests {
         let vps = ServerAddress::parse("me@vps").unwrap().machine();
         let here = Machine::this_machine();
         let at = "tailscale://laptop.tail1.ts.net:47471";
-        assert_eq!(reached_at(&vps, at), "ssh://me@vps");
-        assert_eq!(reached_at(&here, at), at);
+        assert_eq!(reached_at(&vps, Some(at)).as_deref(), Some("ssh://me@vps"));
+        assert_eq!(reached_at(&here, Some(at)).as_deref(), Some(at));
+        // Not on the tailnet, this machine has no address the others reach.
+        assert_eq!(reached_at(&here, None), None);
+        assert_eq!(reached_at(&vps, None).as_deref(), Some("ssh://me@vps"));
         let list = [here.clone(), vps.clone()];
-        assert_eq!(moved_host(&list, "ssh://me@vps", at), Some(&vps));
-        assert_eq!(moved_host(&list, at, at), Some(&here));
-        assert_eq!(moved_host(&list, "ssh://me@elsewhere", at), None);
+        assert_eq!(moved_host(&list, "ssh://me@vps", Some(at)), Some(&vps));
+        assert_eq!(moved_host(&list, at, Some(at)), Some(&here));
+        assert_eq!(moved_host(&list, at, None), None);
+        assert_eq!(moved_host(&list, "ssh://me@elsewhere", Some(at)), None);
+    }
+
+    #[test]
+    fn the_hosts_list_takes_what_this_computer_changed_since_it_last_heard_it() {
+        let a = machine("a", "a", "ssh://a");
+        let b = machine("b", "b", "ssh://b");
+        let c = machine("c", "c", "ssh://c");
+        let d = machine("d", "d", "ssh://d");
+        let renamed = machine("B", "b", "ssh://b");
+
+        // Never heard a host's list: the union, the host's first.
+        assert_eq!(
+            merge_shared(&[], &[a.clone(), b.clone()], &[c.clone(), b.clone()]),
+            [c.clone(), b.clone(), a.clone()]
+        );
+        // Added here (d) is kept; removed here (a) stays removed; renamed
+        // here (b) keeps this computer's name.
+        let base = [a.clone(), b.clone()];
+        assert_eq!(
+            merge_shared(
+                &base,
+                &[renamed.clone(), d.clone()],
+                &[a.clone(), b.clone()]
+            ),
+            [renamed.clone(), d.clone()]
+        );
+        // Removed on another computer (a) is gone here too; added there
+        // (c) comes in; unchanged here, the host's version wins.
+        assert_eq!(
+            merge_shared(
+                &base,
+                &[a.clone(), b.clone()],
+                &[renamed.clone(), c.clone()]
+            ),
+            [renamed, c]
+        );
+        // Nothing changed on either side: the host's list as it is.
+        assert_eq!(merge_shared(&base, &base, &base), base);
     }
 
     #[test]

@@ -228,13 +228,19 @@ impl Policy {
                 caller.node
             ));
         }
-        if Some(caller.user) != self.owner {
+        if !self.is_owner(caller) {
             return Err(format!(
                 "{} is not this machine's owner in Tailscale",
                 caller.login
             ));
         }
         Ok(())
+    }
+
+    /// Whether `caller` is this machine's owner, from an untagged device:
+    /// whom `--tailnet-allow-identified` doesn't need to let in.
+    pub fn is_owner(&self, caller: &Caller) -> bool {
+        !caller.tagged && Some(caller.user) == self.owner
     }
 
     /// Who it lets in, for the log.
