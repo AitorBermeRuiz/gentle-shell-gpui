@@ -99,6 +99,8 @@ pub(super) struct RemoteUi {
     ///
     /// [`hide_addresses`]: gentle_core::remote_machines::hide_addresses
     pub(super) hide_addresses: bool,
+    /// The hidden addresses clicked open, by `<machine key>/<client id>`.
+    pub(super) revealed: std::collections::HashSet<String>,
     _inputs: Vec<Subscription>,
 }
 
@@ -168,7 +170,8 @@ impl RemoteUi {
             renaming: None,
             name_refused: None,
             seen_adds: remote::get(cx).map_or(0, |state| state.adds()),
-            hide_addresses: false,
+            hide_addresses: true,
+            revealed: Default::default(),
             _inputs: subscriptions,
         }
     }

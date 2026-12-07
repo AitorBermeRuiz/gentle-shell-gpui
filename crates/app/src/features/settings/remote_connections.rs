@@ -25,6 +25,15 @@ const STUB: f32 = 14.;
 /// How far down a node's first line of text sits its middle.
 const STUB_DROP: f32 = 9.;
 
+/// A machine as the section draws it, copied out of the remote state.
+struct Shown {
+    /// Its key fingerprint: what a revealed address is kept under.
+    key: String,
+    name: String,
+    clients: Option<Vec<ClientInfo>>,
+    sessions: Vec<SessionInfo>,
+}
+
 struct Way {
     icon: IconName,
     color: Hsla,
@@ -120,33 +129,39 @@ impl SettingsView {
                 .tooltip(language::text(cx, tip))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.remote.hide_addresses = !this.remote.hide_addresses;
+                    this.remote.revealed.clear();
                     cx.notify();
                 })),
         );
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
-        let trees: Vec<AnyElement> = state
+        let machines: Vec<Shown> = state
             .machines()
             .iter()
             .filter(|machine| machine.state == remote::MachineState::Connected)
-            .map(|machine| {
-                let name = machine.saved.name.clone();
-                match &machine.clients {
-                    Some(clients) => {
-                        machine_tree(&name, clients, &machine.sessions, now_ms, hide, cx)
-                            .into_any_element()
-                    }
-                    None => div()
-                        .pt_2()
-                        .text_xs()
-                        .text_color(ui::muted())
-                        .child(
-                            language::text(cx, "settings.remote.connections.unsupported")
-                                .replace("{machine}", &name),
-                        )
-                        .into_any_element(),
-                }
+            .map(|machine| Shown {
+                key: machine.saved.fingerprint.clone(),
+                name: machine.saved.name.clone(),
+                clients: machine.clients.clone(),
+                sessions: machine.sessions.clone(),
+            })
+            .collect();
+        let trees: Vec<AnyElement> = machines
+            .iter()
+            .map(|machine| match &machine.clients {
+                Some(clients) => self
+                    .machine_tree(machine, clients, now_ms, hide, cx)
+                    .into_any_element(),
+                None => div()
+                    .pt_2()
+                    .text_xs()
+                    .text_color(ui::muted())
+                    .child(
+                        language::text(cx, "settings.remote.connections.unsupported")
+                            .replace("{machine}", &machine.name),
+                    )
+                    .into_any_element(),
             })
             .collect();
         if trees.is_empty() {
@@ -164,143 +179,175 @@ impl SettingsView {
     }
 }
 
-/// One machine's server and what hangs off it.
-fn machine_tree(
-    machine: &str,
-    clients: &[ClientInfo],
-    sessions: &[SessionInfo],
-    now_ms: i64,
-    hide: bool,
-    cx: &App,
-) -> Div {
-    let count = if clients.len() == 1 {
-        language::text(cx, "settings.remote.connections.count_one")
-    } else {
-        language::text(cx, "settings.remote.connections.count")
-            .replace("{n}", &clients.len().to_string())
-    };
-    let server = h_flex()
-        .gap_2()
-        .items_center()
-        .child(
-            div()
-                .flex_none()
-                .size(px(24.))
-                .rounded_md()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(ui::accent().opacity(0.14))
-                .child(Icon::new(IconName::Server).small().text_color(ui::accent())),
-        )
-        .child(
-            v_flex()
-                .min_w_0()
-                .child(
-                    div()
-                        .truncate()
-                        .text_sm()
-                        .text_color(ui::fg())
-                        .child(machine.to_string()),
-                )
-                .child(
-                    div().truncate().text_xs().text_color(ui::muted()).child(
-                        language::text(cx, "settings.remote.connections.server")
-                            .replace("{count}", &count),
-                    ),
-                ),
-        );
-    let groups = WAYS.into_iter().filter_map(|via| {
-        let members: Vec<&ClientInfo> = clients.iter().filter(|c| c.via == via).collect();
-        if members.is_empty() {
-            return None;
-        }
-        let way = way(via);
-        let head = h_flex()
-            .gap_1p5()
+impl SettingsView {
+    /// One machine's server and what hangs off it.
+    fn machine_tree(
+        &self,
+        machine: &Shown,
+        clients: &[ClientInfo],
+        now_ms: i64,
+        hide: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let count = if clients.len() == 1 {
+            language::text(cx, "settings.remote.connections.count_one")
+        } else {
+            language::text(cx, "settings.remote.connections.count")
+                .replace("{n}", &clients.len().to_string())
+        };
+        let server = h_flex()
+            .gap_2()
             .items_center()
-            .child(Icon::new(way.icon).xsmall().text_color(way.color))
             .child(
                 div()
-                    .text_xs()
-                    .text_color(ui::muted())
-                    .child(language::text(cx, way.label).to_uppercase()),
+                    .flex_none()
+                    .size(px(24.))
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(ui::accent().opacity(0.14))
+                    .child(Icon::new(IconName::Server).small().text_color(ui::accent())),
+            )
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .text_color(ui::fg())
+                            .child(machine.name.clone()),
+                    )
+                    .child(
+                        div().truncate().text_xs().text_color(ui::muted()).child(
+                            language::text(cx, "settings.remote.connections.server")
+                                .replace("{count}", &count),
+                        ),
+                    ),
             );
-        let nodes = members
-            .into_iter()
-            .map(|client| branch(client_node(client, &way, sessions, now_ms, hide, cx)));
-        Some(branch(
-            v_flex().gap_2().child(head).child(trunk().children(nodes)),
-        ))
-    });
-    v_flex()
-        .gap_1()
-        .child(server)
-        .child(trunk().children(groups))
-}
-
-/// One client: what it is called, and where from, since when and what it
-/// follows.
-fn client_node(
-    client: &ClientInfo,
-    way: &Way,
-    sessions: &[SessionInfo],
-    now_ms: i64,
-    hide: bool,
-    cx: &App,
-) -> Div {
-    let name = client
-        .name
-        .clone()
-        .unwrap_or_else(|| language::text(cx, way.unnamed));
-    let since = gentle_core::sessions::relative_time(now_ms, client.since as i64, &|key| {
-        language::text(cx, key)
-    });
-    let mut details: Vec<String> = Vec::new();
-    if let Some(address) = &client.address {
-        details.push(if hide {
-            gentle_core::remote_machines::hide_addresses(address)
-        } else {
-            address.clone()
-        });
-    }
-    details.push(language::text(cx, "settings.remote.connections.since").replace("{time}", &since));
-    details.push(if client.sessions.is_empty() {
-        language::text(cx, "settings.remote.connections.idle")
-    } else {
-        let titles: Vec<&str> = client
-            .sessions
-            .iter()
-            .map(|id| {
-                sessions
-                    .iter()
-                    .find(|session| &session.id == id)
-                    .map_or(id.as_str(), |session| session.title.as_str())
-            })
-            .collect();
-        language::text(cx, "settings.remote.connections.following")
-            .replace("{sessions}", &titles.join(", "))
-    });
-    v_flex()
-        .min_w_0()
-        .child(
-            h_flex()
-                .gap_2()
+        let mut groups = Vec::new();
+        for via in WAYS {
+            let members: Vec<&ClientInfo> = clients.iter().filter(|c| c.via == via).collect();
+            if members.is_empty() {
+                continue;
+            }
+            let way = way(via);
+            let head = h_flex()
+                .gap_1p5()
                 .items_center()
-                .child(div().flex_none().size(px(7.)).rounded_full().bg(way.color))
-                .child(div().truncate().text_sm().text_color(ui::fg()).child(name))
-                .when(client.you, |row| {
-                    row.child(ui::chip(
-                        language::text(cx, "settings.remote.connections.you"),
-                        ui::accent(),
-                    ))
-                }),
-        )
-        .child(
+                .child(Icon::new(way.icon).xsmall().text_color(way.color))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child(language::text(cx, way.label).to_uppercase()),
+                );
+            let nodes: Vec<Div> = members
+                .into_iter()
+                .map(|client| branch(self.client_node(machine, client, &way, now_ms, hide, cx)))
+                .collect();
+            groups.push(branch(
+                v_flex().gap_2().child(head).child(trunk().children(nodes)),
+            ));
+        }
+        v_flex()
+            .gap_1()
+            .child(server)
+            .child(trunk().children(groups))
+    }
+
+    /// One client: what it is called, and where from, since when and what it
+    /// follows.
+    fn client_node(
+        &self,
+        machine: &Shown,
+        client: &ClientInfo,
+        way: &Way,
+        now_ms: i64,
+        hide: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let name = client
+            .name
+            .clone()
+            .unwrap_or_else(|| language::text(cx, way.unnamed));
+        let since = gentle_core::sessions::relative_time(now_ms, client.since as i64, &|key| {
+            language::text(cx, key)
+        });
+        // Hidden, an address shows itself while clicked open, and hides again
+        // on the next click.
+        let address = client.address.as_ref().map(|address| {
+            let key = format!("{}/{}", machine.key, client.id);
+            if !hide {
+                return div().child(address.clone()).into_any_element();
+            }
+            let open = self.remote.revealed.contains(&key);
+            let text = if open {
+                address.clone()
+            } else {
+                gentle_core::remote_machines::hide_addresses(address)
+            };
             div()
-                .pl(px(15.))
-                .text_xs()
-                .text_color(ui::faint())
-                .child(details.join(" · ")),
-        )
+                .id(SharedString::from(format!("remote-address-{key}")))
+                .cursor_pointer()
+                .text_color(ui::muted())
+                .hover(|style| style.text_color(ui::fg()))
+                .child(text)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.remote.revealed.remove(&key) {
+                        this.remote.revealed.insert(key.clone());
+                    }
+                    cx.notify();
+                }))
+                .into_any_element()
+        });
+        let sessions = &machine.sessions;
+        let mut details: Vec<String> = Vec::new();
+        details.push(
+            language::text(cx, "settings.remote.connections.since").replace("{time}", &since),
+        );
+        details.push(if client.sessions.is_empty() {
+            language::text(cx, "settings.remote.connections.idle")
+        } else {
+            let titles: Vec<&str> = client
+                .sessions
+                .iter()
+                .map(|id| {
+                    sessions
+                        .iter()
+                        .find(|session| &session.id == id)
+                        .map_or(id.as_str(), |session| session.title.as_str())
+                })
+                .collect();
+            language::text(cx, "settings.remote.connections.following")
+                .replace("{sessions}", &titles.join(", "))
+        });
+        v_flex()
+            .min_w_0()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_none().size(px(7.)).rounded_full().bg(way.color))
+                    .child(div().truncate().text_sm().text_color(ui::fg()).child(name))
+                    .when(client.you, |row| {
+                        row.child(ui::chip(
+                            language::text(cx, "settings.remote.connections.you"),
+                            ui::accent(),
+                        ))
+                    }),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .pl(px(15.))
+                    .text_xs()
+                    .text_color(ui::faint())
+                    .when_some(address, |row, address| {
+                        row.child(address).child("\u{a0}·\u{a0}")
+                    })
+                    .child(details.join(" · ")),
+            )
+    }
 }
