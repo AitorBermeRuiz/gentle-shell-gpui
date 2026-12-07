@@ -547,8 +547,10 @@ impl SettingsView {
                 None => status_line(
                     IconName::CircleCheck,
                     ui::success(),
-                    language::text(cx, "settings.remote.web.serving")
-                        .replace("{}", &format!("http://127.0.0.1:{}", web.port)),
+                    language::text(cx, "settings.remote.web.serving").replace(
+                        "{}",
+                        &format!("http://127.0.0.1:{}/{}/", web.port, web.prefix),
+                    ),
                 ),
             }),
             _ => None,

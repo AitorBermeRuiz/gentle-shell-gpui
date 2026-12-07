@@ -413,6 +413,18 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         let _ = reply(&mut stream, 403, &json!({"error": why}));
         return;
     }
+    // `/<prefix>` alone: the client's relative URLs need the trailing slash.
+    if request.path.len() == auth.prefix.len() + 1 {
+        let _ = stream.write_all(
+            format!(
+                "HTTP/1.1 308 Permanent Redirect\r\nLocation: /{}/\r\nContent-Length: 0\r\n\
+                 Connection: close\r\n\r\n",
+                auth.prefix
+            )
+            .as_bytes(),
+        );
+        return;
+    }
     let answered = match (request.method.as_str(), path) {
         ("GET", "/api/events") => {
             events(stream, hub, stop);

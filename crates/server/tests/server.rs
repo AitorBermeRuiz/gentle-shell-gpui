@@ -2112,6 +2112,21 @@ fn phone_access_is_off_while_this_machine_is_not_the_host_and_says_why() {
     client.send(&relay::make_host(&[])).unwrap();
     let prefix = web_of(&client).prefix;
     assert_eq!(http((port, &prefix), "GET", "/", None, None).0, 200);
+    // The prefix without its slash moves to it, so relative URLs resolve.
+    use std::io::{Read as _, Write as _};
+    let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        socket,
+        "GET /{prefix} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    socket.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 308"), "{answer}");
+    assert!(
+        answer.contains(&format!("\r\nLocation: /{prefix}/\r\n")),
+        "{answer}"
+    );
 
     // Stepped down: off again, saying why.
     client
