@@ -311,7 +311,6 @@ impl OnboardingView {
         for (need, label) in [
             (Need::Required, "onboarding.group.required"),
             (Need::Recommended, "onboarding.group.recommended"),
-            (Need::Optional, "onboarding.group.optional"),
         ] {
             let group: Vec<&Check> = checks.iter().filter(|c| c.need == need).collect();
             if group.is_empty() {
