@@ -10,6 +10,19 @@ impl Workspace {
             .unwrap_or_else(|| self.root())
     }
 
+    /// The machine the focused pane's agent runs on, when it follows
+    /// another machine's session.
+    pub(super) fn focused_remote(&self, cx: &App) -> Option<String> {
+        let pane = self.panes.get(&self.focused_pane()?)?;
+        Some(
+            pane.session
+                .as_ref()?
+                .read(cx)
+                .remote_machine()?
+                .to_string(),
+        )
+    }
+
     /// The agent the screens act on: the focused pane's, else the first agent
     /// in the tab, else any in the workspace.
     pub(super) fn active_session(&self) -> Option<Entity<SessionView>> {
@@ -73,6 +86,14 @@ impl Workspace {
         let pane = self.panes.get(&id)?;
         // A browser stage lives only in this window, even while tiled.
         if pane.item.kind == PaneKind::Browser {
+            return None;
+        }
+        // Another machine's session is that machine's to keep.
+        if pane
+            .session
+            .as_ref()
+            .is_some_and(|s| s.read(cx).is_remote())
+        {
             return None;
         }
         Some(SavedPane {

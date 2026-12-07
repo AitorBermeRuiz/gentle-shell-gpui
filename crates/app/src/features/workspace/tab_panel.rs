@@ -1234,7 +1234,15 @@ pub(super) mod tests {
         click(cx, "settings-nav-appearance-themes");
         assert!(drawn(cx, "settings-active-theme"), "the Themes page");
 
-        // A category of one page is a page itself: no breadcrumb.
+        // A category of one page is a page itself: no breadcrumb. With
+        // Appearance unfolded the rail scrolls; Extensions is below.
+        let rail = cx.debug_bounds("settings-nav-general").expect("the rail");
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: rail.center(),
+            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-400.))),
+            ..Default::default()
+        });
+        draw(cx);
         click(cx, "settings-nav-extensions");
         assert!(!drawn(cx, "settings-nav-appearance-themes"), "folded again");
         assert!(!drawn(cx, "settings-breadcrumb"));

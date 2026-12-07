@@ -196,6 +196,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A palette Tower belongs to the focused pane, not a fallback agent.
+        if matches!(action, PaletteAction::Screen(Screen::Tower)) {
+            self.open_tower(window, cx);
+            return;
+        }
         let needs_agent = matches!(
             action,
             PaletteAction::Agents | PaletteAction::Command(_) | PaletteAction::Screen(_)
@@ -209,10 +214,7 @@ impl Workspace {
             PaletteAction::Sessions => self.open_sessions(window, cx),
             PaletteAction::Profiles => self.open_profiles(window, cx),
             PaletteAction::Usage => self.open_usage(window, cx),
-            PaletteAction::Memory => {
-                let cwd = self.active_cwd(cx);
-                self.open_memory(cwd, Default::default(), window, cx)
-            }
+            PaletteAction::Memory => self.open_memory(None, Default::default(), window, cx),
             PaletteAction::Docs => self.open_docs(window, cx),
             PaletteAction::History => {
                 let cwd = self.active_cwd(cx);
@@ -467,6 +469,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(screen, Screen::Changes | Screen::Tower | Screen::Resume)
+            && self.refuse_for_remote(session.as_ref(), window, cx)
+        {
+            return;
+        }
         match screen {
             Screen::Model
             | Screen::Thinking
@@ -620,7 +627,18 @@ impl Workspace {
             }
             Screen::Tower => {
                 self.close_overlay(window, cx);
-                self.open_tower(window, cx);
+                let open = self
+                    .panes
+                    .iter()
+                    .find(|(_, pane)| pane.item.kind == PaneKind::Tower)
+                    .map(|(id, _)| *id);
+                if let Some(id) = open {
+                    self.reveal_pane(id, window, cx);
+                } else {
+                    let cwd =
+                        session.map_or_else(|| self.active_cwd(cx), |s| s.read(cx).cwd().clone());
+                    self.open_tab(PaneKind::Tower, cwd, None, None, window, cx);
+                }
             }
         }
     }
@@ -645,18 +663,7 @@ impl Workspace {
     /// Gentle Tower in a tab of its own, so it spans the whole window: the
     /// one already open, wherever it is, else a new tab.
     pub(super) fn open_tower(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self
-            .panes
-            .iter()
-            .find(|(_, pane)| pane.item.kind == PaneKind::Tower)
-            .map(|(id, _)| *id);
-        match open {
-            Some(id) => self.reveal_pane(id, window, cx),
-            None => {
-                let cwd = self.active_cwd(cx);
-                self.open_tab(PaneKind::Tower, cwd, None, None, window, cx);
-            }
-        }
+        self.open_screen(Screen::Tower, None, window, cx);
     }
 
     /// Whether `cwd`'s review is already the overlay (a repeated click, or
@@ -705,6 +712,9 @@ impl Workspace {
     /// pane's own folder (a file's, a terminal's), where no conversation of
     /// the project was recorded.
     pub(super) fn open_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_for_remote(self.active_session().as_ref(), window, cx) {
+            return;
+        }
         self.start_active_session(window, cx);
         let session = self.active_session();
         let cwd = session
@@ -1029,15 +1039,19 @@ impl Workspace {
         self.show_overlay(Overlay::Docs(view), subscription, window, cx);
     }
 
-    /// The Memory screen for `cwd`'s project, or on `target`'s project and
+    /// The Memory screen for the agent's project, or on `target`'s project and
     /// memory (a session's Engram status).
     pub(super) fn open_memory(
         &mut self,
-        cwd: PathBuf,
+        source: Option<&Entity<SessionView>>,
         target: gentle_core::engram::MemoryTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuse_for_remote(source, window, cx) {
+            return;
+        }
+        let cwd = source.map_or_else(|| self.active_cwd(cx), |s| s.read(cx).cwd().clone());
         let view = cx.new(|cx| MemoryView::new(cwd, target, window, cx));
         let subscription = cx.subscribe_in(
             &view,
