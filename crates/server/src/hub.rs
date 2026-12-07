@@ -531,6 +531,24 @@ impl Hub {
         reply
     }
 
+    /// Close `session` on `machine`: its agent stops, whoever else follows
+    /// it (a close with undo would only let go of this client while a tab
+    /// on a computer follows it).
+    pub fn close(&self, machine: &str, session: &str) -> Result<(), Failure> {
+        let link = self.link(machine)?;
+        let sent = link
+            .connection
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|connection| connection.send(&wire::close(session)).is_ok());
+        if sent {
+            return Ok(());
+        }
+        let name = link.name.lock().unwrap().clone();
+        Err(Failure::Unreachable(format!("{name} is not reachable")))
+    }
+
     /// Answer `session`'s question `id` on `machine` with `answer`'s
     /// `value`, `confirmed` or `cancelled`.
     pub fn answer(

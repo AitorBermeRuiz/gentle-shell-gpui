@@ -110,7 +110,7 @@ const MACHINE_FOR: Duration = Duration::from_secs(5 * 60);
 
 /// The client, by path: its type and its bytes, from `crates/server/web/`,
 /// which is committed with the server and built into it (no build step).
-const FILES: [(&str, &str, &[u8]); 9] = [
+const FILES: [(&str, &str, &[u8]); 12] = [
     (
         "/",
         "text/html; charset=utf-8",
@@ -155,6 +155,23 @@ const FILES: [(&str, &str, &[u8]); 9] = [
         "/icon.svg",
         "image/svg+xml",
         include_bytes!("../web/icon.svg"),
+    ),
+    // PNG for what can't read SVG: Android's notification icons (the badge,
+    // a white silhouette on transparent), iOS's home screen.
+    (
+        "/icon-192.png",
+        "image/png",
+        include_bytes!("../web/icon-192.png"),
+    ),
+    (
+        "/icon-512.png",
+        "image/png",
+        include_bytes!("../web/icon-512.png"),
+    ),
+    (
+        "/badge.png",
+        "image/png",
+        include_bytes!("../web/badge.png"),
     ),
 ];
 
@@ -723,10 +740,10 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("GET", "/api/browse") => browse(hub, &request),
         ("POST", "/api/open") => open(hub, &request),
         ("POST", "/api/desktop") => desktop(hub, &request),
+        ("POST", "/api/close") => close(hub, &request),
         (_, "/api/events" | "/api/session" | "/api/browse")
-        | (_, "/api/command" | "/api/answer" | "/api/open" | "/api/desktop") => {
-            Err((405, "that method is not served there".into()))
-        }
+        | (_, "/api/command" | "/api/answer" | "/api/open" | "/api/desktop")
+        | (_, "/api/close") => Err((405, "that method is not served there".into())),
         (_, path) if path.starts_with("/api/") => Err((404, "no such API".into())),
         ("GET", path) => {
             let _ = match FILES.iter().find(|(served, _, _)| *served == path) {
@@ -828,6 +845,15 @@ fn desktop_allowed(method: &str, params: &Value) -> Result<(), (u16, String)> {
         ));
     }
     Ok(())
+}
+
+/// `POST /api/close` `{machine, session}`: end the session; its agent stops.
+fn close(hub: &Hub, request: &Request) -> Answer {
+    let body = body(request)?;
+    match hub.close(text(&body, "machine")?, text(&body, "session")?) {
+        Ok(()) => Ok(json!({"ok": true})),
+        Err(failure) => failed(failure),
+    }
 }
 
 fn browse(hub: &Hub, request: &Request) -> Answer {
