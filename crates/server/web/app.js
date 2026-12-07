@@ -671,15 +671,20 @@ function unifiedDiff(text) {
 // The profiles `get_config` answers: their names, the active one, and a
 // short line for each (its orchestrator's model and effort).
 export function profileList(answer) {
-  const doc = [answer?.data, answer?.document, answer?.config, answer]
+  // `get_config` answers the store's document as `value`.
+  const doc = [answer?.value, answer?.data, answer?.document, answer]
     .find((d) => d && typeof d === 'object' && d.profiles && typeof d.profiles === 'object') || {};
   const profiles = doc.profiles || {};
   const names = Object.keys(profiles).sort((a, b) => a.localeCompare(b));
   const active = typeof doc.active === 'string' ? doc.active : null;
   const summary = (name) => {
     const p = profiles[name] || {};
-    const o = p.orchestrator || p.main || p;
-    return [o.model || o.modelId, o.thinking || o.thinkingLevel].filter((x) => typeof x === 'string' && x).join(' · ');
+    const agents = Object.keys(p).length;
+    const o = p.orchestrator;
+    const main = o && typeof o === 'object'
+      ? [o.model, o.thinking].filter((x) => typeof x === 'string' && x).join(' · ')
+      : 'keeps the session’s model';
+    return [main, agents ? plural(agents, 'agent') : ''].filter(Boolean).join(' · ');
   };
   return { names, active, summary };
 }
@@ -1580,7 +1585,7 @@ function conversation(machineId, sessionId) {
       bar.profiles = list;
       const apply = async (name, confirmation) => {
         const result = await ask('apply_profile', confirmation ? { profile: name, mode: 'session', confirmation } : { profile: name, mode: 'session' });
-        const confirm = result?.outcome?.confirmation || result?.confirmation;
+        const confirm = result?.status === 'confirmation_required' ? result.confirmation : null;
         if (confirm?.token && !confirmation) {
           refill(sheet.body, [
             h('p', { class: 'msg' }, h('b', {}, confirm.title || 'Apply this profile?'), h('br', {}), confirm.message || ''),
@@ -1590,9 +1595,14 @@ function conversation(machineId, sessionId) {
           ]);
           return;
         }
-        bar.profile = name;
-        const notes = result?.outcome?.notes || result?.notes || [];
-        refill(sheet.body, [h('p', { class: 'msg' }, `Using “${name}” in this session.`), notes.map((n) => h('p', { class: `line ${n.level === 'warning' ? 'warn' : ''}` }, n.text))]);
+        // `applied` or `not_applied`, with the notes that say why.
+        const applied = result?.status !== 'not_applied';
+        if (applied) bar.profile = name;
+        const notes = result?.notes || [];
+        refill(sheet.body, [
+          h('p', { class: 'msg' }, applied ? `Using “${name}” in this session.` : `“${name}” was not applied.`),
+          notes.map((n) => h('p', { class: `line ${n.level === 'warning' ? 'warn' : ''}` }, n.text)),
+        ]);
         refreshAgent();
         drawBar();
       };
