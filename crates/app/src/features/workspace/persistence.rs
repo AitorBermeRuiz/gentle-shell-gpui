@@ -110,6 +110,10 @@ impl Workspace {
                 .session
                 .as_ref()
                 .and_then(|session| session.read(cx).named_title()),
+            served: pane
+                .session
+                .as_ref()
+                .and_then(|session| session.read(cx).served().map(str::to_string)),
         })
     }
 
@@ -252,6 +256,7 @@ mod tests {
             path: None,
             session: None,
             title: None,
+            served: None,
         }
     }
 

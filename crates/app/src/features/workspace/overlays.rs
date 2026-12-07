@@ -222,6 +222,7 @@ impl Workspace {
             }
             PaletteAction::Devices => self.devices.update(cx, |panel, cx| panel.show(cx)),
             PaletteAction::Settings => self.open_settings(window, cx),
+            PaletteAction::AddMachine => self.open_remote_access(window, cx),
             PaletteAction::OpenKeymap => self.open_keymap_file(window, cx),
             PaletteAction::ReloadKeymap => self.reload_keymap(window, cx),
             PaletteAction::Setup => self.open_onboarding(None, window, cx),
@@ -1444,6 +1445,7 @@ mod tests {
             path: None,
             session: None,
             title: None,
+            served: None,
         };
         let space = Space::new("A".into(), root.clone());
         with_workspace(cx, vec![space], 0, move |ws, window, cx| {

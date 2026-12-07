@@ -1099,6 +1099,9 @@ impl SessionView {
                         language::text(cx, "session.view.reconnecting")
                             .replace("{}", &at.machine_name)
                     }
+                    (None, BackendStatus::Ready(_)) if self.reconnecting => {
+                        language::text(cx, "session.view.reconnecting_server")
+                    }
                     (_, BackendStatus::Ready(_)) => return None,
                     _ if self.backend.after_setup => {
                         language::text(cx, "session.view.starting_setup")

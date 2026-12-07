@@ -40,6 +40,8 @@ pub enum PaletteAction {
     History,
     Devices,
     Settings,
+    /// Configuration → Remote access, where machines are added.
+    AddMachine,
     /// Create (if missing) and open the user's `keymap.json`.
     OpenKeymap,
     /// Re-read `keymap.json` and rebind every shortcut.
@@ -136,7 +138,8 @@ pub enum PaletteAction {
     /// Select the machine whose key it is, as its row in the sidebar's
     /// Machines does: ⌘O browses its folders.
     SelectMachine(String),
-    /// Show the tab following another machine's session, or open one.
+    /// Show the tab following a machine's session, or open one: another
+    /// machine's, or one of this machine's that no tab holds.
     OpenRemoteSession(crate::features::remote::SessionRef),
     /// Pick a folder on the machine whose key it is to start a session in.
     NewRemoteSession(String),
@@ -257,6 +260,9 @@ pub struct TabRow {
     pub icon: IconName,
     /// The tab on screen.
     pub current: bool,
+    /// Instead of a tab, one of this machine's sessions no tab holds,
+    /// listed under `workspace`: choosing it opens a tab attached to it.
+    pub detached: Option<crate::features::remote::SessionRef>,
 }
 
 pub struct PaletteInput {

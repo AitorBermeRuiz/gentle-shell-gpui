@@ -35,6 +35,8 @@ pub(super) struct TabEntry {
     pub pinned: bool,
     pub running: bool,
     pub needs_you: bool,
+    /// This machine's server lists one of its agents as stopped, failing.
+    pub failed: bool,
     /// Panes tiled in the tab.
     pub panes: usize,
     /// Its agent's task list (drawn while Progress on tab is on).
@@ -56,9 +58,11 @@ impl TabEntry {
         }
     }
 
-    /// The expanded navigator's inline loading or attention indicator.
+    /// The expanded navigator's inline loading, attention or failure
+    /// indicator.
     pub fn status_dot(&self, reduce_motion: bool) -> Option<Div> {
         expanded_agent_status(self.running, self.needs_you, reduce_motion)
+            .or_else(|| self.failed.then(failed_agent_status))
     }
 
     pub fn tooltip(&self, cx: &App) -> SharedString {
@@ -98,6 +102,16 @@ fn expanded_agent_status(running: bool, needs_you: bool, reduce_motion: bool) ->
     } else {
         slot.child(ui::spinner(gpui_kit::component::Size::XSmall, ui::accent()))
     })
+}
+
+/// A red dot in the same slot: the agent stopped, failing.
+fn failed_agent_status() -> Div {
+    h_flex()
+        .flex_none()
+        .size(rems(12. / 16.))
+        .items_center()
+        .justify_center()
+        .child(div().size(rems(6. / 16.)).rounded_full().bg(ui::danger()))
 }
 
 /// One workspace as the sidebar draws it.
@@ -236,6 +250,7 @@ impl Workspace {
             return Vec::new();
         };
         let current = index == self.current && self.selected_machine.is_none();
+        let failed = self.failed_here(cx);
         let mut entries: Vec<Option<TabEntry>> = space
             .tabs
             .iter()
@@ -258,6 +273,7 @@ impl Workspace {
                             pinned: tab.pinned,
                             running: false,
                             needs_you: false,
+                            failed: false,
                             panes: saved.layout.len(),
                             todo: None,
                         }
@@ -280,6 +296,13 @@ impl Workspace {
                             needs_you: leaves
                                 .iter()
                                 .any(|pane| self.panes.get(pane).is_some_and(|p| p.needs_you)),
+                            failed: leaves.iter().any(|pane| {
+                                self.panes
+                                    .get(pane)
+                                    .and_then(|p| p.session.as_ref())
+                                    .and_then(|session| session.read(cx).served())
+                                    .is_some_and(|served| failed.iter().any(|id| id == served))
+                            }),
                             panes: leaves.len(),
                             todo: self.tab_todo(tab),
                         }
@@ -368,6 +391,7 @@ impl Workspace {
             can_up: index > 0 && tabs[index - 1].pinned == tab.pinned,
             can_down: index + 1 < tabs.len() && tabs[index + 1].pinned == tab.pinned,
             compact: false,
+            on_server: self.tab_runs_on_server(&tabs[index], cx),
         };
         // The menu works on any tab, built or not, in any workspace: it only
         // reorders, pins or closes. Dragging reorders within the shown one.

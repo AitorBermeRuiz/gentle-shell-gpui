@@ -48,6 +48,22 @@ impl Machine {
         }
     }
 
+    /// This machine, reached through its own server: never saved, always
+    /// first in the list.
+    pub fn this_machine() -> Self {
+        Self {
+            name: "This machine".into(),
+            host: String::new(),
+            port: 0,
+            fingerprint: THIS_MACHINE.into(),
+        }
+    }
+
+    /// Whether it is this machine.
+    pub fn is_this_machine(&self) -> bool {
+        self.fingerprint == THIS_MACHINE
+    }
+
     /// Its SSH address, when it is reached over SSH.
     pub fn ssh(&self) -> Option<SshAddress> {
         self.fingerprint
@@ -65,10 +81,81 @@ impl Machine {
     }
 
     /// Whether it is a headless server (`gentle-shell-server`), reached
-    /// over SSH or the tailnet, where sessions can be started from here.
+    /// over SSH or the tailnet, or this machine's own, where sessions can be
+    /// started from here.
     pub fn is_server(&self) -> bool {
-        self.ssh().is_some() || self.tailnet().is_some()
+        self.is_this_machine() || self.ssh().is_some() || self.tailnet().is_some()
     }
+
+    /// Where it is reached, as shown under its name.
+    pub fn address(&self) -> String {
+        if self.is_this_machine() {
+            return "its own gentle-shell-server".into();
+        }
+        match (self.ssh(), self.tailnet()) {
+            (Some(ssh), _) => ssh.to_url(),
+            (_, Some(tailnet)) => tailnet.to_url(),
+            _ => format!("{}:{}", self.host, self.port),
+        }
+    }
+}
+
+/// This machine's key in the machine list ([`Machine::this_machine`]).
+pub const THIS_MACHINE: &str = "local://this-machine";
+
+/// Whether `machine` lists under the sidebar's Machines: every machine but
+/// this one, whose sessions list under Workspaces ([`place_sessions`]).
+/// With no other machine, Machines isn't shown.
+pub fn in_machines(machine: &Machine) -> bool {
+    !machine.is_this_machine()
+}
+
+/// Where one of this machine's sessions lists in the sidebar: under
+/// Workspaces, exactly once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// A tab holds it: it lists as that tab.
+    Tab,
+    /// No tab holds it: detached, under the workspace at this index, the
+    /// one whose folder holds the session's (the deepest, when they nest).
+    Workspace(usize),
+    /// Detached, and no workspace's folder holds the session's, or its
+    /// server didn't say where it runs: in a group of its own after them.
+    Elsewhere,
+}
+
+/// Where each of this machine's `sessions` (its id and folder, as its
+/// server lists them) lists, in their order: as the tab that holds it when
+/// its id is in `open`, else detached under the workspace whose root
+/// (`roots`, by index) holds its folder. `ignore_case`: the file system
+/// doesn't tell `Repo` from `repo` apart.
+pub fn place_sessions(
+    sessions: &[(&str, Option<&str>)],
+    open: &[&str],
+    roots: &[&str],
+    ignore_case: bool,
+) -> Vec<Placement> {
+    sessions
+        .iter()
+        .map(|(id, cwd)| {
+            if open.contains(id) {
+                return Placement::Tab;
+            }
+            let Some(cwd) = cwd else {
+                return Placement::Elsewhere;
+            };
+            roots
+                .iter()
+                .enumerate()
+                .filter(|(_, root)| crate::paths::within(cwd, root, ignore_case))
+                // The deepest; the first of equal ones.
+                .rev()
+                .max_by_key(|(_, root)| crate::paths::normalize(root).len())
+                .map_or(Placement::Elsewhere, |(index, _)| {
+                    Placement::Workspace(index)
+                })
+        })
+        .collect()
 }
 
 /// What the person types to add a server: an SSH or a tailnet address.
@@ -394,6 +481,57 @@ pub fn session_status(
     })
 }
 
+/// Why this machine's `gentle-shell-server` isn't found: neither beside the
+/// app's program nor on the PATH. Said with how to get it: a development
+/// build (`cargo_build`: the app runs from Cargo's build folder) builds it,
+/// an installed app gets it from its installers and updater.
+pub fn server_missing(cargo_build: bool) -> String {
+    let missing = "gentle-shell-server isn't beside this app nor on the PATH.";
+    if cargo_build {
+        format!(
+            "{missing} This is a development build: build the server beside it with \
+             `cargo build -p gentle-shell-server` (add `--release` for a release build)"
+        )
+    } else {
+        format!(
+            "{missing} Install Gentle Shell GPUI again or update it: its installers and the \
+             updater put the server beside the app"
+        )
+    }
+}
+
+/// Why this machine's server didn't start a local tab's agent. Local tabs
+/// run their agents only there, never in the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerTrouble<'a> {
+    /// It couldn't be started or connected to, in its words.
+    Down(&'a str),
+    /// It answered, and wouldn't start the agent: its reason.
+    Refused(&'a str),
+    /// It was still starting after `secs` seconds.
+    NoAnswer { secs: u64 },
+}
+
+/// What a local tab whose agent didn't start says, over its Try again.
+pub fn local_agent_error(trouble: ServerTrouble) -> String {
+    let words = |why: &str| why.trim().trim_end_matches('.').to_string();
+    match trouble {
+        ServerTrouble::Down(why) => format!(
+            "This tab's agent runs in this machine's gentle-shell-server, which couldn't be \
+             reached: {}.",
+            words(why)
+        ),
+        ServerTrouble::Refused(why) => format!(
+            "This machine's gentle-shell-server didn't start this tab's agent: {}.",
+            words(why)
+        ),
+        ServerTrouble::NoAnswer { secs } => format!(
+            "This machine's gentle-shell-server didn't answer within {secs} s. It starts when \
+             none runs; Try again asks it again."
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,6 +543,81 @@ mod tests {
             port: 47470,
             fingerprint: fingerprint.into(),
         }
+    }
+
+    #[test]
+    fn a_session_a_tab_holds_lists_only_as_that_tab() {
+        let sessions = [("a", Some("/code/app")), ("b", Some("/code/app"))];
+        let placed = place_sessions(&sessions, &["a"], &["/code/app"], false);
+        // Each session once: the open one as its tab, the other detached.
+        assert_eq!(placed, [Placement::Tab, Placement::Workspace(0)]);
+        // And never again under Machines: this machine isn't listed there.
+        assert!(!in_machines(&Machine::this_machine()));
+    }
+
+    #[test]
+    fn a_detached_session_lists_under_the_workspace_holding_its_folder() {
+        let roots = ["/code", "/code/app", "C:\\Work\\Site"];
+        let sessions = [
+            ("inside", Some("/code/app/src")),
+            ("root", Some("/code/app/")),
+            ("parent", Some("/code/other")),
+            ("prefix", Some("/codex")),
+            ("windows", Some("c:/work/site/web")),
+            ("outside", Some("/tmp/scratch")),
+            ("unsaid", None),
+        ];
+        assert_eq!(
+            place_sessions(&sessions, &[], &roots, true),
+            [
+                // The deepest workspace that holds it.
+                Placement::Workspace(1),
+                Placement::Workspace(1),
+                Placement::Workspace(0),
+                // Whole names only: /codex isn't inside /code.
+                Placement::Elsewhere,
+                Placement::Workspace(2),
+                Placement::Elsewhere,
+                Placement::Elsewhere,
+            ]
+        );
+        // Case matters where the file system tells it apart.
+        assert_eq!(
+            place_sessions(&[("x", Some("/Code/app"))], &[], &["/code"], false),
+            [Placement::Elsewhere]
+        );
+        // Two workspaces on the same folder: the first.
+        assert_eq!(
+            place_sessions(&[("x", Some("/code"))], &[], &["/code", "/code/"], false),
+            [Placement::Workspace(0)]
+        );
+    }
+
+    #[test]
+    fn closing_its_tab_leaves_the_session_detached_where_it_can_be_stopped() {
+        let sessions = [("a", Some("/code/app")), ("b", None)];
+        let roots = ["/code/app"];
+        assert_eq!(
+            place_sessions(&sessions, &["a", "b"], &roots, false),
+            [Placement::Tab, Placement::Tab]
+        );
+        // Its tab closed: it is still listed, detached, with its ×.
+        assert_eq!(
+            place_sessions(&sessions, &[], &roots, false),
+            [Placement::Workspace(0), Placement::Elsewhere]
+        );
+    }
+
+    #[test]
+    fn machines_lists_only_the_other_machines() {
+        let alone = [Machine::this_machine()];
+        assert_eq!(alone.iter().filter(|m| in_machines(m)).count(), 0);
+        let paired = [
+            Machine::this_machine(),
+            machine("studio", "studio.local", "SHA256:a"),
+        ];
+        let listed: Vec<_> = paired.iter().filter(|m| in_machines(m)).collect();
+        assert_eq!(listed, [&paired[1]]);
     }
 
     #[test]
@@ -622,6 +835,47 @@ mod tests {
         assert_eq!(
             session_status(None, None, None, false, None, now, offset),
             None
+        );
+    }
+
+    #[test]
+    fn a_missing_server_says_how_to_get_it() {
+        assert_eq!(
+            server_missing(false),
+            "gentle-shell-server isn't beside this app nor on the PATH. Install Gentle Shell \
+             GPUI again or update it: its installers and the updater put the server beside the app"
+        );
+        // A development build: the app's own folder is Cargo's.
+        assert_eq!(
+            server_missing(true),
+            "gentle-shell-server isn't beside this app nor on the PATH. This is a development \
+             build: build the server beside it with `cargo build -p gentle-shell-server` (add \
+             `--release` for a release build)"
+        );
+    }
+
+    #[test]
+    fn a_local_tab_says_why_this_machine_s_server_did_not_start_its_agent() {
+        // It couldn't be started or connected to: its words, one period.
+        assert_eq!(
+            local_agent_error(ServerTrouble::Down(&format!("{}.", server_missing(true)))),
+            format!(
+                "This tab's agent runs in this machine's gentle-shell-server, which couldn't be \
+                 reached: {}.",
+                server_missing(true)
+            )
+        );
+        // It answered and wouldn't start the agent.
+        assert_eq!(
+            local_agent_error(ServerTrouble::Refused("no such folder: /gone")),
+            "This machine's gentle-shell-server didn't start this tab's agent: no such folder: \
+             /gone."
+        );
+        // Still starting when the tab gave up waiting.
+        assert_eq!(
+            local_agent_error(ServerTrouble::NoAnswer { secs: 15 }),
+            "This machine's gentle-shell-server didn't answer within 15 s. It starts when none \
+             runs; Try again asks it again."
         );
     }
 }

@@ -528,6 +528,25 @@ impl Workspace {
         self.panes.get(&id)?.item.view.clone().downcast().ok()
     }
 
+    /// Pane `id`'s agent: its own, or the one floating in its canvas.
+    pub(super) fn pane_agent(&self, id: PaneId, cx: &App) -> Option<Entity<SessionView>> {
+        self.panes
+            .get(&id)?
+            .session
+            .clone()
+            .or_else(|| self.canvas_view(id)?.read(cx).agent_session())
+    }
+
+    /// Whether built tab `tab` has an agent a server runs, which "Leave
+    /// running in background" can leave there.
+    pub(super) fn tab_runs_on_server(&self, tab: &Tab, cx: &App) -> bool {
+        tab.is_built()
+            && tab.leaves().into_iter().any(|id| {
+                self.pane_agent(id, cx)
+                    .is_some_and(|agent| agent.read(cx).on_server(cx).is_some())
+            })
+    }
+
     /// A pane for an already built file view of `path`.
     pub(super) fn file_pane(&mut self, item: PaneItem, path: PathBuf, cx: &App) -> PaneId {
         let cwd = path
@@ -642,8 +661,11 @@ impl Workspace {
                 // Started once its tab is shown (see `start_shown`).
                 let id = self.new_agent_pane(saved.cwd.clone(), None, resume, false, window, cx);
                 if let Some(session) = self.panes.get(&id).and_then(|p| p.session.clone()) {
-                    let title = saved.title.clone();
-                    session.update(cx, |s, _| s.set_restored_title(title));
+                    let (title, served) = (saved.title.clone(), saved.served.clone());
+                    session.update(cx, |s, _| {
+                        s.set_restored_title(title);
+                        s.follow_served(served);
+                    });
                 }
                 if let Some(pane) = self.panes.get_mut(&id) {
                     pane.sync_chrome(cx);
@@ -1360,7 +1382,7 @@ impl Workspace {
     /// is working or waiting on you.
     pub(super) fn close_pane(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         let unsaved = self.unsaved_titles([pane], cx);
-        let busy = self.busy_titles([pane]);
+        let busy = self.busy_titles([pane], cx);
         if unsaved.is_empty() && busy.is_empty() {
             self.close_pane_now(pane, window, cx);
         } else {
@@ -1385,12 +1407,23 @@ impl Workspace {
     }
 
     /// Titles of the agents among `panes` in the middle of something:
-    /// running a turn or waiting on a dialog. Closing one stops it.
-    pub(super) fn busy_titles(&self, panes: impl IntoIterator<Item = PaneId>) -> Vec<SharedString> {
+    /// running a turn or waiting on a dialog. Closing one stops it; one a
+    /// server runs (this machine's or another's) isn't asked about: it runs
+    /// on hidden for a while, so reopening the tab brings it back as it was.
+    pub(super) fn busy_titles(
+        &self,
+        panes: impl IntoIterator<Item = PaneId>,
+        cx: &App,
+    ) -> Vec<SharedString> {
         panes
             .into_iter()
             .filter_map(|id| self.panes.get(&id))
             .filter(|p| p.running || p.needs_you)
+            .filter(|p| {
+                p.session
+                    .as_ref()
+                    .is_none_or(|session| session.read(cx).on_server(cx).is_none())
+            })
             .map(|p| p.title.clone())
             .collect()
     }
@@ -1520,7 +1553,7 @@ impl Workspace {
         let active = index == self.spaces[space].active;
         self.spaces[space].tabs[index].state.remove_pane(&pane);
         // Dropping a session drops its PiProcess, which shuts the backend down.
-        self.drop_pane(pane);
+        self.drop_pane(pane, cx);
         if active {
             self.focus_active(window, cx);
         }
@@ -1573,7 +1606,7 @@ impl Workspace {
         }
         let leaves = tab.leaves();
         let unsaved = self.unsaved_titles(leaves.clone(), cx);
-        let busy = self.busy_titles(leaves);
+        let busy = self.busy_titles(leaves, cx);
         if unsaved.is_empty() && busy.is_empty() {
             self.close_tab_now_in_space(space, index, window, cx);
         } else {
@@ -1588,6 +1621,47 @@ impl Workspace {
                     this.close_tab_now_in_space(space, index, window, cx);
                 }
             });
+        }
+    }
+
+    /// "Leave running in background": close tab `id` of workspace `space`,
+    /// its agents left running in their servers, detached, where they list
+    /// as detached sessions. It asks first only for unsaved files.
+    pub(super) fn leave_tab_running(
+        &mut self,
+        space: usize,
+        id: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self
+            .spaces
+            .get(space)
+            .and_then(|s| s.tabs.iter().find(|t| t.id == id))
+        else {
+            return;
+        };
+        let unsaved = self.unsaved_titles(tab.leaves(), cx);
+        let leave = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            // The tab may have moved while a question was open.
+            let Some(index) = this
+                .spaces
+                .get(space)
+                .and_then(|s| s.tabs.iter().position(|t| t.id == id))
+            else {
+                return;
+            };
+            for pane in this.spaces[space].tabs[index].leaves() {
+                if let Some(agent) = this.pane_agent(pane, cx) {
+                    agent.update(cx, |agent, _| agent.leave_running());
+                }
+            }
+            this.close_tab_now_in_space(space, index, window, cx);
+        };
+        if unsaved.is_empty() {
+            leave(self, window, cx);
+        } else {
+            self.confirm_close(unsaved, Vec::new(), window, cx, leave);
         }
     }
 
@@ -1606,6 +1680,7 @@ impl Workspace {
             (saved, id, pinned)
         };
         let Some(saved) = saved else { return };
+        close_unbuilt_agents(&saved, cx);
         let title = saved
             .layout
             .leaves()
@@ -1649,7 +1724,7 @@ impl Workspace {
         self.remember_close(space, index, &leaves, cx);
         let tab = self.spaces[space].tabs.remove(index);
         for pane in tab.leaves() {
-            self.drop_pane(pane);
+            self.drop_pane(pane, cx);
         }
         self.finish_tab_close(space, index, window, cx);
     }
@@ -1694,6 +1769,21 @@ impl Workspace {
             self.schedule_save(cx);
             cx.notify();
         }
+    }
+}
+
+/// The agents of a tab closed before it was built, never attached, end in
+/// this machine's server as a built tab's would (`SessionView::close_agent`).
+pub(super) fn close_unbuilt_agents(saved: &SavedTab, cx: &mut App) {
+    for served in saved
+        .layout
+        .leaves()
+        .iter()
+        .filter_map(|p| p.served.as_ref())
+    {
+        let undo = Some(pi_rpc::remote::relay::UNDO_CLOSE_SECS);
+        let here = gentle_core::remote_machines::THIS_MACHINE;
+        let _ = crate::features::remote::close_session(here, served, undo, cx);
     }
 }
 
@@ -1795,6 +1885,7 @@ mod tests {
                     path: None,
                     session: None,
                     title: None,
+                    served: None,
                 }),
                 pinned: false,
                 focused: 0,
@@ -2057,6 +2148,7 @@ mod tests {
             path: None,
             session: Some(conversation),
             title: Some("Saved conversation".into()),
+            served: None,
         };
         let space = Space::new("shop".into(), std::env::temp_dir());
         with_workspace(cx, vec![space], 0, move |workspace, window, cx| {
@@ -2082,6 +2174,7 @@ mod tests {
             cwd: root.join("shop.worktrees").join("restore-me"),
             path: None,
             session: Some(conversation),
+            served: None,
             title: None,
         };
         let space = Space::new("shop".into(), root.clone());

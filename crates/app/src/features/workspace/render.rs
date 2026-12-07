@@ -1203,6 +1203,7 @@ pub(super) mod tests {
                         path: None,
                         session: None,
                         title: Some(format!("A terminal tab with a long title {id}")),
+                        served: None,
                     }),
                     pinned: false,
                     focused: 0,
@@ -1238,7 +1239,7 @@ pub(super) mod tests {
         /// Remote access, off, with its files here.
         fn load(&self, cx: &mut VisualTestContext) {
             let (store, dir) = (self.0.join("settings.json"), self.0.join("remote"));
-            cx.update(|_, cx| remote::load(Some(store), Some(dir), cx));
+            cx.update(|_, cx| remote::load(Some(store), Some(dir), false, cx));
         }
     }
 

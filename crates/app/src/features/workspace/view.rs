@@ -214,6 +214,7 @@ impl Workspace {
                             can_up: false,
                             can_down: false,
                             compact: true,
+                            on_server: self.tab_runs_on_server(tab, cx),
                         };
                         let item = h_flex()
                             .min_w_0()
@@ -1407,6 +1408,7 @@ pub(super) mod tests {
                             path: None,
                             session: None,
                             title: None,
+                            served: None,
                         }),
                         pinned: false,
                         focused: 0,

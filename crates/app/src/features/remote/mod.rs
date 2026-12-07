@@ -37,9 +37,11 @@ mod tests;
 pub use gentle_core::remote_machines::Machine as SavedMachine;
 pub use machines::{
     AddVia, Machine, State as MachineState, add as add_machine, add_server, browse,
-    close as close_session, follow, open_session, opening as opening_session,
-    remove as remove_machine, rename as rename_machine,
+    close as close_session, follow, is_server, open_session, opening as opening_session,
+    remove as remove_machine, rename as rename_machine, serves, start_here, this_machine,
 };
+#[cfg(all(test, unix))]
+pub(crate) use machines::{serve_machine, serve_this_machine, set_this_machine};
 
 /// One of a machine's sessions, as a tab follows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,17 +160,59 @@ pub struct Remote {
 
 impl Global for Remote {}
 
+/// The `gentle-shell-server` this app runs for this machine's agents: the
+/// one beside its own program (the installers put it there), else one on
+/// the PATH. With it, what its environment needs: an isolated app
+/// (`GENTLE_SHELL_GPUI_DATA_DIR`) gets a server of its own, in its folder.
+/// Without it, how to get it: a development build (the app's folder is
+/// Cargo's, which keeps its `.cargo-lock` there) builds it.
+pub(crate) fn this_machine_server() -> anyhow::Result<(PathBuf, Vec<(String, std::ffi::OsString)>)>
+{
+    let name = if cfg!(windows) {
+        "gentle-shell-server.exe"
+    } else {
+        "gentle-shell-server"
+    };
+    let folder = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let beside = folder
+        .as_deref()
+        .map(|dir| dir.join(name))
+        .filter(|program| program.is_file());
+    let program = beside
+        .or_else(|| pi_rpc::find_program("gentle-shell-server"))
+        .ok_or_else(|| {
+            let cargo_build = folder
+                .as_deref()
+                .is_some_and(|dir| dir.join(".cargo-lock").is_file());
+            anyhow::anyhow!(gentle_core::remote_machines::server_missing(cargo_build))
+        })?;
+    let mut env = Vec::new();
+    if data_dir::overridden()
+        && let Some(dir) = data_dir::app()
+    {
+        env.push((
+            "GENTLE_SHELL_SERVER_DIR".to_string(),
+            dir.join("server").into_os_string(),
+        ));
+    }
+    Ok((program, env))
+}
+
 /// Read the saved setting and listen when it is on.
 pub fn init(cx: &mut App) {
     load(
         themes::store_path(),
         data_dir::app().map(|dir| dir.join("remote")),
+        true,
         cx,
     );
 }
 
-/// [`init`] with the settings file and the host's directory given.
-pub(crate) fn load(store: Option<PathBuf>, dir: Option<PathBuf>, cx: &mut App) {
+/// [`init`] with the settings file and the host's directory given; this
+/// machine's server is reached when `this_machine`.
+pub(crate) fn load(store: Option<PathBuf>, dir: Option<PathBuf>, this_machine: bool, cx: &mut App) {
     let host_name = sysinfo::System::host_name().unwrap_or_default();
     let saved = store
         .as_deref()
@@ -177,7 +221,7 @@ pub(crate) fn load(store: Option<PathBuf>, dir: Option<PathBuf>, cx: &mut App) {
     // A host paired before shows its devices even while it is off.
     let host_files_exist = dir.as_deref().is_some_and(Path::exists);
     let sessions = relay::observe_sessions(cx);
-    let machines = machines::Machines::load(dir.clone(), cx);
+    let machines = machines::Machines::load(dir.clone(), this_machine, cx);
     cx.set_global(Remote {
         setting,
         dir,
