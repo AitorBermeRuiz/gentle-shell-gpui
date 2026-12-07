@@ -90,8 +90,8 @@ sequenceDiagram
   Tab->>Server: attach → snapshot, events
   Note over Tab,Server: Restart on a stopped tab whose session is still listed and not failed: attach again (fresh snapshot)
   Note over Tab,Server: /reload, a folder change, Restart of a failed session: restart {session, launch, resume}
-  Note over Tab,Server: Tab closed: close {session, undo: 300}; hidden, it stops in 5 min unless ⇧⌘T attaches again
-  Note over App,Agent: App quits: detach; the agent keeps running
+  Note over Tab,Server: Tab closed: close {session, undo: 300}, hidden, it stops in 5 min unless ⇧⌘T attaches again
+  Note over App,Agent: App quits: detach, the agent keeps running
 ```
 
 - **Files, Git, Terminal and Browser** stay: the folder is on this computer. Only other machines' tabs are conversation-only.
