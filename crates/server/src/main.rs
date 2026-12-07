@@ -5,8 +5,10 @@
 //! (`pi_rpc::remote::relay`) on a local socket only its owner can open.
 //! Other machines reach it over SSH: Gentle Shell Desktop runs
 //! `ssh HOST gentle-shell-server stdio`, which joins this socket, starting
-//! the server when none runs. With `--tailnet` it also listens on the
-//! machine's Tailscale addresses, for its owner (`tailnet.rs`). From a
+//! the server when none runs. With `--tailnet`, or switched on from this
+//! machine, it also listens on the machine's Tailscale addresses, for its
+//! owner (`tailnet.rs`). Made host, it keeps the owner's machine list
+//! (`role.rs`). From a
 //! terminal, `list` names its sessions and `rpc <id>` speaks Pi's RPC
 //! protocol for one of them (`rpc.rs`).
 //!
@@ -28,6 +30,7 @@ mod host;
 mod local;
 mod pairing;
 mod paths;
+mod role;
 mod rpc;
 mod saved;
 mod service;
@@ -67,6 +70,10 @@ Options (run, start, install):
   --tailnet-allow-identified  Let in anyone Tailscale identifies (needed on a
                               tagged machine); your tailnet's access rules
                               decide who reaches the port
+
+Without --tailnet, the server listens on the tailnet when Gentle Shell Desktop
+on this machine switched it on (Configuration > Remote access > Reachable from
+the tailnet); it keeps that choice across restarts.
 
 The server listens on its own machine only (a socket in its state folder, or
 on Windows a loopback port with a private token). Connect from Gentle Shell

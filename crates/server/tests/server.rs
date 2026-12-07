@@ -85,6 +85,11 @@ impl Scratch {
 
     /// A client through `stdio`, past `hello`.
     fn client(&self) -> Connection {
+        self.client_greeted().0
+    }
+
+    /// [`Self::client`], with the server's `hello`.
+    fn client_greeted(&self) -> (Connection, Value) {
         let child = self
             .command("stdio")
             .stdin(Stdio::piped())
@@ -97,7 +102,7 @@ impl Scratch {
         plain::check_hello(&hello).unwrap();
         assert_eq!(hello["server"], env!("CARGO_PKG_VERSION"));
         assert!(plain::closes_with_undo(&hello), "{hello}");
-        connection
+        (connection, hello)
     }
 
     fn project(&self) -> &Path {
@@ -353,13 +358,10 @@ fn the_app_reaches_the_server_through_ssh_and_says_why_when_it_cant() {
     );
 }
 
-/// The tailnet listener with a stand-in `tailscale` CLI that puts this
-/// machine's tailnet address on loopback and names each caller from
-/// `whois.json`: the owner gets in, another user is refused with why, and
-/// a tagged machine won't listen unless told whom to let in.
-#[test]
-fn the_tailnet_listener_lets_in_the_machine_owner_only() {
-    let scratch = Scratch::new("tailnet");
+/// A stand-in `tailscale` CLI in `scratch` that puts this machine's
+/// tailnet address on loopback, answering `status` with `status.json` and
+/// `whois` with `whois.json` ([`tailnet_status`], [`tailnet_caller`]).
+fn stand_in_tailscale(scratch: &Scratch) -> PathBuf {
     let tailscale = scratch.0.join("tailscale");
     std::fs::write(
         &tailscale,
@@ -371,22 +373,48 @@ fn the_tailnet_listener_lets_in_the_machine_owner_only() {
     .unwrap();
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(&tailscale, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let status = |tags: Value| {
-        let status = json!({
-            "BackendState": "Running",
-            "Self": {"UserID": 7, "Tags": tags, "TailscaleIPs": ["127.0.0.1"],
-                "DNSName": "box.tail1234.ts.net."},
-            "User": {"7": {"ID": 7, "LoginName": "me@example.com"}}
-        });
-        std::fs::write(scratch.0.join("status.json"), status.to_string()).unwrap();
-    };
-    let whois = |user: i64| {
-        let whois = json!({
-            "Node": {"ComputedName": "laptop"},
-            "UserProfile": {"ID": user, "LoginName": format!("user{user}@example.com")}
-        });
-        std::fs::write(scratch.0.join("whois.json"), whois.to_string()).unwrap();
-    };
+    tailscale
+}
+
+/// This machine, as the stand-in `tailscale status` says: owned by user 7
+/// unless `tags`, at 127.0.0.1, named box.tail1234.ts.net.
+fn tailnet_status(scratch: &Scratch, tags: Value) {
+    let status = json!({
+        "BackendState": "Running",
+        "Self": {"UserID": 7, "Tags": tags, "TailscaleIPs": ["127.0.0.1"],
+            "DNSName": "box.tail1234.ts.net."},
+        "User": {"7": {"ID": 7, "LoginName": "me@example.com"}}
+    });
+    std::fs::write(scratch.0.join("status.json"), status.to_string()).unwrap();
+}
+
+/// Who calls, as the stand-in `tailscale whois` says: `user` on laptop.
+fn tailnet_caller(scratch: &Scratch, user: i64) {
+    let whois = json!({
+        "Node": {"ComputedName": "laptop"},
+        "UserProfile": {"ID": user, "LoginName": format!("user{user}@example.com")}
+    });
+    std::fs::write(scratch.0.join("whois.json"), whois.to_string()).unwrap();
+}
+
+/// Dial the tailnet listener on loopback `port` and say `hello`.
+fn dial_tailnet(port: u16) -> std::io::Result<(Connection, anyhow::Result<Option<Value>>)> {
+    let socket = std::net::TcpStream::connect(("127.0.0.1", port))?;
+    let connection = Connection::plain(Stream::Tcp(socket), "test".into()).unwrap();
+    let greeted = plain::greet(&connection, Duration::from_secs(10));
+    Ok((connection, greeted))
+}
+
+/// The tailnet listener with a stand-in `tailscale` CLI that puts this
+/// machine's tailnet address on loopback and names each caller from
+/// `whois.json`: the owner gets in, another user is refused with why, and
+/// a tagged machine won't listen unless told whom to let in.
+#[test]
+fn the_tailnet_listener_lets_in_the_machine_owner_only() {
+    let scratch = Scratch::new("tailnet");
+    let tailscale = stand_in_tailscale(&scratch);
+    let status = |tags: Value| tailnet_status(&scratch, tags);
+    let whois = |user: i64| tailnet_caller(&scratch, user);
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -401,12 +429,7 @@ fn the_tailnet_listener_lets_in_the_machine_owner_only() {
             .output()
             .unwrap()
     };
-    let dial = || {
-        let socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let connection = Connection::plain(Stream::Tcp(socket), "test".into()).unwrap();
-        let greeted = plain::greet(&connection, Duration::from_secs(10));
-        (connection, greeted)
-    };
+    let dial = || dial_tailnet(port).unwrap();
 
     status(json!(["tag:server"]));
     let refused = start(&[]);
@@ -424,7 +447,8 @@ fn the_tailnet_listener_lets_in_the_machine_owner_only() {
     assert_eq!(
         relay::parse_hosting(&next(&local, "hosting"))
             .unwrap()
-            .tailnet,
+            .tailnet
+            .and_then(|tailnet| tailnet.address),
         Some(format!("tailscale://box.tail1234.ts.net:{port}"))
     );
     whois(7);
@@ -456,6 +480,345 @@ fn the_tailnet_listener_lets_in_the_machine_owner_only() {
         greeted.unwrap_err().to_string(),
         "the server refused: user8@example.com is not this machine's owner in Tailscale"
     );
+}
+
+/// The next `hosting`, read.
+fn hosting_of(connection: &Connection) -> relay::Hosting {
+    relay::parse_hosting(&next(connection, "hosting")).unwrap()
+}
+
+/// Reachable from the tailnet, switched from this machine: on and off at
+/// once, by the same owner-only policy as `--tailnet`, and kept across a
+/// restart, on the port it listened on.
+#[test]
+fn the_tailnet_switch_listens_and_stops_at_once_and_is_kept_across_a_restart() {
+    let scratch = Scratch::new("tswitch");
+    let tailscale = stand_in_tailscale(&scratch);
+    tailnet_status(&scratch, json!(null));
+    tailnet_caller(&scratch, 7);
+    let port = free_port();
+    let start = |extra: &[String]| {
+        let started = scratch
+            .command("start")
+            .args(extra)
+            .env("GENTLE_SHELL_TAILSCALE", &tailscale)
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "{started:?}");
+    };
+    let address = format!("tailscale://box.tail1234.ts.net:{port}");
+    // Listening there, reached at that address.
+    let listening = Some(relay::TailnetStatus {
+        address: Some(address.clone()),
+        error: None,
+    });
+
+    // Started with --tailnet: the switch says on.
+    start(&[format!("--tailnet={port}")]);
+    let local = scratch.client();
+    local.send(&relay::tailnet(None)).unwrap();
+    assert_eq!(hosting_of(&local).tailnet, listening);
+    let (owner, greeted) = dial_tailnet(port).unwrap();
+    assert!(greeted.unwrap().is_some());
+
+    // Only this machine's own programs switch it.
+    owner.send(&relay::tailnet(Some(false))).unwrap();
+    assert!(
+        next(&owner, "error")["message"]
+            .as_str()
+            .unwrap()
+            .contains("only a client on this machine"),
+    );
+
+    // Off: nothing listens, and who came in that way is let go, promptly.
+    let asked = std::time::Instant::now();
+    local.send(&relay::tailnet(Some(false))).unwrap();
+    assert_eq!(hosting_of(&local).tailnet, None);
+    assert!(asked.elapsed() < Duration::from_secs(1));
+    assert!(
+        dial_tailnet(port).is_err(),
+        "the tailnet port still answers"
+    );
+    let gone = owner.incoming();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while gone.recv_blocking().is_ok() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the tailnet client stayed"
+        );
+    }
+
+    // On again, at once.
+    local.send(&relay::tailnet(Some(true))).unwrap();
+    assert_eq!(hosting_of(&local).tailnet, listening);
+    assert!(dial_tailnet(port).unwrap().1.unwrap().is_some());
+
+    // A restart without --tailnet listens again, on the same port.
+    assert!(scratch.command("stop").output().unwrap().status.success());
+    drop(local);
+    start(&[]);
+    let local = scratch.client();
+    local.send(&relay::tailnet(None)).unwrap();
+    assert_eq!(hosting_of(&local).tailnet, listening);
+    assert!(dial_tailnet(port).unwrap().1.unwrap().is_some());
+
+    // Switched off, a restart stays off.
+    local.send(&relay::tailnet(Some(false))).unwrap();
+    hosting_of(&local);
+    assert!(scratch.command("stop").output().unwrap().status.success());
+    drop(local);
+    start(&[]);
+    let local = scratch.client();
+    local.send(&relay::tailnet(None)).unwrap();
+    assert_eq!(hosting_of(&local).tailnet, None);
+    assert!(dial_tailnet(port).is_err());
+
+    // A tagged machine refuses, saying why, as --tailnet does.
+    tailnet_status(&scratch, json!(["tag:server"]));
+    local.send(&relay::tailnet(Some(true))).unwrap();
+    let tagged = hosting_of(&local).tailnet.expect("switched on");
+    assert_eq!(tagged.address, None);
+    let why = tagged.error.unwrap_or_default();
+    assert!(why.contains("tagged in Tailscale"), "{why}");
+    assert!(dial_tailnet(port).is_err());
+}
+
+/// `--tailnet=PORT` keeps its port: switched on later from this machine,
+/// after a restart without it, the server listens there again.
+#[test]
+fn the_tailnet_port_given_at_start_is_the_one_switched_on_later() {
+    let scratch = Scratch::new("tport");
+    let tailscale = stand_in_tailscale(&scratch);
+    tailnet_status(&scratch, json!(null));
+    tailnet_caller(&scratch, 7);
+    let port = free_port();
+    let start = |extra: &[String]| {
+        let started = scratch
+            .command("start")
+            .args(extra)
+            .env("GENTLE_SHELL_TAILSCALE", &tailscale)
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "{started:?}");
+    };
+    start(&[format!("--tailnet={port}")]);
+    assert!(scratch.command("stop").output().unwrap().status.success());
+
+    start(&[]);
+    let local = scratch.client();
+    local.send(&relay::tailnet(None)).unwrap();
+    assert_eq!(hosting_of(&local).tailnet, None);
+    local.send(&relay::tailnet(Some(true))).unwrap();
+    let address = hosting_of(&local)
+        .tailnet
+        .and_then(|tailnet| tailnet.address);
+    assert_eq!(
+        address,
+        Some(format!("tailscale://box.tail1234.ts.net:{port}"))
+    );
+    assert!(dial_tailnet(port).unwrap().1.unwrap().is_some());
+}
+
+/// Switched on, but Tailscale isn't running yet when the server starts:
+/// it says why, keeps trying in the background, and listens once
+/// Tailscale runs, telling this machine's clients.
+#[test]
+fn a_switched_on_tailnet_listens_once_tailscale_runs_after_the_server_started() {
+    let scratch = Scratch::new("tretry");
+    let tailscale = stand_in_tailscale(&scratch);
+    tailnet_status(&scratch, json!(null));
+    tailnet_caller(&scratch, 7);
+    let port = free_port();
+    let start = |extra: &[String]| {
+        let started = scratch
+            .command("start")
+            .args(extra)
+            .env("GENTLE_SHELL_TAILSCALE", &tailscale)
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "{started:?}");
+    };
+    // Switched on, on this port.
+    start(&[format!("--tailnet={port}")]);
+    let local = scratch.client();
+    local.send(&relay::tailnet(Some(true))).unwrap();
+    hosting_of(&local);
+    assert!(scratch.command("stop").output().unwrap().status.success());
+    drop(local);
+
+    // Tailscale isn't up yet when the server starts.
+    let stopped = json!({"BackendState": "Stopped", "Self": {}});
+    std::fs::write(scratch.0.join("status.json"), stopped.to_string()).unwrap();
+    start(&[]);
+    let local = scratch.client();
+    local.send(&relay::tailnet(None)).unwrap();
+    let waiting = hosting_of(&local).tailnet.expect("switched on");
+    assert_eq!(waiting.address, None);
+    let why = waiting.error.unwrap_or_default();
+    assert!(why.contains("tailscale up"), "{why}");
+    assert!(dial_tailnet(port).is_err());
+
+    // Tailscale comes up: the server listens without being asked again.
+    tailnet_status(&scratch, json!(null));
+    let address = format!("tailscale://box.tail1234.ts.net:{port}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let tailnet = hosting_of(&local).tailnet.expect("switched on");
+        if tailnet.address.as_deref() == Some(address.as_str()) {
+            assert_eq!(tailnet.error, None);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never listened");
+    }
+    assert!(dial_tailnet(port).unwrap().1.unwrap().is_some());
+}
+
+/// The machine list is written only by this machine's own programs or by
+/// its owner over the tailnet: someone let in only by
+/// `--tailnet-allow-identified` reads it but can't change it.
+#[test]
+fn only_the_owner_writes_the_machine_list_from_the_tailnet() {
+    let scratch = Scratch::new("towner");
+    let tailscale = stand_in_tailscale(&scratch);
+    tailnet_status(&scratch, json!(null));
+    let port = free_port();
+    let started = scratch
+        .command("start")
+        .arg(format!("--tailnet={port}"))
+        .arg("--tailnet-allow-identified")
+        .env("GENTLE_SHELL_TAILSCALE", &tailscale)
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let local = scratch.client();
+    let studio = machine("studio", "ssh://me@studio");
+    local
+        .send(&relay::make_host(std::slice::from_ref(&studio)))
+        .unwrap();
+    assert!(machines_of(&local).host);
+
+    tailnet_caller(&scratch, 8);
+    let (stranger, greeted) = dial_tailnet(port).unwrap();
+    assert!(greeted.unwrap().is_some());
+    stranger.send(&relay::machines()).unwrap();
+    assert_eq!(
+        machines_of(&stranger).machines,
+        std::slice::from_ref(&studio)
+    );
+    for (message, what) in [
+        (relay::make_host(&[]), "make this machine the host"),
+        (relay::put_machines(&[]), "change the machine list"),
+        (
+            relay::step_down("ssh://me@vps"),
+            "change which machine is the host",
+        ),
+    ] {
+        stranger.send(&message).unwrap();
+        assert_eq!(
+            next(&stranger, "error")["message"],
+            format!("only this machine's owner may {what}")
+        );
+    }
+    local.send(&relay::machines()).unwrap();
+    assert_eq!(machines_of(&local).machines, [studio]);
+
+    // Its owner may.
+    tailnet_caller(&scratch, 7);
+    let (owner, greeted) = dial_tailnet(port).unwrap();
+    assert!(greeted.unwrap().is_some());
+    owner.send(&relay::put_machines(&[])).unwrap();
+    assert!(machines_of(&owner).machines.is_empty());
+}
+
+fn machine(name: &str, fingerprint: &str) -> Value {
+    json!({"name": name, "host": name, "port": 22, "fingerprint": fingerprint})
+}
+
+/// The next `machines`, read.
+fn machines_of(connection: &Connection) -> relay::MachineList {
+    relay::parse_machine_list(&next(connection, "machines")).unwrap()
+}
+
+/// Make host: the server keeps the machine list, owner only, across a
+/// restart, and every client hears it; once another machine is the host it
+/// says where the host moved.
+#[test]
+fn the_host_keeps_the_machine_list_and_says_where_the_host_moved() {
+    let scratch = Scratch::new("hostrole");
+    let (first, hello) = scratch.client_greeted();
+    assert_eq!(plain::server_os(&hello), Some(std::env::consts::OS));
+    assert!(!plain::is_host(&hello));
+    first.send(&relay::machines()).unwrap();
+    assert_eq!(machines_of(&first), relay::MachineList::default());
+    let studio = machine("studio", "ssh://me@studio");
+    first
+        .send(&relay::put_machines(std::slice::from_ref(&studio)))
+        .unwrap();
+    assert_eq!(
+        next(&first, "error")["message"],
+        "this machine isn't the host"
+    );
+
+    // Made host: it keeps the list, and every client hears it.
+    let other = scratch.client();
+    first
+        .send(&relay::make_host(std::slice::from_ref(&studio)))
+        .unwrap();
+    let host = relay::MachineList {
+        host: true,
+        moved: None,
+        machines: vec![studio.clone()],
+    };
+    assert_eq!(machines_of(&first), host);
+    assert_eq!(machines_of(&other), host);
+    let file = scratch.0.join("state/machines.json");
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    // Read and replaced on the host.
+    let vps = machine("vps", "tailscale://vps:47471");
+    first
+        .send(&relay::put_machines(&[studio.clone(), vps.clone()]))
+        .unwrap();
+    assert_eq!(machines_of(&other).machines, [studio.clone(), vps.clone()]);
+    other.send(&relay::machines()).unwrap();
+    assert_eq!(machines_of(&other).machines, [studio.clone(), vps.clone()]);
+
+    // Kept across a restart, and said in hello.
+    assert!(scratch.command("stop").output().unwrap().status.success());
+    drop((first, other));
+    let (client, hello) = scratch.client_greeted();
+    assert!(plain::is_host(&hello));
+    client.send(&relay::machines()).unwrap();
+    assert_eq!(machines_of(&client).machines, [studio.clone(), vps.clone()]);
+
+    // Stepped down: it forgets the list and says where the host moved.
+    client
+        .send(&relay::step_down("tailscale://vps:47471"))
+        .unwrap();
+    let moved = relay::MachineList {
+        host: false,
+        moved: Some("tailscale://vps:47471".into()),
+        machines: Vec::new(),
+    };
+    assert_eq!(machines_of(&client), moved);
+    let (late, hello) = scratch.client_greeted();
+    assert!(!plain::is_host(&hello));
+    assert_eq!(hello["hostMoved"], "tailscale://vps:47471");
+    late.send(&relay::machines()).unwrap();
+    assert_eq!(machines_of(&late), moved);
+    late.send(&relay::put_machines(&[])).unwrap();
+    assert_eq!(
+        next(&late, "error")["message"],
+        "this machine isn't the host; the host is tailscale://vps:47471"
+    );
+
+    // Made host again, it is the host and moved nowhere.
+    late.send(&relay::make_host(&[vps])).unwrap();
+    let again = machines_of(&late);
+    assert!(again.host);
+    assert_eq!(again.moved, None);
 }
 
 /// The next `sessions` whose first entry is in `state`.
@@ -917,9 +1280,12 @@ fn a_bridge_ends_when_its_client_goes_while_attached_to_a_quiet_agent() {
 }
 
 /// A loopback port nothing listens on, from 20000-29999 (no system hands
-/// those out for port 0), so a parallel test can't take it first.
+/// those out for port 0), so a parallel test can't take it first; each
+/// call starts further on, so two tests of this run get different ones.
 fn free_port() -> u16 {
-    let start = (std::process::id() % 10_000) as u16;
+    static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let start = ((std::process::id() + call * 101) % 10_000) as u16;
     (0..10_000)
         .map(|step| 20_000 + (start + step * 7) % 10_000)
         .find(|port| std::net::TcpStream::connect(("127.0.0.1", *port)).is_err())
@@ -1041,6 +1407,25 @@ fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
     phone.send(&json!({"type": "stop_server"})).unwrap();
     phone.send(&json!({"type": "list"})).unwrap();
     next(&phone, "sessions");
+    // Nor make a machine the host, or read or change its machine list.
+    for message in [
+        relay::make_host(&[]),
+        relay::machines(),
+        relay::put_machines(&[]),
+        relay::step_down("ssh://me@vps"),
+    ] {
+        phone.send(&message).unwrap();
+        let error = next(&phone, "error");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("a paired device may not"),
+            "{error}"
+        );
+    }
+    client.send(&relay::machines()).unwrap();
+    assert!(!machines_of(&client).host);
 
     // The same setting again (the app sends it whenever it connects): the
     // device stays connected, and a code minted before can't pair.

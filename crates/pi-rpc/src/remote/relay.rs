@@ -57,7 +57,20 @@
 //!   `{"type":"confirm","key":"…"}` admits the device asking to pair (the
 //!   one `hosting` names, once the owner saw it show the same code) and
 //!   `{"type":"deny","key":"…"}` refuses it; every local client gets the
-//!   `hosting` that follows.
+//!   `hosting` that follows. `{"type":"tailnet"}` asks whether it listens
+//!   on the machine's tailnet addresses and `{"type":"tailnet","enabled":true}`
+//!   switches that on or off, kept across restarts, answered `hosting`.
+//! - To a server, the machine list it keeps as the host ([`MachineList`]),
+//!   read by any client but a paired device and changed only by the
+//!   machine's own programs or its owner over the tailnet:
+//!   `{"type":"make_host","machines":[…]}`
+//!   makes it the host with that list (machines as the app saves them:
+//!   `name`, `host`, `port`, `fingerprint`); `{"type":"machines"}` reads the
+//!   list and `{"type":"put_machines","machines":[…]}` replaces it, on the
+//!   host only; `{"type":"step_down","host":"<address>"}` tells the host
+//!   another machine is the host now, at that address. Each is answered
+//!   `machines`, which every client but paired devices also gets on a
+//!   change.
 //!
 //! The host sends:
 //!
@@ -84,6 +97,9 @@
 //!   session closes or its backend stops, and when the host stops.
 //! - `{"type":"error","message":"…"}`, with the `session` and `id` of the
 //!   message it refuses when it has them; nothing changed.
+//! - `{"type":"machines","host":true,"hostMoved":null,"machines":[…]}`:
+//!   a server's machine list while it is the host; not the host, an empty
+//!   list and, once it stepped down, where the host moved (`hostMoved`).
 //! - `{"type":"refused","reason":"…"}`: the host can't serve this
 //!   connection (it could not read its device list to check this device
 //!   is still paired); it closes the connection, and nothing the device sent
@@ -105,6 +121,9 @@ pub const FOLDER_LIMIT: usize = 5_000;
 
 /// The longest list of variables, extensions or folders a launch carries.
 const LAUNCH_LIMIT: usize = 64;
+
+/// The most machines a host's machine list holds.
+pub const MACHINES_LIMIT: usize = 256;
 
 /// The longest a server keeps a closed session's agent running so the
 /// close can be undone (`close` with `undo`).
@@ -283,6 +302,22 @@ pub enum DeviceMessage {
         key: String,
         confirmed: bool,
     },
+    /// `None` asks whether the server listens on the tailnet.
+    Tailnet {
+        enabled: Option<bool>,
+    },
+    /// Each machine an object with `name`, `host`, `port` and `fingerprint`.
+    MakeHost {
+        machines: Vec<Value>,
+    },
+    Machines,
+    PutMachines {
+        machines: Vec<Value>,
+    },
+    /// `host`: where the machine made host is reached.
+    StepDown {
+        host: String,
+    },
 }
 
 /// Whether a server's pairing host listens, and where.
@@ -318,15 +353,35 @@ impl HostSetting {
 
 /// How a server's pairing host stands (`hosting`): its setting, where it
 /// listens while it does, and why not when it should and can't; the device
-/// asking to pair, while one waits for the owner; and, with `--tailnet`,
-/// the address it is reached at there (`tailscale://<name>:<port>`).
+/// asking to pair, while one waits for the owner; and its tailnet listener,
+/// while it is switched on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hosting {
     pub setting: HostSetting,
     pub listening: Option<std::net::SocketAddr>,
     pub error: Option<String>,
     pub request: Option<super::PairingRequest>,
-    pub tailnet: Option<String>,
+    pub tailnet: Option<TailnetStatus>,
+}
+
+/// A server's tailnet listener, switched on (`hosting`'s `tailnetOn`):
+/// while it listens with a MagicDNS name, the address it is reached at
+/// there (`tailscale://<name>:<port>`, `hosting`'s `tailnet`), or why it
+/// doesn't listen (`tailnetError`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TailnetStatus {
+    pub address: Option<String>,
+    pub error: Option<String>,
+}
+
+/// A server's machine list (`machines`): the list while it is the host
+/// (`host`); not the host, none, and where the host moved once it stepped
+/// down.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MachineList {
+    pub host: bool,
+    pub moved: Option<String>,
+    pub machines: Vec<Value>,
 }
 
 impl DeviceMessage {
@@ -413,6 +468,27 @@ impl DeviceMessage {
                 key: id(message, "key")?,
                 confirmed: kind == "confirm",
             },
+            "tailnet" => Self::Tailnet {
+                enabled: match message.get("enabled").filter(|on| !on.is_null()) {
+                    None => None,
+                    Some(on) => Some(on.as_bool().ok_or("enabled must be true or false")?),
+                },
+            },
+            "make_host" => Self::MakeHost {
+                machines: machine_entries(message)?,
+            },
+            "machines" => Self::Machines,
+            "put_machines" => Self::PutMachines {
+                machines: machine_entries(message)?,
+            },
+            "step_down" => Self::StepDown {
+                host: match message["host"].as_str() {
+                    Some(host) if !host.trim().is_empty() && host.len() <= ID_LIMIT => {
+                        host.trim().to_string()
+                    }
+                    _ => return Err(format!("host must be text of 1 to {ID_LIMIT} bytes")),
+                },
+            },
             other => return Err(format!("unknown message type {other:?}")),
         })
     }
@@ -424,6 +500,41 @@ fn id(message: &Value, field: &str) -> Result<String, String> {
         Some(id) if !id.is_empty() && id.len() <= ID_LIMIT => Ok(id.to_string()),
         _ => Err(format!("{field} must be text of 1 to {ID_LIMIT} bytes")),
     }
+}
+
+/// `message`'s `machines`: up to [`MACHINES_LIMIT`] machines as the app
+/// saves them, each with `name` and `fingerprint` (text of 1 to
+/// [`ID_LIMIT`] bytes), `host` (text of up to that) and `port` (0 to
+/// 65535), and only those.
+fn machine_entries(message: &Value) -> Result<Vec<Value>, String> {
+    let list = message["machines"]
+        .as_array()
+        .filter(|list| list.len() <= MACHINES_LIMIT)
+        .ok_or(format!(
+            "machines must be a list of up to {MACHINES_LIMIT} machines"
+        ))?;
+    list.iter()
+        .map(|entry| {
+            let text = |field: &str, empty: bool| match entry[field].as_str() {
+                Some(text) if (empty || !text.is_empty()) && text.len() <= ID_LIMIT => {
+                    Ok(text.to_string())
+                }
+                _ => Err(format!(
+                    "a machine's {field} must be text of up to {ID_LIMIT} bytes"
+                )),
+            };
+            let port = entry["port"]
+                .as_u64()
+                .and_then(|port| u16::try_from(port).ok())
+                .ok_or("a machine's port must be a number from 0 to 65535")?;
+            Ok(json!({
+                "name": text("name", false)?,
+                "host": text("host", true)?,
+                "port": port,
+                "fingerprint": text("fingerprint", false)?,
+            }))
+        })
+        .collect()
 }
 
 /// `message`'s `cwd`: a folder of 1 to [`PATH_LIMIT`] bytes.
@@ -831,7 +942,10 @@ pub fn hosting(status: &Hosting) -> Value {
     message["request"] = json!(status.request.as_ref().map(|request| json!({
         "name": request.name, "key": request.key, "code": request.code
     })));
-    message["tailnet"] = json!(status.tailnet);
+    let tailnet = status.tailnet.as_ref();
+    message["tailnet"] = json!(tailnet.and_then(|tailnet| tailnet.address.as_ref()));
+    message["tailnetOn"] = json!(tailnet.is_some());
+    message["tailnetError"] = json!(tailnet.and_then(|tailnet| tailnet.error.as_ref()));
     message
 }
 
@@ -851,7 +965,58 @@ pub fn parse_hosting(message: &Value) -> Option<Hosting> {
                 code: text("code")?,
             })
         })(),
-        tailnet: message["tailnet"].as_str().map(str::to_string),
+        // A server from before the switch names only its address.
+        tailnet: (message["tailnetOn"] == true || message["tailnet"].is_string()).then(|| {
+            TailnetStatus {
+                address: message["tailnet"].as_str().map(str::to_string),
+                error: message["tailnetError"].as_str().map(str::to_string),
+            }
+        }),
+    })
+}
+
+/// `tailnet`, to a server: switch its tailnet listener on or off, or with
+/// `None` ask how it stands.
+pub fn tailnet(enabled: Option<bool>) -> Value {
+    match enabled {
+        Some(enabled) => json!({"type": "tailnet", "enabled": enabled}),
+        None => json!({"type": "tailnet"}),
+    }
+}
+
+/// `make_host`, to a server: keep `machines` as the host.
+pub fn make_host(machines: &[Value]) -> Value {
+    json!({"type": "make_host", "machines": machines})
+}
+
+/// `machines`, to a server: its machine list.
+pub fn machines() -> Value {
+    json!({"type": "machines"})
+}
+
+/// `put_machines`, to the host: replace its machine list.
+pub fn put_machines(machines: &[Value]) -> Value {
+    json!({"type": "put_machines", "machines": machines})
+}
+
+/// `step_down`, to the host: the machine at `host` is the host now.
+pub fn step_down(host: &str) -> Value {
+    json!({"type": "step_down", "host": host})
+}
+
+/// `machines`, from a server.
+pub fn machine_list(list: &MachineList) -> Value {
+    json!({"type": "machines", "host": list.host, "hostMoved": list.moved,
+        "machines": list.machines})
+}
+
+/// A `machines` message read back; `None` when it doesn't say whether the
+/// server is the host.
+pub fn parse_machine_list(message: &Value) -> Option<MachineList> {
+    Some(MachineList {
+        host: message["host"].as_bool()?,
+        moved: message["hostMoved"].as_str().map(str::to_string),
+        machines: message["machines"].as_array().cloned().unwrap_or_default(),
     })
 }
 
@@ -1064,7 +1229,10 @@ mod tests {
                 key: "key".into(),
                 code: "123 456".into(),
             }),
-            tailnet: Some("tailscale://box.tail1234.ts.net:47471".into()),
+            tailnet: Some(TailnetStatus {
+                address: Some("tailscale://box.tail1234.ts.net:47471".into()),
+                error: None,
+            }),
         };
         let sent = hosting(&status);
         assert_eq!(
@@ -1107,6 +1275,124 @@ mod tests {
         ] {
             assert!(DeviceMessage::parse(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_tailnet_switch_asks_or_sets_and_hosting_carries_how_it_stands() {
+        assert!(matches!(
+            DeviceMessage::parse(&tailnet(None)),
+            Ok(DeviceMessage::Tailnet { enabled: None })
+        ));
+        assert!(matches!(
+            DeviceMessage::parse(&tailnet(Some(true))),
+            Ok(DeviceMessage::Tailnet {
+                enabled: Some(true)
+            })
+        ));
+        assert_eq!(
+            tailnet(Some(false)),
+            json!({"type": "tailnet", "enabled": false})
+        );
+        assert!(DeviceMessage::parse(&json!({"type": "tailnet", "enabled": "yes"})).is_err());
+        let status = Hosting {
+            setting: HostSetting {
+                enabled: false,
+                address: "0.0.0.0".parse().unwrap(),
+                port: 47470,
+            },
+            listening: None,
+            error: None,
+            request: None,
+            tailnet: Some(TailnetStatus {
+                address: None,
+                error: Some("this machine is tagged in Tailscale".into()),
+            }),
+        };
+        let sent = hosting(&status);
+        assert_eq!(
+            (&sent["tailnetOn"], &sent["tailnetError"]),
+            (&json!(true), &json!("this machine is tagged in Tailscale"))
+        );
+        assert_eq!(parse_hosting(&sent), Some(status.clone()));
+        // Off: none of it.
+        let off = Hosting {
+            tailnet: None,
+            ..status
+        };
+        assert_eq!(hosting(&off)["tailnetOn"], false);
+        assert_eq!(parse_hosting(&hosting(&off)), Some(off.clone()));
+        // A server from before the switch only names where it listens.
+        let mut older = hosting(&off);
+        older["tailnet"] = json!("tailscale://box:47471");
+        older.as_object_mut().unwrap().remove("tailnetOn");
+        assert_eq!(
+            parse_hosting(&older).unwrap().tailnet,
+            Some(TailnetStatus {
+                address: Some("tailscale://box:47471".into()),
+                error: None,
+            })
+        );
+    }
+
+    #[test]
+    fn the_host_role_messages_carry_the_machines_as_the_app_saves_them() {
+        let studio = json!({"name": "studio", "host": "me@studio", "port": 22,
+            "fingerprint": "ssh://me@studio", "extra": 1});
+        let kept = json!({"name": "studio", "host": "me@studio", "port": 22,
+            "fingerprint": "ssh://me@studio"});
+        let Ok(DeviceMessage::MakeHost { machines }) =
+            DeviceMessage::parse(&make_host(std::slice::from_ref(&studio)))
+        else {
+            panic!("make_host carries the list");
+        };
+        // Only the fields a machine has are kept.
+        assert_eq!(machines, std::slice::from_ref(&kept));
+        let Ok(DeviceMessage::PutMachines { machines }) =
+            DeviceMessage::parse(&put_machines(std::slice::from_ref(&kept)))
+        else {
+            panic!("put_machines carries the list");
+        };
+        assert_eq!(machines, std::slice::from_ref(&kept));
+        assert!(matches!(
+            DeviceMessage::parse(&self::machines()),
+            Ok(DeviceMessage::Machines)
+        ));
+        let Ok(DeviceMessage::StepDown { host }) =
+            DeviceMessage::parse(&step_down(" tailscale://vps:47471 "))
+        else {
+            panic!("step_down names the new host");
+        };
+        assert_eq!(host, "tailscale://vps:47471");
+        for bad in [
+            json!({"type": "make_host"}),
+            json!({"type": "make_host", "machines": {}}),
+            json!({"type": "make_host", "machines": [{"name": "x"}]}),
+            json!({"type": "put_machines", "machines": [{"name": "", "host": "h",
+                "port": 1, "fingerprint": "f"}]}),
+            json!({"type": "put_machines", "machines": [{"name": "n", "host": "h",
+                "port": 70000, "fingerprint": "f"}]}),
+            json!({"type": "put_machines",
+                "machines": vec![kept.clone(); MACHINES_LIMIT + 1]}),
+            json!({"type": "step_down"}),
+            json!({"type": "step_down", "host": " "}),
+        ] {
+            assert!(DeviceMessage::parse(&bad).is_err(), "{bad}");
+        }
+        let list = MachineList {
+            host: true,
+            moved: None,
+            machines: vec![kept],
+        };
+        let sent = machine_list(&list);
+        assert_eq!(sent["type"], "machines");
+        assert_eq!(parse_machine_list(&sent), Some(list));
+        let moved = MachineList {
+            host: false,
+            moved: Some("ssh://me@vps".into()),
+            machines: Vec::new(),
+        };
+        assert_eq!(parse_machine_list(&machine_list(&moved)), Some(moved));
+        assert_eq!(parse_machine_list(&json!({"type": "machines"})), None);
     }
 
     #[test]

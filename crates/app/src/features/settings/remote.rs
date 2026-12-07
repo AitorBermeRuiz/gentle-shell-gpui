@@ -2,12 +2,14 @@
 //! (a pairing link, or a server's SSH or tailnet address); then sharing
 //! this machine: as a host (on or off, where it listens and the address
 //! other machines reach it by), its pairing code, the device asking to pair
-//! and its paired devices, and its tailnet address as a QR. Listening,
-//! pairing, revoking and keeping machines connected are
+//! and its paired devices, and whether it is reachable from the tailnet,
+//! with its tailnet address as a QR. Each machine may be made the host,
+//! which keeps the machine list every computer shares. Listening, pairing,
+//! revoking, keeping machines connected and the host are
 //! `features::remote`'s.
 
 use gentle_core::remote_host::{RemoteHost, parse_listen, parse_port, parse_reach};
-use gentle_core::remote_machines::NewMachine;
+use gentle_core::remote_machines::{HostOffer, NewMachine};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -415,65 +417,110 @@ impl SettingsView {
             .child(code)
     }
 
-    /// Where the tailnet reaches this machine's server, as a QR another of
-    /// the owner's devices scans; only while it listens there.
-    pub(super) fn remote_tailnet_section(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let tailnet = remote::get(cx)?.tailnet()?;
+    /// Reachable from the tailnet: the switch, how the server's tailnet
+    /// listener stands under it and, while it listens there with a name,
+    /// the address as a QR another of the owner's devices scans.
+    pub(super) fn remote_tailnet_section(&self, cx: &mut Context<Self>) -> Div {
+        let section = section(
+            IconName::Globe,
+            language::text(cx, "settings.remote.tailnet.section"),
+        );
+        let Some(state) = remote::get(cx) else {
+            return section;
+        };
+        // Dimmed while this machine's server isn't connected.
+        let on = state.tailnet_on();
+        let status = match (on, state.tailnet_error()) {
+            (Some(true), Some(error)) => Some(status_line(
+                IconName::CircleAlert,
+                ui::danger(),
+                language::text(cx, "settings.remote.tailnet.not_listening").replace("{}", error),
+            )),
+            (Some(true), None) => Some(status_line(
+                IconName::CircleCheck,
+                ui::success(),
+                language::text(cx, "settings.remote.tailnet.listening"),
+            )),
+            _ => None,
+        };
+        let switch = cx.listener(|_, index: &usize, _, cx| {
+            remote::set_tailnet(*index == 1, cx);
+            cx.notify();
+        });
+        let section = section
+            .child(control(
+                language::text(cx, "settings.remote.tailnet.switch"),
+                on.is_none(),
+                ui::segmented(
+                    "remote-tailnet",
+                    &[
+                        language::text(cx, "settings.toggle.off"),
+                        language::text(cx, "settings.toggle.on"),
+                    ],
+                    on.map(usize::from),
+                    switch,
+                ),
+            ))
+            .children(status)
+            .child(
+                div()
+                    .pt_2()
+                    .text_xs()
+                    .text_color(ui::faint())
+                    .child(language::text(cx, "settings.remote.tailnet.switch_hint")),
+            );
+        let Some(tailnet) = state.tailnet() else {
+            return section;
+        };
         let address = tailnet.address.clone();
         let copied = language::text(cx, "session.view.copied");
-        Some(
-            section(
-                IconName::Globe,
-                language::text(cx, "settings.remote.tailnet.section"),
-            )
-            .child(
-                h_flex()
-                    .gap_4()
-                    .flex_wrap()
-                    .items_start()
-                    .child(qr::view(tailnet.qr.clone(), rems(184. / 16.)))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(rems(200. / 16.))
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(ui::muted())
-                                    .child(language::text(cx, "settings.remote.tailnet.hint")),
-                            )
-                            .child(
-                                div()
-                                    .id("remote-tailnet-address")
-                                    .p_2()
-                                    .rounded_md()
-                                    .bg(ui::well())
-                                    .text_size(ui::code_rems(12.))
-                                    .font_family(ui::mono())
-                                    .text_color(ui::fg())
-                                    .child(address.clone()),
-                            )
-                            .child(
-                                h_flex().child(
-                                    Button::new("remote-copy-tailnet")
-                                        .ghost()
-                                        .small()
-                                        .icon(Icon::new(IconName::Copy))
-                                        .label(language::text(cx, "settings.remote.tailnet.copy"))
-                                        .on_click(move |_, window, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                address.clone(),
-                                            ));
-                                            window.push_notification(
-                                                Notification::success(copied.clone()),
-                                                cx,
-                                            );
-                                        }),
-                                ),
+        section.child(
+            h_flex()
+                .gap_4()
+                .flex_wrap()
+                .items_start()
+                .child(qr::view(tailnet.qr.clone(), rems(184. / 16.)))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(rems(200. / 16.))
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(ui::muted())
+                                .child(language::text(cx, "settings.remote.tailnet.hint")),
+                        )
+                        .child(
+                            div()
+                                .id("remote-tailnet-address")
+                                .p_2()
+                                .rounded_md()
+                                .bg(ui::well())
+                                .text_size(ui::code_rems(12.))
+                                .font_family(ui::mono())
+                                .text_color(ui::fg())
+                                .child(address.clone()),
+                        )
+                        .child(
+                            h_flex().child(
+                                Button::new("remote-copy-tailnet")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::Copy))
+                                    .label(language::text(cx, "settings.remote.tailnet.copy"))
+                                    .on_click(move |_, window, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            address.clone(),
+                                        ));
+                                        window.push_notification(
+                                            Notification::success(copied.clone()),
+                                            cx,
+                                        );
+                                    }),
                             ),
-                    ),
-            ),
+                        ),
+                ),
         )
     }
 
@@ -590,11 +637,16 @@ impl SettingsView {
                     .map(|info| (info.id.clone(), info.title.clone(), machine.status(info)))
                     .collect();
                 let open_error = machine.open_error.clone();
+                let host = HostPart {
+                    offer: machine.host_offer(),
+                    is_host: state.host() == Some(machine.saved.fingerprint.as_str()),
+                };
                 (
                     machine.saved.clone(),
                     machine.state.clone(),
                     sessions,
                     open_error,
+                    host,
                 )
             })
             .collect();
@@ -622,9 +674,9 @@ impl SettingsView {
         let rows: Vec<Div> = machines
             .iter()
             .enumerate()
-            .map(|(ix, (saved, connection, sessions, open_error))| {
+            .map(|(ix, (saved, connection, sessions, open_error, host))| {
                 v_flex()
-                    .child(self.machine_row(ix, saved, connection, cx))
+                    .child(self.machine_row(ix, saved, connection, *host, cx))
                     .when(!saved.is_this_machine(), |rows| {
                         rows.children(self.new_session_row(ix, saved, open_error.as_deref(), cx))
                             .children(sessions.iter().enumerate().map(
@@ -739,13 +791,16 @@ impl SettingsView {
         })))
     }
 
-    /// One machine: its name (or the field renaming it), where it is and how
-    /// its connection stands, then Rename and Remove, which never yield.
+    /// One machine: its name (or the field renaming it), where it is, how
+    /// its connection stands and whether it is the host, then Make host,
+    /// Rename and Remove, which never yield. A Windows machine says why it
+    /// can't be the host instead.
     fn machine_row(
         &self,
         ix: usize,
         saved: &remote::SavedMachine,
         connection: &remote::MachineState,
+        host: HostPart,
         cx: &mut Context<Self>,
     ) -> Div {
         let fingerprint = saved.fingerprint.clone();
@@ -767,6 +822,28 @@ impl SettingsView {
             }
         };
         let label = language::text(cx, label);
+        let connected = matches!(connection, remote::MachineState::Connected);
+        let make_host = (host.offer == HostOffer::Offered && !host.is_host).then(|| {
+            let fingerprint = fingerprint.clone();
+            Button::new(("remote-make-host", ix))
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::Crown))
+                .label(language::text(cx, "settings.remote.machines.make_host"))
+                .tooltip(language::text(cx, "settings.remote.machines.make_host_tip"))
+                .disabled(!connected)
+                .on_click(move |_, window, cx| {
+                    if let Err(why) = remote::make_host(&fingerprint, cx) {
+                        window.push_notification(Notification::warning(why), cx);
+                    }
+                })
+        });
+        let windows = (host.offer == HostOffer::Windows).then(|| {
+            div()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(language::text(cx, "settings.remote.machines.host_windows"))
+        });
         let name: AnyElement = if renaming {
             v_flex()
                 .gap_1()
@@ -822,13 +899,21 @@ impl SettingsView {
                     .children(
                         reason
                             .map(|why| div().text_xs().text_color(ui::muted()).child(why.clone())),
-                    ),
+                    )
+                    .children(windows),
             )
             .child(
                 h_flex()
                     .flex_none()
                     .gap_1()
+                    .when(host.is_host, |row| {
+                        row.child(ui::chip(
+                            language::text(cx, "settings.remote.machines.host_chip"),
+                            ui::accent(),
+                        ))
+                    })
                     .child(ui::chip(label, color))
+                    .children(make_host)
                     // This machine is always there, under its own name.
                     .when(!saved.is_this_machine(), |row| {
                         row.child(
@@ -859,8 +944,8 @@ impl SettingsView {
     }
 }
 
-/// A saved machine, how its connection stands, its sessions and why the
-/// last one it was asked to start didn't.
+/// A saved machine, how its connection stands, its sessions, why the last
+/// one it was asked to start didn't, and its part as the host.
 type Listed = (
     remote::SavedMachine,
     remote::MachineState,
@@ -870,7 +955,16 @@ type Listed = (
         Option<gentle_core::remote_machines::SessionStatus>,
     )>,
     Option<String>,
+    HostPart,
 );
+
+/// A machine's part as the host: whether its row offers Make host, and
+/// whether it is the host.
+#[derive(Clone, Copy)]
+struct HostPart {
+    offer: HostOffer,
+    is_host: bool,
+}
 
 /// One of a machine's sessions: its title, what it does, and Open, which
 /// never yields; it opens as a tab of the shown workspace.

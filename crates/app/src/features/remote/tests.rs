@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use gentle_core::remote_host::RemoteHost;
 use gentle_core::remote_machines::ServerAddress;
 use gpui_kit::TestAppContext;
-use pi_rpc::remote::relay::{self as wire, HostSetting, Hosting};
+use pi_rpc::remote::relay::{self as wire, HostSetting, Hosting, TailnetStatus};
 use pi_rpc::remote::{Device, PairingRequest};
 use serde_json::json;
 
@@ -270,7 +270,10 @@ fn the_tailnet_address_shows_as_a_qr_and_adds_as_a_server(cx: &mut TestAppContex
     let address = "tailscale://box.tail1234.ts.net:47471";
     assert!(hear(
         wire::hosting(&Hosting {
-            tailnet: Some(address.into()),
+            tailnet: Some(TailnetStatus {
+                address: Some(address.into()),
+                error: None,
+            }),
             ..listening_as(&on(port), None)
         }),
         cx
@@ -286,7 +289,10 @@ fn the_tailnet_address_shows_as_a_qr_and_adds_as_a_server(cx: &mut TestAppContex
     // Something that isn't a tailnet address shows nothing.
     assert!(hear(
         wire::hosting(&Hosting {
-            tailnet: Some("https://box".into()),
+            tailnet: Some(TailnetStatus {
+                address: Some("https://box".into()),
+                error: None,
+            }),
             ..listening_as(&on(port), None)
         }),
         cx
