@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { markdown, tableCells, safeUrl } from '../rich.js';
 import { layered, mermaidDiagram, timelineRows, lineDiff, htmlDocument, snapshotOf, eventMessage, surface } from '../surfaces.js';
-import { transcriptModel, renderItem, todoTasks, todoProgress, usageRows, profileList, unifiedRows } from '../app.js';
+import { transcriptModel, renderItem, todoTasks, todoProgress, usageRows, profileList, unifiedRows, customLook } from '../app.js';
 
 // Just enough of a DOM: elements (HTML and SVG), text, attributes, clicks.
 class FakeNode {
@@ -214,4 +214,22 @@ test('a form sends its defaults, and a failed checklist tick can be tried again'
   for (const fn of box.listeners.click) await fn({ currentTarget: box });
   assert.equal(box.disabled, false, 'given back');
   assert.match(list.textContent, /Not sent: offline/);
+});
+
+test('an extension message folds to one line, as the desktop shows it, and opens on tap', (t) => {
+  withDom(t);
+  const { c, loadSnapshot } = transcriptModel();
+  const text = 'Background job job-3 ("install origin/main") exited with code 0 after 10s.\nCommand: set -e; node -e \'p.version.replace(/-.*/,"")+"-main."\'';
+  loadSnapshot({ messages: [{ role: 'custom', customType: 'gentle-jobs.notice', content: text, details: { gentleJobs: { label: 'install origin/main', status: 'exited', exitCode: 0 } } }], state: {} });
+  const [item] = c.items;
+  assert.equal(item.id, 'custom-0');
+  const expanded = new Set();
+  const row = renderItem(item, expanded);
+  const [button] = byTag(row, 'BUTTON');
+  assert.equal(button.getAttribute('aria-expanded'), 'false');
+  assert.match(button.textContent, /install origin\/main.*Background job job-3.*Exit code 0/);
+  assert.equal(byTag(row, 'EM').length, 0, 'a command is never read as markdown');
+  button.click();
+  assert.equal(byTag(row, 'PRE')[0].textContent, text);
+  assert.deepEqual(customLook('gentle-agents.result', { gentleAgents: { agent: 'gentle-ai-worker', status: 'failed' } }), { title: 'gentle-ai-worker', badge: 'failed', tone: 'bad', body: 'markdown' });
 });

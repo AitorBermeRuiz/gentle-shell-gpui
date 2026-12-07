@@ -220,6 +220,11 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .tool-line .b { width: 1em; flex: none; text-align: center; font-size: .7em; color: var(--success) }
 .tool.running .b { color: var(--petal); animation: breathe 1.8s ease-in-out infinite }
 .tool.failed .b { color: var(--error) }
+.tool-line .b.ok { color: var(--success) }
+.tool-line .b.bad { color: var(--error) }
+.tool-line .b.info { color: var(--info) }
+.tool-line .b.warn, .tool-line .res.warn { color: var(--warning) }
+.tool.custom .b:not(.ok):not(.bad):not(.info):not(.warn) { color: var(--muted) }
 .tool-line .name { flex: none; color: var(--fg); font-weight: 600 }
 .tool-line .arg, .tool-line .res { min-width: 0; overflow: hidden; text-overflow: ellipsis }
 .tool-line .arg { flex: 0 1 auto }

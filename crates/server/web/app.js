@@ -744,6 +744,75 @@ function toolRow(item, expanded) {
   return row;
 }
 
+// How the desktop shows an extension's message (`customType`, `details`):
+// its title, a badge with its tone, and whether its text is markdown, read
+// from the top, or read from the end (a job's output).
+export function customLook(kind, details) {
+  const d = details && typeof details === 'object' ? details : {};
+  switch (kind) {
+    case 'gentle-agents.result': {
+      const a = d.gentleAgents || {};
+      const status = typeof a.status === 'string' ? a.status : '';
+      return { title: a.agent || 'Agent answer', badge: status.replace(/_/g, ' '), tone: !status || status === 'completed' ? 'ok' : 'bad', body: 'markdown' };
+    }
+    case 'gentle-agents.message':
+    case 'gentle-agents.orchestrator-message': {
+      const agent = d.gentleAgents?.agent;
+      return { title: agent ? `Message from ${agent}` : 'Message', badge: '', tone: 'info', body: 'head' };
+    }
+    case 'gentle-jobs.notice': {
+      const j = d.gentleJobs || {};
+      const title = j.label || j.command || (j.kind === 'monitor' ? 'Monitor' : 'Background job');
+      let tone = '';
+      let badge = '';
+      if (j.event !== 'events') {
+        if (j.status === 'exited' && j.exitCode === 0) [tone, badge] = ['ok', 'Exit code 0'];
+        else if (typeof j.exitCode === 'number') [tone, badge] = ['bad', `Exit code ${j.exitCode}`];
+        else if (typeof j.status === 'string') [tone, badge] = ['bad', j.status.replace(/_/g, ' ')];
+      }
+      return { title, badge, tone, body: 'tail' };
+    }
+    case 'gentle-ui.event': return { title: 'Your edit', badge: '', tone: 'info', body: 'head' };
+    case 'gentle-pi.review-preflight': return { title: 'Review preflight', badge: '', tone: 'info', body: 'head' };
+    case 'gentle-pi.exploration-budget': return { title: 'Exploration budget', badge: '', tone: 'info', body: 'head' };
+    case 'gentle-pi.verifier-settle-reminder': return { title: 'Verification reminder', badge: '', tone: 'warn', body: 'head' };
+    default: return { title: kind || 'Note', badge: '', tone: '', body: 'head' };
+  }
+}
+
+// An extension's message, folded like a tool call: its title, badge and
+// first line; a tap shows all of it.
+function customRow(item, expanded) {
+  const look = customLook(item.customType, item.details);
+  const key = item.id;
+  const detail = h('div', { class: 'tool-detail', id: `tool-${key}` });
+  const button = h('button', {
+    class: 'tool-line', type: 'button', 'aria-expanded': 'false', 'aria-controls': `tool-${key}`,
+    onclick: () => show(!expanded.has(key)),
+  },
+  h('span', { class: `b ${look.tone}`, 'aria-hidden': 'true' }, '●'),
+  h('span', { class: 'name' }, look.title),
+  h('span', { class: 'arg' }, firstLine(item.text, 160)),
+  look.badge ? h('span', { class: `res ${look.tone}` }, look.badge) : null,
+  icon('chev', 'tw'));
+  function show(open) {
+    if (open) expanded.add(key);
+    else expanded.delete(key);
+    button.setAttribute('aria-expanded', String(open));
+    detail.hidden = !open;
+    if (!open) return detail.replaceChildren();
+    if (look.body === 'markdown') return detail.replaceChildren(h('div', { class: 'md' }, markdown(item.text)));
+    const lines = String(item.text).replace(/\n+$/, '').split('\n');
+    const shown = look.body === 'tail' ? lines.slice(-OUTPUT_LINES) : lines.slice(0, OUTPUT_LINES);
+    detail.replaceChildren(
+      lines.length > OUTPUT_LINES ? h('p', { class: 'line' }, `${look.body === 'tail' ? 'The last' : 'The first'} ${OUTPUT_LINES} of ${lines.length.toLocaleString()} lines`) : null,
+      h('pre', {}, shown.join('\n')));
+  }
+  const row = h('div', { class: 'tool custom' }, button, detail);
+  show(expanded.has(key));
+  return row;
+}
+
 // A `todo` call's plan: its tasks ({title, status, note}), or null.
 export function todoTasks(tool) {
   const tasks = tool?.name === 'todo' ? tool.details?.gentleTodo?.tasks : null;
@@ -786,7 +855,7 @@ export function renderItem(item, expanded = new Set(), ctx = {}) {
     case 'shell':
       return toolRow(item, expanded);
     case 'custom':
-      return h('div', { class: 'say aside' }, h('div', { class: 'md' }, markdown(item.text)));
+      return customRow(item, expanded);
     case 'notice':
       return h('p', { class: `line ${item.tone || ''}` }, item.text);
     case 'worked':
@@ -877,6 +946,11 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     return verb ? { lead: verb, code: subject } : { lead: toolTitle(name), code: subject };
   }
 
+  // Its place in the history names it, the same in every snapshot.
+  function customItem(m) {
+    return { kind: 'custom', id: `custom-${c.items.length}`, customType: m.customType || '', details: m.details || null, text: textOf(m.content) };
+  }
+
   function userText(message) {
     const text = textOf(message.content);
     return text.startsWith(AGENT_WAKE) ? null : text;
@@ -938,7 +1012,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
           push({ kind: 'shell', id: `shell-${c.items.length}`, command: m.command || '', output: m.output || '', exitCode: m.exitCode ?? null, status: m.exitCode ? 'failed' : 'done' });
           break;
         case 'custom':
-          if (m.display !== false && textOf(m.content).trim()) push({ kind: 'custom', text: textOf(m.content) });
+          if (m.display !== false && textOf(m.content).trim()) push(customItem(m));
           break;
         default:
           break;
@@ -1029,7 +1103,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
       case 'message_end': {
         const m = r.message || {};
         if (m.role === 'custom') {
-          if (m.display !== false && textOf(m.content).trim()) push({ kind: 'custom', text: textOf(m.content) });
+          if (m.display !== false && textOf(m.content).trim()) push(customItem(m));
         } else if (m.role === 'assistant' && c.streamIx != null) {
           const item = c.items[c.streamIx];
           item.blocks = blocksOf(m.content);
