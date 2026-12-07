@@ -4,8 +4,9 @@
 //! `"closeUndo": true` ([`closes_with_undo`]), the system it runs on
 //! (`"os"`, [`server_os`]) and whether it keeps the machine list (`"host"`,
 //! [`is_host`]; with `"hostMoved"` where the host moved once it stepped
-//! down), or the server answers `refused` with why it won't serve this
-//! caller.
+//! down), and the id of this run of the server (`"instance"`, which a host
+//! compares with its own to tell itself in its machine list), or the
+//! server answers `refused` with why it won't serve this caller.
 
 use super::{Connection, PROTOCOL_VERSION};
 use anyhow::{Result, bail};

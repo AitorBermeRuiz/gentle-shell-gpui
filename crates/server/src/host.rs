@@ -23,7 +23,10 @@
 //! this machine (`tailnet`), the server also listens on its machine's
 //! tailnet addresses and lets in whom the machine's Tailscale says the
 //! caller is, when [`crate::tailnet`]'s policy allows it. Made host
-//! (`make_host`), it keeps the owner's machine list ([`crate::role`]).
+//! (`make_host`), it keeps the owner's machine list ([`crate::role`]),
+//! keeps those machines connected ([`crate::hub`]) and, switched on
+//! (`--web`, or `web` from this machine), serves the phone on loopback
+//! ([`crate::web`]).
 
 use std::collections::HashMap;
 use std::net::TcpListener;
@@ -38,12 +41,14 @@ use pi_rpc::remote::{Connection, Stream, plain};
 use pi_rpc::{Incoming, PiProcess, UiAnswer, UiRequest};
 use serde_json::{Value, json};
 
+use crate::hub::Hub;
 use crate::local;
 use crate::pairing::Pairing;
 use crate::paths::{self, Paths};
 use crate::role::Role;
 use crate::saved::{self, Saved};
 use crate::tailnet::{self, Tailscale};
+use crate::web;
 
 /// How the server listens besides its socket.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -52,24 +57,36 @@ pub struct Options {
     pub tailnet: Option<u16>,
     /// Let in anyone Tailscale identifies, not only the machine's owner.
     pub allow_identified: bool,
+    /// Serve the phone on this loopback port while this machine is host.
+    pub web: Option<u16>,
+    /// Serve the phone requests without `Tailscale-User-Login` too.
+    pub web_local: bool,
 }
 
 impl Options {
-    /// `--tailnet[=PORT]` and `--tailnet-allow-identified`, in any order.
+    /// `--tailnet[=PORT]`, `--tailnet-allow-identified`, `--web[=PORT]` and
+    /// `--web-local`, in any order.
     pub fn parse(args: &[String]) -> Result<Self> {
         let mut options = Self::default();
+        let port = |arg: &str, port: &str| {
+            let port = port.parse::<u16>().ok().filter(|port| *port > 0);
+            port.with_context(|| format!("{arg}: not a port"))
+        };
         for arg in args {
             match arg.as_str() {
                 "--tailnet" => options.tailnet = Some(pi_rpc::remote::tailnet::DEFAULT_PORT),
                 "--tailnet-allow-identified" => options.allow_identified = true,
-                other => match other.strip_prefix("--tailnet=") {
-                    Some(port) => {
-                        let port = port.parse::<u16>().ok().filter(|port| *port > 0);
-                        options.tailnet =
-                            Some(port.with_context(|| format!("{other}: not a port"))?);
+                "--web" => options.web = Some(web::DEFAULT_PORT),
+                "--web-local" => options.web_local = true,
+                other => {
+                    if let Some(given) = other.strip_prefix("--tailnet=") {
+                        options.tailnet = Some(port(other, given)?);
+                    } else if let Some(given) = other.strip_prefix("--web=") {
+                        options.web = Some(port(other, given)?);
+                    } else {
+                        bail!("unknown option {other:?}; see gentle-shell-server help");
                     }
-                    None => bail!("unknown option {other:?}; see gentle-shell-server help"),
-                },
+                }
             }
         }
         if options.allow_identified && options.tailnet.is_none() {
@@ -87,9 +104,23 @@ impl Options {
         if self.allow_identified {
             args.push("--tailnet-allow-identified".into());
         }
+        if let Some(port) = self.web {
+            args.push(format!("--web={port}"));
+        }
+        if self.web_local {
+            args.push("--web-local".into());
+        }
         args
     }
 }
+
+/// Why phone access is off although it is switched on.
+const NOT_HOST: &str = "this machine isn't the host: make it the host to serve phone access";
+
+/// How often phone access switched on, on the host, but not serving (its
+/// port taken) is tried again, until it serves, is switched off, the
+/// machine steps down or the server stops.
+const WEB_RETRY: Duration = Duration::from_secs(30);
 
 /// How many of a session's records may wait for one client. One that falls
 /// this far behind is dropped: its connection closes.
@@ -148,6 +179,18 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         }
         None => None,
     };
+    // With --web it serves the phone while host; else as last switched.
+    let web_file = paths.dir.join("web.json");
+    let mut web_switch = tailnet::Switch::read(&web_file, web::DEFAULT_PORT);
+    if let Some(port) = options.web {
+        web_switch = tailnet::Switch {
+            enabled: true,
+            port,
+        };
+        if let Err(error) = web_switch.write(&web_file) {
+            eprintln!("could not save the phone access switch: {error:#}");
+        }
+    }
     let listener = local::Listener::bind(paths)?;
     eprintln!(
         "gentle-shell-server {} listening at {}",
@@ -166,9 +209,20 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
             error: None,
         }),
         role: Mutex::new(Role::load(&paths.dir)),
+        instance: saved::new_id(),
+        hub: Mutex::default(),
+        web: Mutex::new(Web {
+            switch: web_switch,
+            local: options.web_local,
+            running: None,
+            error: None,
+            retry: None,
+        }),
     });
     server.restore();
     server.apply_hosting(None);
+    // Its own endpoint listens: the hub reaches this machine there.
+    server.apply_web(None, None);
     match tailnet {
         Some(bound) => {
             let listening = server.run_tailnet(bound);
@@ -258,6 +312,24 @@ struct Server {
     tailnet: Mutex<Tailnet>,
     /// Whether it keeps the machine list.
     role: Mutex<Role>,
+    /// This run of the server, in `hello`: a host tells itself by it.
+    instance: String,
+    /// While host, its machines kept connected.
+    hub: Mutex<Option<Arc<Hub>>>,
+    /// Phone access.
+    web: Mutex<Web>,
+}
+
+/// Phone access: how it is switched, and while it serves, where.
+struct Web {
+    switch: tailnet::Switch,
+    /// `--web-local`.
+    local: bool,
+    running: Option<web::Running>,
+    /// Why it doesn't serve although it is switched on.
+    error: Option<String>,
+    /// While it is tried again ([`WEB_RETRY`]); dropped to stop that.
+    retry: Option<mpsc::Sender<()>>,
 }
 
 /// The tailnet listener: how it is switched, and while it listens, where.
@@ -716,7 +788,7 @@ impl Server {
             }
         }
         let status = self.hosting();
-        self.tell_local(&wire::hosting(&status));
+        self.tell_local(&self.hosting_message());
         status
     }
 
@@ -796,6 +868,7 @@ impl Server {
         let role = wire::machine_list(self.role.lock().unwrap().list());
         hello["host"] = role["host"].clone();
         hello["hostMoved"] = role["hostMoved"].clone();
+        hello["instance"] = json!(self.instance);
         if connection.send(&hello).is_err() {
             return;
         }
@@ -851,7 +924,7 @@ impl Server {
                         let Some(server) = server.upgrade() else {
                             return;
                         };
-                        server.tell_local(&wire::hosting(&server.hosting()));
+                        server.tell_local(&server.hosting_message());
                     }
                 });
             let server = Arc::downgrade(self);
@@ -871,8 +944,150 @@ impl Server {
                     }
                 });
         }
-        self.tell_local(&wire::hosting(&status));
+        self.tell_local(&self.hosting_message());
         status
+    }
+
+    /// `hosting`, with how phone access stands (`web`).
+    fn hosting_message(&self) -> Value {
+        let mut message = wire::hosting(&self.hosting());
+        let web = self.web.lock().unwrap();
+        message["web"] = wire::WebStatus {
+            on: web.switch.enabled,
+            port: web.switch.port,
+            error: web.error.clone(),
+            prefix: web
+                .running
+                .as_ref()
+                .map(|running| running.prefix.clone())
+                .unwrap_or_default(),
+        }
+        .to_json();
+        message
+    }
+
+    /// Keep the hub as the role and phone access (`on`) say: while host with
+    /// phone access on, it follows the machine list; otherwise it doesn't run,
+    /// so no machine is connected (and its server started again) for a phone
+    /// that can't come. The hub, while it runs.
+    fn apply_role(&self, on: bool) -> Option<Arc<Hub>> {
+        let list = self.role.lock().unwrap().list().clone();
+        let stale = {
+            let mut hub = self.hub.lock().unwrap();
+            match hub.as_ref() {
+                Some(hub) if list.host && on => {
+                    hub.set_machines(&list.machines);
+                    None
+                }
+                None if list.host && on => {
+                    let started =
+                        Hub::start(self.paths.clone(), self.instance.clone(), &list.machines);
+                    *hub = Some(started);
+                    None
+                }
+                _ => hub.take(),
+            }
+        };
+        if let Some(hub) = stale {
+            hub.stop();
+        }
+        self.hub.lock().unwrap().clone()
+    }
+
+    /// Serve the phone as `enabled` and `port` switch it (saved), or as it
+    /// is switched, while this machine is the host. Its hub runs only while
+    /// it serves; failing to (its port taken), it is tried again every
+    /// [`WEB_RETRY`]. Every local client is told how it stands.
+    fn apply_web(self: &Arc<Self>, enabled: Option<bool>, port: Option<u16>) {
+        let stopped = {
+            let mut web = self.web.lock().unwrap();
+            let before = web.switch;
+            if let Some(enabled) = enabled {
+                web.switch.enabled = enabled;
+            }
+            if let Some(port) = port {
+                web.switch.port = port;
+            }
+            if web.switch != before
+                && let Err(error) = web.switch.write(&self.paths.dir.join("web.json"))
+            {
+                eprintln!("could not save the phone access switch: {error:#}");
+            }
+            let (port, local) = (web.switch.port, web.local);
+            let host = self.role.lock().unwrap().list().host;
+            if !(web.switch.enabled && host) {
+                self.apply_role(false);
+                web.retry = None;
+                web.error = web.switch.enabled.then(|| NOT_HOST.to_string());
+                web.running.take()
+            } else if web
+                .running
+                .as_ref()
+                .is_some_and(|running| running.port == port)
+            {
+                self.apply_role(true);
+                None
+            } else {
+                let stale = web.running.take();
+                // The port first: the hub starts only once it is taken.
+                let started = web::bind(port, &self.paths.dir).and_then(|bound| {
+                    let hub = self
+                        .apply_role(true)
+                        .ok_or_else(|| anyhow::anyhow!(NOT_HOST))?;
+                    bound.serve(hub, local)
+                });
+                match started {
+                    Ok(running) => {
+                        web.running = Some(running);
+                        web.error = None;
+                        web.retry = None;
+                    }
+                    Err(error) => {
+                        eprintln!("phone access: {error:#}");
+                        self.apply_role(false);
+                        web.error = Some(format!("{error:#}"));
+                        if web.retry.is_none() {
+                            web.retry = self.retry_web();
+                        }
+                    }
+                }
+                stale
+            }
+        };
+        // Out of the lock: how it stands is read meanwhile.
+        if let Some(stopped) = stopped {
+            stopped.stop();
+            eprintln!("phone access: stopped");
+        }
+        self.tell_local(&self.hosting_message());
+    }
+
+    /// Try phone access again every [`WEB_RETRY`] until the sender returned
+    /// is dropped (it serves, is switched off, or this machine steps down)
+    /// or the server stops.
+    fn retry_web(self: &Arc<Self>) -> Option<mpsc::Sender<()>> {
+        let (cancel, cancelled) = mpsc::channel::<()>();
+        let server = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new()
+            .name("web-retry".into())
+            .spawn(move || {
+                while let Err(mpsc::RecvTimeoutError::Timeout) = cancelled.recv_timeout(WEB_RETRY) {
+                    let Some(server) = server.upgrade() else {
+                        return;
+                    };
+                    if server.stopping() {
+                        return;
+                    }
+                    server.apply_web(None, None);
+                }
+            });
+        match spawned {
+            Ok(_) => Some(cancel),
+            Err(error) => {
+                eprintln!("could not try phone access again: {error}");
+                None
+            }
+        }
     }
 
     /// How its pairing host stands, and its tailnet listener.
@@ -905,9 +1120,9 @@ impl Server {
     }
 
     /// Change the machine list with `change`; every client but paired
-    /// devices hears the list that follows.
+    /// devices hears the list that follows, and the hub follows it.
     fn change_role(
-        &self,
+        self: &Arc<Self>,
         change: impl FnOnce(&mut Role) -> Result<(), String>,
     ) -> Result<Option<Value>, String> {
         let list = {
@@ -916,6 +1131,7 @@ impl Server {
             wire::machine_list(role.list())
         };
         self.tell(&list, |via| via != Via::Paired);
+        self.apply_web(None, None);
         Ok(None)
     }
 
@@ -938,6 +1154,18 @@ impl Server {
         // Before the local endpoint closes and `stop` (the command) returns,
         // so a server started next can listen on the same port.
         self.pairing.lock().unwrap().close();
+        let serving = {
+            let mut web = self.web.lock().unwrap();
+            web.retry = None;
+            web.running.take()
+        };
+        if let Some(serving) = serving {
+            serving.stop();
+        }
+        let hub = self.hub.lock().unwrap().take();
+        if let Some(hub) = hub {
+            hub.stop();
+        }
         let ids: Vec<String> = {
             let state = self.state.lock().unwrap();
             state.sessions.iter().map(|s| s.id.clone()).collect()
@@ -1048,11 +1276,10 @@ impl Server {
             DeviceMessage::List => Ok(Some(self.state.lock().unwrap().sessions())),
             DeviceMessage::Host { setting } => {
                 only_here("change how devices pair")?;
-                let status = match setting {
-                    Some(setting) => self.apply_hosting(Some(setting)),
-                    None => self.hosting(),
-                };
-                Ok(Some(wire::hosting(&status)))
+                if let Some(setting) = setting {
+                    self.apply_hosting(Some(setting));
+                }
+                Ok(Some(self.hosting_message()))
             }
             DeviceMessage::Pair { id, reach } => {
                 only_here("change how devices pair")?;
@@ -1172,8 +1399,17 @@ impl Server {
                         self.apply_tailnet(Some(enabled));
                         Ok(None)
                     }
-                    None => Ok(Some(wire::hosting(&self.hosting()))),
+                    None => Ok(Some(self.hosting_message())),
                 }
+            }
+            DeviceMessage::Web { enabled, port } => {
+                only_here("switch phone access")?;
+                if enabled.is_none() && port.is_none() {
+                    return Ok(Some(self.hosting_message()));
+                }
+                // Every local client hears the `hosting` that follows.
+                self.apply_web(enabled, port);
+                Ok(None)
             }
             DeviceMessage::MakeHost { machines } => {
                 owner("make this machine the host")?;
@@ -1858,8 +2094,16 @@ mod tests {
         let open =
             Options::parse(&args(&["--tailnet-allow-identified", "--tailnet=7297"])).unwrap();
         assert_eq!(Options::parse(&open.args()).unwrap(), open);
+        assert_eq!(
+            Options::parse(&args(&["--web"])).unwrap().web,
+            Some(web::DEFAULT_PORT)
+        );
+        let phone = Options::parse(&args(&["--web-local", "--web=8080", "--tailnet"])).unwrap();
+        assert_eq!((phone.web, phone.web_local), (Some(8080), true));
+        assert_eq!(Options::parse(&phone.args()).unwrap(), phone);
         for wrong in [
-            &["--tailnet=0"][..],
+            &["--web=0"][..],
+            &["--tailnet=0"],
             &["--tailnet=x"],
             &["--tailnet-allow-identified"],
             &["--listen"],

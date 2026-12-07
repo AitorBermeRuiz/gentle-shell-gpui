@@ -43,6 +43,9 @@ while IFS= read -r line; do
     *'"type":"ask"'*) printf '{"type":"extension_ui_request","id":"%s","method":"confirm","title":"Go?","message":"Sure?"}\n' "$tag" ;;
     *'"type":"run"'*) printf '{"type":"agent_start"}\n' ;;
     *'"type":"settle"'*) printf '{"type":"agent_settled","aborted":false}\n' ;;
+    *gentle:desktop*)
+      request=$(printf '%s' "$line" | sed -n 's/.*\\"requestId\\":\\"\([^\\]*\)\\".*/\1/p')
+      printf '{"type":"extension_ui_request","id":"d","method":"setWidget","widgetKey":"gentle-desktop-rpc","widgetLines":["{\\"requestId\\":\\"%s\\",\\"ok\\":true,\\"data\\":{\\"jobs\\":[]}}"]}\n' "$request" ;;
     *gentle-ui:event*)
       reply=$(printf '%s' "$line" | sed -n 's/.*\\"reply\\":\\"\(relay-[0-9]*-\)\\".*/\1/p')
       printf '{"type":"extension_ui_request","id":"w","method":"setWidget","widgetKey":"gentle-ui.outcome","widgetLines":["{\\"id\\":\\"s\\",\\"ok\\":true,\\"reply\\":\\"%s\\"}"]}\n' "$reply" ;;
@@ -1756,4 +1759,881 @@ fn rpc_to_a_session_that_is_not_there_fails_after_starting_the_server() {
     assert!(output.stdout.is_empty());
     let status = scratch.command("status").output().unwrap();
     assert!(String::from_utf8_lossy(&status.stdout).starts_with("running"));
+}
+
+/// A request to phone access on loopback `port` under `prefix`, as `tailscale serve`
+/// forwards one when `login` is given: its status and JSON body (null when
+/// it isn't JSON).
+fn http(
+    (port, prefix): (u16, &str),
+    method: &str,
+    target: &str,
+    login: Option<&str>,
+    body: Option<&Value>,
+) -> (u16, Value) {
+    use std::io::{Read as _, Write as _};
+    let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(40)))
+        .unwrap();
+    // As the client sends it.
+    let kind = if body.is_some() {
+        "Content-Type: application/json\r\n"
+    } else {
+        ""
+    };
+    let body = body.map(Value::to_string).unwrap_or_default();
+    let login = login
+        .map(|login| format!("Tailscale-User-Login: {login}\r\n"))
+        .unwrap_or_default();
+    write!(
+        socket,
+        "{method} /{prefix}{target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{login}{kind}\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut answer = String::new();
+    socket.read_to_string(&mut answer).unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    if target.starts_with("/api/") {
+        assert!(head.contains("Cache-Control: no-store"), "{head}");
+    }
+    assert!(!head.contains("Access-Control"), "{head}");
+    (status, serde_json::from_str(body).unwrap_or(Value::Null))
+}
+
+/// `request` as sent to phone access on loopback `port`: the answer, as
+/// much of it as came within five seconds (empty when the connection was
+/// closed or reset first).
+fn raw(port: u16, request: &str) -> String {
+    use std::io::{Read as _, Write as _};
+    let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let _ = socket.write_all(request.as_bytes());
+    let mut answer = Vec::new();
+    let _ = socket.read_to_end(&mut answer);
+    String::from_utf8_lossy(&answer).into_owned()
+}
+
+/// A Server-Sent Events stream of phone access.
+struct Events(std::io::BufReader<std::net::TcpStream>);
+
+impl Events {
+    fn open((port, prefix): (u16, &str), target: &str) -> Self {
+        use std::io::{BufRead as _, Write as _};
+        let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        write!(
+            socket,
+            "GET /{prefix}{target} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+        )
+        .unwrap();
+        let mut reader = std::io::BufReader::new(socket);
+        let mut head = String::new();
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" {
+                break;
+            }
+            head.push_str(&line);
+        }
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert!(head.contains("Content-Type: text/event-stream"), "{head}");
+        Self(reader)
+    }
+
+    /// The next event's name and data.
+    fn next(&mut self) -> (String, Value) {
+        use std::io::BufRead as _;
+        let (mut name, mut data) = (String::new(), Value::Null);
+        loop {
+            let mut line = String::new();
+            assert!(self.0.read_line(&mut line).unwrap() > 0, "the stream ended");
+            let line = line.trim_end_matches('\n');
+            if let Some(event) = line.strip_prefix("event: ") {
+                name = event.to_string();
+            } else if let Some(json) = line.strip_prefix("data: ") {
+                data = serde_json::from_str(json).unwrap();
+            } else if line.is_empty() && !name.is_empty() {
+                return (name, data);
+            }
+        }
+    }
+
+    /// The next event called `name`, others skipped.
+    fn next_of(&mut self, name: &str) -> Value {
+        loop {
+            let (event, data) = self.next();
+            if event == name {
+                return data;
+            }
+        }
+    }
+}
+
+/// How phone access stands, from the next `hosting`.
+fn web_of(connection: &Connection) -> relay::WebStatus {
+    relay::WebStatus::parse(&next(connection, "hosting")).expect("hosting says web")
+}
+
+/// Phone access on the host: the machines with their sessions, a session's
+/// snapshot then its records, commands and answers through the hub, and
+/// starting a session in a folder browsed there.
+#[test]
+fn phone_access_streams_machines_and_sessions_and_drives_them() {
+    let scratch = Scratch::new("web");
+    let port = free_port();
+    let started = scratch
+        .command("start")
+        .arg(format!("--web={port}"))
+        .arg("--web-local")
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = scratch.client();
+    client.send(&relay::make_host(&[])).unwrap();
+    let web = web_of(&client);
+    assert_eq!((web.on, web.port, web.error), (true, port, None));
+    let port = (port, web.prefix.as_str());
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let project = project.to_str().unwrap();
+    client.send(&relay::open("o1", project)).unwrap();
+    let session = next(&client, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // The client.
+    let (status, _) = http(port, "GET", "/", None, None);
+    assert_eq!(status, 200);
+
+    // This machine, the host, with its session.
+    let mut events = Events::open(port, "/api/events");
+    let this = loop {
+        let machines = events.next_of("machines");
+        let this = machines[0].clone();
+        if this["sessions"][0]["id"] == session.as_str() {
+            break this;
+        }
+    };
+    assert_eq!(this["id"], "this");
+    assert_eq!(
+        (&this["host"], &this["status"], &this["os"]),
+        (
+            &json!(true),
+            &json!("connected"),
+            &json!(std::env::consts::OS)
+        )
+    );
+    assert!(this["lastSeen"].is_u64(), "{this}");
+    let listed = &this["sessions"][0];
+    assert_eq!(
+        (&listed["title"], &listed["cwd"], &listed["state"]),
+        (&json!("project"), &json!(project), &json!("idle"))
+    );
+    assert_eq!(
+        (&listed["error"], &listed["restored"]),
+        (&json!(null), &json!(false))
+    );
+    assert!(listed["since"].is_u64());
+
+    // Its snapshot, then its records.
+    let mut viewing = Events::open(
+        port,
+        &format!("/api/session?machine=this&session={session}"),
+    );
+    let snapshot = viewing.next_of("snapshot");
+    assert_eq!(snapshot["messages"][0]["content"], "hello");
+    assert_eq!(snapshot["questions"], json!([]));
+    assert_eq!(snapshot["state"]["isStreaming"], false);
+
+    let command = |command: Value| {
+        let body = json!({"machine": "this", "session": session, "command": command});
+        http(port, "POST", "/api/command", None, Some(&body))
+    };
+    let (status, state) = command(json!({"type": "get_state"}));
+    assert_eq!(status, 200);
+    assert_eq!(state["success"], true);
+    assert!(
+        state["data"]["sessionFile"]
+            .as_str()
+            .unwrap()
+            .ends_with("conversation.jsonl")
+    );
+    assert_eq!(command(json!({"type": "run"})).1["success"], true);
+    assert_eq!(viewing.next_of("record")["type"], "agent_start");
+    // The machines say it works.
+    loop {
+        if events.next_of("machines")[0]["sessions"][0]["state"] == "working" {
+            break;
+        }
+    }
+
+    // A question, answered from the phone.
+    assert_eq!(
+        command(json!({"type": "ask", "tag": "q1"})).1["success"],
+        true
+    );
+    let asked = viewing.next_of("record");
+    assert_eq!(
+        (&asked["type"], &asked["id"]),
+        (&json!("extension_ui_request"), &json!("q1"))
+    );
+    let answer = |answer: Value| {
+        let mut body = json!({"machine": "this", "session": session, "id": "q1"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(answer.as_object().unwrap().clone());
+        http(port, "POST", "/api/answer", None, Some(&body))
+    };
+    assert_eq!(
+        answer(json!({"value": "x"})),
+        (
+            200,
+            json!({"error": "that answer does not fit the question"})
+        )
+    );
+    assert_eq!(
+        answer(json!({"confirmed": true})),
+        (200, json!({"ok": true}))
+    );
+    assert_eq!(viewing.next_of("resolved"), json!({"id": "q1"}));
+
+    // A command with no stream open attaches for itself.
+    drop(viewing);
+    assert_eq!(command(json!({"type": "get_state"})).1["success"], true);
+    // A refusal is a failed response.
+    let refused = command(json!({"type": "prompt", "message": "/gentle:desktop {}"}));
+    assert_eq!((refused.0, &refused.1["success"]), (200, &json!(false)));
+
+    // A Desktop request, answered by the session's extension; only those
+    // offered to the phone.
+    let desktop = |method: &str, params: Value| {
+        let body =
+            json!({"machine": "this", "session": session, "method": method, "params": params});
+        http(port, "POST", "/api/desktop", None, Some(&body))
+    };
+    let (status, jobs) = desktop("list_jobs", json!({}));
+    assert_eq!(status, 200, "{jobs}");
+    assert_eq!(
+        (&jobs["ok"], &jobs["data"]["jobs"]),
+        (&json!(true), &json!([]))
+    );
+    assert_eq!(desktop("set_config", json!({})).0, 403);
+    assert_eq!(desktop("get_config", json!({"store": "settings"})).0, 403);
+
+    // A message with an image may be larger than any other request.
+    let image = "A".repeat(1_200_000);
+    let sent = command(
+        json!({"type": "prompt", "message": "look", "images": [{"type": "image", "mimeType": "image/png", "data": image}]}),
+    );
+    assert_eq!((sent.0, &sent.1["success"]), (200, &json!(true)));
+    // Anywhere else, a body that large is refused before it is read.
+    {
+        use std::io::{Read as _, Write as _};
+        let mut socket = std::net::TcpStream::connect(("127.0.0.1", port.0)).unwrap();
+        write!(
+            socket,
+            "POST /{}/api/open HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\n\
+             Content-Length: 2000000\r\n\r\n",
+            port.1, port.0
+        )
+        .unwrap();
+        let mut answer = String::new();
+        let _ = socket.read_to_string(&mut answer);
+        assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
+    }
+
+    // A folder, and a session started there.
+    let (status, folder) = http(
+        port,
+        "GET",
+        &format!(
+            "/api/browse?machine=this&path={}",
+            project.replace('/', "%2F")
+        ),
+        None,
+        None,
+    );
+    assert_eq!(status, 200);
+    assert_eq!(
+        (&folder["type"], &folder["path"]),
+        (&json!("folder"), &json!(project))
+    );
+    let (status, opened) = http(
+        port,
+        "POST",
+        "/api/open",
+        None,
+        Some(&json!({"machine": "this", "cwd": project})),
+    );
+    assert_eq!(status, 200);
+    let second = opened["session"].as_str().unwrap().to_string();
+    assert_ne!(second, session);
+    loop {
+        let machines = events.next_of("machines");
+        let sessions = machines[0]["sessions"].as_array().unwrap().clone();
+        if sessions.iter().any(|s| s["id"] == second.as_str()) {
+            break;
+        }
+    }
+
+    // What isn't there says so.
+    let (status, missing) = http(port, "GET", "/api/browse?machine=nope", None, None);
+    assert_eq!(status, 404);
+    assert!(missing["error"].is_string());
+    let mut gone = Events::open(port, "/api/session?machine=this&session=nope");
+    assert_eq!(gone.next_of("ended")["reason"], "there is no such session");
+    assert_eq!(http(port, "GET", "/nothing", None, None).0, 404);
+    assert_eq!(http(port, "GET", "/api/command", None, None).0, 405);
+
+    // Closed from the phone while the phone still reads it: its agent
+    // stops and it leaves the list.
+    let mut reading = Events::open(port, &format!("/api/session?machine=this&session={second}"));
+    reading.next_of("snapshot");
+    let target = json!({"machine": "this", "session": second});
+    assert_eq!(
+        http(port, "POST", "/api/close", None, Some(&target)),
+        (200, json!({"ok": true}))
+    );
+    assert!(reading.next_of("ended")["reason"].is_string());
+    for _ in 0..50 {
+        let machines = events.next_of("machines");
+        let sessions = machines[0]["sessions"].as_array().unwrap().clone();
+        if sessions.iter().all(|s| s["id"] != second.as_str()) {
+            return;
+        }
+    }
+    panic!("the closed session is still listed");
+}
+
+/// Through `tailscale serve`, only this machine's owner in Tailscale gets
+/// in; without its header, nobody unless `--web-local`; never a page that
+/// names another host.
+#[test]
+fn phone_access_lets_in_only_the_owner_through_tailscale_serve() {
+    let scratch = Scratch::new("webauth");
+    let tailscale = stand_in_tailscale(&scratch);
+    tailnet_status(&scratch, json!(null));
+    let port = free_port();
+    let started = scratch
+        .command("start")
+        .arg(format!("--web={port}"))
+        .env("GENTLE_SHELL_TAILSCALE", &tailscale)
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = scratch.client();
+    client.send(&relay::make_host(&[])).unwrap();
+    let web = web_of(&client);
+    assert_eq!(web.error, None);
+    let phone = (port, web.prefix.as_str());
+
+    // The API without the prefix: nothing there, even for the owner.
+    let owner = Some("me@example.com");
+    let (status, _) = http((port, "api"), "GET", "/browse", owner, None);
+    assert_eq!(status, 404);
+    let browse = "/api/browse?machine=this";
+    let (status, refused) = http(phone, "GET", browse, Some("user8@example.com"), None);
+    assert_eq!(status, 403);
+    assert_eq!(
+        refused["error"],
+        "user8@example.com is not this machine's owner in Tailscale"
+    );
+    let (status, _) = http(phone, "GET", browse, None, None);
+    assert_eq!(status, 403);
+    assert_eq!(http(phone, "GET", "/", None, None).0, 403);
+    let (status, folder) = http(phone, "GET", browse, Some("me@example.com"), None);
+    assert_eq!((status, &folder["type"]), (200, &json!("folder")));
+
+    // A page elsewhere renamed to loopback is not this machine.
+    use std::io::{Read as _, Write as _};
+    let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        socket,
+        "GET /{}{browse} HTTP/1.1\r\nHost: evil.example:{port}\r\n\
+         Tailscale-User-Login: me@example.com\r\n\r\n",
+        web.prefix
+    )
+    .unwrap();
+    let mut answer = String::new();
+    socket.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+
+    // Named as this machine on its tailnet, as tailscale serve does: in;
+    // as another machine of the tailnet: not.
+    let named = |host: &str| {
+        raw(
+            port,
+            &format!(
+                "GET /{}{browse} HTTP/1.1\r\nHost: {host}\r\n\
+                 Tailscale-User-Login: me@example.com\r\n\r\n",
+                web.prefix
+            ),
+        )
+    };
+    let answer = named("box.tail1234.ts.net");
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let answer = named("other.tail1234.ts.net");
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+}
+
+/// A request a page of another site could send is refused before it does
+/// anything: a body that isn't JSON, or another site's `Origin` or
+/// `Sec-Fetch-Site`; a body is read only once the head is let in, and only
+/// with a `Content-Length`.
+#[test]
+fn phone_access_refuses_what_a_page_elsewhere_sends_and_reads_a_body_only_once_let_in() {
+    let scratch = Scratch::new("webcsrf");
+    let port = free_port();
+    let started = scratch
+        .command("start")
+        .arg(format!("--web={port}"))
+        .arg("--web-local")
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = scratch.client();
+    client.send(&relay::make_host(&[])).unwrap();
+    let web = web_of(&client);
+    assert_eq!(web.error, None);
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let body = json!({"machine": "this", "cwd": project}).to_string();
+    let open = |headers: &str| {
+        raw(
+            port,
+            &format!(
+                "POST /{}/api/open HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{headers}\
+                 Content-Length: {}\r\n\r\n{body}",
+                web.prefix,
+                body.len()
+            ),
+        )
+    };
+    let started = || {
+        let listed = list(&scratch, true);
+        assert!(listed.status.success(), "{listed:?}");
+        serde_json::from_slice::<Value>(&listed.stdout).unwrap()
+    };
+    let json = "Content-Type: application/json\r\n";
+
+    // A form's text/plain, which a page elsewhere sends without asking.
+    let answer = open("Content-Type: text/plain\r\n");
+    assert!(answer.starts_with("HTTP/1.1 415"), "{answer}");
+    let answer = open("");
+    assert!(answer.starts_with("HTTP/1.1 415"), "{answer}");
+    // Another site's page.
+    let answer = open(&format!("{json}Origin: https://evil.example\r\n"));
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    let answer = open(&format!("{json}Sec-Fetch-Site: cross-site\r\n"));
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    assert_eq!(started(), json!([]), "no agent started");
+    // A link from elsewhere still opens the app: a GET changes nothing.
+    let page = raw(
+        port,
+        &format!(
+            "GET /{}/ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nSec-Fetch-Site: cross-site\r\n\r\n",
+            web.prefix
+        ),
+    );
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+
+    // A body sent in chunks, with no Content-Length.
+    let answer = raw(
+        port,
+        &format!(
+            "POST /{}/api/open HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{json}\
+             Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+            web.prefix,
+            body.len()
+        ),
+    );
+    assert!(answer.starts_with("HTTP/1.1 411"), "{answer}");
+    // Refused from its head: its body, never sent, isn't waited for.
+    let answer = raw(
+        port,
+        &format!(
+            "POST /{}/api/open HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{json}\
+             Tailscale-User-Login: you@example.com\r\nContent-Length: 1000\r\n\r\n",
+            web.prefix
+        ),
+    );
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    assert_eq!(started(), json!([]), "no agent started");
+
+    // Its own page.
+    let answer = open(&format!("{json}Origin: http://127.0.0.1:{port}\r\n"));
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert_eq!(started().as_array().unwrap().len(), 1);
+}
+
+/// A request must arrive whole within the deadline, however slowly it
+/// trickles, and only so many connections are served at once.
+#[test]
+fn phone_access_drops_a_request_that_trickles_and_caps_its_connections() {
+    use std::io::Write as _;
+    let scratch = Scratch::new("webcap");
+    let port = free_port();
+    let started = scratch
+        .command("start")
+        .arg(format!("--web={port}"))
+        .arg("--web-local")
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = scratch.client();
+    client.send(&relay::make_host(&[])).unwrap();
+    let web = web_of(&client);
+    assert_eq!(web.error, None);
+    let get = format!(
+        "GET /{}/ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n",
+        web.prefix
+    );
+
+    // 64 connections that say nothing hold every place: one more is closed.
+    let held: Vec<std::net::TcpStream> = (0..64)
+        .map(|_| std::net::TcpStream::connect(("127.0.0.1", port)).unwrap())
+        .collect();
+    let answer = raw(port, &get);
+    assert!(!answer.starts_with("HTTP/1.1 200"), "{answer}");
+    drop(held);
+    let mut tries = 0;
+    while !raw(port, &get).starts_with("HTTP/1.1 200") {
+        tries += 1;
+        assert!(tries < 100, "served again once they left");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // A head sent a header a second never completes in time.
+    let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let head = format!(
+        "GET /{}/ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n",
+        web.prefix
+    );
+    let _ = socket.write_all(head.as_bytes());
+    for n in 0..12 {
+        std::thread::sleep(Duration::from_secs(1));
+        let _ = socket.write_all(format!("X-Slow: {n}\r\n").as_bytes());
+    }
+    let _ = socket.write_all(b"\r\n");
+    let mut answer = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut socket, &mut answer);
+    let answer = String::from_utf8_lossy(&answer);
+    assert!(!answer.starts_with("HTTP/1.1 200"), "{answer}");
+}
+
+/// A stand-in `ssh` in `scratch`'s `bin` that notes each call in
+/// `bin/ssh.log` and fails, with the login shell the server reads its
+/// search PATH from: the `bin` folder.
+fn failing_ssh(scratch: &Scratch) -> PathBuf {
+    let bin = scratch.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let ssh = bin.join("ssh");
+    std::fs::write(
+        &ssh,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nexit 255\n",
+            bin.join("ssh.log").display()
+        ),
+    )
+    .unwrap();
+    let shell = bin.join("login-shell");
+    std::fs::write(
+        &shell,
+        format!(
+            "#!/bin/sh\nprintf '__GENTLE_PATH_START__%s__GENTLE_PATH_END__' '{}:/usr/bin:/bin'\n",
+            bin.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    for script in [&ssh, &shell] {
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    bin
+}
+
+/// Phone access whose port is taken says why and connects no machine;
+/// once the port is free, it serves within its retry.
+#[test]
+fn phone_access_with_its_port_taken_says_why_and_serves_once_it_is_free() {
+    let scratch = Scratch::new("webtaken");
+    let bin = failing_ssh(&scratch);
+    let port = free_port();
+    let taken = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let started = scratch
+        .command("start")
+        .arg(format!("--web={port}"))
+        .arg("--web-local")
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("SHELL", bin.join("login-shell"))
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = scratch.client();
+    let entry = json!({"name": "box", "host": "me@box", "port": 22, "fingerprint": "ssh://me@box"});
+    client.send(&relay::make_host(&[entry])).unwrap();
+    let web = web_of(&client);
+    assert!((web.on, web.prefix.as_str()) == (true, ""), "{web:?}");
+    let error = web.error.unwrap_or_default();
+    assert!(
+        error.contains(&format!("could not listen on 127.0.0.1 port {port}")),
+        "{error}"
+    );
+    // Not serving, the hub connects nothing.
+    client.send(&relay::web(None)).unwrap();
+    assert!(web_of(&client).error.is_some());
+    assert!(!bin.join("ssh.log").exists(), "the hub reached a machine");
+
+    drop(taken);
+    let prefix = loop {
+        let hosting = plain::first_message(&client, Duration::from_secs(45))
+            .expect("phone access tried again within its retry");
+        if let Some(web) = relay::WebStatus::parse(&hosting)
+            && !web.prefix.is_empty()
+        {
+            assert_eq!(web.error, None);
+            break web.prefix;
+        }
+    };
+    assert_eq!(http((port, &prefix), "GET", "/", None, None).0, 200);
+    // Serving, its hub follows the list.
+    let mut tries = 0;
+    while !bin.join("ssh.log").exists() {
+        tries += 1;
+        assert!(tries < 100, "the hub follows the list once it serves");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Phone access serves only while this machine is the host, and says why
+/// not; switched from this machine, it is kept across a restart.
+#[test]
+fn phone_access_is_off_while_this_machine_is_not_the_host_and_says_why() {
+    let scratch = Scratch::new("webhost");
+    let port = free_port();
+    let start = |extra: &[String]| {
+        let started = scratch.command("start").args(extra).output().unwrap();
+        assert!(started.status.success(), "{started:?}");
+    };
+    start(&[format!("--web={port}"), "--web-local".into()]);
+    let client = scratch.client();
+    client.send(&relay::web(None)).unwrap();
+    let off = relay::WebStatus {
+        on: true,
+        port,
+        error: Some("this machine isn't the host: make it the host to serve phone access".into()),
+        prefix: String::new(),
+    };
+    assert_eq!(web_of(&client), off);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+
+    client.send(&relay::make_host(&[])).unwrap();
+    let prefix = web_of(&client).prefix;
+    assert_eq!(http((port, &prefix), "GET", "/", None, None).0, 200);
+    // The prefix without its slash moves to it, so relative URLs resolve.
+    use std::io::{Read as _, Write as _};
+    let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        socket,
+        "GET /{prefix} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    socket.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 308"), "{answer}");
+    assert!(
+        answer.contains(&format!("\r\nLocation: /{prefix}/\r\n")),
+        "{answer}"
+    );
+
+    // Stepped down: off again, saying why.
+    client
+        .send(&relay::step_down("tailscale://vps:47471"))
+        .unwrap();
+    assert_eq!(web_of(&client), off);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+
+    // Switched off from this machine, kept owner-only across a restart.
+    client.send(&relay::web(Some(false))).unwrap();
+    assert_eq!(
+        web_of(&client),
+        relay::WebStatus {
+            on: false,
+            port,
+            error: None,
+            prefix: String::new()
+        }
+    );
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = std::fs::metadata(scratch.0.join("state/web.json"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert!(scratch.command("stop").output().unwrap().status.success());
+    drop(client);
+    start(&["--web-local".into()]);
+    let client = scratch.client();
+    client.send(&relay::make_host(&[])).unwrap();
+    assert!(!web_of(&client).on);
+    client.send(&relay::web(Some(true))).unwrap();
+    assert_eq!(web_of(&client).prefix, prefix, "kept across a restart");
+    assert_eq!(http((port, &prefix), "GET", "/", None, None).0, 200);
+}
+
+/// The host follows a machine of its list over SSH as the app reaches it,
+/// through a stand-in `ssh` on its PATH: its sessions, commands to them,
+/// and when it goes, the last known list, never working, with when it was
+/// last seen. An entry that reaches this very server is not listed twice.
+#[test]
+fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes() {
+    let other = Scratch::new("hubbox");
+    let host = Scratch::new("hubhost");
+    let bin = host.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(SERVER, bin.join("gentle-shell-server")).unwrap();
+    let ssh = bin.join("ssh");
+    std::fs::write(
+        &ssh,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{log}'\nfor last; do :; done\n\
+             case \"$*\" in *me@self*) state='{host}' ;; *) state='{other}' ;; esac\n\
+             export GENTLE_SHELL_SERVER_DIR=\"$state\" GENTLE_SHELL_BIN='{agent}'\n\
+             exec sh -c \"$last\"\n",
+            log = bin.join("ssh.log").display(),
+            host = host.0.join("state").display(),
+            other = other.0.join("state").display(),
+            agent = other.0.join("gentle-shell").display(),
+        ),
+    )
+    .unwrap();
+    // The login shell the server reads its search PATH from.
+    let shell = bin.join("login-shell");
+    std::fs::write(
+        &shell,
+        format!(
+            "#!/bin/sh\nprintf '__GENTLE_PATH_START__%s__GENTLE_PATH_END__' '{}:/usr/bin:/bin'\n",
+            bin.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    for script in [&ssh, &shell] {
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let box_client = other.client();
+    let project = other.project().join("project");
+    box_client
+        .send(&relay::open("o1", project.to_str().unwrap()))
+        .unwrap();
+    let session = next(&box_client, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drop(box_client);
+
+    let port = free_port();
+    let mut start = host.command("start");
+    start.arg(format!("--web={port}")).arg("--web-local");
+    // The stand-in ssh first.
+    start.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+    start.env("SHELL", &shell);
+    let started = start.output().unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = host.client();
+    let entry = |name: &str| {
+        json!({"name": name, "host": format!("me@{name}"), "port": 22,
+            "fingerprint": format!("ssh://me@{name}")})
+    };
+    client
+        .send(&relay::make_host(&[entry("box"), entry("self")]))
+        .unwrap();
+    let web = web_of(&client);
+    assert_eq!(web.error, None);
+    let port = (port, web.prefix.as_str());
+    let mut events = Events::open(port, "/api/events");
+    let machines = loop {
+        let machines = events.next_of("machines");
+        let ids: Vec<&Value> = machines
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| &m["id"])
+            .collect();
+        if ids == [&json!("this"), &json!("ssh://me@box")]
+            && machines[1]["sessions"][0]["id"] == session.as_str()
+        {
+            break machines;
+        }
+    };
+    let found = &machines[1];
+    assert_eq!(
+        (
+            &found["name"],
+            &found["status"],
+            &found["host"],
+            &found["os"]
+        ),
+        (
+            &json!("box"),
+            &json!("connected"),
+            &json!(false),
+            &json!(std::env::consts::OS)
+        )
+    );
+
+    // Driven through the host.
+    let body = json!({"machine": "ssh://me@box", "session": session,
+        "command": {"type": "run"}});
+    let (status, response) = http(port, "POST", "/api/command", None, Some(&body));
+    assert_eq!((status, &response["success"]), (200, &json!(true)));
+    loop {
+        let machines = events.next_of("machines");
+        if machines[1]["sessions"][0]["state"] == "working" {
+            break;
+        }
+    }
+
+    // It goes: what it listed stays, none of it working.
+    assert!(other.command("stop").output().unwrap().status.success());
+    let gone = loop {
+        let machines = events.next_of("machines");
+        if machines[1]["status"] == "unreachable" {
+            break machines[1].clone();
+        }
+    };
+    assert!(gone["lastSeen"].is_u64(), "{gone}");
+    assert_eq!(gone["sessions"][0]["id"], session.as_str());
+    assert_eq!(gone["sessions"][0]["state"], "idle");
+
+    // Tried again: its server comes back with the session restored.
+    loop {
+        let machines = events.next_of("machines");
+        if machines[1]["status"] == "connected" && machines[1]["sessions"][0]["restored"] == true {
+            break;
+        }
+    }
+    drop(events);
+    // Phone access off: the hub stops and lets go of its connection, with
+    // no retry left waiting, so a machine stopped stays stopped.
+    client.send(&relay::web(Some(false))).unwrap();
+    assert!(!web_of(&client).on);
+    let calls = || std::fs::read_to_string(bin.join("ssh.log")).unwrap();
+    let before = calls();
+    assert!(other.command("stop").output().unwrap().status.success());
+    let status = other.command("status").output().unwrap();
+    assert!(String::from_utf8_lossy(&status.stdout).starts_with("not running"));
+    assert_eq!(calls(), before, "the hub reached the machine again");
 }

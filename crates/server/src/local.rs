@@ -145,8 +145,7 @@ fn read_endpoint(file: &Path) -> std::io::Result<(u16, String)> {
 }
 
 /// 32 random bytes, in hex.
-#[cfg_attr(unix, allow(dead_code))]
-fn token() -> Result<String> {
+pub fn token() -> Result<String> {
     use ring::rand::SecureRandom as _;
     let mut bytes = [0u8; 32];
     ring::rand::SystemRandom::new()

@@ -3,13 +3,14 @@
 //! this machine: as a host (on or off, where it listens and the address
 //! other machines reach it by), its pairing code, the device asking to pair
 //! and its paired devices, and whether it is reachable from the tailnet,
-//! with its tailnet address as a QR. Each machine may be made the host,
+//! with its tailnet address as a QR, and while it is the host, Phone
+//! access with the `tailscale serve` command. Each machine may be made the host,
 //! which keeps the machine list every computer shares. Listening, pairing,
 //! revoking, keeping machines connected and the host are
 //! `features::remote`'s.
 
 use gentle_core::remote_host::{RemoteHost, parse_listen, parse_port, parse_reach};
-use gentle_core::remote_machines::{HostOffer, NewMachine};
+use gentle_core::remote_machines::{HostOffer, NewMachine, THIS_MACHINE};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -425,6 +426,8 @@ impl SettingsView {
             IconName::Globe,
             language::text(cx, "settings.remote.tailnet.section"),
         );
+        let phone = self.remote_phone_rows(cx);
+        let section = section.children(phone);
         let Some(state) = remote::get(cx) else {
             return section;
         };
@@ -521,6 +524,106 @@ impl SettingsView {
                             ),
                         ),
                 ),
+        )
+    }
+
+    /// Phone access, while this machine is the host: the switch, how it
+    /// stands and, while it serves, its loopback address and the exact
+    /// `tailscale serve` command that puts it on the owner's tailnet.
+    fn remote_phone_rows(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let state = remote::get(cx)?;
+        if state.host() != Some(THIS_MACHINE) {
+            return None;
+        }
+        let web = state.web().cloned();
+        let on = web.as_ref().map(|web| web.on);
+        let status = match &web {
+            Some(web) if web.on => Some(match &web.error {
+                Some(error) => status_line(
+                    IconName::CircleAlert,
+                    ui::danger(),
+                    language::text(cx, "settings.remote.web.not_serving").replace("{}", error),
+                ),
+                None => status_line(
+                    IconName::CircleCheck,
+                    ui::success(),
+                    language::text(cx, "settings.remote.web.serving").replace(
+                        "{}",
+                        &format!("http://127.0.0.1:{}/{}/", web.port, web.prefix),
+                    ),
+                ),
+            }),
+            _ => None,
+        };
+        let switch = cx.listener(|_, index: &usize, _, cx| {
+            remote::set_web(*index == 1, cx);
+            cx.notify();
+        });
+        let rows = v_flex()
+            .pb_4()
+            .child(control(
+                language::text(cx, "settings.remote.web.switch"),
+                on.is_none(),
+                ui::segmented(
+                    "remote-web",
+                    &[
+                        language::text(cx, "settings.toggle.off"),
+                        language::text(cx, "settings.toggle.on"),
+                    ],
+                    on.map(usize::from),
+                    switch,
+                ),
+            ))
+            .children(status)
+            .child(
+                div()
+                    .pt_2()
+                    .text_xs()
+                    .text_color(ui::faint())
+                    .child(language::text(cx, "settings.remote.web.switch_hint")),
+            );
+        let Some(serving) = web.filter(|web| web.on && web.error.is_none()) else {
+            return Some(rows);
+        };
+        let (port, prefix) = (serving.port, &serving.prefix);
+        let command = format!("tailscale serve --bg http://127.0.0.1:{port}/{prefix}");
+        let copied = language::text(cx, "session.view.copied");
+        Some(
+            rows.child(
+                div()
+                    .pt_2()
+                    .text_xs()
+                    .text_color(ui::muted())
+                    .child(language::text(cx, "settings.remote.web.command")),
+            )
+            .child(
+                h_flex()
+                    .pt_2()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .id("remote-web-command")
+                            .p_2()
+                            .rounded_md()
+                            .bg(ui::well())
+                            .text_size(ui::code_rems(12.))
+                            .font_family(ui::mono())
+                            .text_color(ui::fg())
+                            .child(command.clone()),
+                    )
+                    .child(
+                        Button::new("remote-copy-web-command")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Copy))
+                            .label(language::text(cx, "settings.remote.web.copy"))
+                            .on_click(move |_, window, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                                window.push_notification(Notification::success(copied.clone()), cx);
+                            }),
+                    ),
+            ),
         )
     }
 

@@ -22,3 +22,6 @@ dunce = "1"
 # Both already in Cargo.lock through pi-rpc.
 ring = "0.17"
 subtle = "2.6"
+# Phone access: parsing HTTP requests on loopback (`web.rs`). Already in
+# Cargo.lock.
+httparse = "1.10"

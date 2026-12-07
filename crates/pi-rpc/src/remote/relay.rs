@@ -60,6 +60,11 @@
 //!   `hosting` that follows. `{"type":"tailnet"}` asks whether it listens
 //!   on the machine's tailnet addresses and `{"type":"tailnet","enabled":true}`
 //!   switches that on or off, kept across restarts, answered `hosting`.
+//!   `{"type":"web"}` asks how phone access stands (the host's HTTP
+//!   endpoint for the phone, on loopback, behind `tailscale serve`) and
+//!   `{"type":"web","enabled":true,"port":47472}` switches it, the port
+//!   optional, kept across restarts; answered `hosting`, whose `web` is
+//!   [`WebStatus`].
 //! - To a server, the machine list it keeps as the host ([`MachineList`]),
 //!   read by any client but a paired device and changed only by the
 //!   machine's own programs or its owner over the tailnet:
@@ -306,6 +311,11 @@ pub enum DeviceMessage {
     Tailnet {
         enabled: Option<bool>,
     },
+    /// Phone access: both `None` asks how it stands.
+    Web {
+        enabled: Option<bool>,
+        port: Option<u16>,
+    },
     /// Each machine an object with `name`, `host`, `port` and `fingerprint`.
     MakeHost {
         machines: Vec<Value>,
@@ -372,6 +382,37 @@ pub struct Hosting {
 pub struct TailnetStatus {
     pub address: Option<String>,
     pub error: Option<String>,
+}
+
+/// Phone access, as `hosting`'s `web` says it: switched on or off, on
+/// which loopback port, and why it doesn't serve although it is on (this
+/// machine isn't the host, the port is taken); while it serves, the secret
+/// path `prefix` `tailscale serve` forwards to (told only to local clients).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebStatus {
+    pub on: bool,
+    pub port: u16,
+    pub error: Option<String>,
+    pub prefix: String,
+}
+
+impl WebStatus {
+    pub fn to_json(&self) -> Value {
+        json!({"on": self.on, "port": self.port, "error": self.error, "prefix": self.prefix})
+    }
+
+    /// A `hosting` message's `web`; `None` from a server without it.
+    pub fn parse(hosting: &Value) -> Option<Self> {
+        let web = &hosting["web"];
+        Some(Self {
+            on: web["on"].as_bool()?,
+            port: web["port"]
+                .as_u64()
+                .and_then(|port| u16::try_from(port).ok())?,
+            error: web["error"].as_str().map(str::to_string),
+            prefix: web["prefix"].as_str().unwrap_or_default().to_string(),
+        })
+    }
 }
 
 /// A server's machine list (`machines`): the list while it is the host
@@ -472,6 +513,21 @@ impl DeviceMessage {
                 enabled: match message.get("enabled").filter(|on| !on.is_null()) {
                     None => None,
                     Some(on) => Some(on.as_bool().ok_or("enabled must be true or false")?),
+                },
+            },
+            "web" => Self::Web {
+                enabled: match message.get("enabled").filter(|on| !on.is_null()) {
+                    None => None,
+                    Some(on) => Some(on.as_bool().ok_or("enabled must be true or false")?),
+                },
+                port: match message.get("port").filter(|port| !port.is_null()) {
+                    None => None,
+                    Some(port) => Some(
+                        port.as_u64()
+                            .and_then(|port| u16::try_from(port).ok())
+                            .filter(|port| *port > 0)
+                            .ok_or("port must be a number from 1 to 65535")?,
+                    ),
                 },
             },
             "make_host" => Self::MakeHost {
@@ -984,6 +1040,15 @@ pub fn tailnet(enabled: Option<bool>) -> Value {
     }
 }
 
+/// `web`, to a server: switch phone access on or off, or with `None` ask
+/// how it stands.
+pub fn web(enabled: Option<bool>) -> Value {
+    match enabled {
+        Some(enabled) => json!({"type": "web", "enabled": enabled}),
+        None => json!({"type": "web"}),
+    }
+}
+
 /// `make_host`, to a server: keep `machines` as the host.
 pub fn make_host(machines: &[Value]) -> Value {
     json!({"type": "make_host", "machines": machines})
@@ -1332,6 +1397,40 @@ mod tests {
                 error: None,
             })
         );
+    }
+
+    #[test]
+    fn phone_access_is_asked_or_switched_and_hosting_says_how_it_stands() {
+        assert!(matches!(
+            DeviceMessage::parse(&web(None)),
+            Ok(DeviceMessage::Web {
+                enabled: None,
+                port: None
+            })
+        ));
+        assert!(matches!(
+            DeviceMessage::parse(&json!({"type": "web", "enabled": true, "port": 8080})),
+            Ok(DeviceMessage::Web {
+                enabled: Some(true),
+                port: Some(8080)
+            })
+        ));
+        for bad in [
+            json!({"type": "web", "enabled": "yes"}),
+            json!({"type": "web", "port": 0}),
+            json!({"type": "web", "port": 70000}),
+        ] {
+            assert!(DeviceMessage::parse(&bad).is_err(), "{bad}");
+        }
+        let status = WebStatus {
+            on: true,
+            port: 47472,
+            error: Some("this machine isn't the host".into()),
+            prefix: "ab".repeat(32),
+        };
+        let hosting = json!({"type": "hosting", "web": status.to_json()});
+        assert_eq!(WebStatus::parse(&hosting), Some(status));
+        assert_eq!(WebStatus::parse(&json!({"type": "hosting"})), None);
     }
 
     #[test]

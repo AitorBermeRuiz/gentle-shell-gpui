@@ -549,6 +549,7 @@ mod tests {
         Options {
             tailnet: Some(47471),
             allow_identified: true,
+            ..Options::default()
         }
     }
 
