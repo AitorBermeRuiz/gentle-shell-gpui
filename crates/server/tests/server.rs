@@ -536,11 +536,12 @@ fn a_session_closed_with_undo_runs_hidden_until_attached_again_or_its_time_ends(
         .unwrap()
         .to_string();
     let saved = scratch.0.join("state").join("sessions.json");
-    let close = relay::close_undoable(&session, 2);
 
     // Closed with an undo window: its agent keeps running, listed as
     // closed (out of every sidebar), and no longer saved for a restart.
-    client.send(&close).unwrap();
+    // A long window: the attach below lands within it however slow the
+    // machine.
+    client.send(&relay::close_undoable(&session, 60)).unwrap();
     let hidden = listed_where(&client, |l| l["sessions"][0]["closed"] == true);
     assert_eq!(hidden["sessions"][0]["id"], session.as_str());
     assert_eq!(hidden["sessions"][0]["state"], "idle");
@@ -572,7 +573,7 @@ fn a_session_closed_with_undo_runs_hidden_until_attached_again_or_its_time_ends(
     // Closed again and left alone: once the window ends its agent stops.
     client.send(&relay::detach(&session)).unwrap();
     next(&client, "detached");
-    client.send(&close).unwrap();
+    client.send(&relay::close_undoable(&session, 1)).unwrap();
     listed_where(&client, |l| l["sessions"][0]["closed"] == true);
     listed_where(&client, |l| l["sessions"] == json!([]));
     client.send(&relay::attach(&session)).unwrap();
@@ -609,20 +610,15 @@ fn an_attach_or_a_restart_within_the_undo_window_keeps_the_agent_past_its_end() 
             .to_string()
     };
     let (attached, restarted) = (open("o1"), open("o2"));
-    let all_closed = |l: &Value| {
-        l["sessions"]
-            .as_array()
-            .is_some_and(|s| s.len() == 2 && s.iter().all(|s| s["closed"] == true))
-    };
+    // Each undo goes right behind its close: the server reads them one
+    // after the other, well within the window, whatever the test's pace.
     client.send(&relay::close_undoable(&attached, 2)).unwrap();
-    client.send(&relay::close_undoable(&restarted, 2)).unwrap();
-    listed_where(&client, all_closed);
-
     client.send(&relay::attach(&attached)).unwrap();
-    next(&client, "snapshot");
+    client.send(&relay::close_undoable(&restarted, 2)).unwrap();
     client
         .send(&relay::restart(&restarted, cwd, None, None))
         .unwrap();
+    next(&client, "snapshot");
     // Past the first window's end: neither agent was stopped by it.
     std::thread::sleep(Duration::from_millis(2_500));
     // The lists announced so far, out of the way.
@@ -635,6 +631,12 @@ fn an_attach_or_a_restart_within_the_undo_window_keeps_the_agent_past_its_end() 
         sessions.iter().all(|s| s.get("closed").is_none()),
         "{listed}"
     );
+    // Both saved again for the server's next run.
+    let saved = std::fs::read_to_string(scratch.0.join("state").join("sessions.json")).unwrap();
+    assert!(
+        saved.contains(&attached) && saved.contains(&restarted),
+        "{saved}"
+    );
     client.send(&relay::attach(&restarted)).unwrap();
     next(&client, "snapshot");
     for (id, session) in [("a", &attached), ("r", &restarted)] {
@@ -645,6 +647,42 @@ fn an_attach_or_a_restart_within_the_undo_window_keeps_the_agent_past_its_end() 
         assert_eq!(response["id"], id);
         assert_eq!(response["record"]["success"], true);
     }
+}
+
+/// A close with undo from one client while another follows the session
+/// only lets go of the closing client: the agent keeps running, listed,
+/// for the other, past the window.
+#[test]
+fn a_close_with_undo_while_another_client_follows_only_detaches_the_closing_one() {
+    let scratch = Scratch::new("shared");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let (closing, other) = (scratch.client(), scratch.client());
+    closing
+        .send(&relay::open("o1", project.to_str().unwrap()))
+        .unwrap();
+    let session = next(&closing, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for client in [&closing, &other] {
+        client.send(&relay::attach(&session)).unwrap();
+        next(client, "snapshot");
+    }
+
+    closing.send(&relay::close_undoable(&session, 1)).unwrap();
+    // Past the window: the agent still runs, listed and not closed.
+    std::thread::sleep(Duration::from_millis(1_500));
+    while other.incoming().try_recv().is_ok() {}
+    other.send(&json!({"type": "list"})).unwrap();
+    let listed = next(&other, "sessions");
+    assert_eq!(listed["sessions"][0]["id"], session.as_str(), "{listed}");
+    assert!(listed["sessions"][0].get("closed").is_none(), "{listed}");
+    other
+        .send(&relay::request(&session, "s", json!({"type": "get_state"})))
+        .unwrap();
+    assert_eq!(next(&other, "response")["record"]["success"], true);
+    // The closing client was let go of.
+    assert_eq!(next(&closing, "detached")["session"], session.as_str());
 }
 
 #[test]
