@@ -396,6 +396,9 @@ struct Session {
     questions: Vec<UiRequest>,
     /// A run is going: from `agent_start` to `agent_settled`.
     running: bool,
+    /// Subagents and background jobs it started that still run (`agent:` or
+    /// `job:` and their id): it works on while they do, its turn over.
+    background: std::collections::BTreeSet<String>,
     /// Why the agent stopped on its own, failing. The session stays listed
     /// with it until a client closes it.
     ended: Option<String>,
@@ -417,17 +420,50 @@ struct Session {
 }
 
 impl Session {
-    /// What it is doing now: a failure, then a question, then a run.
+    /// What it is doing now: a failure, then a question, then a run or
+    /// work it left running in the background.
     fn current(&self) -> Activity {
         if self.ended.is_some() {
             Activity::Error
         } else if !self.questions.is_empty() {
             Activity::Waiting
-        } else if self.running {
+        } else if self.running || !self.background.is_empty() {
             Activity::Working
         } else {
             Activity::Idle
         }
+    }
+}
+
+/// Keep `background` up to date with a tool result's or notice's `details`:
+/// a Gentle Agents subagent (`gentleAgents`, by `taskId`) or a background
+/// job (`gentleJobs`, by `jobId`) runs while its status says so. Whether it
+/// changed.
+fn note_background(background: &mut std::collections::BTreeSet<String>, details: &Value) -> bool {
+    let (key, live) = if let Some(agent) = details.get("gentleAgents") {
+        let Some(id) = agent["taskId"].as_str() else {
+            return false;
+        };
+        let status = agent["status"].as_str().unwrap_or_default();
+        (
+            format!("agent:{id}"),
+            matches!(
+                status,
+                "running" | "queued" | "starting" | "started" | "pending"
+            ),
+        )
+    } else if let Some(job) = details.get("gentleJobs") {
+        let Some(id) = job["jobId"].as_str() else {
+            return false;
+        };
+        (format!("job:{id}"), job["status"] == "running")
+    } else {
+        return false;
+    };
+    if live {
+        background.insert(key)
+    } else {
+        background.remove(&key)
     }
 }
 
@@ -1534,6 +1570,7 @@ impl Server {
                 launch: start.launch,
                 questions: Vec::new(),
                 running: false,
+                background: Default::default(),
                 ended: None,
                 closing: false,
                 closed: None,
@@ -1686,6 +1723,19 @@ impl Server {
                                 // working.
                                 session.restored = false;
                             }
+                            // A subagent or job it started, or one ending:
+                            // its tool's result, then its notice.
+                            Some("tool_execution_end")
+                                if note_background(
+                                    &mut session.background,
+                                    &event["result"]["details"],
+                                ) => {}
+                            Some("message_end")
+                                if event["message"]["role"] == "custom"
+                                    && note_background(
+                                        &mut session.background,
+                                        &event["message"]["details"],
+                                    ) => {}
                             Some("agent_settled") => {
                                 session.running = false;
                                 // An aborted run ends its dialogs, as the
@@ -1725,6 +1775,7 @@ impl Server {
             Some(why) => {
                 session.ended = Some(why);
                 session.running = false;
+                session.background.clear();
                 session.questions.clear();
                 state.refresh(id);
             }
@@ -2066,6 +2117,26 @@ fn is_question(record: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_works_while_a_subagent_or_job_it_started_runs() {
+        let mut background = std::collections::BTreeSet::new();
+        let agent = |status: &str| json!({"gentleAgents": {"taskId": "t1", "agent": "gentle-ai-worker", "status": status, "mode": "background"}});
+        let job = |status: &str| json!({"gentleJobs": {"jobId": "job-1", "kind": "command", "status": status, "exitCode": null}});
+        assert!(note_background(&mut background, &agent("running")));
+        assert!(note_background(&mut background, &job("running")));
+        assert!(
+            !note_background(&mut background, &job("running")),
+            "no change"
+        );
+        assert_eq!(background.len(), 2);
+        assert!(note_background(&mut background, &agent("completed")));
+        assert!(note_background(&mut background, &job("exited")));
+        assert!(background.is_empty());
+        // A subagent run to its end in the turn is never counted.
+        assert!(!note_background(&mut background, &agent("failed")));
+        assert!(!note_background(&mut background, &json!({"other": 1})));
+    }
 
     #[test]
     fn a_folder_is_absolute_existing_and_may_start_at_home() {
