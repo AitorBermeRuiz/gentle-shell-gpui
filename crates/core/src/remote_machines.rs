@@ -189,6 +189,41 @@ impl ServerAddress {
     }
 }
 
+/// What Add a machine's one field holds, told apart by its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewMachine {
+    /// `gentle-shell://…`: a host's pairing link, checked when pairing.
+    PairingLink,
+    /// A server's SSH or tailnet address.
+    Server(ServerAddress),
+}
+
+impl NewMachine {
+    /// `gentle-shell://…` is a pairing link; `tailscale://…` or `ts://…` a
+    /// tailnet address; anything else an SSH one (`ssh://user@host`,
+    /// `user@host`). Why not, when it is none of them.
+    pub fn parse(text: &str) -> Result<Self, &'static str> {
+        const ENTER: &str = "Paste a machine's pairing link, or enter its SSH address \
+                             (user@host) or tailnet address (tailscale://host).";
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(ENTER);
+        }
+        if text.starts_with(PAIRING_SCHEME) {
+            return Ok(Self::PairingLink);
+        }
+        let tailnet = TAILNET_SCHEMES
+            .iter()
+            .any(|scheme| text.starts_with(scheme));
+        ServerAddress::parse(text)
+            .map(Self::Server)
+            // A tailnet address says what it lacks; anything else may
+            // have been meant as any of the three.
+            .map_err(|why| if tailnet { why } else { ENTER })
+    }
+}
+
+const PAIRING_SCHEME: &str = "gentle-shell://";
 const TAILNET_SCHEME: &str = "tailscale://";
 const TAILNET_SCHEMES: [&str; 2] = [TAILNET_SCHEME, "ts://"];
 
@@ -754,6 +789,64 @@ mod tests {
         let ip = ServerAddress::parse("ts://100.64.0.7").unwrap().machine();
         assert_eq!(ip.name, "100.64.0.7");
         assert!(!machine("studio", "studio.local", "SHA256:a").is_server());
+    }
+
+    #[test]
+    fn the_add_field_tells_a_pairing_link_from_a_tailnet_or_ssh_address() {
+        assert_eq!(
+            NewMachine::parse("  gentle-shell://pair?v=1&host=studio&port=47470  "),
+            Ok(NewMachine::PairingLink)
+        );
+        let server = |text: &str| match NewMachine::parse(text) {
+            Ok(NewMachine::Server(address)) => address,
+            other => panic!("{text:?} read as {other:?}"),
+        };
+        assert_eq!(
+            server("tailscale://build-box"),
+            ServerAddress::Tailnet(TailnetAddress {
+                host: "build-box".into(),
+                port: TAILNET_PORT,
+            })
+        );
+        assert!(matches!(
+            server(" ts://100.64.0.7:9000 "),
+            ServerAddress::Tailnet(TailnetAddress { port: 9000, .. })
+        ));
+        assert_eq!(
+            server("ssh://me@build"),
+            ServerAddress::Ssh(SshAddress {
+                destination: "me@build".into(),
+                port: None,
+            })
+        );
+        assert_eq!(
+            server("me@build:2222"),
+            ServerAddress::Ssh(SshAddress {
+                destination: "me@build".into(),
+                port: Some(2222),
+            })
+        );
+    }
+
+    #[test]
+    fn the_add_field_refuses_empty_or_garbage_text_saying_what_it_takes() {
+        let enter = "Paste a machine's pairing link, or enter its SSH address (user@host) \
+                     or tailnet address (tailscale://host).";
+        for text in [
+            "",
+            "   ",
+            "hello world",
+            "me@",
+            "ssh://",
+            "https://example.com/pair",
+        ] {
+            assert_eq!(NewMachine::parse(text), Err(enter), "{text:?}");
+        }
+        // A tailnet address that lacks something says so.
+        assert_eq!(
+            NewMachine::parse("tailscale://"),
+            Err(TailnetAddress::parse("tailscale://").unwrap_err())
+        );
     }
 
     #[test]

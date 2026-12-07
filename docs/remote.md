@@ -226,8 +226,8 @@ sequenceDiagram
 | Palette (⌘K) → **Add a machine** | Opens Configuration → Remote access, where machines are added. |
 | Workspace menu (horizontal tabs) | The machines, their sessions and a new one. |
 | ⌘O with a machine selected | Browses that machine's folders instead of this computer's. |
-| Configuration → **Remote access** → Machines | Add a machine (pairing link) or a server (`ssh://…`, `tailscale://…`), rename, remove. While a pairing link is added, the code the other machine's owner confirms shows here. The result of an add shows under the form it came from. |
-| Configuration → **Remote access** (Host, Pair a device, Paired devices, Tailnet) | This machine's server as a pairing host: on/off, listen address and port, the address devices reach, a one-time code as QR and link, the device asking to pair with the code it shows and Confirm or Deny, paired devices with Revoke; with `--tailnet`, the tailnet address as a QR. The app sends the setting to its server and shows what the server answers; the server keeps listening after the app quits. A **Host** chip in the title bar while it listens. |
+| Configuration → **Remote access** → Machines (first on the page) | The other machines, and This machine with how its own server stands (its sessions are under Workspaces). One **Add a machine** field takes a pairing link (`gentle-shell://pair…`), an SSH address (`ssh://user@host`, `user@host`) or a tailnet one (`tailscale://host`, `ts://host`), told apart by `gentle_core::remote_machines::NewMachine`; **This computer's name there** shows only while it holds a pairing link. **Add** (or Enter) adds it; rename, remove. While a pairing link is added, the code the other machine's owner confirms shows here. The last add's result shows under the field. |
+| Configuration → **Remote access** → Share this machine (Host, Pair a device, Paired devices, Tailnet) | This machine's server as a pairing host: on/off, listen address and port, the address devices reach, a one-time code as QR and link, the device asking to pair with the code it shows and Confirm or Deny, paired devices with Revoke; with `--tailnet`, the tailnet address as a QR. The app sends the setting to its server and shows what the server answers; the server keeps listening after the app quits. A **Host** chip in the title bar while it listens. |
 
 A remote tab is conversation-only: Files, Git, Terminal and Browser read this computer, so they say so instead of showing the wrong machine. Providers still reads this computer's sign-ins; the models the picker lists are the remote agent's.
 
@@ -244,7 +244,7 @@ gentle-shell-server status                  # lists its sessions
 
 Windows: `irm https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell-gpui/main/packaging/server/install.ps1 | iex`. Gentle Shell and its sign-ins must be set up on that machine: the server starts agents the way the app does (`$GENTLE_SHELL_BIN`, the self-contained install, else `gentle-shell` on the login PATH).
 
-Then in the app: Configuration → Remote access → Machines → **Server address** → `ssh://user@host` or `tailscale://host` → **Add server**.
+Then in the app: Configuration → Remote access → Machines → **Add a machine** → `ssh://user@host` or `tailscale://host` → **Add**.
 
 After updating the server to a version with new messages, restart it there: `gentle-shell-server install` restarts the service. It brings its sessions back with their conversations; what was running in them at that moment is interrupted.
 

@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use gentle_core::remote_machines::{self, Machine as Saved, ServerAddress};
+use gentle_core::remote_machines::{self, Machine as Saved, NewMachine, ServerAddress};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
@@ -92,13 +92,6 @@ pub struct Machine {
     _follow: Task<()>,
 }
 
-/// Where a machine is added from: its pairing link, or its server address.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AddVia {
-    Link,
-    Server,
-}
-
 pub(super) struct Machines {
     /// `<app data dir>/remote`; `None` when the system has no data dir.
     dir: Option<PathBuf>,
@@ -107,11 +100,9 @@ pub(super) struct Machines {
     pub(super) error: Option<String>,
     pub(super) adding: bool,
     pub(super) add_error: Option<String>,
-    /// Which form the last add came from: its outcome shows under it.
-    pub(super) add_via: AddVia,
     /// What the last add that worked did, said in words.
     pub(super) added: Option<String>,
-    /// Counts adds that worked, so a form can clear its field once.
+    /// Counts adds that worked, so the form can clear its field once.
     pub(super) adds: u64,
     /// The code this computer shows while the machine being added from a
     /// link waits for its owner to confirm it.
@@ -133,7 +124,6 @@ impl Machines {
             error: None,
             adding: false,
             add_error: None,
-            add_via: AddVia::Link,
             added: None,
             adds: 0,
             confirming: None,
@@ -815,17 +805,36 @@ pub(super) fn failure(error: &anyhow::Error, target: &Saved, pairing: bool) -> S
     ))
 }
 
-/// Pair with the machine whose pairing link is `link`, this computer named
-/// `device` there, and save it. A machine paired again keeps its name.
-pub fn add(link: &str, device: &str, cx: &mut App) {
+/// Add the machine `text` names, as Add a machine's field holds it: pair
+/// with it when it is a pairing link, this computer named `device` there;
+/// reach its server when it is an SSH or tailnet address. Why not, when it
+/// is neither.
+pub fn add(text: &str, device: &str, cx: &mut App) {
     if !cx.has_global::<Remote>() {
         return;
     }
+    match NewMachine::parse(text) {
+        Ok(NewMachine::PairingLink) => pair(text, device, cx),
+        Ok(NewMachine::Server(address)) => add_server(&address, cx),
+        Err(why) => {
+            let machines = &mut cx.global_mut::<Remote>().machines;
+            if machines.adding {
+                return;
+            }
+            machines.added = None;
+            machines.add_error = Some(why.to_string());
+            cx.refresh_windows();
+        }
+    }
+}
+
+/// Pair with the machine whose pairing link is `link`, this computer named
+/// `device` there, and save it. A machine paired again keeps its name.
+fn pair(link: &str, device: &str, cx: &mut App) {
     let machines = &mut cx.global_mut::<Remote>().machines;
     if machines.adding {
         return;
     }
-    machines.add_via = AddVia::Link;
     machines.added = None;
     let checked = PairingLink::parse(link.trim())
         .map_err(|_| BAD_LINK.to_string())
@@ -882,23 +891,15 @@ pub fn add(link: &str, device: &str, cx: &mut App) {
 
 /// Add the machine at `address` (SSH, or `tailscale://`), which runs
 /// `gentle-shell-server`, once this computer reaches it.
-pub fn add_server(address: &str, cx: &mut App) {
-    if !cx.has_global::<Remote>() {
-        return;
-    }
+fn add_server(address: &ServerAddress, cx: &mut App) {
     let machines = &mut cx.global_mut::<Remote>().machines;
     if machines.adding {
         return;
     }
-    machines.add_via = AddVia::Server;
     machines.added = None;
-    let checked = ServerAddress::parse(address)
-        .map_err(|_| {
-            "Enter an SSH address like ssh://user@host, or a tailnet one like \
-             tailscale://build-box."
-                .to_string()
-        })
-        .and_then(|address| Ok((address.machine(), machines.identity()?)));
+    let checked = machines
+        .identity()
+        .map(|identity| (address.machine(), identity));
     let (new, identity) = match checked {
         Ok(checked) => checked,
         Err(error) => {

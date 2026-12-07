@@ -1,10 +1,13 @@
-//! Remote access: this machine as a host (on or off, where it listens and
-//! the address other machines reach it by), its pairing code, the device
-//! asking to pair and its paired devices; its tailnet address as a QR; and
-//! the other machines this computer reaches. Listening, pairing, revoking
-//! and keeping machines connected are `features::remote`'s.
+//! Remote access: the machines this computer reaches, added from one field
+//! (a pairing link, or a server's SSH or tailnet address); then sharing
+//! this machine: as a host (on or off, where it listens and the address
+//! other machines reach it by), its pairing code, the device asking to pair
+//! and its paired devices, and its tailnet address as a QR. Listening,
+//! pairing, revoking and keeping machines connected are
+//! `features::remote`'s.
 
 use gentle_core::remote_host::{RemoteHost, parse_listen, parse_port, parse_reach};
+use gentle_core::remote_machines::NewMachine;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -14,7 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::SettingsView;
-use super::layout::{control, section};
+use super::layout::{control, field, section, stacked};
 use crate::features::remote;
 use crate::shared::{language, qr, ui};
 
@@ -79,18 +82,17 @@ pub(super) struct RemoteUi {
     inputs: [Entity<InputState>; Field::ALL.len()],
     /// Why the text in each field was refused; the setting kept its value.
     refused: [Option<&'static str>; Field::ALL.len()],
-    /// A machine's pairing link, pasted.
-    machine_link: Entity<InputState>,
-    /// The name this computer goes by on the machines it pairs with.
+    /// Add a machine: a pairing link, or a server's SSH or tailnet address.
+    machine_add: Entity<InputState>,
+    /// The name this computer goes by on the machines it pairs with; asked
+    /// for only while `machine_add` holds a pairing link.
     machine_device: Entity<InputState>,
     /// The new name of the machine being renamed, whose key is `renaming`.
     machine_name: Entity<InputState>,
     renaming: Option<String>,
     /// Why the name typed was refused.
     name_refused: Option<&'static str>,
-    /// An SSH or tailnet address of a machine running `gentle-shell-server`.
-    machine_server: Entity<InputState>,
-    /// The add count last seen: a newer one clears the field it came from.
+    /// The add count last seen: a newer one clears `machine_add`.
     seen_adds: u64,
     _inputs: Vec<Subscription>,
 }
@@ -118,8 +120,12 @@ impl RemoteUi {
                 })
             })
             .collect();
-        let machine_link =
-            cx.new(|cx| InputState::new(window, cx).placeholder("gentle-shell://pair?v=1&host=…"));
+        let machine_add = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(language::text(
+                cx,
+                "settings.remote.machines.add_placeholder",
+            ))
+        });
         let host_name = sysinfo::System::host_name().unwrap_or_default();
         let machine_device = cx.new(|cx| {
             let mut state = InputState::new(window, cx);
@@ -127,26 +133,15 @@ impl RemoteUi {
             state
         });
         let machine_name = cx.new(|cx| InputState::new(window, cx));
-        let machine_server = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(language::text(
-                cx,
-                "settings.remote.machines.server_placeholder",
-            ))
-        });
-        subscriptions.push(
-            cx.subscribe(&machine_server, |this, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.add_server_machine(cx);
-                }
-            }),
-        );
-        subscriptions.push(
-            cx.subscribe(&machine_link, |this, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.add_machine(cx);
-                }
-            }),
-        );
+        subscriptions.push(cx.subscribe(
+            &machine_add,
+            |this, _, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { .. } => this.add_machine(cx),
+                // This computer's name shows while the text is a link.
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        ));
         subscriptions.push(
             cx.subscribe(&machine_name, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
@@ -162,12 +157,11 @@ impl RemoteUi {
         Self {
             inputs,
             refused: [None; Field::ALL.len()],
-            machine_link,
+            machine_add,
             machine_device,
             machine_name,
             renaming: None,
             name_refused: None,
-            machine_server,
             seen_adds: remote::get(cx).map_or(0, |state| state.adds()),
             _inputs: subscriptions,
         }
@@ -180,21 +174,18 @@ impl SettingsView {
         self.navigate_to(super::navigation::SettingsPage::RemoteAccess, cx);
     }
 
-    /// A machine added: empty the field it was added from.
+    /// A machine added: empty Add a machine.
     fn clear_added_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = remote::get(cx) else {
+        let Some(adds) = remote::get(cx).map(|state| state.adds()) else {
             return;
         };
-        let (adds, via) = (state.adds(), state.add_via());
         if adds == self.remote.seen_adds {
             return;
         }
         self.remote.seen_adds = adds;
-        let field = match via {
-            remote::AddVia::Link => &self.remote.machine_link,
-            remote::AddVia::Server => &self.remote.machine_server,
-        };
-        field.update(cx, |state, cx| state.set_value("", window, cx));
+        self.remote
+            .machine_add
+            .update(cx, |state, cx| state.set_value("", window, cx));
         cx.notify();
     }
 
@@ -292,22 +283,21 @@ impl SettingsView {
         )
     }
 
-    fn remote_field(&self, field: Field, cx: &App) -> Div {
-        let refused = self.remote.refused[field.index()];
-        control(
-            language::text(cx, field.label()),
-            false,
+    /// A field over the page's width (in a row of its own, an input
+    /// shrinks to nothing), its refusal under it.
+    fn remote_field(&self, which: Field, cx: &App) -> Div {
+        let refused = self.remote.refused[which.index()];
+        stacked(
+            language::text(cx, which.label()),
+            None,
             v_flex()
-                .flex_1()
-                .min_w_0()
                 .gap_1()
-                .child(
-                    ui::field().w_full().h(rems(30. / 16.)).child(
-                        Input::new(&self.remote.inputs[field.index()])
-                            .appearance(false)
-                            .small(),
-                    ),
-                )
+                .child(field(
+                    Input::new(&self.remote.inputs[which.index()])
+                        .appearance(false)
+                        .small(),
+                    refused.is_some(),
+                ))
                 .children(
                     refused.map(|reason| div().text_xs().text_color(ui::danger()).child(reason)),
                 ),
@@ -559,18 +549,12 @@ impl SettingsView {
 }
 
 impl SettingsView {
-    /// Pair with the machine whose link was pasted.
+    /// Add the machine typed in Add a machine: pair with it from its link,
+    /// or reach it at its server's address.
     fn add_machine(&mut self, cx: &mut Context<Self>) {
-        let link = self.remote.machine_link.read(cx).value().to_string();
+        let text = self.remote.machine_add.read(cx).value().to_string();
         let device = self.remote.machine_device.read(cx).value().to_string();
-        remote::add_machine(&link, &device, cx);
-        cx.notify();
-    }
-
-    /// Add the server whose SSH or tailnet address was typed.
-    fn add_server_machine(&mut self, cx: &mut Context<Self>) {
-        let address = self.remote.machine_server.read(cx).value().to_string();
-        remote::add_server(&address, cx);
+        remote::add_machine(&text, &device, cx);
         cx.notify();
     }
 
@@ -615,7 +599,6 @@ impl SettingsView {
             })
             .collect();
         let adding = state.adding_machine();
-        let via = state.add_via();
         // While the other machine's owner confirms this computer.
         let confirming = state.confirming().map(|code| {
             status_line(
@@ -624,7 +607,7 @@ impl SettingsView {
                 language::text(cx, "settings.remote.machines.confirming").replace("{}", code),
             )
         });
-        // The last add's outcome, under the form it came from.
+        // The last add's outcome, under the field.
         let outcome = state
             .add_machine_error()
             .map(|error| status_line(IconName::CircleAlert, ui::danger(), error.to_string()))
@@ -633,23 +616,75 @@ impl SettingsView {
                     status_line(IconName::CircleCheck, ui::success(), added.to_string())
                 })
             });
-        let (link_outcome, server_outcome) = match via {
-            remote::AddVia::Link => (outcome, None),
-            remote::AddVia::Server => (None, outcome),
-        };
         let list_error = state.machines_error().map(str::to_string);
+        // This machine shows how its server stands only: its sessions list
+        // under Workspaces in the sidebar, where new ones start too.
         let rows: Vec<Div> = machines
             .iter()
             .enumerate()
             .map(|(ix, (saved, connection, sessions, open_error))| {
                 v_flex()
                     .child(self.machine_row(ix, saved, connection, cx))
-                    .children(self.new_session_row(ix, saved, open_error.as_deref(), cx))
-                    .children(sessions.iter().enumerate().map(|(n, (id, title, status))| {
-                        session_row((ix, n), saved, id, title, status.as_ref(), cx)
-                    }))
+                    .when(!saved.is_this_machine(), |rows| {
+                        rows.children(self.new_session_row(ix, saved, open_error.as_deref(), cx))
+                            .children(sessions.iter().enumerate().map(
+                                |(n, (id, title, status))| {
+                                    session_row((ix, n), saved, id, title, status.as_ref(), cx)
+                                },
+                            ))
+                    })
             })
             .collect();
+        // This computer's name there matters only when pairing.
+        let pairing = matches!(
+            NewMachine::parse(&self.remote.machine_add.read(cx).value()),
+            Ok(NewMachine::PairingLink)
+        );
+        let add = v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div().flex_1().min_w_0().child(field(
+                            Input::new(&self.remote.machine_add)
+                                .appearance(false)
+                                .small(),
+                            false,
+                        )),
+                    )
+                    .child(
+                        Button::new("remote-add-machine")
+                            .ghost()
+                            .small()
+                            .flex_none()
+                            .icon(Icon::new(IconName::Plus))
+                            .label(language::text(cx, "settings.remote.machines.add"))
+                            .loading(adding)
+                            .disabled(adding)
+                            .on_click(cx.listener(|this, _, _, cx| this.add_machine(cx))),
+                    ),
+            )
+            .when(pairing, |add| {
+                add.child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(ui::muted())
+                                .child(language::text(cx, "settings.remote.machines.device")),
+                        )
+                        .child(field(
+                            Input::new(&self.remote.machine_device)
+                                .appearance(false)
+                                .small(),
+                            false,
+                        )),
+                )
+            })
+            .children(confirming)
+            .children(outcome);
         section
             .child(
                 div()
@@ -661,45 +696,11 @@ impl SettingsView {
                 list_error.map(|error| status_line(IconName::CircleAlert, ui::danger(), error)),
             )
             .children(rows)
-            .child(self.machine_input(
-                language::text(cx, "settings.remote.machines.link"),
-                &self.remote.machine_link,
+            .child(stacked(
+                language::text(cx, "settings.remote.machines.add_title"),
+                None,
+                add,
             ))
-            .child(self.machine_input(
-                language::text(cx, "settings.remote.machines.device"),
-                &self.remote.machine_device,
-            ))
-            .child(
-                h_flex().pt_2().child(
-                    Button::new("remote-add-machine")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::Plus))
-                        .label(language::text(cx, "settings.remote.machines.add"))
-                        .loading(adding && via == remote::AddVia::Link)
-                        .disabled(adding)
-                        .on_click(cx.listener(|this, _, _, cx| this.add_machine(cx))),
-                ),
-            )
-            .children(confirming)
-            .children(link_outcome)
-            .child(self.machine_input(
-                language::text(cx, "settings.remote.machines.server"),
-                &self.remote.machine_server,
-            ))
-            .child(
-                h_flex().pt_2().child(
-                    Button::new("remote-add-server")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::Plus))
-                        .label(language::text(cx, "settings.remote.machines.add_server"))
-                        .loading(adding && via == remote::AddVia::Server)
-                        .disabled(adding)
-                        .on_click(cx.listener(|this, _, _, cx| this.add_server_machine(cx))),
-                ),
-            )
-            .children(server_outcome)
     }
 
     /// Under a machine: New session, which opens the folder explorer on that
@@ -736,18 +737,6 @@ impl SettingsView {
                 .text_color(ui::danger())
                 .child(why.to_string())
         })))
-    }
-
-    fn machine_input(&self, label: String, input: &Entity<InputState>) -> Div {
-        control(
-            label,
-            false,
-            ui::field()
-                .flex_1()
-                .min_w_0()
-                .h(rems(30. / 16.))
-                .child(Input::new(input).appearance(false).small()),
-        )
     }
 
     /// One machine: its name (or the field renaming it), where it is and how

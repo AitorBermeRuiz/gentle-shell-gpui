@@ -1,5 +1,6 @@
-//! Machines this computer reaches: added from a pairing link, saved, kept
-//! connected, renamed and removed. The other machine is a host in this test
+//! Machines this computer reaches: added from Add a machine's one field (a
+//! pairing link or a server's address), saved, kept connected, renamed and
+//! removed. The other machine is a host in this test
 //! process, over 127.0.0.1.
 
 use std::net::Ipv4Addr;
@@ -11,9 +12,7 @@ use gpui_kit::TestAppContext;
 use pi_rpc::remote::{CODE_LIFETIME, Connection, Host, Identity, Listener, PairingLink};
 use serde_json::json;
 
-use super::super::{
-    MachineState, Remote, add_machine, add_server, get, remove_machine, rename_machine,
-};
+use super::super::{MachineState, Remote, add_machine, get, remove_machine, rename_machine};
 use super::{Scratch, free_port};
 
 /// Another machine hosting, with its own identity and devices.
@@ -234,7 +233,7 @@ fn this_computer_shows_the_code_the_other_machines_owner_confirms(cx: &mut TestA
 fn a_bad_link_is_refused_in_plain_words_and_nothing_is_saved(cx: &mut TestAppContext) {
     let scratch = Scratch::new("machines-bad-link");
     start(&scratch, cx);
-    cx.update(|cx| add_machine("https://example.com/pair?code=x", "laptop", cx));
+    cx.update(|cx| add_machine("gentle-shell://pair?code=x", "laptop", cx));
     assert_eq!(
         add_error(cx).as_deref(),
         Some(
@@ -446,8 +445,9 @@ fn adding_a_server_already_listed_says_so_and_keeps_one(cx: &mut TestAppContext)
     start(&scratch, cx);
     let before = cx.update(|cx| get(cx).unwrap().adds());
 
-    // The same server, its default port spelled out this time.
-    cx.update(|cx| add_server("tailscale://build-box:47471", cx));
+    // The same server, its default port spelled out this time, in the
+    // field a pairing link also goes in.
+    cx.update(|cx| add_machine("tailscale://build-box:47471", "laptop", cx));
     cx.update(|cx| {
         let remote = get(cx).unwrap();
         assert!(!remote.adding_machine());
@@ -460,4 +460,71 @@ fn adding_a_server_already_listed_says_so_and_keeps_one(cx: &mut TestAppContext)
         assert_eq!(remote.machines().len(), 1);
     });
     assert_eq!(saved(&scratch), vec![listed]);
+}
+
+const ENTER: &str = "Paste a machine's pairing link, or enter its SSH address (user@host) \
+                     or tailnet address (tailscale://host).";
+
+#[gpui_kit::test]
+fn the_add_field_refuses_empty_or_garbage_text_and_saves_nothing(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("machines-garbage");
+    start(&scratch, cx);
+    let before = cx.update(|cx| get(cx).unwrap().adds());
+    for text in ["", "  ", "hello world", "https://example.com/pair?code=x"] {
+        cx.update(|cx| add_machine(text, "laptop", cx));
+        cx.update(|cx| {
+            let remote = get(cx).unwrap();
+            assert!(!remote.adding_machine(), "{text:?}");
+            assert_eq!(remote.add_machine_error(), Some(ENTER), "{text:?}");
+            assert_eq!(remote.added_machine(), None, "{text:?}");
+            assert_eq!(remote.adds(), before, "{text:?}");
+            assert!(remote.machines().is_empty(), "{text:?}");
+        });
+    }
+    assert!(saved(&scratch).is_empty());
+}
+
+/// The field has one outcome line: the last add's, whichever kind it was.
+#[gpui_kit::test]
+fn the_last_add_replaces_the_outcome_before_it(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("machines-one-outcome");
+    let listed = gentle_core::remote_machines::ServerAddress::parse("tailscale://build-box")
+        .unwrap()
+        .machine();
+    std::fs::create_dir_all(scratch.0.join("remote")).unwrap();
+    std::fs::write(
+        scratch.0.join("remote/machines.json"),
+        remote_machines::to_text(std::slice::from_ref(&listed)),
+    )
+    .unwrap();
+    start(&scratch, cx);
+    let outcome = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let remote = get(cx).unwrap();
+            (
+                remote.add_machine_error().map(str::to_string),
+                remote.added_machine().map(str::to_string),
+            )
+        })
+    };
+
+    cx.update(|cx| add_machine("ts://build-box", "laptop", cx));
+    let added = Some("build-box is already in your machines.".to_string());
+    assert_eq!(outcome(cx), (None, added.clone()));
+    cx.update(|cx| add_machine("gentle-shell://pair?code=x", "laptop", cx));
+    assert_eq!(
+        outcome(cx),
+        (
+            Some(
+                "That isn't a pairing link. Copy the whole link the other machine shows, \
+                 starting with gentle-shell://pair."
+                    .to_string()
+            ),
+            None
+        )
+    );
+    cx.update(|cx| add_machine("tailscale://build-box:47471", "laptop", cx));
+    assert_eq!(outcome(cx), (None, added));
+    cx.update(|cx| add_machine("", "laptop", cx));
+    assert_eq!(outcome(cx), (Some(ENTER.to_string()), None));
 }

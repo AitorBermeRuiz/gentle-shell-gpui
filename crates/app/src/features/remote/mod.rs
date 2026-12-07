@@ -34,9 +34,9 @@ mod tests;
 
 pub use gentle_core::remote_machines::Machine as SavedMachine;
 pub use machines::{
-    AddVia, Machine, State as MachineState, add as add_machine, add_server, browse,
-    close as close_session, follow, open_session, opening as opening_session,
-    remove as remove_machine, rename as rename_machine, serves, start_here, this_machine,
+    Machine, State as MachineState, add as add_machine, browse, close as close_session, follow,
+    open_session, opening as opening_session, remove as remove_machine, rename as rename_machine,
+    serves, start_here, this_machine,
 };
 #[cfg(all(test, unix))]
 pub(crate) use machines::{serve_this_machine, set_this_machine};
@@ -305,11 +305,6 @@ impl Remote {
     /// Why the last machine could not be added.
     pub fn add_machine_error(&self) -> Option<&str> {
         self.machines.add_error.as_deref()
-    }
-
-    /// Which form the last add came from.
-    pub fn add_via(&self) -> AddVia {
-        self.machines.add_via
     }
 
     /// What the last add that worked did.
