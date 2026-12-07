@@ -4,7 +4,7 @@ How Gentle Shell Desktop runs agents in a `gentle-shell-server` that outlives th
 
 ## This computer's agents
 
-Like Rex, one server per account owns the agents, and the app is only a client: a local agent tab asks this computer's server to start its agent (`open`) and follows it (`attach`). The server finds `gentle-shell` itself and adds only what the tab gives it: variables from a fixed list (`relay::LAUNCH_ENV`: the Agent UI mode, where design pages open, the canvas, the app's instance record; never others such as `NODE_OPTIONS`), and the app's instructions, Pi extensions and toolchain folders, which only a client on this machine may send. Quitting or closing the window doesn't stop it; the next app start reattaches each saved tab to the same session. This machine's sessions list under Workspaces, each once: as its tab, or, with no tab, detached under the workspace whose folder holds its own; Machines lists only the other machines and isn't shown when there are none.
+One server per account owns the agents, and the app is only a client: a local agent tab asks this computer's server to start its agent (`open`) and follows it (`attach`). The server finds `gentle-shell` itself and adds only what the tab gives it: variables from a fixed list (`relay::LAUNCH_ENV`: the Agent UI mode, where design pages open, the canvas, the app's instance record; never others such as `NODE_OPTIONS`), and the app's instructions, Pi extensions and toolchain folders, which only a client on this machine may send. Quitting or closing the window doesn't stop it; the next app start reattaches each saved tab to the same session. Closing a tab ends its agent: the server keeps it running hidden for 5 minutes first, so ⇧⌘T brings it back as it was. This machine's sessions list under Workspaces, each once: as its tab, or, with no tab (left running in background), detached under the workspace whose folder holds its own; Machines lists only the other machines and isn't shown when there are none.
 
 ```mermaid
 sequenceDiagram
@@ -22,12 +22,14 @@ sequenceDiagram
   Tab->>Server: attach → snapshot, events
   Note over Tab,Server: Restart on a stopped tab whose session is still listed and not failed: attach again (fresh snapshot)
   Note over Tab,Server: /reload, a folder change, Restart of a failed session: restart {session, launch, resume}
+  Note over Tab,Server: Tab closed: close {session, undo: 300}; hidden, it stops in 5 min unless ⇧⌘T attaches again
   Note over App,Agent: App quits: detach; the agent keeps running
 ```
 
 - **Files, Git, Terminal and Browser** stay: the folder is on this computer. Only other machines' tabs are conversation-only.
 - **Agent UI** events go through the server tagged per attachment (`reply`), like the Desktop channel: only the client that sent one gets its outcome.
-- **Closing a tab** detaches; the agent goes on and lists as a detached session under the workspace whose folder holds its own (`gentle_core::remote_machines::place_sessions`; the deepest when workspaces nest), or, in no workspace's folder, under **Other folders** after the workspaces. Opening it gives a local tab attached to it again, in that workspace (one in no workspace's folder adds the workspace of its folder), and its × stops it. Quitting says how many agents keep working there, and that closing their tabs leaves them there to stop.
+- **Closing a tab** (×, ⌘W, the tab menu's Close) ends its agent without asking, even mid-turn: the server keeps it running, hidden from every list, for 5 minutes (`close` with `undo`), and ⇧⌘T reopens the tab on the same session, its conversation and work as they were. After that, ⇧⌘T resumes the conversation in a new agent, as for any ended session. A server whose `hello` doesn't say `"closeUndo": true` (one from before this) would stop the agent at once, so it gets no `close`: closing the tab only detaches, and the session lists detached.
+- **Leave running in background** (the tab's menu) detaches instead: the agent goes on and lists as a detached session under the workspace whose folder holds its own (`gentle_core::remote_machines::place_sessions`; the deepest when workspaces nest), or, in no workspace's folder, under **Other folders** after the workspaces. Opening it gives a local tab attached to it again, in that workspace (one in no workspace's folder adds the workspace of its folder), and its × stops it at once. Deleting a workspace leaves its tabs' agents running the same way. Quitting (⌘Q, or closing the window) closes nothing: it says how many agents keep working there, and that closing their tabs stops them.
 - **Without the server** a local tab runs no agent: never inside the app. With the server off, opening the app starts it (the `stdio` bridge starts it when none runs). When it can't be reached (none beside the app nor on the PATH, it doesn't answer within 15 s, or it refuses to start the agent) the tab shows why, with **Try again**, which asks the server again (`gentle_core::remote_machines::local_agent_error`). A missing server says how to get it: reinstall or update the app, whose installers put it beside the app; a development build names `cargo build -p gentle-shell-server`.
 - **Versions:** an app newer than the running server stops it (its sessions come back, restored) and starts its own. The installers and the updater put the server beside the app.
 - **WSL and containers** (the `wsl` and command backends) still run their agents from the app for now. Where they are headed: a WSL distro or a container is just another machine, reached by the same transport as SSH with another prefix (`wsl.exe -d <distro> -- gentle-shell-server stdio`, `docker exec -i <container> gentle-shell-server stdio`), listed under Machines with its own server inside, which outlives the app like any other host. Nothing here should assume a machine is reached only by SSH or Tailscale.
@@ -110,7 +112,7 @@ sequenceDiagram
   SSH->>Bridge: runs it as that account
   Bridge->>Server: connects to server.sock (starts the server if none answers)
   App->>Server: {"type":"hello","version":1}
-  Server-->>App: {"type":"hello","version":1,"server":"0.1.30"}
+  Server-->>App: {"type":"hello","version":1,"server":"0.1.30","closeUndo":true}
   App->>Server: {"type":"list"}
   Server-->>App: {"type":"sessions","sessions":[…]}
 ```
@@ -141,7 +143,7 @@ Like `rex server tailscale pair`, the server's machine shows its tailnet address
 
 ## Sessions
 
-A session is one agent: a `gentle-shell --mode rpc` the server started. A tab on this computer *follows* it: closing the tab detaches and leaves the agent running.
+A session is one agent: a `gentle-shell --mode rpc` the server started. A tab on this computer *follows* it: closing the tab ends its agent after a 5-minute undo window (⇧⌘T brings it back); **Leave running in background** only detaches. A paired machine's tab only detaches: the `hello` its pairing host answers doesn't say `"closeUndo": true`.
 
 ```mermaid
 sequenceDiagram
@@ -162,12 +164,14 @@ sequenceDiagram
     Agent-->>Host: response
     Host-->>Tab: {"type":"response","id":"d-3",…}
   end
-  Tab->>Host: detach (tab closed): the agent keeps running
-  Tab->>Host: {"type":"close","session":"19a…-7"} (× in the sidebar): the agent stops
+  Tab->>Host: {"type":"close","session":"19a…-7","undo":300} (tab closed): hidden, the agent runs on for 5 min
+  Tab->>Host: detach
+  Tab->>Host: attach (⇧⌘T within the 5 min): the close is undone
+  Tab->>Host: {"type":"close","session":"19a…-7"} (× of a detached row): the agent stops
 ```
 
 - **Open.** The server starts an agent in the folder.
-- **Close.** The server stops the agent.
+- **Close.** The server stops the agent; with `undo` (seconds, at most 600), it first keeps it running that long, listed `closed` (no client shows it) and no longer saved for a restart, and an `attach` meanwhile undoes the close. While another client is attached to it, a close with `undo` only detaches the closing client (answered `detached`): the agent runs on for the other.
 - **Ids.** A session id is 64 random bits in hex and survives restarts. It is never reused, so a tab still following a session that is gone gets "there is no such session" and never picks up another session.
 - **Restarts.** A server saves its sessions (folder, title, conversation file) and starts them again when it starts: same id, the conversation resumed, marked "restored" until the agent runs again. What was running at the restart, and its open questions, are lost; tabs following the session reattach to it.
 - **Answers.** A question (confirm, select, input) goes to every client; the first fitting answer wins, from any client, and everyone sees it resolved.
@@ -219,7 +223,8 @@ sequenceDiagram
 
 | Place | What it shows |
 | --- | --- |
-| Sidebar → **Workspaces** | This machine's sessions: each open tab with its agent's state (a spinner while it works, an amber dot while it waits for you, a red one once it stopped failing), then the sessions with no tab, detached; **Other folders** holds the detached ones in no workspace's folder. A detached session opens as a tab attached to it; its **×** stops it. |
+| Sidebar → **Workspaces** | This machine's sessions: each open tab with its agent's state (a spinner while it works, an amber dot while it waits for you, a red one once it stopped failing), then the sessions left running in background with no tab, detached; **Other folders** holds the detached ones in no workspace's folder. A detached session opens as a tab attached to it; its **×** stops it. |
+| Tab menu (right click) → **Leave running in background** | On a tab whose agent a server runs: closes the tab and leaves the agent running, detached. |
 | Sidebar → **Machines** (under Workspaces, only with another machine) | Each other machine with its connection dot (green connected, amber unreachable, red refused, a spinner while connecting) and session count. A click selects the machine; **+** browses its folders to start a session; each session opens or shows its tab, and its **×** ends it there. |
 | Palette (⌘K) → **Workspaces** | The same machines and sessions, and **New session on …**. In **All**, once something is typed. |
 | Palette (⌘K) → **Tabs** | This machine's detached sessions too, after the tabs, marked detached: choosing one opens it. |

@@ -35,11 +35,11 @@ mod tests;
 pub use gentle_core::remote_machines::Machine as SavedMachine;
 pub use machines::{
     Machine, State as MachineState, add as add_machine, browse, close as close_session, follow,
-    open_session, opening as opening_session, remove as remove_machine, rename as rename_machine,
-    serves, start_here, this_machine,
+    is_server, open_session, opening as opening_session, remove as remove_machine,
+    rename as rename_machine, serves, start_here, this_machine,
 };
 #[cfg(all(test, unix))]
-pub(crate) use machines::{serve_this_machine, set_this_machine};
+pub(crate) use machines::{serve_machine, serve_this_machine, set_this_machine};
 
 /// One of a machine's sessions, as a tab follows it.
 #[derive(Clone, Debug, PartialEq, Eq)]

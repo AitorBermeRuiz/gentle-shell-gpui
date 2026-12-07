@@ -78,17 +78,16 @@ impl Running {
             sentences.push("Conversations stay on disk.".to_string());
         }
         if self.continuing > 0 {
-            // Closing a tab only detaches: its session then lists detached
-            // under its workspace, whose × stops it.
+            // Closing a tab ends its agent: its server keeps it a few
+            // minutes first, so reopening the tab brings it back.
             sentences.push(if self.continuing == 1 {
                 "1 agent keeps working on this computer after you quit. To stop it, close its \
-                 tab: it stays in the sidebar under its workspace, where × stops it."
+                 tab."
                     .to_string()
             } else {
                 format!(
                     "{} agents keep working on this computer after you quit. To stop them, \
-                     close their tabs: they stay in the sidebar under their workspaces, where \
-                     × stops them.",
+                     close their tabs.",
                     self.continuing
                 )
             });
@@ -169,7 +168,7 @@ mod tests {
             going_on.warning().as_deref(),
             Some(
                 "2 agents keep working on this computer after you quit. To stop them, close \
-                 their tabs: they stay in the sidebar under their workspaces, where × stops them."
+                 their tabs."
             )
         );
         let both = Running {
@@ -182,8 +181,7 @@ mod tests {
             both.warning().as_deref(),
             Some(
                 "Quitting stops 1 command running in a terminal. 1 agent keeps working on \
-                 this computer after you quit. To stop it, close its tab: it stays in the \
-                 sidebar under its workspace, where × stops it."
+                 this computer after you quit. To stop it, close its tab."
             )
         );
     }

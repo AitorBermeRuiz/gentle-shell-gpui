@@ -14,6 +14,7 @@ use super::connection::Stream;
 use super::plain::greet;
 use super::{Connection, Unreachable};
 use anyhow::{Context as _, Result, anyhow, bail};
+use serde_json::Value;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs as _};
 use std::time::{Duration, Instant};
 
@@ -36,8 +37,8 @@ pub fn is_tailnet(ip: IpAddr) -> bool {
 }
 
 /// Connect to the server at `host` (a MagicDNS name or a tailnet address)
-/// on `port`.
-pub fn connect(host: &str, port: u16) -> Result<Connection> {
+/// on `port`, with the server's `hello`.
+pub fn connect(host: &str, port: u16) -> Result<(Connection, Value)> {
     let deadline = Instant::now() + DEADLINE;
     let resolved: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
@@ -68,7 +69,7 @@ pub fn connect(host: &str, port: u16) -> Result<Connection> {
     let connection = Connection::plain(Stream::Tcp(socket), format!("tailscale://{host}:{port}"))?;
     let left = deadline.saturating_duration_since(Instant::now());
     match greet(&connection, left)? {
-        Some(_) => Ok(connection),
+        Some(hello) => Ok((connection, hello)),
         None => Err(anyhow!(
             "{host}:{port} answered, but not as a gentle-shell-server"
         )),

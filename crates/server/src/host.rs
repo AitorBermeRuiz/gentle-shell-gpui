@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
@@ -245,6 +245,11 @@ struct Session {
     ended: Option<String>,
     /// A client closed it, so its agent's exit is no failure.
     closing: bool,
+    /// A client closed it with an undo window: its agent runs on, listed
+    /// `closed` and not saved, until the close is undone by an attach or
+    /// its window ends ([`Server::close_later`]). Dropping it (an undo, a
+    /// newer close, the session gone) ends that close's timer at once.
+    closed: Option<mpsc::Sender<()>>,
     /// What the list last said it was doing, and since when (Unix ms).
     activity: Activity,
     since: u64,
@@ -376,6 +381,7 @@ impl State {
                 since: Some(s.since),
                 error: s.ended.clone(),
                 restored: s.restored,
+                closed: s.closed.is_some(),
             })
             .collect();
         wire::sessions(&list)
@@ -417,9 +423,11 @@ impl State {
         if self.stopping {
             return;
         }
+        // One closed and waiting to stop doesn't come back after a restart.
         let list: Vec<Saved> = self
             .sessions
             .iter()
+            .filter(|s| s.closed.is_none())
             .map(|s| Saved {
                 id: s.id.clone(),
                 title: s.title.clone(),
@@ -589,6 +597,8 @@ impl Server {
         }
         let mut hello = plain::hello();
         hello["server"] = json!(crate::VERSION);
+        // `close` with `undo` keeps the agent that long (plain::closes_with_undo).
+        hello["closeUndo"] = json!(true);
         if connection.send(&hello).is_err() {
             return;
         }
@@ -846,14 +856,31 @@ impl Server {
                 let (path, entries) = browse(&path)?;
                 Ok(Some(wire::folder(&id, &path, &entries)))
             }
-            DeviceMessage::Close { session } => {
+            DeviceMessage::Close { session, undo } => {
                 let mut state = self.state.lock().unwrap();
+                // Another client still follows it: a close it could undo
+                // only lets go of this client, as a detach.
+                let followed = state.clients.iter().any(|client| {
+                    client.number != number && client.attached.iter().any(|a| a.session == session)
+                });
                 let found = state.session(&session).ok_or(NO_SESSION)?;
                 if found.ended.is_some() {
                     // Its agent is gone already: closing only unlists it.
                     state.sessions.retain(|s| s.id != session);
                     state.persist(&self.saved_path());
                     state.announce();
+                } else if undo.is_some() && followed {
+                    drop(state);
+                    return Ok(self.detach(number, &session).unwrap_or(None));
+                } else if let Some(secs) = undo {
+                    // A newer close replaces the timer of an older one.
+                    let (pending, cancelled) = mpsc::channel();
+                    found.closed = Some(pending);
+                    state.persist(&self.saved_path());
+                    state.announce();
+                    drop(state);
+                    eprintln!("session {session}: closed, undoable for {secs} s");
+                    self.close_later(&session, cancelled, Duration::from_secs(secs));
                 } else {
                     found.closing = true;
                     found.process.shutdown(STOP_GRACE);
@@ -861,17 +888,7 @@ impl Server {
                 Ok(None)
             }
             DeviceMessage::Attach { session } => self.attach(number, session).map(|()| None),
-            DeviceMessage::Detach { session } => {
-                let mut state = self.state.lock().unwrap();
-                let client = state.client(number).ok_or(NOT_ATTACHED)?;
-                let at = client
-                    .attached
-                    .iter()
-                    .position(|attachment| attachment.session == session)
-                    .ok_or(NOT_ATTACHED)?;
-                client.attached.remove(at);
-                Ok(Some(wire::detached(&session, "the client detached")))
-            }
+            DeviceMessage::Detach { session } => self.detach(number, &session),
             DeviceMessage::Request {
                 session,
                 id,
@@ -1013,6 +1030,7 @@ impl Server {
                 running: false,
                 ended: None,
                 closing: false,
+                closed: None,
                 activity: Activity::Idle,
                 since: now_ms(),
                 session_file: start.resume,
@@ -1061,6 +1079,8 @@ impl Server {
             let mut state = self.state.lock().unwrap();
             let session = state.session(id).ok_or(NO_SESSION)?;
             session.closing = true;
+            // Restarted: a close waiting to stop it is undone.
+            session.closed = None;
             session.generation += 1;
             let launch = launch.or_else(|| session.launch.clone());
             let old = session.process.clone();
@@ -1206,6 +1226,55 @@ impl Server {
         state.announce();
     }
 
+    /// Client `number` stops following `session`, which runs on.
+    fn detach(&self, number: u64, session: &str) -> Result<Option<Value>, String> {
+        let mut state = self.state.lock().unwrap();
+        let client = state.client(number).ok_or(NOT_ATTACHED)?;
+        let at = client
+            .attached
+            .iter()
+            .position(|attachment| attachment.session == session)
+            .ok_or(NOT_ATTACHED)?;
+        client.attached.remove(at);
+        Ok(Some(wire::detached(session, "the client detached")))
+    }
+
+    /// Stop session `id`'s agent once `after` passes, unless its close was
+    /// undone meanwhile (an attach, a restart), replaced, or overtaken by a
+    /// close without undo. Undone or replaced, the close's sender is
+    /// dropped, which wakes this timer to end at once.
+    fn close_later(self: &Arc<Self>, id: &str, cancelled: mpsc::Receiver<()>, after: Duration) {
+        let server = Arc::downgrade(self);
+        let id = id.to_string();
+        std::thread::spawn(move || {
+            if !matches!(
+                cancelled.recv_timeout(after),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                return;
+            }
+            let Some(server) = server.upgrade() else {
+                return;
+            };
+            let mut state = server.state.lock().unwrap();
+            // Still its close: undone or replaced since, the sender is gone.
+            let current = matches!(cancelled.try_recv(), Err(mpsc::TryRecvError::Empty));
+            let pending = state.session(&id).filter(|s| current && !s.closing);
+            let Some(session) = pending else {
+                return;
+            };
+            eprintln!("session {id}: closed");
+            if session.ended.is_some() {
+                // Its agent stopped on its own meanwhile.
+                state.sessions.retain(|s| s.id != id);
+                state.announce();
+            } else {
+                session.closing = true;
+                session.process.shutdown(STOP_GRACE);
+            }
+        });
+    }
+
     /// Resolve the dialog `question` of session `id` as unanswered once its
     /// `timeout` (ms) passes, as the agent itself does then.
     fn expire_later(self: &Arc<Self>, id: &str, question: String, timeout: u64) {
@@ -1263,13 +1332,21 @@ impl Server {
             process: Arc::downgrade(&process),
         };
         client.attached.push(Attachment {
-            session,
+            session: session.clone(),
             number: serial,
             pending,
             gate,
             process: Arc::downgrade(&process),
             records,
         });
+        // Attached again: a close waiting to stop it is undone.
+        if let Some(found) = state.session(&session)
+            && found.closed.take().is_some()
+        {
+            eprintln!("session {session}: close undone");
+            state.persist(&self.saved_path());
+            state.announce();
+        }
         drop(state);
         let server = self.clone();
         std::thread::Builder::new()
