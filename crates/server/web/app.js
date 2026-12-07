@@ -4,43 +4,9 @@
 // POSTs out (api/command, api/answer, api/open), plus api/browse.
 // Agent text is untrusted: it only ever reaches the page as text nodes.
 
-// ---------------------------------------------------------------------------
-// DOM helpers
-
-function h(tag, attrs, ...children) {
-  const el = document.createElement(tag);
-  for (const [name, value] of Object.entries(attrs || {})) {
-    if (value == null || value === false) continue;
-    if (name.startsWith('on')) el.addEventListener(name.slice(2), value);
-    else if (name === 'class') el.className = value;
-    else el.setAttribute(name, value === true ? '' : String(value));
-  }
-  append(el, children);
-  return el;
-}
-
-function append(el, children) {
-  for (const child of [children].flat(Infinity)) {
-    if (child == null || child === false) continue;
-    el.append(child instanceof Node ? child : String(child));
-  }
-}
-
-const SVG = 'http://www.w3.org/2000/svg';
-function icon(name, cls = '', label) {
-  const svg = document.createElementNS(SVG, 'svg');
-  svg.setAttribute('class', `i ${cls}`.trim());
-  if (label) {
-    svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', label);
-  } else {
-    svg.setAttribute('aria-hidden', 'true');
-  }
-  const use = document.createElementNS(SVG, 'use');
-  use.setAttribute('href', `#i-${name}`);
-  svg.append(use);
-  return svg;
-}
+import { h, append, icon } from './dom.js';
+import { markdown } from './rich.js';
+import { surface, snapshotOf, eventMessage, kindName } from './surfaces.js';
 
 // Absent when the unit tests import the pure helpers below.
 const screen = globalThis.document?.getElementById('screen');
@@ -277,6 +243,83 @@ async function request(url, body) {
   return data;
 }
 
+// A Desktop request (`method`, `params`) to Gentle Shell's extension in a
+// session: its `data`, or the extension's refusal as the error.
+async function desktop(machine, session, method, params = {}) {
+  const answer = await request('api/desktop', { machine, session, method, params });
+  if (answer?.ok === false) throw new Error(answer.error?.message || answer.error?.code || `${method} failed`);
+  return answer?.data ?? null;
+}
+
+// A bottom sheet over the screen (full screen with `full`), closed by its
+// button, the backdrop or Escape. It answers its close function.
+let sheetOpen = null;
+function openSheet(title, content, { full = false } = {}) {
+  sheetOpen?.();
+  const back = h('div', { class: `sheet-back${full ? ' full' : ''}` });
+  const body = h('div', { class: 'sheet-body' });
+  append(body, content);
+  const close = () => {
+    back.remove();
+    document.removeEventListener('keydown', onKey);
+    if (sheetOpen === close) sheetOpen = null;
+    opener?.focus?.();
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+  };
+  const opener = document.activeElement;
+  const heading = h('h2', { tabindex: '-1' }, title);
+  back.append(h('section', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+    h('header', {}, heading, h('button', { class: 'iconbtn', type: 'button', 'aria-label': 'Close', onclick: close }, icon('x'))),
+    body));
+  back.addEventListener('click', (e) => {
+    if (e.target === back) close();
+  });
+  document.addEventListener('keydown', onKey);
+  document.querySelector('.app').append(back);
+  heading.focus();
+  sheetOpen = close;
+  return { close, body };
+}
+
+// Shrink a picked or pasted image to at most `max` px a side, as base64
+// JPEG (PNG kept when small): what a prompt's `images` carry.
+const IMAGE_SIDE = 1600;
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+async function readImage(file) {
+  if (!IMAGE_TYPES.has(file.type)) throw new Error(`${file.name || 'That file'} isn't a PNG, JPEG, WebP or GIF image.`);
+  const dataUrl = (blob) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Couldn’t read the image.'));
+    reader.readAsDataURL(blob);
+  });
+  let blob = file;
+  let type = file.type;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, IMAGE_SIDE / Math.max(bitmap.width, bitmap.height));
+    if (scale < 1 || file.size > 1.5e6) {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(bitmap.width * scale);
+      canvas.height = Math.round(bitmap.height * scale);
+      canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      type = 'image/jpeg';
+      blob = await new Promise((resolve) => canvas.toBlob(resolve, type, 0.85));
+    }
+    bitmap.close?.();
+  } catch {
+    // A format the browser can't draw (an animated GIF): sent as it is.
+  }
+  const url = await dataUrl(blob);
+  return { type: 'image', mimeType: type, data: url.slice(url.indexOf(',') + 1), url };
+}
+
+const percentText = (p) => (typeof p === 'number' && Number.isFinite(p) ? `${Math.round(p)}%` : '—');
+const money = (n) => (typeof n === 'number' && Number.isFinite(n) ? `$${n.toFixed(n < 1 ? 3 : 2)}` : '');
+const count = (n) => (typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString() : '—');
+
 // ---------------------------------------------------------------------------
 // Router
 
@@ -299,6 +342,7 @@ function route() {
   if (parts[0] === 's' && parts.length === 3) view = conversation(parts[1], parts[2]);
   else if (parts[0] === 'machines') view = machinesScreen();
   else if (parts[0] === 'settings') view = settingsScreen();
+  else if (parts[0] === 'stats') view = statsScreen();
   else view = inbox();
   showBanner();
   if (!firstRoute) screen.querySelector('h1')?.focus();
@@ -363,6 +407,7 @@ function inbox() {
       h('nav', { 'aria-label': 'Sections' },
         inboxLink,
         h('a', { class: 'iconbtn', href: '#/machines', 'aria-label': 'Machines and new session' }, icon('server')),
+        h('a', { class: 'iconbtn', href: '#/stats', 'aria-label': 'Stats and usage' }, icon('chart')),
         h('a', { class: 'iconbtn', href: '#/settings', 'aria-label': 'Settings' }, icon('gear')))),
     h('main', { 'aria-label': 'Sessions by state' }, notices, list),
   );
@@ -497,6 +542,15 @@ export function toolLine(item) {
   const result = toolResult(item);
   if (item.kind === 'shell') return { name: 'Shell', subject: firstLine(item.command), result };
   const a = item.args || {};
+  if (item.name === 'gentle_ui') {
+    const kind = item.details?.kind || a.kind;
+    const verb = { show: 'Shown', update: 'Updated', close: 'Closed' }[a.action];
+    return {
+      name: kindName(kind),
+      subject: firstLine(item.details?.title || a.title || a.id || ''),
+      result: item.status === 'done' && verb ? { text: verb } : result,
+    };
+  }
   const line = (v) => (typeof v === 'string' ? firstLine(v) : '');
   const subject = PATH_TOOLS.has(item.name) ? basename(toolSubject(item.name, a))
     : item.name === 'subagent_run' ? line(a.label) || line(a.prompt) || line(a.task) || line(a.agent)
@@ -591,6 +645,33 @@ export function diffRows(diff) {
   });
 }
 
+// A git unified diff as rows: hunk heads, added, removed and context lines.
+function unifiedDiff(text) {
+  const rows = String(text).split('\n').filter((l, i, all) => l || i < all.length - 1)
+    .filter((l) => !/^(diff --git|index |--- |\+\+\+ )/.test(l));
+  if (!rows.length) return h('p', { class: 'line' }, 'No difference.');
+  return h('ul', { class: 'diff u' }, rows.slice(0, 3000).map((l) => {
+    const kind = l.startsWith('@@') ? 'gap' : l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : 'ctx';
+    return h('li', { class: kind }, h('span', { class: 'sg' }, kind === 'add' ? '+' : kind === 'del' ? '−' : ' '), h('span', {}, kind === 'gap' ? l : l.slice(1)));
+  }));
+}
+
+// The profiles `get_config` answers: their names, the active one, and a
+// short line for each (its orchestrator's model and effort).
+export function profileList(answer) {
+  const doc = [answer?.data, answer?.document, answer?.config, answer]
+    .find((d) => d && typeof d === 'object' && d.profiles && typeof d.profiles === 'object') || {};
+  const profiles = doc.profiles || {};
+  const names = Object.keys(profiles).sort((a, b) => a.localeCompare(b));
+  const active = typeof doc.active === 'string' ? doc.active : null;
+  const summary = (name) => {
+    const p = profiles[name] || {};
+    const o = p.orchestrator || p.main || p;
+    return [o.model || o.modelId, o.thinking || o.thinkingLevel].filter((x) => typeof x === 'string' && x).join(' · ');
+  };
+  return { names, active, summary };
+}
+
 function diffList(rows, label) {
   return h('ul', { class: 'diff', 'aria-label': label },
     rows.map((r) => h('li', { class: r.kind }, h('span', { class: 'ln' }, r.num), h('span', { class: 'sg' }, r.sign), h('span', {}, r.text))));
@@ -646,51 +727,49 @@ function toolRow(item, expanded) {
   return row;
 }
 
-// Paragraphs, fenced code, `code` and **bold**; everything else as typed.
-function richText(text) {
-  const nodes = [];
-  String(text).split('```').forEach((part, i) => {
-    if (i % 2) {
-      const nl = part.indexOf('\n');
-      const code = nl >= 0 && /^[\w+#.-]*$/.test(part.slice(0, nl).trim()) ? part.slice(nl + 1) : part;
-      nodes.push(h('pre', {}, code.replace(/\n$/, '')));
-      return;
-    }
-    for (const para of part.split(/\n{2,}/)) if (para.trim()) nodes.push(h('p', {}, inline(para.replace(/^\n+|\n+$/g, ''))));
-  });
-  return nodes;
+// A `todo` call's plan: its tasks ({title, status, note}), or null.
+export function todoTasks(tool) {
+  const tasks = tool?.name === 'todo' ? tool.details?.gentleTodo?.tasks : null;
+  if (!Array.isArray(tasks)) return null;
+  return tasks.filter((x) => x && typeof x.title === 'string').map((x) => ({
+    title: x.title,
+    status: ['pending', 'in_progress', 'done', 'blocked', 'dropped'].includes(x.status) ? x.status : 'pending',
+    note: typeof x.note === 'string' ? x.note : '',
+  }));
 }
 
-function inline(text) {
-  const out = [];
-  const re = /`([^`\n]+)`|\*\*([^*\n]+)\*\*/g;
-  let last = 0;
-  let m;
-  while ((m = re.exec(text))) {
-    if (m.index > last) out.push(text.slice(last, m.index));
-    out.push(m[1] != null ? h('code', {}, m[1]) : h('strong', {}, m[2]));
-    last = re.lastIndex;
-  }
-  if (last < text.length) out.push(text.slice(last));
-  return out;
+// How far a plan is: done of the open ones, and the task in hand (the one in
+// progress, else the first still to do).
+export function todoProgress(tasks) {
+  const counted = tasks.filter((x) => x.status !== 'dropped');
+  const done = counted.filter((x) => x.status === 'done').length;
+  const current = counted.find((x) => x.status === 'in_progress') || counted.find((x) => x.status === 'pending' || x.status === 'blocked') || null;
+  return { done, total: counted.length, current };
 }
 
-export function renderItem(item, expanded = new Set()) {
+// `ctx.surfaces` holds the surfaces by id, the latest version of each, and
+// `ctx.surfaceCtx(snap)` what a surface sends the reader's edits with.
+export function renderItem(item, expanded = new Set(), ctx = {}) {
   switch (item.kind) {
     case 'user':
       return h('div', { class: 'prompt' }, h('span', {}, item.text));
     case 'assistant': {
       const text = item.blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n\n').trim();
       if (!text && !item.error) return h('span', { hidden: true });
-      return h('div', { class: 'say' }, h('div', {},
-        text ? richText(text) : null,
+      return h('div', { class: 'say' }, h('div', { class: 'md' },
+        text ? markdown(text) : null,
         item.error ? h('p', { class: 'fail' }, item.error) : null));
     }
     case 'tool':
+      if (item.surface && ctx.surfaces?.get(item.surface)) {
+        const { snap } = ctx.surfaces.get(item.surface);
+        return h('div', { class: 'genui' }, surface(snap, ctx.surfaceCtx?.(snap) || {}));
+      }
+      return toolRow(item, expanded);
     case 'shell':
       return toolRow(item, expanded);
     case 'custom':
-      return h('div', { class: 'say aside' }, h('div', {}, richText(item.text)));
+      return h('div', { class: 'say aside' }, h('div', { class: 'md' }, markdown(item.text)));
     case 'notice':
       return h('p', { class: `line ${item.tone || ''}` }, item.text);
     case 'worked':
@@ -718,6 +797,9 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     queue: [],
     dirty: new Set(),
     reset: true,
+    surfaces: new Map(), // id -> {snap, owner}: the latest of each surface, drawn at its first call
+    todo: null, // the agent's plan, its latest `todo` call
+    state: null, // what the snapshot said of the agent: model, thinking level
   };
 
   function push(item) {
@@ -749,6 +831,27 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
 
   function remember(latest) {
     if (latest) onLatest(latest);
+  }
+
+  // What a finished call changes beyond its own line: a surface drawn or
+  // updated, the plan.
+  function noteTool(tool) {
+    if (tool.status !== 'done') return;
+    if (tool.name === 'gentle_ui') {
+      const snap = snapshotOf(tool.details);
+      if (snap) {
+        const known = c.surfaces.get(snap.id);
+        if (!known) {
+          c.surfaces.set(snap.id, { snap, owner: tool });
+          tool.surface = snap.id;
+        } else if (snap.version >= known.snap.version) {
+          known.snap = snap;
+          if (known.owner !== tool) touch(known.owner);
+        }
+      }
+    }
+    const tasks = todoTasks(tool);
+    if (tasks) c.todo = tasks;
   }
 
   function toolLatest(name, args) {
@@ -783,6 +886,8 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     c.streamIx = null;
     c.reset = true;
     c.dirty.clear();
+    c.surfaces = new Map();
+    c.todo = null;
     const messages = Array.isArray(snap?.messages) ? snap.messages : [];
     // A call with no result yet is still running while the agent streams.
     const streaming = Boolean(snap?.state?.isStreaming);
@@ -807,6 +912,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
               details: result?.details || null,
             });
             c.tools.set(block.id, tool);
+            noteTool(tool);
           }
           break;
         }
@@ -825,6 +931,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     const entry = session();
     c.startedAt = c.working ? (entry?.state === 'working' && validTime(entry.since) && entry.since) || Date.now() : null;
     c.model = snap?.state?.model?.id || null;
+    c.state = snap?.state || null;
     const kept = c.questions;
     c.questions = new Map();
     for (const q of Array.isArray(snap?.questions) ? snap.questions : []) addQuestion(q, kept);
@@ -945,6 +1052,7 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
           tool.output = textOf(r.result?.content);
           tool.details = r.result?.details || null;
           touch(tool);
+          noteTool(tool);
           if (r.isError) remember({ lead: `${toolTitle(tool.name)} failed`, code: toolSubject(tool.name, tool.args) });
         }
         break;
@@ -995,6 +1103,20 @@ function conversation(machineId, sessionId) {
     stick: true, // the transcript follows its end until the reader scrolls up
   });
   const expanded = new Set(); // the tool calls the reader opened, by id
+  // The composer bar: what the agent runs with, and what the session's
+  // Gentle Shell extension reports (null: not asked yet; `desktop` false:
+  // the session has no extension that answers).
+  const bar = { model: null, thinking: null, levels: null, percent: null, cost: null, stats: null, agents: null, jobs: null, changes: null, profile: null, desktop: null };
+  const images = []; // {type, mimeType, data, url} waiting to be sent
+  const rctx = {
+    get surfaces() { return c.surfaces; },
+    surfaceCtx: (snap) => ({
+      send: (changes, summary, spec) => command({ type: 'prompt', message: eventMessage(snap, changes, summary, spec) }),
+      expand: (title, build) => openSheet(title, build(), { full: true }),
+    }),
+  };
+  const command = (cmd) => request('api/command', { machine: machineId, session: sessionId, command: cmd });
+  const ask = (method, params) => desktop(machineId, sessionId, method, params);
 
   const title = h('h1', { tabindex: '-1' });
   const where = h('p', { class: 'where' });
@@ -1008,22 +1130,30 @@ function conversation(machineId, sessionId) {
     h('span', { class: 'flower', 'aria-hidden': 'true' }, '✻'), thinkingLabel, elapsedText, stopButton);
   const stopError = h('p', { class: 'err', role: 'alert' });
   const queued = h('ul', { class: 'queued', 'aria-label': 'Queued messages' });
-  const input = h('textarea', { id: 'composer', rows: '1', placeholder: 'Message the agent…', autocomplete: 'off', oninput: grow, onkeydown: (e) => {
+  const input = h('textarea', { id: 'composer', rows: '1', placeholder: 'Message the agent…', autocomplete: 'off', oninput: grow, onpaste: paste, onkeydown: (e) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       send();
     }
   } });
+  const picker = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', multiple: true, hidden: true, onchange: (e) => {
+    addImages([...e.target.files]);
+    e.target.value = '';
+  } });
+  const attachButton = h('button', { class: 'round attach', type: 'button', 'aria-label': 'Attach images', onclick: () => picker.click() }, icon('clip'));
+  const thumbs = h('ul', { class: 'thumbs', 'aria-label': 'Images to send' });
+  const chips = h('div', { class: 'cbar', role: 'toolbar', 'aria-label': 'Session' });
+  const todoBar = h('button', { class: 'todo-pill', type: 'button', hidden: true, onclick: showTodo });
   const sendButton = h('button', { class: 'round send', type: 'submit', 'aria-label': 'Send' }, icon('up'));
   const sendError = h('p', { class: 'err', role: 'alert' });
   const form = h('form', { class: 'composer', onsubmit: (e) => {
     e.preventDefault();
     send();
-  } }, h('div', { class: 'box' }, h('label', { class: 'sr', for: 'composer' }, 'Message to the agent'), input, sendButton), sendError);
+  } }, thumbs, h('div', { class: 'box' }, attachButton, h('label', { class: 'sr', for: 'composer' }, 'Message to the agent'), input, sendButton), chips, sendError, picker);
 
   screen.replaceChildren(
     h('header', { class: 'convhead' }, backLink(), h('div', { class: 'tw' }, title, where)),
-    h('main', {}, tx, ended, asks, h('div', { class: 'thinkwrap' }, thinking, stopError), queued, form),
+    h('main', {}, tx, ended, asks, todoBar, h('div', { class: 'thinkwrap' }, thinking, stopError), queued, form),
   );
   tx.append(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading the conversation…'));
   const follow = () => {
@@ -1057,13 +1187,13 @@ function conversation(machineId, sessionId) {
     if (c.reset) {
       c.stick = true;
       tx.replaceChildren();
-      for (const item of c.items) tx.append((item.el = renderItem(item, expanded)));
+      for (const item of c.items) tx.append((item.el = renderItem(item, expanded, rctx)));
       if (c.loaded && !c.items.length) tx.append(h('p', { class: 'line first' }, 'No messages yet. Write the first one below.'));
       c.reset = false;
     } else {
       tx.querySelector(':scope > .line.first')?.remove();
       for (const item of c.dirty) {
-        const node = renderItem(item, expanded);
+        const node = renderItem(item, expanded, rctx);
         if (item.el?.isConnected) {
           item.el.replaceWith(node);
         } else {
@@ -1110,10 +1240,13 @@ function conversation(machineId, sessionId) {
       refill(asks, [...c.questions.values()].map(askCard));
     }
     refill(queued, c.queue.map((text) => h('li', {}, `Queued · ${firstLine(text, 120)}`)));
+    drawTodo();
+    drawBar();
 
     const blocked = Boolean(c.ended) || c.gone || off;
     input.disabled = blocked;
     sendButton.disabled = blocked || c.sending;
+    attachButton.disabled = blocked;
     input.placeholder = working ? 'Steer the agent…' : 'Message the agent…';
     sendButton.setAttribute('aria-label', working ? 'Send to the running agent' : 'Send');
     follow();
@@ -1187,14 +1320,19 @@ function conversation(machineId, sessionId) {
 
   async function send() {
     const text = input.value.trim();
-    if (!text || c.sending || input.disabled) return;
+    if ((!text && !images.length) || c.sending || input.disabled) return;
     const steer = isWorking();
     c.sending = true;
     sendError.textContent = '';
     drawChrome();
+    const sent = images.slice();
+    const cmd = { type: steer ? 'steer' : 'prompt', message: text };
+    if (sent.length) cmd.images = sent.map(({ type, mimeType, data }) => ({ type, mimeType, data }));
     try {
-      await request('api/command', { machine: machineId, session: sessionId, command: steer ? { type: 'steer', message: text } : { type: 'prompt', message: text } });
+      await command(cmd);
       if (input.value.trim() === text) input.value = '';
+      images.splice(0, images.length, ...images.filter((x) => !sent.includes(x)));
+      drawThumbs();
       grow();
     } catch (error) {
       sendError.textContent = error.message;
@@ -1214,6 +1352,374 @@ function conversation(machineId, sessionId) {
     stopButton.disabled = false;
   }
 
+  // -- images
+
+  async function addImages(files) {
+    sendError.textContent = '';
+    for (const file of files) {
+      try {
+        images.push(await readImage(file));
+      } catch (error) {
+        sendError.textContent = error.message;
+      }
+    }
+    drawThumbs();
+  }
+
+  function paste(e) {
+    const files = [...(e.clipboardData?.items || [])].filter((x) => x.kind === 'file' && x.type.startsWith('image/')).map((x) => x.getAsFile()).filter(Boolean);
+    if (!files.length) return;
+    e.preventDefault();
+    addImages(files);
+  }
+
+  function drawThumbs() {
+    refill(thumbs, images.map((img, i) => h('li', {},
+      h('img', { src: img.url, alt: `Image ${i + 1}` }),
+      h('button', { class: 'x', type: 'button', 'aria-label': `Remove image ${i + 1}`, onclick: () => {
+        images.splice(i, 1);
+        drawThumbs();
+      } }, icon('x')))));
+    thumbs.hidden = !images.length;
+  }
+
+  // -- plan
+
+  function drawTodo() {
+    if (!c.todo?.length) {
+      todoBar.hidden = true;
+      return;
+    }
+    const { done, total, current } = todoProgress(c.todo);
+    todoBar.hidden = false;
+    todoBar.replaceChildren(icon('list'), h('span', { class: 'n' }, `${done}/${total}`), h('span', { class: 't' }, current ? current.title : 'All done'), icon('chev', 'go'));
+    todoBar.setAttribute('aria-label', `Plan: ${done} of ${total} done${current ? `, now: ${current.title}` : ''}. Show the plan`);
+  }
+
+  function showTodo() {
+    const mark = { done: '✓', in_progress: '◐', blocked: '!', dropped: '–', pending: '' };
+    openSheet('Plan', h('ol', { class: 'plan' }, (c.todo || []).map((x) => h('li', { class: x.status },
+      h('span', { class: 'ck' }, mark[x.status] || ''),
+      h('span', { class: 'pt' }, x.title, x.note ? h('span', { class: 'pn' }, x.note) : null),
+      h('span', { class: 'ps' }, x.status.replace('_', ' '))))));
+  }
+
+  // -- the composer bar
+
+  function chip(iconName, text, label, onclick, tone = '') {
+    return h('button', { class: `chip-btn ${tone}`.trim(), type: 'button', 'aria-label': label, onclick }, icon(iconName), h('span', {}, text));
+  }
+
+  function drawBar() {
+    const model = bar.model || c.state?.model;
+    const thinking = bar.thinking ?? c.state?.thinkingLevel;
+    const items = [];
+    if (model) items.push(chip('brain', model.name || model.id, `Model: ${model.name || model.id}. Change it`, showModels));
+    if (thinking) items.push(chip('gauge', thinking, `Effort: ${thinking}. Change it`, showLevels));
+    items.push(chip('gauge', percentText(bar.percent), `Context used: ${percentText(bar.percent)}. Session stats`, showStats, bar.percent >= 80 ? 'warn' : ''));
+    if (bar.desktop !== false) {
+      items.push(chip('profile', bar.profile || 'Profile', 'Profiles', showProfiles));
+      const running = (bar.agents || []).filter((a) => /run|queue|start|active/i.test(a.status)).length;
+      items.push(chip('agents', bar.agents ? `${running || bar.agents.length}` : '…', `Subagents: ${bar.agents ? bar.agents.length : 'loading'}`, showAgents, running ? 'live' : ''));
+      const jobsRunning = (bar.jobs || []).filter((j) => /run/i.test(j.status)).length;
+      items.push(chip('jobs', bar.jobs ? `${jobsRunning || bar.jobs.length}` : '…', `Background processes: ${bar.jobs ? bar.jobs.length : 'loading'}`, showJobs, jobsRunning ? 'live' : ''));
+      const files = bar.changes?.files || [];
+      const added = files.reduce((a, f) => a + (Number(f.added) || 0), 0);
+      const deleted = files.reduce((a, f) => a + (Number(f.deleted) || 0), 0);
+      items.push(chip('diff', bar.changes ? (files.length ? `${files.length} · +${added} −${deleted}` : '0') : '…', `Changes: ${files.length} files`, showChanges));
+    }
+    const focused = document.activeElement?.closest?.('.cbar') ? [...chips.children].indexOf(document.activeElement) : -1;
+    chips.replaceChildren(...items);
+    if (focused >= 0) chips.children[focused]?.focus();
+  }
+
+  async function refreshAgent() {
+    try {
+      const st = (await command({ type: 'get_state' }))?.data;
+      if (st) {
+        bar.model = st.model || bar.model;
+        bar.thinking = st.thinkingLevel || bar.thinking;
+      }
+    } catch { /* the snapshot's state stands */ }
+    try {
+      const stats = (await command({ type: 'get_session_stats' }))?.data;
+      bar.stats = stats || null;
+      bar.percent = stats?.contextUsage?.percent ?? bar.percent;
+      bar.cost = stats?.cost ?? bar.cost;
+    } catch { /* no stats */ }
+    drawBar();
+  }
+
+  let desktopBusy = false;
+  async function refreshDesktop() {
+    if (bar.desktop === false || desktopBusy || c.ended || c.gone) return;
+    desktopBusy = true;
+    const read = async (method, params) => {
+      try {
+        const data = await ask(method, params);
+        bar.desktop = true;
+        return data;
+      } catch (error) {
+        if (/not offered|unknown|no such|not available|did not answer/i.test(error.message) && bar.desktop == null) bar.desktop = false;
+        return undefined;
+      }
+    };
+    const agents = await read('list_subagents');
+    if (bar.desktop !== false) {
+      if (agents !== undefined) bar.agents = Array.isArray(agents?.agents) ? agents.agents : [];
+      const jobs = await read('list_jobs');
+      if (jobs !== undefined) bar.jobs = Array.isArray(jobs?.jobs) ? jobs.jobs : [];
+      const changes = await read('get_changes');
+      if (changes !== undefined) bar.changes = changes || { files: [], roots: [] };
+      const profiles = await read('get_config', { store: 'profiles' });
+      if (profiles !== undefined) bar.profiles = profileList(profiles);
+      bar.profile = bar.profiles?.active || bar.profile;
+    }
+    desktopBusy = false;
+    drawBar();
+  }
+
+  function refreshAll() {
+    refreshAgent();
+    refreshDesktop();
+  }
+
+  async function showModels() {
+    const sheet = openSheet('Model', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading models…'));
+    try {
+      const models = (await command({ type: 'get_available_models' }))?.data?.models || [];
+      const current = bar.model || c.state?.model;
+      const providers = [...new Set(models.map((m) => m.provider))];
+      refill(sheet.body, providers.map((provider) => [
+        h('h3', { class: 'eyebrow' }, provider),
+        h('ul', { class: 'opts' }, models.filter((m) => m.provider === provider).map((m) => h('li', {}, h('button', {
+          class: `opt compact${current?.id === m.id && current?.provider === m.provider ? ' on' : ''}`, type: 'button',
+          onclick: async (e) => {
+            e.currentTarget.disabled = true;
+            try {
+              await command({ type: 'set_model', provider: m.provider, modelId: m.id });
+              bar.model = m;
+              sheet.close();
+              refreshAgent();
+            } catch (error) {
+              refill(sheet.body, h('p', { class: 'err' }, error.message));
+            }
+          },
+        }, h('span', { class: 'ol' }, h('b', {}, m.name || m.id), h('span', { class: 'd' }, [m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k context` : '', m.reasoning ? 'reasoning' : '', Array.isArray(m.input) && m.input.includes('image') ? 'images' : ''].filter(Boolean).join(' · '))),
+        current?.id === m.id && current?.provider === m.provider ? icon('check', 'go') : null)))),
+      ]));
+    } catch (error) {
+      refill(sheet.body, h('p', { class: 'err' }, error.message));
+    }
+  }
+
+  async function showLevels() {
+    let levels = bar.levels;
+    if (!levels) {
+      try {
+        levels = (await command({ type: 'get_available_thinking_levels' }))?.data?.levels;
+      } catch { /* the defaults */ }
+      levels = Array.isArray(levels) && levels.length ? levels : ['off', 'minimal', 'low', 'medium', 'high'];
+      bar.levels = levels;
+    }
+    const current = bar.thinking ?? c.state?.thinkingLevel;
+    const sheet = openSheet('Effort', h('ul', { class: 'opts' }, levels.map((level) => h('li', {}, h('button', {
+      class: `opt compact${level === current ? ' on' : ''}`, type: 'button',
+      onclick: async () => {
+        try {
+          await command({ type: 'set_thinking_level', level });
+          bar.thinking = level;
+          sheet.close();
+          drawBar();
+        } catch (error) {
+          sheet.body.append(h('p', { class: 'err' }, error.message));
+        }
+      },
+    }, h('span', { class: 'ol' }, h('b', {}, level)), level === current ? icon('check', 'go') : null)))));
+  }
+
+  async function showStats() {
+    await refreshAgent();
+    const st = bar.stats || {};
+    const tokens = st.tokens || {};
+    const usage = st.contextUsage || {};
+    const row = (k, v) => (v === '' || v == null ? null : h('div', { class: 'kv' }, h('span', {}, k), h('b', {}, v)));
+    const sheet = openSheet('Session', [
+      h('div', { class: 'meter', role: 'meter', 'aria-valuenow': String(Math.round(usage.percent || 0)), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': 'Context used' },
+        h('span', { style: `width:${Math.min(100, usage.percent || 0)}%` })),
+      h('div', { class: 'kvs' },
+        row('Context', usage.tokens != null ? `${count(usage.tokens)} of ${count(usage.contextWindow)} tokens · ${percentText(usage.percent)}` : percentText(usage.percent)),
+        row('Input', count(tokens.input)), row('Output', count(tokens.output)),
+        row('Cache read', count(tokens.cacheRead)), row('Cache write', count(tokens.cacheWrite)),
+        row('Cost', money(st.cost)),
+        row('Messages', st.totalMessages != null ? count(st.totalMessages) : ''),
+        row('Tool calls', st.toolCalls != null ? count(st.toolCalls) : '')),
+      h('button', { class: 'btn sec', type: 'button', onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        e.currentTarget.textContent = 'Compacting…';
+        try {
+          await command({ type: 'compact' });
+          sheet.close();
+          refreshAgent();
+        } catch (error) {
+          sheet.body.append(h('p', { class: 'err' }, error.message));
+        }
+      } }, 'Compact the context now'),
+    ]);
+  }
+
+  async function showProfiles() {
+    const sheet = openSheet('Profiles', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading profiles…'));
+    try {
+      const list = profileList(await ask('get_config', { store: 'profiles' }));
+      bar.profiles = list;
+      const apply = async (name, confirmation) => {
+        const result = await ask('apply_profile', confirmation ? { profile: name, mode: 'session', confirmation } : { profile: name, mode: 'session' });
+        const confirm = result?.outcome?.confirmation || result?.confirmation;
+        if (confirm?.token && !confirmation) {
+          refill(sheet.body, [
+            h('p', { class: 'msg' }, h('b', {}, confirm.title || 'Apply this profile?'), h('br', {}), confirm.message || ''),
+            h('div', { class: 'acts' },
+              h('button', { class: 'btn sec', type: 'button', onclick: () => sheet.close() }, 'Cancel'),
+              h('button', { class: 'btn primary', type: 'button', onclick: () => apply(name, confirm.token).catch((error) => sheet.body.append(h('p', { class: 'err' }, error.message))) }, 'Apply')),
+          ]);
+          return;
+        }
+        bar.profile = name;
+        const notes = result?.outcome?.notes || result?.notes || [];
+        refill(sheet.body, [h('p', { class: 'msg' }, `Using “${name}” in this session.`), notes.map((n) => h('p', { class: `line ${n.level === 'warning' ? 'warn' : ''}` }, n.text))]);
+        refreshAgent();
+        drawBar();
+      };
+      refill(sheet.body, list.names.length
+        ? h('ul', { class: 'opts' }, list.names.map((name) => h('li', {}, h('button', {
+          class: `opt compact${name === list.active ? ' on' : ''}`, type: 'button',
+          onclick: () => apply(name).catch((error) => sheet.body.append(h('p', { class: 'err' }, error.message))),
+        }, h('span', { class: 'ol' }, h('b', {}, name), h('span', { class: 'd' }, list.summary(name))), name === list.active ? icon('check', 'go') : null))))
+        : h('p', { class: 'hint' }, 'No profiles yet. Make them in Gentle Shell on a computer.'));
+    } catch (error) {
+      refill(sheet.body, h('p', { class: 'err' }, error.message));
+    }
+  }
+
+  async function showAgents() {
+    const sheet = openSheet('Subagents', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading…'));
+    const draw = async () => {
+      try {
+        const agents = (await ask('list_subagents'))?.agents || [];
+        bar.agents = agents;
+        drawBar();
+        refill(sheet.body, agents.length ? h('ul', { class: 'runs' }, agents.map((a) => {
+          const live = /run|queue|start|active/i.test(a.status);
+          return h('li', { class: live ? 'live' : '' },
+            h('div', { class: 'rh' }, h('b', {}, a.agent || a.id), h('span', { class: `st ${live ? 'wait' : a.status === 'failed' ? 'off' : 'on'}` }, a.status)),
+            h('p', { class: 'd' }, [a.lastStep?.label || a.lastStep?.text || a.label, a.activeTool ? `running ${a.activeTool}` : ''].filter(Boolean).join(' · ')),
+            h('p', { class: 'meta' }, [a.model, a.thinking, a.turns != null ? `${a.turns} turns` : '', a.toolCalls != null ? `${a.toolCalls} tools` : '', money(a.usage?.cost)].filter(Boolean).join(' · ')),
+            live ? h('button', { class: 'btn sec small', type: 'button', onclick: async (e) => {
+              e.currentTarget.disabled = true;
+              try {
+                await ask('cancel_subagent', { id: a.id });
+              } catch (error) {
+                sheet.body.append(h('p', { class: 'err' }, error.message));
+              }
+              draw();
+            } }, 'Cancel') : null);
+        })) : h('p', { class: 'hint' }, 'No subagents in this session.'));
+      } catch (error) {
+        refill(sheet.body, h('p', { class: 'err' }, error.message));
+      }
+    };
+    draw();
+  }
+
+  async function showJobs() {
+    const sheet = openSheet('Background processes', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading…'));
+    const draw = async () => {
+      try {
+        const jobs = (await ask('list_jobs'))?.jobs || [];
+        bar.jobs = jobs;
+        drawBar();
+        refill(sheet.body, jobs.length ? h('ul', { class: 'runs' }, jobs.map((j) => {
+          const live = /run/i.test(j.status);
+          const out = h('div', { class: 'tool-detail', hidden: true });
+          return h('li', { class: live ? 'live' : '' },
+            h('div', { class: 'rh' }, h('b', {}, j.label || j.id), h('span', { class: `st ${live ? 'wait' : j.exitCode && j.exitCode !== 0 ? 'off' : 'on'}` }, j.exitCode != null && !live ? `${j.status} · ${typeof j.exitCode === 'object' ? JSON.stringify(j.exitCode) : j.exitCode}` : j.status)),
+            h('p', { class: 'meta' }, [validTime(j.startedAt) ? `started ${ago(j.startedAt)} ago` : '', validTime(j.endedAt) ? `ended ${ago(j.endedAt)} ago` : ''].filter(Boolean).join(' · ')),
+            h('div', { class: 'acts' },
+              h('button', { class: 'btn sec small', type: 'button', onclick: async () => {
+                out.hidden = !out.hidden;
+                if (out.hidden) return;
+                out.replaceChildren(h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading output…'));
+                try {
+                  const data = await ask('get_job_output', { id: j.id });
+                  out.replaceChildren(h('pre', {}, String(data?.output ?? data?.text ?? '').split('\n').slice(-OUTPUT_LINES).join('\n') || '(no output)'));
+                } catch (error) {
+                  out.replaceChildren(h('p', { class: 'err' }, error.message));
+                }
+              } }, 'Output'),
+              live ? h('button', { class: 'btn sec small', type: 'button', onclick: async (e) => {
+                e.currentTarget.disabled = true;
+                try {
+                  await ask('cancel_job', { id: j.id });
+                } catch (error) {
+                  sheet.body.append(h('p', { class: 'err' }, error.message));
+                }
+                draw();
+              } }, 'Stop') : null),
+            out);
+        })) : h('p', { class: 'hint' }, 'No background processes in this session.'));
+      } catch (error) {
+        refill(sheet.body, h('p', { class: 'err' }, error.message));
+      }
+    };
+    draw();
+  }
+
+  async function showChanges() {
+    const sheet = openSheet('Changes', h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading changes…'));
+    try {
+      const changes = (await ask('get_changes')) || { roots: [], files: [] };
+      bar.changes = changes;
+      drawBar();
+      const roots = new Map((changes.roots || []).map((r) => [r.id, r.label]));
+      const files = changes.files || [];
+      if (!files.length) {
+        refill(sheet.body, h('p', { class: 'hint' }, 'No uncommitted changes.'));
+        return;
+      }
+      refill(sheet.body, [
+        [...new Set(files.map((f) => f.root))].map((root) => [
+          roots.size > 1 ? h('h3', { class: 'eyebrow' }, roots.get(root) || root) : null,
+          h('ul', { class: 'changes' }, files.filter((f) => f.root === root).map((f) => {
+            const diff = h('div', { class: 'tool-detail', hidden: true });
+            const button = h('button', { class: 'tool-line', type: 'button', 'aria-expanded': 'false', onclick: async () => {
+              const open = diff.hidden;
+              diff.hidden = !open;
+              button.setAttribute('aria-expanded', String(open));
+              if (!open || diff.childNodes.length) return;
+              diff.append(h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading the diff…'));
+              try {
+                const data = await ask('get_change_diff', { root: f.root, path: f.path });
+                diff.replaceChildren(unifiedDiff(data?.diff || ''), data?.truncated ? h('p', { class: 'line' }, 'The diff was cut at 256 KiB.') : null);
+              } catch (error) {
+                diff.replaceChildren(h('p', { class: 'err' }, error.message));
+              }
+            } },
+            h('span', { class: `cst ${f.status}` }, (f.status || 'modified')[0].toUpperCase()),
+            h('span', { class: 'name' }, basename(f.path)),
+            h('span', { class: 'arg' }, f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : ''),
+            h('span', { class: 'res' }, h('span', { class: 'ok' }, `+${f.added || 0}`), ' ', h('span', { class: 'bad' }, `−${f.deleted || 0}`)),
+            icon('chev', 'tw'));
+            return h('li', { class: 'tool' }, button, diff);
+          })),
+        ]),
+        changes.truncated ? h('p', { class: 'line' }, 'Showing the first 200 changed files.') : null,
+      ]);
+    } catch (error) {
+      refill(sheet.body, h('p', { class: 'err' }, error.message));
+    }
+  }
+
   // -- live stream
 
   const live = stream(
@@ -1222,11 +1728,14 @@ function conversation(machineId, sessionId) {
       snapshot(snap) {
         loadSnapshot(snap);
         schedule();
+        refreshAll();
       },
       record(r) {
         if (!c.loaded) return;
         applyRecord(r);
         schedule();
+        if (r?.type === 'agent_settled' || r?.type === 'compaction_end') refreshAll();
+        else if (r?.type === 'tool_execution_end' && /^(subagent|job|bash)/.test(c.tools.get(r.toolCallId)?.name || '')) refreshDesktop();
       },
       resolved(data) {
         c.questions.delete(data?.id);
@@ -1271,7 +1780,12 @@ function conversation(machineId, sessionId) {
   }
 
   drawChrome();
+  drawThumbs();
   const stopTick = every(1000, tick);
+  // While the agent works, its subagents and processes change on their own.
+  const stopPoll = every(20000, () => {
+    if (isWorking() && document.visibilityState === 'visible') refreshDesktop();
+  });
   return {
     machines() {
       drawChrome();
@@ -1282,6 +1796,8 @@ function conversation(machineId, sessionId) {
     leave() {
       live.close();
       stopTick();
+      stopPoll();
+      sheetOpen?.();
       resized.disconnect();
       cancelAnimationFrame(frame);
       document.title = 'Gentle Shell';
@@ -1504,6 +2020,126 @@ function machinesScreen() {
       pick.seq++;
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Stats: what each machine's subscriptions have left, and its recent usage
+
+// When a usage window starts over: unix seconds or ms.
+function resetText(at) {
+  if (typeof at !== 'number' || !Number.isFinite(at)) return '';
+  const ms = at < 1e12 ? at * 1000 : at;
+  const s = Math.round((ms - Date.now()) / 1000);
+  if (s <= 0) return 'resets now';
+  const d = Math.floor(s / 86400);
+  const hours = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return `resets in ${d ? `${d}d ${hours}h` : hours ? `${hours}h ${m}m` : `${m}m`}`;
+}
+
+export function usageRows(data) {
+  return (Array.isArray(data?.providers) ? data.providers : []).map((p) => ({
+    provider: String(p.provider || ''),
+    plan: typeof p.plan === 'string' ? p.plan : '',
+    status: String(p.status || ''),
+    fetchedAt: p.fetchedAt,
+    limits: (Array.isArray(p.limits) ? p.limits : []).map((l) => ({
+      name: String(l.name || ''),
+      reached: l.limitReached === true,
+      windows: (Array.isArray(l.windows) ? l.windows : []).map((w) => ({
+        label: String(w.label || ''),
+        percent: Math.max(0, Math.min(100, Number(w.usedPercent) || 0)),
+        reset: resetText(w.resetAt),
+      })),
+    })),
+  }));
+}
+
+const PROVIDER_NAMES = { anthropic: 'Claude', openai: 'OpenAI', 'openai-codex': 'ChatGPT (Codex)', google: 'Gemini', 'google-gemini-cli': 'Gemini CLI', 'github-copilot': 'GitHub Copilot', xai: 'Grok' };
+
+function statsScreen() {
+  const body = h('div', { class: 'scroll' });
+  const asked = new Map(); // machine id -> {loading, error, usage, stats, session}
+  let left = false;
+  screen.replaceChildren(navbar('Stats'), h('main', {}, body));
+
+  async function load(machine, refresh = false) {
+    const session = (machine.sessions || []).find((x) => x.state === 'working') || (machine.sessions || [])[0];
+    if (!session) return;
+    const entry = { loading: true, error: '', usage: asked.get(machine.id)?.usage || null, stats: asked.get(machine.id)?.stats || null, session: session.id };
+    asked.set(machine.id, entry);
+    draw();
+    try {
+      if (refresh) await desktop(machine.id, session.id, 'refresh_subscription_usage', {});
+      entry.usage = usageRows(await desktop(machine.id, session.id, 'get_subscription_usage', {}));
+      entry.stats = await desktop(machine.id, session.id, 'get_usage_stats', {}).catch(() => null);
+    } catch (error) {
+      entry.error = error.message;
+    }
+    entry.loading = false;
+    if (!left) draw();
+  }
+
+  function usageCard(p) {
+    return h('section', { class: 'usage' },
+      h('h3', {}, PROVIDER_NAMES[p.provider] || p.provider, p.plan ? h('span', { class: 'tag' }, p.plan) : null),
+      p.status && !/^ok|ready|fresh$/i.test(p.status) ? h('p', { class: 'line warn' }, p.status) : null,
+      p.limits.map((l) => h('div', { class: 'limit' },
+        (l.name && l.name !== (PROVIDER_NAMES[p.provider] || p.provider)) || l.reached
+          ? h('p', { class: 'lname' }, l.name, l.reached ? h('span', { class: 'tag bad' }, 'Limit reached') : null) : null,
+        l.windows.map((w) => h('div', { class: 'win' },
+          h('div', { class: 'wl' }, h('span', {}, w.label), h('b', {}, `${Math.round(w.percent)}% used`)),
+          h('div', { class: `meter${w.percent >= 90 ? ' bad' : w.percent >= 70 ? ' warn' : ''}`, role: 'meter', 'aria-valuenow': String(Math.round(w.percent)), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': `${w.label} used` }, h('span', { style: `width:${w.percent}%` })),
+          w.reset ? h('p', { class: 'meta' }, `${Math.round(100 - w.percent)}% left · ${w.reset}`) : null)))));
+  }
+
+  function statsCard(stats) {
+    const totals = stats?.totals;
+    if (!totals || typeof totals !== 'object') return null;
+    const row = (k, v) => h('div', { class: 'kv' }, h('span', {}, k), h('b', {}, v));
+    const days = Array.isArray(stats.byDay) ? stats.byDay.slice(-14) : [];
+    const most = Math.max(1, ...days.map((d) => Number(d.tokens) || 0));
+    const models = Array.isArray(stats.byModel) ? stats.byModel.slice(0, 6) : [];
+    return h('section', { class: 'usage' },
+      h('h3', {}, `This project · last ${stats.range === 'all' ? 'ever' : stats.range || '7d'}`),
+      h('div', { class: 'kvs' },
+        row('Cost', money(Number(totals.cost)) || '$0'),
+        row('Tokens', count(totals.totalTokens)),
+        row('Input · output', `${count(totals.inputTokens)} · ${count(totals.outputTokens)}`),
+        row('Cache read · write', `${count(totals.cacheReadTokens)} · ${count(totals.cacheWriteTokens)}`),
+        row('Sessions · messages', `${count(totals.sessions)} · ${count(totals.messages)}`)),
+      days.length ? h('div', { class: 'days', role: 'img', 'aria-label': 'Tokens by day' }, days.map((d) => h('span', { class: 'day', title: `${d.day}: ${count(d.tokens)} tokens`, style: `height:${Math.max(4, ((Number(d.tokens) || 0) / most) * 100)}%` }))) : null,
+      models.length ? h('ul', { class: 'models' }, models.map((m) => h('li', {}, h('span', {}, m.model), h('b', {}, `${Math.round((Number(m.share) || 0) > 1 ? Number(m.share) : (Number(m.share) || 0) * 100)}% · ${money(Number(m.cost)) || count(m.tokens)}`)))) : null);
+  }
+
+  function draw() {
+    if (!state.machines) {
+      refill(body, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading…'));
+      return;
+    }
+    refill(body, state.machines.map((machine) => {
+      const entry = asked.get(machine.id);
+      const sessions = machine.sessions || [];
+      let content;
+      if (machine.status !== 'connected') content = h('p', { class: 'hint' }, `Not reachable · ${lastSeen(machine)}`);
+      else if (!sessions.length) content = h('p', { class: 'hint' }, 'Open a session on it to read its subscriptions.');
+      else if (!entry || (entry.loading && !entry.usage)) content = h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Reading its subscriptions…');
+      else if (entry.error && !entry.usage) content = [h('p', { class: 'err' }, entry.error), h('button', { class: 'btn sec small', type: 'button', onclick: () => load(machine) }, 'Try again')];
+      else {
+        content = [
+          entry.usage.length ? entry.usage.map(usageCard) : h('p', { class: 'hint' }, 'No subscription usage reported.'),
+          statsCard(entry.stats),
+          h('button', { class: 'btn sec small', type: 'button', disabled: entry.loading, onclick: () => load(machine, true) }, entry.loading ? 'Refreshing…' : 'Refresh'),
+        ];
+      }
+      return [h('h2', { class: 'label eyebrow' }, icon(osIcon(machine.os)), ' ', machine.name), h('div', { class: 'sgroup stats' }, content)];
+    }));
+    for (const machine of state.machines) {
+      if (machine.status === 'connected' && machine.sessions?.length && !asked.has(machine.id)) load(machine);
+    }
+  }
+  draw();
+  return { machines: draw, leave() { left = true; } };
 }
 
 // ---------------------------------------------------------------------------

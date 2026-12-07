@@ -61,6 +61,30 @@ const KEEP_ALIVE: Duration = Duration::from_secs(15);
 /// The longest request head, and body.
 const HEAD_LIMIT: usize = 16 * 1024;
 const BODY_LIMIT: usize = 1024 * 1024;
+/// A message to the agent may carry images the phone already shrank: its
+/// body may be larger, and take longer to arrive over a phone's network.
+const COMMAND_LIMIT: usize = 24 * 1024 * 1024;
+const COMMAND_DEADLINE: Duration = Duration::from_secs(120);
+
+/// The Desktop requests the phone may make of a session: what it reads, and
+/// the few changes the composer offers (cancel a subagent or a job, refresh
+/// the subscription usage, apply a profile). Settings, telemetry, sessions
+/// and credentials stay with the computer.
+const DESKTOP_METHODS: [&str; 13] = [
+    "get_subscription_usage",
+    "refresh_subscription_usage",
+    "get_usage_stats",
+    "list_subagents",
+    "cancel_subagent",
+    "list_jobs",
+    "get_job_output",
+    "cancel_job",
+    "get_changes",
+    "get_change_diff",
+    "get_config",
+    "apply_profile",
+    "get_status",
+];
 
 /// The most headers a request may have.
 const HEADERS: usize = 64;
@@ -82,7 +106,7 @@ const MACHINE_FOR: Duration = Duration::from_secs(5 * 60);
 
 /// The client, by path: its type and its bytes, from `crates/server/web/`,
 /// which is committed with the server and built into it (no build step).
-const FILES: [(&str, &str, &[u8]); 6] = [
+const FILES: [(&str, &str, &[u8]); 9] = [
     (
         "/",
         "text/html; charset=utf-8",
@@ -92,6 +116,21 @@ const FILES: [(&str, &str, &[u8]); 6] = [
         "/app.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../web/app.js"),
+    ),
+    (
+        "/dom.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/dom.js"),
+    ),
+    (
+        "/rich.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/rich.js"),
+    ),
+    (
+        "/surfaces.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/surfaces.js"),
     ),
     (
         "/app.css",
@@ -512,6 +551,7 @@ fn read_body(
     deadline: Instant,
     request: &Request,
     mut body: Vec<u8>,
+    limit: usize,
 ) -> Result<Vec<u8>, (u16, String)> {
     if request.header("transfer-encoding").is_some() {
         return Err((411, "a body must come with a Content-Length".into()));
@@ -523,8 +563,8 @@ fn read_body(
             .parse::<usize>()
             .map_err(|_| (400, "a bad Content-Length".to_string()))?,
     };
-    if length > BODY_LIMIT {
-        return Err((413, format!("a body may be at most {BODY_LIMIT} bytes")));
+    if length > limit {
+        return Err((413, format!("a body may be at most {limit} bytes")));
     }
     let mut chunk = [0u8; 4096];
     while body.len() < length {
@@ -610,7 +650,12 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         let why = "a request body must be application/json".to_string();
         return failed(&mut stream, (415, why));
     }
-    match read_body(&mut stream, deadline, &request, rest) {
+    // Only a message to the agent, which may carry images, may be large.
+    let (limit, deadline) = match (request.method.as_str(), path) {
+        ("POST", "/api/command") => (COMMAND_LIMIT, Instant::now() + COMMAND_DEADLINE),
+        _ => (BODY_LIMIT, deadline),
+    };
+    match read_body(&mut stream, deadline, &request, rest, limit) {
         Ok(body) => request.body = body,
         Err(error) => return failed(&mut stream, error),
     }
@@ -639,8 +684,9 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("POST", "/api/answer") => answer(hub, &request),
         ("GET", "/api/browse") => browse(hub, &request),
         ("POST", "/api/open") => open(hub, &request),
+        ("POST", "/api/desktop") => desktop(hub, &request),
         (_, "/api/events" | "/api/session" | "/api/browse")
-        | (_, "/api/command" | "/api/answer" | "/api/open") => {
+        | (_, "/api/command" | "/api/answer" | "/api/open" | "/api/desktop") => {
             Err((405, "that method is not served there".into()))
         }
         (_, path) if path.starts_with("/api/") => Err((404, "no such API".into())),
@@ -708,6 +754,35 @@ fn answer(hub: &Hub, request: &Request) -> Answer {
         Ok(()) => Ok(json!({"ok": true})),
         Err(failure) => failed(failure),
     }
+}
+
+/// `POST /api/desktop`: one of [`DESKTOP_METHODS`] for a session, answered
+/// with the extension's answer. `get_config` reads the profiles only.
+fn desktop(hub: &Hub, request: &Request) -> Answer {
+    let body = body(request)?;
+    let (machine, session) = (text(&body, "machine")?, text(&body, "session")?);
+    let method = text(&body, "method")?;
+    desktop_allowed(method, &body["params"])?;
+    let params = match &body["params"] {
+        Value::Null => json!({}),
+        params => params.clone(),
+    };
+    hub.desktop(machine, session, method, params)
+        .or_else(failed)
+}
+
+/// Whether the phone may make the Desktop request `method` with `params`.
+fn desktop_allowed(method: &str, params: &Value) -> Result<(), (u16, String)> {
+    if !DESKTOP_METHODS.contains(&method) {
+        return Err((403, format!("{method} is not offered to the phone")));
+    }
+    if !(params.is_null() || params.is_object()) {
+        return Err((400, "params must be a JSON object".into()));
+    }
+    if method == "get_config" && params["store"] != "profiles" {
+        return Err((403, "the phone reads only the profiles".into()));
+    }
+    Ok(())
 }
 
 fn browse(hub: &Hub, request: &Request) -> Answer {
@@ -1073,5 +1148,53 @@ mod tests {
         let index = String::from_utf8(FILES[0].2.to_vec()).unwrap();
         assert!(index.contains("src=\"app.js\""), "{index}");
         assert!(index.contains("href=\"app.css\""), "{index}");
+        // The modules app.js imports are served too.
+        let app = String::from_utf8(FILES[1].2.to_vec()).unwrap();
+        for module in ["dom.js", "rich.js", "surfaces.js"] {
+            assert!(app.contains(&format!("'./{module}'")) || module == "dom.js");
+            assert!(
+                FILES
+                    .iter()
+                    .any(|(path, _, _)| *path == format!("/{module}")),
+                "{module}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_phone_makes_only_the_desktop_requests_offered_to_it() {
+        for method in [
+            "list_subagents",
+            "list_jobs",
+            "get_changes",
+            "get_change_diff",
+            "cancel_job",
+            "apply_profile",
+            "get_subscription_usage",
+        ] {
+            assert_eq!(desktop_allowed(method, &json!({})), Ok(()), "{method}");
+        }
+        assert_eq!(
+            desktop_allowed("get_config", &json!({"store": "profiles"})),
+            Ok(())
+        );
+        for (method, params) in [
+            ("set_config", json!({})),
+            ("set_telemetry", json!({})),
+            ("reload_credentials", json!({})),
+            ("switch_session", json!({})),
+            ("get_config", json!({"store": "settings"})),
+            ("get_config", json!({})),
+        ] {
+            assert_eq!(
+                desktop_allowed(method, &params).map_err(|(status, _)| status),
+                Err(403),
+                "{method} {params}"
+            );
+        }
+        assert_eq!(
+            desktop_allowed("list_jobs", &json!([1])).map_err(|(status, _)| status),
+            Err(400)
+        );
     }
 }

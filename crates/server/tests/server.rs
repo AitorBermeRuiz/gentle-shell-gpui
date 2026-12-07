@@ -43,6 +43,9 @@ while IFS= read -r line; do
     *'"type":"ask"'*) printf '{"type":"extension_ui_request","id":"%s","method":"confirm","title":"Go?","message":"Sure?"}\n' "$tag" ;;
     *'"type":"run"'*) printf '{"type":"agent_start"}\n' ;;
     *'"type":"settle"'*) printf '{"type":"agent_settled","aborted":false}\n' ;;
+    *gentle:desktop*)
+      request=$(printf '%s' "$line" | sed -n 's/.*\\"requestId\\":\\"\([^\\]*\)\\".*/\1/p')
+      printf '{"type":"extension_ui_request","id":"d","method":"setWidget","widgetKey":"gentle-desktop-rpc","widgetLines":["{\\"requestId\\":\\"%s\\",\\"ok\\":true,\\"data\\":{\\"jobs\\":[]}}"]}\n' "$request" ;;
     *gentle-ui:event*)
       reply=$(printf '%s' "$line" | sed -n 's/.*\\"reply\\":\\"\(relay-[0-9]*-\)\\".*/\1/p')
       printf '{"type":"extension_ui_request","id":"w","method":"setWidget","widgetKey":"gentle-ui.outcome","widgetLines":["{\\"id\\":\\"s\\",\\"ok\\":true,\\"reply\\":\\"%s\\"}"]}\n' "$reply" ;;
@@ -2009,6 +2012,44 @@ fn phone_access_streams_machines_and_sessions_and_drives_them() {
     // A refusal is a failed response.
     let refused = command(json!({"type": "prompt", "message": "/gentle:desktop {}"}));
     assert_eq!((refused.0, &refused.1["success"]), (200, &json!(false)));
+
+    // A Desktop request, answered by the session's extension; only those
+    // offered to the phone.
+    let desktop = |method: &str, params: Value| {
+        let body =
+            json!({"machine": "this", "session": session, "method": method, "params": params});
+        http(port, "POST", "/api/desktop", None, Some(&body))
+    };
+    let (status, jobs) = desktop("list_jobs", json!({}));
+    assert_eq!(status, 200, "{jobs}");
+    assert_eq!(
+        (&jobs["ok"], &jobs["data"]["jobs"]),
+        (&json!(true), &json!([]))
+    );
+    assert_eq!(desktop("set_config", json!({})).0, 403);
+    assert_eq!(desktop("get_config", json!({"store": "settings"})).0, 403);
+
+    // A message with an image may be larger than any other request.
+    let image = "A".repeat(1_200_000);
+    let sent = command(
+        json!({"type": "prompt", "message": "look", "images": [{"type": "image", "mimeType": "image/png", "data": image}]}),
+    );
+    assert_eq!((sent.0, &sent.1["success"]), (200, &json!(true)));
+    // Anywhere else, a body that large is refused before it is read.
+    {
+        use std::io::{Read as _, Write as _};
+        let mut socket = std::net::TcpStream::connect(("127.0.0.1", port.0)).unwrap();
+        write!(
+            socket,
+            "POST /{}/api/open HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\n\
+             Content-Length: 2000000\r\n\r\n",
+            port.1, port.0
+        )
+        .unwrap();
+        let mut answer = String::new();
+        let _ = socket.read_to_string(&mut answer);
+        assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
+    }
 
     // A folder, and a session started there.
     let (status, folder) = http(

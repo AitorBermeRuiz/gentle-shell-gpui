@@ -484,6 +484,53 @@ impl Hub {
         }
     }
 
+    /// Ask Gentle Shell's extension in `session` on `machine` one Desktop
+    /// request, `method` with `params`: its answer (`ok`, `data`, `error`).
+    /// The relay sends it as the session's `/gentle:desktop` prompt and the
+    /// widget record that answers it reaches only this attachment.
+    pub fn desktop(
+        &self,
+        machine: &str,
+        session: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, Failure> {
+        let viewer = self.viewer(machine, session)?;
+        let n = viewer.counter.fetch_add(1, Ordering::Relaxed) + 1;
+        let (id, request) = (format!("web-{n}"), format!("web-desktop-{n}"));
+        let payload = json!({
+            "schema": pi_rpc::desktop_rpc::SCHEMA,
+            "requestId": request,
+            "method": method,
+            "params": params,
+        });
+        let (answer, answered) = mpsc::channel();
+        let waiting = desktop_key(&request);
+        viewer
+            .pending
+            .lock()
+            .unwrap()
+            .insert(waiting.clone(), answer);
+        let accepted = viewer.ask(&id, &wire::desktop(session, &id, &payload.to_string()));
+        let reply = match accepted {
+            Ok(reply) if reply["type"] == "response" && reply["record"]["success"] != false => {
+                answered.recv_timeout(ANSWER_DEADLINE).map_err(|_| {
+                    Failure::Unreachable("the session did not answer the request".into())
+                })
+            }
+            Ok(reply) if reply["type"] == "response" => Err(Failure::Refused(
+                reply["record"]["error"]
+                    .as_str()
+                    .unwrap_or("the session refused the request")
+                    .to_string(),
+            )),
+            Ok(reply) => Err(refusal(&reply)),
+            Err(failure) => Err(failure),
+        };
+        viewer.pending.lock().unwrap().remove(&waiting);
+        reply
+    }
+
     /// Answer `session`'s question `id` on `machine` with `answer`'s
     /// `value`, `confirmed` or `cancelled`.
     pub fn answer(
@@ -723,6 +770,14 @@ fn dispatch(
             .as_str()
             .and_then(|id| pending.lock().unwrap().remove(id));
         let kind = message["type"].as_str().unwrap_or_default();
+        // The widget that answers a Desktop request goes to its asker.
+        if kind == "event"
+            && let Some((request, answer)) = desktop_answer(&message["record"])
+            && let Some(waiter) = pending.lock().unwrap().remove(&desktop_key(&request))
+        {
+            let _ = waiter.send(answer);
+            continue;
+        }
         if let Some(waiter) = waiter {
             let _ = waiter.send(message.clone());
             // A question answered is news for the stream too.
@@ -747,6 +802,26 @@ fn dispatch(
         }
     }
     pending.lock().unwrap().clear();
+}
+
+/// Where a Desktop request `request` waits for its answer among the
+/// pending ids, apart from the relay's own message ids.
+fn desktop_key(request: &str) -> String {
+    format!("desktop\n{request}")
+}
+
+/// The `requestId` and inner answer a Desktop widget `record` carries.
+fn desktop_answer(record: &Value) -> Option<(String, Value)> {
+    if record["type"] != "extension_ui_request"
+        || record["method"] != "setWidget"
+        || record["widgetKey"] != pi_rpc::desktop_rpc::WIDGET_KEY
+    {
+        return None;
+    }
+    let line = record["widgetLines"].as_array()?.first()?.as_str()?;
+    let answer: Value = serde_json::from_str(line).ok()?;
+    let request = answer["requestId"].as_str()?.to_string();
+    Some((request, answer))
 }
 
 /// This machine's name: its Tailscale machine name, else what `hostname`
@@ -779,6 +854,28 @@ fn named(tailnet: Option<&str>, hostname: impl FnOnce() -> Option<String>) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktop_widget_is_the_answer_to_its_request() {
+        let line = json!({"schema": "gentle-shell.desktop-rpc/v1", "type": "response", "requestId": "web-desktop-3", "ok": true, "data": {"jobs": []}});
+        let record = json!({
+            "type": "extension_ui_request", "method": "setWidget",
+            "widgetKey": "gentle-desktop-rpc", "widgetLines": [line.to_string()],
+        });
+        assert_eq!(
+            desktop_answer(&record),
+            Some(("web-desktop-3".to_string(), line))
+        );
+        let mut other = record.clone();
+        other["widgetKey"] = json!("gentle-todo");
+        assert_eq!(desktop_answer(&other), None);
+        assert_eq!(desktop_answer(&json!({"type": "agent_start"})), None);
+        assert_ne!(
+            desktop_key("web-1"),
+            "web-1",
+            "apart from the relay's own ids"
+        );
+    }
 
     fn session(id: &str, activity: Activity) -> SessionInfo {
         SessionInfo {
