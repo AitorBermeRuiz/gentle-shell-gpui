@@ -2057,13 +2057,17 @@ fn phone_access_streams_machines_and_sessions_and_drives_them() {
         http(port, "POST", "/api/push", None, Some(&body)).1,
         json!({"ok": true})
     );
-    let approve = |confirmed: bool| {
-        let body = json!({"machine": "this", "session": session, "confirmed": confirmed});
+    let approve = |id: &str, confirmed: bool| {
+        let body = json!({"machine": "this", "session": session, "id": id, "confirmed": confirmed});
         http(port, "POST", "/api/approve", None, Some(&body))
     };
+    let stale = json!({"error": "that question was answered or replaced; open the session"});
+    assert_eq!(approve("q1", true).1, stale);
+    // A test goes to the phone that asked only, and says when it failed.
+    let body = json!({"test": "https://push.invalid/send/1"});
     assert_eq!(
-        approve(true).1["error"],
-        "nothing waits for an approval there now"
+        http(port, "POST", "/api/push", None, Some(&body)).1["error"],
+        "this phone isn't subscribed"
     );
     assert_eq!(
         command(json!({"type": "ask", "tag": "q9"})).1["success"],
@@ -2074,7 +2078,10 @@ fn phone_access_streams_machines_and_sessions_and_drives_them() {
             break;
         }
     }
-    assert_eq!(approve(false), (200, json!({"ok": true})));
+    // Only the question the notification named: never another one.
+    assert_eq!(approve("q8", true).1, stale);
+    assert_eq!(approve("q9", false), (200, json!({"ok": true})));
+    assert_eq!(approve("q9", false).1, stale, "answered once");
     assert_eq!(desktop("get_config", json!({"store": "settings"})).0, 403);
 
     // A message with an image may be larger than any other request.

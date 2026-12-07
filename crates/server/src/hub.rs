@@ -543,17 +543,22 @@ impl Hub {
             .map(str::to_string)
     }
 
-    pub fn asks_to_confirm(&self, machine: &str, session: &str) -> bool {
-        self.confirm_question(machine, session).is_some()
-    }
-
-    /// Approve or deny the yes/no question `session` on `machine` waits on
-    /// now: what a notification's Approve and Deny do, the question unseen.
-    pub fn approve(&self, machine: &str, session: &str, confirmed: bool) -> Result<(), Failure> {
-        let id = self
-            .confirm_question(machine, session)
-            .ok_or_else(|| Failure::Refused("nothing waits for an approval there now".into()))?;
-        self.answer(machine, session, &id, &json!({"confirmed": confirmed}))
+    /// Approve or deny the yes/no question `id` of `session` on `machine`,
+    /// while it is the one the session waits on: what a notification's
+    /// Approve and Deny do, never a later question the owner hasn't seen.
+    pub fn approve(
+        &self,
+        machine: &str,
+        session: &str,
+        id: &str,
+        confirmed: bool,
+    ) -> Result<(), Failure> {
+        if self.confirm_question(machine, session).as_deref() != Some(id) {
+            return Err(Failure::Refused(
+                "that question was answered or replaced; open the session".into(),
+            ));
+        }
+        self.answer(machine, session, id, &json!({"confirmed": confirmed}))
     }
 
     /// Answer `session`'s question `id` on `machine` with `answer`'s

@@ -214,18 +214,9 @@ impl Bound {
     /// (`--web-local`). Failing, nothing it started is left listening.
     pub fn serve(self, hub: Arc<Hub>, local: bool) -> Result<Running> {
         // Notifications: a phone that subscribed hears of what needs its
-        // owner while phone access serves.
-        let push = match crate::push::Sender::new(&self.state) {
-            Ok(sender) => {
-                let sender = Arc::new(sender);
-                let _ = crate::push::start(hub.clone(), sender.clone());
-                Some(sender)
-            }
-            Err(error) => {
-                eprintln!("phone access: no notifications: {error:#}");
-                None
-            }
-        };
+        // owner while phone access serves; one sender per hub, however
+        // often serving starts again.
+        let push = notifications(&hub, &self.state);
         let auth = Arc::new(Auth {
             local,
             prefix: self.prefix.clone(),
@@ -814,15 +805,40 @@ fn answer(hub: &Hub, request: &Request) -> Answer {
     }
 }
 
-/// `POST /api/approve` `{machine, session, confirmed}`: answer the yes/no
-/// question the session waits on, from a notification's Approve or Deny.
+/// The hub's notification sender, started with it the first time.
+fn notifications(hub: &Arc<Hub>, state: &Path) -> Option<Arc<crate::push::Sender>> {
+    type Started = Option<(std::sync::Weak<Hub>, Arc<crate::push::Sender>)>;
+    static STARTED: Mutex<Started> = Mutex::new(None);
+    let mut started = STARTED.lock().unwrap();
+    if let Some((watched, sender)) = started.as_ref()
+        && watched
+            .upgrade()
+            .is_some_and(|watched| Arc::ptr_eq(&watched, hub))
+    {
+        return Some(sender.clone());
+    }
+    let sender = crate::push::Sender::new(state)
+        .map(Arc::new)
+        .map_err(|error| eprintln!("phone access: no notifications: {error:#}"))
+        .ok()?;
+    if let Err(error) = crate::push::start(hub.clone(), sender.clone()) {
+        eprintln!("phone access: no notifications: {error:#}");
+        return None;
+    }
+    *started = Some((Arc::downgrade(hub), sender.clone()));
+    Some(sender)
+}
+
+/// `POST /api/approve` `{machine, session, id, confirmed}`: answer the
+/// yes/no question `id` a notification named, from its Approve or Deny.
 fn approve(hub: &Hub, request: &Request) -> Answer {
     let body = body(request)?;
     let (machine, session) = (text(&body, "machine")?, text(&body, "session")?);
+    let id = text(&body, "id")?;
     let confirmed = body["confirmed"]
         .as_bool()
         .ok_or((400, "confirmed must be true or false".to_string()))?;
-    match hub.approve(machine, session, confirmed) {
+    match hub.approve(machine, session, id, confirmed) {
         Ok(()) => Ok(json!({"ok": true})),
         Err(failure) => failed(failure),
     }
@@ -861,10 +877,12 @@ fn push_change(auth: &Auth, request: &Request) -> Answer {
             .map_err(|error| (500, format!("{error:#}")))?;
         return Ok(json!({"ok": true}));
     }
-    if body["test"].is_string() {
+    if let Some(endpoint) = body["test"].as_str() {
         let message = json!({"title": "Gentle Shell", "body": "Notifications work on this phone.", "state": "test"});
-        let sent = push.send_all(&message, false);
-        return Ok(json!({"ok": true, "sent": sent}));
+        return match push.send_to(endpoint, &message) {
+            Ok(()) => Ok(json!({"ok": true})),
+            Err(why) => Err((502, why)),
+        };
     }
     Err((400, "say subscribe, unsubscribe or test".into()))
 }

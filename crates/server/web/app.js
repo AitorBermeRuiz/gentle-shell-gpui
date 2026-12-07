@@ -2368,8 +2368,8 @@ async function pushTest() {
   const registration = await navigator.serviceWorker.ready;
   const subscription = await registration.pushManager.getSubscription();
   if (!subscription) throw new Error('This phone isn’t subscribed.');
-  const answer = await request('api/push', { test: subscription.endpoint });
-  return answer.sent ? 'Sent. It should arrive in a few seconds.' : 'The push service didn’t take it; try turning notifications off and on.';
+  await request('api/push', { test: subscription.endpoint });
+  return 'The push service took it: it should arrive in a few seconds.';
 }
 
 // ---------------------------------------------------------------------------

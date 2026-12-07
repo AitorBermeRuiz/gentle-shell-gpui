@@ -351,7 +351,7 @@ pub fn message(
     (machine, session): &(String, String),
     (title, machine_name): (&str, &str),
     change: &Change,
-    confirm: bool,
+    question: Option<&str>,
 ) -> Value {
     let state = match change {
         Change::NeedsYou => "Needs you",
@@ -364,7 +364,9 @@ pub fn message(
         "state": match change { Change::NeedsYou => "waiting", Change::Failed => "error", Change::Finished => "idle" },
         "machine": machine,
         "session": session,
-        "confirm": confirm,
+        // The yes/no question Approve and Deny answer, that one alone.
+        "confirm": question.is_some(),
+        "question": question,
     })
 }
 
@@ -400,17 +402,36 @@ impl Sender {
         let mut sent = 0;
         for subscription in self.store.list() {
             match self.send(&subscription, payload.as_bytes(), urgent) {
-                Ok(()) => sent += 1,
-                Err(Gone) => {
+                Delivery::Delivered => sent += 1,
+                Delivery::Gone => {
                     eprintln!("phone access: a push subscription is gone; dropped");
                     let _ = self.store.remove(&subscription.endpoint);
                 }
+                Delivery::Failed(why) => eprintln!("phone access: could not push: {why}"),
             }
         }
         sent
     }
 
-    fn send(&self, subscription: &Subscription, payload: &[u8], urgent: bool) -> Result<(), Gone> {
+    /// `message` to the subscription at `endpoint` alone: a phone's test.
+    pub fn send_to(&self, endpoint: &str, message: &Value) -> Result<(), String> {
+        let subscription = self
+            .store
+            .list()
+            .into_iter()
+            .find(|s| s.endpoint == endpoint)
+            .ok_or("this phone isn't subscribed")?;
+        match self.send(&subscription, message.to_string().as_bytes(), false) {
+            Delivery::Delivered => Ok(()),
+            Delivery::Gone => {
+                let _ = self.store.remove(endpoint);
+                Err("the push service says this subscription is gone; turn notifications off and on".into())
+            }
+            Delivery::Failed(why) => Err(why),
+        }
+    }
+
+    fn send(&self, subscription: &Subscription, payload: &[u8], urgent: bool) -> Delivery {
         let attempt = || -> Result<u16> {
             let rng = SystemRandom::new();
             let mut salt = [0u8; 16];
@@ -434,22 +455,21 @@ impl Sender {
             Ok(response.status().as_u16())
         };
         match attempt() {
-            Ok(404 | 410) => Err(Gone),
-            Ok(200..=299) => Ok(()),
-            Ok(status) => {
-                eprintln!("phone access: the push service answered {status}");
-                Ok(())
-            }
-            Err(error) => {
-                eprintln!("phone access: could not push: {error:#}");
-                Ok(())
-            }
+            Ok(200..=299) => Delivery::Delivered,
+            Ok(404 | 410) => Delivery::Gone,
+            Ok(status) => Delivery::Failed(format!("the push service answered {status}")),
+            Err(error) => Delivery::Failed(format!("{error:#}")),
         }
     }
 }
 
-/// The push service says this subscription no longer exists.
-struct Gone;
+/// What became of one message.
+enum Delivery {
+    Delivered,
+    /// The push service says this subscription no longer exists.
+    Gone,
+    Failed(String),
+}
 
 /// Watch `hub` and notify every phone of what needs its owner, until the
 /// hub stops.
@@ -462,8 +482,10 @@ pub fn notify(hub: Arc<Hub>, sender: Arc<Sender>) {
             for (key, change) in changes(&before, &after) {
                 let (_, title, machine_name) = &after[&key];
                 // Approve and Deny on the notification for a yes/no question.
-                let confirm = change == Change::NeedsYou && hub.asks_to_confirm(&key.0, &key.1);
-                let message = message(&key, (title, machine_name), &change, confirm);
+                let question = (change == Change::NeedsYou)
+                    .then(|| hub.confirm_question(&key.0, &key.1))
+                    .flatten();
+                let message = message(&key, (title, machine_name), &change, question.as_deref());
                 sender.send_all(&message, change == Change::NeedsYou);
             }
         }
@@ -515,10 +537,13 @@ mod tests {
         // Its title is its folder's name when it has none; title and state only.
         let after = at("waiting");
         let (_, title, name) = &after[&key];
-        let message = message(&key, (title, name), &Change::NeedsYou, true);
+        let message = message(&key, (title, name), &Change::NeedsYou, Some("q1"));
         assert_eq!(message["title"], "gentle-pi");
         assert_eq!(message["body"], "Needs you · mac");
-        assert_eq!(message["confirm"], true);
+        assert_eq!(
+            (&message["confirm"], &message["question"]),
+            (&json!(true), &json!("q1"))
+        );
         // An unreachable machine says nothing of its sessions.
         let mut gone = machines("waiting");
         gone[0]["status"] = json!("unreachable");

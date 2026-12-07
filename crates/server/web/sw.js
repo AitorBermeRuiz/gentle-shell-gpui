@@ -100,14 +100,14 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   const data = event.notification.data || {};
   event.notification.close();
-  if ((event.action === 'approve' || event.action === 'deny') && data.machine && data.session) {
+  if ((event.action === 'approve' || event.action === 'deny') && data.machine && data.session && data.question) {
     event.waitUntil((async () => {
       let failed = '';
       try {
         const response = await fetch(new URL('api/approve', scope), {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ machine: data.machine, session: data.session, confirmed: event.action === 'approve' }),
+          body: JSON.stringify({ machine: data.machine, session: data.session, id: data.question, confirmed: event.action === 'approve' }),
         });
         const answer = await response.json().catch(() => ({}));
         if (!response.ok || answer.error) failed = answer.error || `${response.status}`;
