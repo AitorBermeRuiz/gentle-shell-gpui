@@ -251,7 +251,39 @@ Windows: `irm https://raw.githubusercontent.com/Gentleman-Programming/gentle-she
 
 Then in the app: Configuration → Remote access → Machines → **Add a machine** → `ssh://user@host` or `tailscale://host` → **Add**.
 
+### Windows: a machine to reach, not one to rely on while you're away
+
+A Windows machine works as one more machine: the app, a phone or another server reach it and drive its sessions. Keep it to that role for now, because:
+
+- **Its server runs only while you're signed in to Windows.** `install` registers it under the account's Run key (no admin), so it starts at sign-in and stops at sign-out; its sessions come back restored at the next sign-in, but nothing reaches them in between. A Mac (launchd) or Linux (systemd user unit with linger) keeps running without anyone signed in. Running as a Windows service would need admin and isn't built.
+- **Reaching it over SSH needs setup there.** Windows' OpenSSH Server is installed with admin, and its default shell should be PowerShell: with `cmd.exe`, remote commands fail. Over Tailscale (`install --tailnet`) it needs nothing more.
+- **`rpc` stops without a clean detach.** Ctrl+C ends the process at once; the server lets go of the session when the connection drops and the agent runs on, but the exit code isn't 0.
+- **Not tried on a real Windows machine yet:** only CI builds and tests it there.
+
+For a machine that has to be there while you're out (a host the phone reaches, for example), use a Mac that doesn't sleep or a Linux box or VPS.
+
 After updating the server to a version with new messages, restart it there: `gentle-shell-server install` restarts the service. It brings its sessions back with their conversations; what was running in them at that moment is interrupted.
+
+## From a terminal
+
+The server's sessions without the app, on the machine itself or over SSH:
+
+```sh
+gentle-shell-server list                    # ID, STATE, TITLE, CWD of this machine's sessions
+gentle-shell-server list --json             # [{"id":"…","state":"idle","title":"…","cwd":"…"}]
+gentle-shell-server rpc <id>                # one session in Pi's RPC protocol, on stdin and stdout
+ssh host gentle-shell-server rpc <id>       # the same from another machine
+```
+
+`list` fails when no server runs (it never starts one); with none it prints `no sessions`, or `[]` with `--json`. `rpc` starts the server if needed and attaches to the session as one more client, beside any tab following it. It speaks Pi's RPC protocol (the JSONL of `gentle-shell --mode rpc`): each stdin line is a command and its `response` comes back with the command's own `id`; the agent's events go out as it writes them; the questions open when it attaches come first, as `extension_ui_request`, and an `extension_ui_response` answers one (the first answer from any client wins). It doesn't print the conversation: ask with `get_messages` or `get_state`. A line that isn't JSON gets Pi's parse error and the bridge goes on.
+
+```text
+> {"id":"a","type":"get_state"}
+< {"id":"a","type":"response","command":"get_state","success":true,"data":{…}}
+> {"type":"extension_ui_response","id":"q1","confirmed":true}
+```
+
+End of input (once the commands sent have their responses), and on Unix Ctrl+C or SIGTERM, detach and exit with 0: the agent runs on (on Windows Ctrl+C ends it at once, see the Windows notes above). If the session ends (closed, its agent stopped, the server stopped), `rpc` says so on stderr and exits with 1. It never starts an agent of its own and never opens the session's file. Not done: Gentle Shell using the server by itself, or the server opening terminal panes (tmux, herdr).
 
 ## Security in one table
 

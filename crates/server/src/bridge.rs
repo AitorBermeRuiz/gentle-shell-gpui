@@ -19,14 +19,7 @@ use crate::service;
 const START_DEADLINE: Duration = Duration::from_secs(10);
 
 pub fn stdio(paths: &Paths) -> Result<()> {
-    let socket = match local::connect(paths) {
-        Ok(socket) => socket,
-        Err(_) => {
-            // A server SSH starts on demand listens on its endpoint only.
-            service::start(paths, &Options::default())?;
-            wait_for(paths, START_DEADLINE)?
-        }
-    };
+    let socket = reach(paths)?;
     let mut to_server = socket.try_clone()?;
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
@@ -38,6 +31,19 @@ pub fn stdio(paths: &Paths) -> Result<()> {
     let mut stdout = std::io::stdout().lock();
     let _ = copy(&mut from_server, &mut stdout);
     Ok(())
+}
+
+/// Join the account's server, starting it in the background when none
+/// answers (`stdio`, `rpc`).
+pub fn reach(paths: &Paths) -> Result<LocalStream> {
+    match local::connect(paths) {
+        Ok(socket) => Ok(socket),
+        Err(_) => {
+            // A server SSH starts on demand listens on its endpoint only.
+            service::start(paths, &Options::default())?;
+            wait_for(paths, START_DEADLINE)
+        }
+    }
 }
 
 /// Connect to the server once it listens, within `deadline`.
