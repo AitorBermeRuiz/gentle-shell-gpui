@@ -416,9 +416,9 @@ pub fn managed_install_root() -> Option<PathBuf> {
 
 /// Gentle Shell installed in its own folder, when present: the self-contained
 /// install its installer and `gentle-shell upgrade` (since 4.7) set up, with
-/// its own Node and Pi, or on Windows gentle-ai's managed install. It wins
-/// over a global npm `gentle-pi` found on the PATH, which upgrading leaves
-/// behind and which may come first there.
+/// its own Node and Pi, or gentle-ai's managed install. It wins over a global
+/// npm `gentle-pi` found on the PATH, which upgrading leaves behind and which
+/// may come first there.
 pub fn bundled_launcher() -> Option<PathBuf> {
     let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     bundled_candidates(
@@ -430,8 +430,10 @@ pub fn bundled_launcher() -> Option<PathBuf> {
     .find(|launcher| launcher.is_file())
 }
 
-/// Where those installs keep their launcher: `~/.gentle-shell/bin` on macOS
-/// and Linux; on Windows `%LOCALAPPDATA%\gentle-shell\bin`, or
+/// Where those installs keep their launcher: on macOS and Linux
+/// `~/.gentle-shell/bin`, then gentle-ai's managed install in
+/// `~/.local/share/gentle-shell/install/bin`; on Windows
+/// `%LOCALAPPDATA%\gentle-shell\bin`, or
 /// `%USERPROFILE%\.gentle-shell-bundle\bin` when the first folder was
 /// refused, then gentle-ai's managed install (its command binding in
 /// `%LOCALAPPDATA%\gentle-shell\install\bin`, gentle-ai
@@ -446,7 +448,15 @@ fn bundled_candidates(home: &Path, local_app_data: Option<&Path>, windows: bool)
             .chain(own.iter().map(|dir| dir.join("install").join(&launcher)))
             .collect()
     } else {
-        vec![home.join(".gentle-shell").join("bin").join("gentle-shell")]
+        let launcher = Path::new("bin").join("gentle-shell");
+        vec![
+            home.join(".gentle-shell").join(&launcher),
+            home.join(".local")
+                .join("share")
+                .join("gentle-shell")
+                .join("install")
+                .join(&launcher),
+        ]
     }
 }
 
@@ -504,49 +514,73 @@ fn node_runtime_name(script: &str) -> Option<&str> {
     })
 }
 
-/// gentle-ai's managed Gentle Shell on Windows (its TUI's "Separate"
-/// install, gentle-ai `internal/shellinstaller`): one folder,
-/// `%LOCALAPPDATA%\gentle-shell\install`, with its own Node, `gentle-pi`,
-/// agent home and config. Its `bin\gentle-shell.cmd` runs `supervisor.exe
-/// shell launch <root> gentle-shell`, which checks the folder and starts
-/// `runtime\node\node.exe prefix\node_modules\gentle-pi\bin\gentle-shell.mjs`
-/// in an environment it builds from scratch (`userWindowsLaunchEnvironment`);
-/// the `gentle-shell.cmd` it publishes in WindowsApps, on the PATH, only
-/// `call`s that binding.
+/// gentle-ai's managed Gentle Shell (its TUI's "Separate" install, gentle-ai
+/// `internal/shellinstaller`):
+/// - Windows (`%LOCALAPPDATA%\gentle-shell\install`): `supervisor.exe`,
+///   `manifest.json`, `runtime\node\node.exe`, `prefix\node_modules\gentle-pi`,
+///   and `bin\gentle-shell.cmd` (called by the WindowsApps shim).
+/// - Unix (`~/.local/share/gentle-shell/install`): `supervisor`,
+///   `installation.json` (`gentle-shell-user-install/v1`),
+///   `runtime/node/bin/node`, `<prefix>/lib/node_modules/gentle-pi`, and
+///   `bin/gentle-shell` (symlinked from `~/.local/bin/gentle-shell`).
 ///
 /// The app starts that Node itself, in the same environment: through the
 /// supervisor, `GENTLE_SHELL_INTERACTIVE_HOST` (Gentle Desktop, dialogs) and
 /// the app's PATH would never reach Gentle Shell, and the launcher's own
 /// subcommands (`--version`, `setup`) would go to Pi as arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ManagedKind {
+    Windows,
+    Unix,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ManagedInstall {
     root: PathBuf,
+    prefix: PathBuf,
+    agent: PathBuf,
+    kind: ManagedKind,
 }
 
 impl ManagedInstall {
     fn node(&self) -> PathBuf {
-        self.root.join("runtime").join("node").join("node.exe")
+        match self.kind {
+            ManagedKind::Windows => self.root.join("runtime").join("node").join("node.exe"),
+            ManagedKind::Unix => self
+                .root
+                .join("runtime")
+                .join("node")
+                .join("bin")
+                .join("node"),
+        }
     }
 
     fn package(&self) -> PathBuf {
-        self.root
-            .join("prefix")
-            .join("node_modules")
-            .join("gentle-pi")
+        match self.kind {
+            ManagedKind::Windows => self.prefix.join("node_modules").join("gentle-pi"),
+            ManagedKind::Unix => self
+                .prefix
+                .join("lib")
+                .join("node_modules")
+                .join("gentle-pi"),
+        }
     }
 
-    /// gentle-ai `userWindowsLaunchCLI`.
+    /// gentle-ai `userWindowsLaunchCLI` / Unix `gentle-shell.mjs`.
     fn cli(&self) -> PathBuf {
         self.package().join("bin").join("gentle-shell.mjs")
     }
 
-    /// gentle-ai `userWindowsBinding`.
+    /// gentle-ai `userWindowsBinding` / `userBinding`.
     fn binding(&self) -> PathBuf {
-        self.root.join("bin").join("gentle-shell.cmd")
+        match self.kind {
+            ManagedKind::Windows => self.root.join("bin").join("gentle-shell.cmd"),
+            ManagedKind::Unix => self.root.join("bin").join("gentle-shell"),
+        }
     }
 
     fn agent(&self) -> PathBuf {
-        self.root.join("agent")
+        self.agent.clone()
     }
 
     fn config(&self) -> PathBuf {
@@ -567,88 +601,178 @@ impl ManagedInstall {
         }
     }
 
-    /// gentle-ai `userWindowsEnvironment(root)` for its launch, with `path`
-    /// (the app's PATH) after the install's own runtime folders instead of
-    /// only `System32`. The rest of the app's environment is inherited.
+    /// gentle-ai `userWindowsEnvironment(root)` / `userEnvironment(root,
+    /// prefix, agent)` for its launch, with `path` (the app's PATH) after the
+    /// install's own runtime folders. The rest of the app's environment is
+    /// inherited.
     fn env(&self, path: &OsStr) -> Vec<(String, OsString)> {
         let root = &self.root;
         let (home, agent, config) = (root.join("home"), self.agent(), self.config());
-        let own = [
-            root.join("runtime").join("node"),
-            root.join("runtime").join("go").join("bin"),
-            root.join("runtime").join("codegraph").join("bin"),
-        ];
-        let path = merge_dirs(own.into_iter().chain(std::env::split_paths(path)))
-            .unwrap_or_else(|| path.to_os_string());
-        [
-            ("HOME", home.clone().into_os_string()),
-            ("USERPROFILE", home.clone().into_os_string()),
-            ("APPDATA", config.clone().into_os_string()),
-            ("LOCALAPPDATA", root.join("state").into_os_string()),
-            ("TEMP", root.join("tmp").into_os_string()),
-            ("TMP", root.join("tmp").into_os_string()),
-            ("GENTLE_PI_CONFIG_HOME", config.clone().into_os_string()),
-            ("PI_CODING_AGENT_DIR", agent.clone().into_os_string()),
-            ("GENTLE_PI_AGENT_HOME", agent.clone().into_os_string()),
-            ("GENTLE_PI_NO_SKILL_REGISTRY", "1".into()),
-            ("GENTLE_SHELL_HOME", agent.into_os_string()),
-            ("GENTLE_SHELL_CONFIG", self.config_file().into_os_string()),
-            ("GOPATH", home.join("go").into_os_string()),
-            (
-                "GOMODCACHE",
-                home.join("go").join("pkg").join("mod").into_os_string(),
-            ),
-            (
-                "GOCACHE",
-                root.join("state").join("go-build").into_os_string(),
-            ),
-            ("PATH", path),
-            ("NPM_CONFIG_PREFIX", root.join("prefix").into_os_string()),
-            ("NPM_CONFIG_IGNORE_SCRIPTS", "true".into()),
-            ("NPM_CONFIG_AUDIT", "false".into()),
-            ("NPM_CONFIG_FUND", "false".into()),
-            (
-                "NPM_CONFIG_USERCONFIG",
-                config.join("user.npmrc").into_os_string(),
-            ),
-            (
-                "NPM_CONFIG_GLOBALCONFIG",
-                config.join("global.npmrc").into_os_string(),
-            ),
-            (
-                "NPM_CONFIG_CACHE",
-                root.join("runtime").join("cache").into_os_string(),
-            ),
-            ("NODE_USE_SYSTEM_CA", "1".into()),
-        ]
-        .into_iter()
-        .map(|(key, value)| (key.to_string(), value))
-        .collect()
+        match self.kind {
+            ManagedKind::Windows => {
+                let own = [
+                    root.join("runtime").join("node"),
+                    root.join("runtime").join("go").join("bin"),
+                    root.join("runtime").join("codegraph").join("bin"),
+                ];
+                let path = merge_dirs(own.into_iter().chain(std::env::split_paths(path)))
+                    .unwrap_or_else(|| path.to_os_string());
+                [
+                    ("HOME", home.clone().into_os_string()),
+                    ("USERPROFILE", home.clone().into_os_string()),
+                    ("APPDATA", config.clone().into_os_string()),
+                    ("LOCALAPPDATA", root.join("state").into_os_string()),
+                    ("TEMP", root.join("tmp").into_os_string()),
+                    ("TMP", root.join("tmp").into_os_string()),
+                    ("GENTLE_PI_CONFIG_HOME", config.clone().into_os_string()),
+                    ("PI_CODING_AGENT_DIR", agent.clone().into_os_string()),
+                    ("GENTLE_PI_AGENT_HOME", agent.clone().into_os_string()),
+                    ("GENTLE_PI_NO_SKILL_REGISTRY", "1".into()),
+                    ("GENTLE_SHELL_HOME", agent.into_os_string()),
+                    ("GENTLE_SHELL_CONFIG", self.config_file().into_os_string()),
+                    ("GOPATH", home.join("go").into_os_string()),
+                    (
+                        "GOMODCACHE",
+                        home.join("go").join("pkg").join("mod").into_os_string(),
+                    ),
+                    (
+                        "GOCACHE",
+                        root.join("state").join("go-build").into_os_string(),
+                    ),
+                    ("PATH", path),
+                    ("NPM_CONFIG_PREFIX", self.prefix.clone().into_os_string()),
+                    ("NPM_CONFIG_IGNORE_SCRIPTS", "true".into()),
+                    ("NPM_CONFIG_AUDIT", "false".into()),
+                    ("NPM_CONFIG_FUND", "false".into()),
+                    (
+                        "NPM_CONFIG_USERCONFIG",
+                        config.join("user.npmrc").into_os_string(),
+                    ),
+                    (
+                        "NPM_CONFIG_GLOBALCONFIG",
+                        config.join("global.npmrc").into_os_string(),
+                    ),
+                    (
+                        "NPM_CONFIG_CACHE",
+                        root.join("runtime").join("cache").into_os_string(),
+                    ),
+                    ("NODE_USE_SYSTEM_CA", "1".into()),
+                ]
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value))
+                .collect()
+            }
+            ManagedKind::Unix => {
+                let own = [
+                    root.join("runtime").join("node").join("bin"),
+                    root.join("runtime").join("codegraph").join("bin"),
+                ];
+                let path = merge_dirs(own.into_iter().chain(std::env::split_paths(path)))
+                    .unwrap_or_else(|| path.to_os_string());
+                [
+                    ("HOME", home.into_os_string()),
+                    ("TMPDIR", root.join("tmp").into_os_string()),
+                    ("XDG_CONFIG_HOME", config.clone().into_os_string()),
+                    ("XDG_STATE_HOME", root.join("state").into_os_string()),
+                    ("GENTLE_PI_CONFIG_HOME", config.clone().into_os_string()),
+                    ("PI_CODING_AGENT_DIR", agent.clone().into_os_string()),
+                    ("GENTLE_PI_AGENT_HOME", agent.clone().into_os_string()),
+                    ("GENTLE_PI_NO_SKILL_REGISTRY", "1".into()),
+                    ("GENTLE_SHELL_HOME", agent.into_os_string()),
+                    ("GENTLE_SHELL_CONFIG", self.config_file().into_os_string()),
+                    ("PATH", path),
+                    ("NPM_CONFIG_PREFIX", self.prefix.clone().into_os_string()),
+                    ("NPM_CONFIG_IGNORE_SCRIPTS", "true".into()),
+                    ("NPM_CONFIG_AUDIT", "false".into()),
+                    ("NPM_CONFIG_FUND", "false".into()),
+                    (
+                        "NPM_CONFIG_USERCONFIG",
+                        config.join("user.npmrc").into_os_string(),
+                    ),
+                    (
+                        "NPM_CONFIG_GLOBALCONFIG",
+                        config.join("global.npmrc").into_os_string(),
+                    ),
+                    (
+                        "NPM_CONFIG_CACHE",
+                        root.join("runtime").join("cache").into_os_string(),
+                    ),
+                    ("NODE_USE_SYSTEM_CA", "1".into()),
+                ]
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value))
+                .collect()
+            }
+        }
     }
 }
 
-/// `launcher` as gentle-ai's managed install: its command binding, or a
-/// shim (`gentle-shell.cmd` in WindowsApps) that `call`s one, into a folder
-/// with the supervisor, its manifest, its Node and its `gentle-pi`. `None`
-/// for any other launcher.
+/// `launcher` as gentle-ai's managed install: its command binding (or on
+/// Windows a shim in WindowsApps that `call`s one, or on Unix a symlink to it)
+/// into a folder with the supervisor, its manifest, its Node and its
+/// `gentle-pi`. `None` for any other launcher.
 pub(crate) fn managed_install(launcher: &Path) -> Option<ManagedInstall> {
     let script = std::fs::read_to_string(launcher).ok()?;
     let binding = match shim_target(&script) {
         Some(target) => std::fs::read_to_string(target).ok()?,
         None => script,
     };
-    let install = ManagedInstall {
-        root: supervisor_root(&binding)?,
+    let (kind, root) = supervisor_binding(&binding)?;
+    let (supervisor, manifest, prefix, agent) = match kind {
+        ManagedKind::Windows => (
+            root.join("supervisor.exe"),
+            root.join("manifest.json"),
+            root.join("prefix"),
+            root.join("agent"),
+        ),
+        ManagedKind::Unix => {
+            let manifest = root.join("installation.json");
+            let (prefix, agent) = parse_unix_manifest(&root, &manifest)?;
+            (root.join("supervisor"), manifest, prefix, agent)
+        }
     };
-    let laid_out = [
-        install.root.join("supervisor.exe"),
-        install.root.join("manifest.json"),
-        install.node(),
-        install.cli(),
-    ]
-    .iter()
-    .all(|file| file.is_file());
+    let install = ManagedInstall {
+        root,
+        prefix,
+        agent,
+        kind,
+    };
+    let laid_out = [supervisor, manifest, install.node(), install.cli()]
+        .iter()
+        .all(|file| file.is_file());
     laid_out.then_some(install)
+}
+
+/// Validate gentle-ai's Unix `installation.json` (`userManifest`) and extract
+/// its `Prefix` and `Agent` paths (defaulting to `<root>/prefix` and
+/// `<root>/agent` when omitted). Returns `None` on invalid JSON, an unknown
+/// schema, a PNPM layout, or any non-absolute `Prefix`/`Agent`.
+fn parse_unix_manifest(root: &Path, manifest: &Path) -> Option<(PathBuf, PathBuf)> {
+    let text = std::fs::read_to_string(manifest).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let obj = value.as_object()?;
+    let schema = obj
+        .get("Schema")
+        .or_else(|| obj.get("schema"))
+        .and_then(serde_json::Value::as_str)?;
+    if schema != "gentle-shell-user-install/v1" {
+        return None;
+    }
+    if obj.get("pnpm").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    let field = |upper: &str, lower: &str, default: PathBuf| -> Option<PathBuf> {
+        match obj.get(upper).or_else(|| obj.get(lower)) {
+            None | Some(serde_json::Value::Null) => Some(default),
+            Some(v) => {
+                let s = v.as_str()?;
+                (!s.is_empty() && Path::new(s).is_absolute()).then(|| PathBuf::from(s))
+            }
+        }
+    };
+    let prefix = field("Prefix", "prefix", root.join("prefix"))?;
+    let agent = field("Agent", "agent", root.join("agent"))?;
+    Some((prefix, agent))
 }
 
 /// The binding a WindowsApps shim forwards to: `call "<binding>" %*`
@@ -660,10 +784,21 @@ fn shim_target(script: &str) -> Option<PathBuf> {
     })
 }
 
-/// `<root>` from a managed install's command binding:
+/// `<root>` from a managed install's command binding (Windows
+/// `userWindowsBinding` or Unix `userBinding`).
+fn supervisor_root(script: &str) -> Option<PathBuf> {
+    supervisor_binding(script).map(|(_, root)| root)
+}
+
+fn supervisor_binding(script: &str) -> Option<(ManagedKind, PathBuf)> {
+    windows_supervisor_root(script)
+        .map(|root| (ManagedKind::Windows, root))
+        .or_else(|| unix_supervisor_root(script).map(|root| (ManagedKind::Unix, root)))
+}
+
 /// `"<root>\supervisor.exe" shell launch "<root>" gentle-shell %*`
 /// (gentle-ai `userWindowsBinding`).
-fn supervisor_root(script: &str) -> Option<PathBuf> {
+fn windows_supervisor_root(script: &str) -> Option<PathBuf> {
     script.lines().find_map(|line| {
         let (supervisor, rest) = line.trim().strip_prefix('"')?.split_once('"')?;
         let name = supervisor.rsplit(['\\', '/']).next()?;
@@ -676,6 +811,62 @@ fn supervisor_root(script: &str) -> Option<PathBuf> {
             .split_once('"')?;
         (product.split_whitespace().next() == Some("gentle-shell")).then(|| PathBuf::from(root))
     })
+}
+
+/// gentle-ai's Unix `userBinding` for `gentle-shell`:
+/// ```sh
+/// #!/bin/sh
+/// if test "${1-}" = install; then shift; exec '<root>/supervisor' shell install "$@"; fi
+/// exec '<root>/supervisor' shell launch '<root>' "$@"
+/// ```
+/// Requiring the `shell install` dispatch distinguishes `bin/gentle-shell`
+/// from `bin/pi` (which omits it).
+fn unix_supervisor_root(script: &str) -> Option<PathBuf> {
+    let has_install_dispatch = |supervisor: &str| {
+        script.lines().any(|line| {
+            let Some((_, after_exec)) = line.split_once("exec ") else {
+                return false;
+            };
+            let Some((sup, rest)) = parse_posix_single_quoted(after_exec.trim_start()) else {
+                return false;
+            };
+            sup == supervisor && rest.trim_start().starts_with("shell install")
+        })
+    };
+    script.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("exec ")?.trim_start();
+        let (supervisor, rest) = parse_posix_single_quoted(rest)?;
+        let after = rest.trim_start().strip_prefix("shell launch ")?;
+        let (root, trailing) = parse_posix_single_quoted(after.trim_start())?;
+        let (sup_path, root_path) = (Path::new(&supervisor), Path::new(&root));
+        if !sup_path.is_absolute()
+            || !root_path.is_absolute()
+            || supervisor.strip_suffix("/supervisor") != Some(root.as_str())
+        {
+            return None;
+        }
+        let next = trailing.split_whitespace().next();
+        let names_gentle_shell = matches!(next, Some("gentle-shell") | Some("'gentle-shell'"));
+        let is_gentle_shell = names_gentle_shell
+            || (matches!(next, None | Some("\"$@\"")) && has_install_dispatch(&supervisor));
+        is_gentle_shell.then(|| root_path.to_path_buf())
+    })
+}
+
+/// Decode one POSIX single-quoted word where literal `'` is escaped as `'\''`.
+fn parse_posix_single_quoted(input: &str) -> Option<(String, &str)> {
+    let mut rest = input.strip_prefix('\'')?;
+    let mut value = String::new();
+    loop {
+        let (chunk, after) = rest.split_once('\'')?;
+        value.push_str(chunk);
+        if let Some(continued) = after.strip_prefix("\\''") {
+            value.push('\'');
+            rest = continued;
+        } else {
+            return Some((value, after));
+        }
+    }
 }
 
 /// The Node script `launcher` runs, by its real path: the launcher itself
@@ -1650,7 +1841,10 @@ mod tests {
         let home = Path::new("/home/me");
         assert_eq!(
             bundled_candidates(home, None, false),
-            [PathBuf::from("/home/me/.gentle-shell/bin/gentle-shell")]
+            [
+                PathBuf::from("/home/me/.gentle-shell/bin/gentle-shell"),
+                PathBuf::from("/home/me/.local/share/gentle-shell/install/bin/gentle-shell"),
+            ]
         );
         // Windows: LOCALAPPDATA first, the fallback folder after it, then
         // gentle-ai's managed install.
@@ -2173,6 +2367,232 @@ mod managed_tests {
         assert_eq!(
             supervisor_root(r#""C:\i\supervisor.exe" shell launch "C:\i" gentle-shell %*"#),
             Some(PathBuf::from(r"C:\i"))
+        );
+    }
+
+    fn unix_layout(name: &str) -> Layout {
+        let dir =
+            std::env::temp_dir().join(format!("pi-rpc-managed-unix-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir
+            .join(".local")
+            .join("share")
+            .join("gentle-shell")
+            .join("install");
+        let write = |path: PathBuf, text: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        for file in [
+            "supervisor",
+            "runtime/node/bin/node",
+            "prefix/lib/node_modules/gentle-pi/bin/gentle-shell.mjs",
+            "prefix/lib/node_modules/gentle-pi/package.json",
+        ] {
+            write(root.join(file), "");
+        }
+        let manifest = serde_json::json!({
+            "Schema": "gentle-shell-user-install/v1",
+            "Destination": root.to_string_lossy(),
+            "Prefix": root.join("prefix").to_string_lossy(),
+            "Agent": root.join("agent").to_string_lossy(),
+            "Mode": "separate",
+        });
+        write(root.join("installation.json"), &manifest.to_string());
+        // gentle-ai `userBinding` (internal/shellinstaller/user_install.go).
+        let escaped = root.to_string_lossy().replace('\'', "'\\''");
+        let binding = root.join("bin").join("gentle-shell");
+        write(
+            binding.clone(),
+            &format!(
+                "#!/bin/sh\nif test \"${{1-}}\" = install; then shift; exec '{escaped}/supervisor' shell install \"$@\"; fi\nexec '{escaped}/supervisor' shell launch '{escaped}' \"$@\"\n"
+            ),
+        );
+        let shim = dir.join(".local").join("bin").join("gentle-shell");
+        std::fs::create_dir_all(shim.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&binding, &shim).unwrap();
+        #[cfg(not(unix))]
+        std::fs::copy(&binding, &shim).unwrap();
+        Layout { dir, root, shim }
+    }
+
+    #[test]
+    fn the_unix_managed_install_runs_its_own_node_in_its_own_homes() {
+        let layout = unix_layout("launch");
+        let root = &layout.root;
+        let cli = [
+            "prefix",
+            "lib",
+            "node_modules",
+            "gentle-pi",
+            "bin",
+            "gentle-shell.mjs",
+        ]
+        .iter()
+        .fold(root.clone(), |path, part| path.join(part));
+        let inherited = std::env::join_paths([PathBuf::from("/usr/bin")]).unwrap();
+        for launcher in [layout.shim.clone(), root.join("bin").join("gentle-shell")] {
+            let spec = launch_spec(launcher, root, inherited.clone(), None, &[]);
+            assert_eq!(spec.program, root.join("runtime/node/bin/node"));
+            assert_eq!(spec.args, [&*cli.to_string_lossy(), "--mode", "rpc"]);
+            assert_eq!(spec.launcher, root.join("bin").join("gentle-shell"));
+            assert!(spec.managed_by_gentle_ai());
+            assert_eq!(
+                spec.bundled.as_ref().map(|b| b.package.clone()),
+                Some(root.join("prefix/lib/node_modules/gentle-pi"))
+            );
+            assert_eq!(
+                env_of(&spec, "GENTLE_SHELL_INTERACTIVE_HOST"),
+                Some(OsStr::new("1"))
+            );
+            let homes = managed_install(&spec.launcher).unwrap().homes();
+            assert_eq!(homes.agent, root.join("agent"));
+            assert_eq!(homes.config, root.join("config"));
+            for key in [
+                "GENTLE_SHELL_HOME",
+                "PI_CODING_AGENT_DIR",
+                "GENTLE_PI_AGENT_HOME",
+            ] {
+                assert_eq!(env_of(&spec, key), Some(homes.agent.as_os_str()));
+            }
+            for key in ["GENTLE_PI_CONFIG_HOME", "XDG_CONFIG_HOME"] {
+                assert_eq!(env_of(&spec, key), Some(homes.config.as_os_str()));
+            }
+            assert_eq!(
+                env_of(&spec, "GENTLE_SHELL_CONFIG"),
+                Some(root.join("config").join("gentle-shell.json").as_os_str())
+            );
+            assert_eq!(env_of(&spec, "HOME"), Some(root.join("home").as_os_str()));
+            assert_eq!(env_of(&spec, "TMPDIR"), Some(root.join("tmp").as_os_str()));
+            assert_eq!(
+                env_of(&spec, "XDG_STATE_HOME"),
+                Some(root.join("state").as_os_str())
+            );
+            assert_eq!(
+                env_of(&spec, "NPM_CONFIG_PREFIX"),
+                Some(root.join("prefix").as_os_str())
+            );
+            let path: Vec<PathBuf> =
+                std::env::split_paths(env_of(&spec, "PATH").unwrap()).collect();
+            assert_eq!(
+                path.first(),
+                Some(&root.join("runtime").join("node").join("bin"))
+            );
+            assert_eq!(path.last(), Some(&PathBuf::from("/usr/bin")));
+            let version = spec.launcher_command(["--version"]);
+            assert_eq!(version.get_program(), spec.program.as_os_str());
+            let args: Vec<&OsStr> = version.get_args().collect();
+            assert_eq!(args, [cli.as_os_str(), OsStr::new("--version")]);
+        }
+    }
+
+    #[test]
+    fn only_a_complete_unix_managed_install_is_recognized() {
+        let layout = unix_layout("partial");
+        assert!(managed_install(&layout.shim).is_some());
+
+        // Corrupt, wrong-schema, PNPM, or relative-path manifests are rejected.
+        let manifest_path = layout.root.join("installation.json");
+        let original = std::fs::read_to_string(&manifest_path).unwrap();
+        for bad in [
+            "not json".to_string(),
+            serde_json::json!({ "Schema": "other/v1" }).to_string(),
+            serde_json::json!({ "Schema": "gentle-shell-user-install/v1", "pnpm": {} }).to_string(),
+            serde_json::json!({ "Schema": "gentle-shell-user-install/v1", "Prefix": "relative/prefix" }).to_string(),
+            serde_json::json!({ "Schema": "gentle-shell-user-install/v1", "Agent": "relative/agent" }).to_string(),
+        ] {
+            std::fs::write(&manifest_path, bad).unwrap();
+            assert!(managed_install(&layout.shim).is_none());
+        }
+        std::fs::write(&manifest_path, original).unwrap();
+        assert!(managed_install(&layout.shim).is_some());
+
+        std::fs::remove_file(&manifest_path).unwrap();
+        assert!(managed_install(&layout.shim).is_none());
+        // Broken managed install stays protected from npm fallback overwrites.
+        let spec = launch_spec(
+            layout.shim.clone(),
+            &layout.root,
+            OsString::new(),
+            None,
+            &[],
+        );
+        assert!(spec.bundled.is_none());
+        assert!(spec.requires_installer_repair());
+
+        // Single-quoted root with an escaped apostrophe parses cleanly (on Unix
+        // where `/home/...` is an absolute path).
+        if cfg!(unix) {
+            assert_eq!(
+                supervisor_root(
+                    "#!/bin/sh\nif test \"${1-}\" = install; then shift; exec '/home/o'\\''connor/install/supervisor' shell install \"$@\"; fi\nexec '/home/o'\\''connor/install/supervisor' shell launch '/home/o'\\''connor/install' \"$@\"\n"
+                ),
+                Some(PathBuf::from("/home/o'connor/install"))
+            );
+        }
+        // `bin/pi` (no `shell install` dispatch), relative paths, explicit `pi`,
+        // and unsupported `launch-pnpm` bindings are rejected.
+        for rejected in [
+            "#!/bin/sh\nexec '/tmp/i/supervisor' shell launch '/tmp/i' \"$@\"\n",
+            "#!/bin/sh\nif test \"${1-}\" = install; then shift; exec 'rel/supervisor' shell install \"$@\"; fi\nexec 'rel/supervisor' shell launch 'rel' \"$@\"\n",
+            "#!/bin/sh\nexec '/tmp/i/supervisor' shell launch '/tmp/i' pi \"$@\"\n",
+            "#!/bin/sh\nexec '/tmp/i/supervisor' shell launch-pnpm '/tmp/i' 'gentle-shell' \"$@\"\n",
+        ] {
+            assert_eq!(supervisor_root(rejected), None, "{rejected}");
+        }
+    }
+
+    #[test]
+    fn unix_managed_install_honors_manifest_prefix_and_agent_paths() {
+        let layout = unix_layout("custom-paths");
+        let custom_prefix = layout.dir.join("shared-prefix");
+        let custom_agent = layout.dir.join("shared-agent");
+        let custom_cli = custom_prefix
+            .join("lib")
+            .join("node_modules")
+            .join("gentle-pi")
+            .join("bin")
+            .join("gentle-shell.mjs");
+        std::fs::create_dir_all(custom_cli.parent().unwrap()).unwrap();
+        std::fs::write(&custom_cli, "").unwrap();
+        let manifest = serde_json::json!({
+            "Schema": "gentle-shell-user-install/v1",
+            "Destination": layout.root.to_string_lossy(),
+            "Prefix": custom_prefix.to_string_lossy(),
+            "Agent": custom_agent.to_string_lossy(),
+            "Mode": "shared",
+        });
+        std::fs::write(layout.root.join("installation.json"), manifest.to_string()).unwrap();
+
+        let spec = launch_spec(
+            layout.shim.clone(),
+            &layout.root,
+            OsString::new(),
+            None,
+            &[],
+        );
+        assert!(spec.managed_by_gentle_ai());
+        assert_eq!(spec.args[0], custom_cli.to_string_lossy());
+        assert_eq!(
+            spec.bundled.as_ref().map(|b| b.package.clone()),
+            Some(custom_prefix.join("lib/node_modules/gentle-pi"))
+        );
+        assert_eq!(
+            env_of(&spec, "GENTLE_SHELL_HOME"),
+            Some(custom_agent.as_os_str())
+        );
+        assert_eq!(
+            env_of(&spec, "PI_CODING_AGENT_DIR"),
+            Some(custom_agent.as_os_str())
+        );
+        assert_eq!(
+            env_of(&spec, "NPM_CONFIG_PREFIX"),
+            Some(custom_prefix.as_os_str())
+        );
+        assert_eq!(
+            managed_install(&layout.shim).unwrap().homes().agent,
+            custom_agent
         );
     }
 
