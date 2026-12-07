@@ -6456,6 +6456,181 @@ fn a_tab_whose_folder_is_gone_offers_its_ways_out(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn task_panel_tooltip_only_for_clipped_title(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    cx.update(|_, cx| {
+        super::todo_style::set_test_style(gentle_core::todo_view::TodoStyle::Panel, cx)
+    });
+    let set_title = |view: &Entity<SessionView>, cx: &mut VisualTestContext, title: &str| {
+        view.update(cx, |view, cx| {
+            view.pane_width.set(1400.);
+            view.apply_todo(
+                vec![gentle_core::tools::TodoTask {
+                    title: title.into(),
+                    status: "pending".into(),
+                    note: None,
+                }],
+                cx,
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    for (rem, width) in [(12.8, 1200.), (16., 1600.), (24., 2000.)] {
+        cx.simulate_resize(gpui_kit::size(px(width), px(900.)));
+        cx.update(|window, _| window.set_rem_size(px(rem)));
+        for (title, clipped, tooltip) in [
+            ("Short task", false, "todo-panel-task-tooltip:Short task"),
+            (
+                "This task title is much too long to fit inside the task panel and should be shown in full",
+                true,
+                "todo-panel-task-tooltip:This task title is much too long to fit inside the task panel and should be shown in full",
+            ),
+            (
+                "First line\nSecond line",
+                true,
+                "todo-panel-task-tooltip:First line\nSecond line",
+            ),
+        ] {
+            cx.simulate_mouse_move(point(px(0.), px(0.)), None, Modifiers::none());
+            set_title(&view, cx, title);
+            let before = cx
+                .debug_bounds("todo-panel-task-title")
+                .expect("title drawn");
+            cx.simulate_mouse_move(before.center(), None, Modifiers::none());
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(2));
+            assert_eq!(drawn(cx, tooltip), clipped, "{title:?} at {rem}");
+            assert_eq!(cx.debug_bounds("todo-panel-task-title"), Some(before));
+        }
+    }
+}
+
+#[gpui::test]
+fn task_panel_title_and_warning_have_independent_overflow_tooltips(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    cx.update(|_, cx| {
+        super::todo_style::set_test_style(gentle_core::todo_view::TodoStyle::Panel, cx)
+    });
+    let title =
+        "This task title is much too long to fit inside the task panel and should be shown in full";
+    let long_note = "This warning explains why the task is blocked and is too long to fit on a single line in the panel";
+    let title_tip = "todo-panel-task-tooltip:This task title is much too long to fit inside the task panel and should be shown in full";
+    let note_tip = "todo-panel-task-tooltip:This warning explains why the task is blocked and is too long to fit on a single line in the panel";
+    let set_note = |view: &Entity<SessionView>, cx: &mut VisualTestContext, note: &str| {
+        view.update(cx, |view, cx| {
+            view.pane_width.set(1400.);
+            view.apply_todo(
+                vec![gentle_core::tools::TodoTask {
+                    title: title.into(),
+                    status: "blocked".into(),
+                    note: Some(note.into()),
+                }],
+                cx,
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    let hover = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.simulate_mouse_move(point(px(0.), px(0.)), None, Modifiers::none());
+        let at = cx.debug_bounds(selector).expect("row text drawn").center();
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+    };
+    set_note(&view, cx, "Short warning");
+    let short_height = cx.debug_bounds("todo-panel-task-note").unwrap().size.height;
+    hover(cx, "todo-panel-task-note");
+    assert!(!drawn(cx, title_tip));
+    assert!(!drawn(cx, "todo-panel-task-tooltip:Short warning"));
+    set_note(&view, cx, long_note);
+    assert_eq!(
+        cx.debug_bounds("todo-panel-task-note").unwrap().size.height,
+        short_height
+    );
+    hover(cx, "todo-panel-task-note");
+    assert!(drawn(cx, note_tip));
+    assert!(!drawn(cx, title_tip));
+    let note_bounds = cx.debug_bounds(note_tip).unwrap();
+    let content = cx
+        .debug_bounds("todo-tooltip-content")
+        .expect("tooltip content");
+    assert!(
+        (content.left() - note_bounds.left() - (content.top() - note_bounds.top())).abs()
+            <= px(0.5)
+    );
+    assert!(
+        (note_bounds.right() - content.right() - (note_bounds.bottom() - content.bottom())).abs()
+            <= px(0.5)
+    );
+    assert!(!drawn(cx, "todo-tooltip-warning-icon"));
+    assert!(drawn(cx, "todo-tooltip-text"));
+    assert!(
+        note_bounds.size.width <= px(408.),
+        "warning tooltip too wide: {note_bounds:?}"
+    );
+    assert!(
+        note_bounds.size.height > px(60.),
+        "warning tooltip must wrap: {note_bounds:?}"
+    );
+    hover(cx, "todo-panel-task-title");
+    assert!(drawn(cx, title_tip));
+    assert!(!drawn(cx, note_tip));
+    let title_bounds = cx.debug_bounds(title_tip).unwrap();
+    assert!(!drawn(cx, "todo-tooltip-warning-icon"));
+    let content = cx
+        .debug_bounds("todo-tooltip-content")
+        .expect("tooltip content");
+    assert!(
+        (content.left() - title_bounds.left() - (content.top() - title_bounds.top())).abs()
+            <= px(0.5)
+    );
+    assert!(
+        (title_bounds.right() - content.right() - (title_bounds.bottom() - content.bottom())).abs()
+            <= px(0.5)
+    );
+    assert!(
+        title_bounds.size.width <= px(408.),
+        "title tooltip too wide: {title_bounds:?}"
+    );
+    assert!(
+        title_bounds.size.height > px(60.),
+        "title tooltip must wrap: {title_bounds:?}"
+    );
+}
+
+#[gpui::test]
+fn task_panel_warning_is_below_its_title(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    cx.update(|_, cx| {
+        super::todo_style::set_test_style(gentle_core::todo_view::TodoStyle::Panel, cx)
+    });
+    view.update(cx, |view, cx| {
+        view.pane_width.set(1400.);
+        view.apply_todo(
+            vec![gentle_core::tools::TodoTask {
+                title: "A blocked task".into(),
+                status: "blocked".into(),
+                note: Some("Waiting for review".into()),
+            }],
+            cx,
+        );
+        cx.notify();
+    });
+    assert!(drawn(cx, "todo-panel"));
+    let title = cx
+        .debug_bounds("todo-panel-task-title")
+        .expect("title drawn");
+    let note = cx.debug_bounds("todo-panel-task-note").expect("note drawn");
+    assert!(
+        note.top() >= title.bottom(),
+        "warning follows the title on a second line"
+    );
+}
+
+#[gpui::test]
 fn the_task_panel_opens_a_helpers_activity_and_a_jobs_output(cx: &mut TestAppContext) {
     let (view, cx) = open(&[], cx);
     cx.update(|_, cx| {
