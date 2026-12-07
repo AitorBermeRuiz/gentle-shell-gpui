@@ -8,7 +8,9 @@
 //! the person confirms or denies it here, and with `--tailnet` the address
 //! the tailnet reaches the server at shows as a QR. Reachable from the
 //! tailnet switches the server's tailnet listener on and off ([`set_tailnet`]),
-//! which it keeps across restarts. The server keeps
+//! which it keeps across restarts, and Phone access, while this machine is
+//! the host, its web client for the phone on loopback ([`set_web`]). The
+//! server keeps
 //! listening after the app quits, so a paired device reaches the agents
 //! running here. The title bar shows a Host chip while it listens.
 //!
@@ -138,6 +140,8 @@ pub struct Remote {
     hosting: Option<Hosting>,
     /// The tailnet address `hosting` gave, as shown.
     tailnet: Option<Tailnet>,
+    /// How phone access stands, as `hosting` said.
+    web: Option<wire::WebStatus>,
     /// The code asked for last, or why it could not be minted; `None` while
     /// the server mints it too.
     pairing: Option<Result<Pairing, String>>,
@@ -219,6 +223,7 @@ pub(crate) fn load(store: Option<PathBuf>, dir: Option<PathBuf>, this_machine: b
         save_error: None,
         hosting: None,
         tailnet: None,
+        web: None,
         pairing: None,
         pairing_id: None,
         pairings: 0,
@@ -293,6 +298,12 @@ impl Remote {
     /// was made host.
     pub fn host(&self) -> Option<&str> {
         self.machines.host.as_deref()
+    }
+
+    /// How this machine's server says phone access stands; `None` while the
+    /// server isn't connected.
+    pub fn web(&self) -> Option<&wire::WebStatus> {
+        self.web.as_ref()
     }
 
     /// The code this computer shows while another machine's owner confirms
@@ -388,6 +399,14 @@ pub fn set_tailnet(on: bool, cx: &mut App) {
     let _ = machines::tell_this_machine(&wire::tailnet(Some(on)), cx);
 }
 
+/// Switch phone access on this machine's server on or off; it keeps the
+/// choice, and serves only while this machine is the host. Every app on
+/// this machine hears the `hosting` that follows. Not connected, nothing
+/// changes.
+pub fn set_web(on: bool, cx: &mut App) {
+    let _ = machines::tell_this_machine(&wire::web(Some(on)), cx);
+}
+
 /// This machine's server connected: it gets the setting, which it saves
 /// and listens by, and is asked for its devices.
 pub(crate) fn this_machine_connected(connection: &pi_rpc::remote::Connection, cx: &App) {
@@ -406,6 +425,7 @@ pub(crate) fn this_machine_lost(cx: &mut App) {
     let remote = cx.global_mut::<Remote>();
     remote.hosting = None;
     remote.tailnet = None;
+    remote.web = None;
     if remote.pairing_id.take().is_some() {
         remote.pairing = None;
     }
@@ -423,6 +443,7 @@ pub(crate) fn heard_from_this_machine(message: &Value, cx: &mut App) -> bool {
     match message["type"].as_str() {
         Some("hosting") => {
             remote.hosting = wire::parse_hosting(message);
+            remote.web = wire::WebStatus::parse(message);
             let address = remote
                 .hosting
                 .as_ref()

@@ -8,7 +8,9 @@
 //! the server when none runs. With `--tailnet`, or switched on from this
 //! machine, it also listens on the machine's Tailscale addresses, for its
 //! owner (`tailnet.rs`). Made host, it keeps the owner's machine list
-//! (`role.rs`). From a
+//! (`role.rs`), keeps those machines connected (`hub.rs`) and, with
+//! `--web`, serves the phone on loopback for `tailscale serve` (`web.rs`).
+//! From a
 //! terminal, `list` names its sessions and `rpc <id>` speaks Pi's RPC
 //! protocol for one of them (`rpc.rs`).
 //!
@@ -27,6 +29,7 @@
 
 mod bridge;
 mod host;
+mod hub;
 mod local;
 mod pairing;
 mod paths;
@@ -35,6 +38,7 @@ mod rpc;
 mod saved;
 mod service;
 mod tailnet;
+mod web;
 
 use std::process::ExitCode;
 
@@ -70,10 +74,17 @@ Options (run, start, install):
   --tailnet-allow-identified  Let in anyone Tailscale identifies (needed on a
                               tagged machine); your tailnet's access rules
                               decide who reaches the port
+  --web[=PORT]                While this machine is the host, serve phone access
+                              on 127.0.0.1 (port 47472 by default), to put
+                              behind `tailscale serve --bg PORT`; only this
+                              machine's owner in Tailscale gets in
+  --web-local                 Also serve requests that don't come through
+                              tailscale serve (testing on this machine)
 
 Without --tailnet, the server listens on the tailnet when Gentle Shell Desktop
 on this machine switched it on (Configuration > Remote access > Reachable from
-the tailnet); it keeps that choice across restarts.
+the tailnet); it keeps that choice across restarts. Phone access is kept the
+same way (Configuration > Remote access > Phone access).
 
 The server listens on its own machine only (a socket in its state folder, or
 on Windows a loopback port with a private token). Connect from Gentle Shell
