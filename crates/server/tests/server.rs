@@ -2148,6 +2148,25 @@ fn phone_access_streams_machines_and_sessions_and_drives_them() {
     assert_eq!(gone.next_of("ended")["reason"], "there is no such session");
     assert_eq!(http(port, "GET", "/nothing", None, None).0, 404);
     assert_eq!(http(port, "GET", "/api/command", None, None).0, 405);
+
+    // Closed from the phone while the phone still reads it: its agent
+    // stops and it leaves the list.
+    let mut reading = Events::open(port, &format!("/api/session?machine=this&session={second}"));
+    reading.next_of("snapshot");
+    let target = json!({"machine": "this", "session": second});
+    assert_eq!(
+        http(port, "POST", "/api/close", None, Some(&target)),
+        (200, json!({"ok": true}))
+    );
+    assert!(reading.next_of("ended")["reason"].is_string());
+    for _ in 0..50 {
+        let machines = events.next_of("machines");
+        let sessions = machines[0]["sessions"].as_array().unwrap().clone();
+        if sessions.iter().all(|s| s["id"] != second.as_str()) {
+            return;
+        }
+    }
+    panic!("the closed session is still listed");
 }
 
 /// Through `tailscale serve`, only this machine's owner in Tailscale gets

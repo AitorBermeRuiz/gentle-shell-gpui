@@ -1243,8 +1243,9 @@ function conversation(machineId, sessionId) {
     send();
   } }, thumbs, h('div', { class: 'box' }, attachButton, h('label', { class: 'sr', for: 'composer' }, 'Message to the agent'), input, sendButton), chips, sendError, picker);
 
+  const closeButton = h('button', { class: 'iconbtn close', type: 'button', 'aria-label': 'Close this session', onclick: askClose }, icon('x'));
   screen.replaceChildren(
-    h('header', { class: 'convhead' }, backLink(), h('div', { class: 'tw' }, title, where)),
+    h('header', { class: 'convhead' }, backLink(), h('div', { class: 'tw' }, title, where), closeButton),
     h('main', {}, tx, ended, asks, todoBar, h('div', { class: 'thinkwrap' }, thinking, stopError), queued, form),
   );
   tx.append(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading the conversation…'));
@@ -1337,6 +1338,7 @@ function conversation(machineId, sessionId) {
 
     const blocked = Boolean(c.ended) || c.gone || off;
     input.disabled = blocked;
+    closeButton.hidden = Boolean(c.ended) || c.gone;
     sendButton.disabled = blocked || c.sending;
     attachButton.disabled = blocked;
     input.placeholder = working ? 'Steer the agent…' : 'Message the agent…';
@@ -1442,6 +1444,31 @@ function conversation(machineId, sessionId) {
       stopError.textContent = `Couldn't stop it: ${error.message}`;
     }
     stopButton.disabled = false;
+  }
+
+  // -- closing
+
+  function askClose() {
+    const { machine, session } = meta();
+    const name = session?.title?.trim() || basename(session?.cwd) || 'this session';
+    const error = h('p', { class: 'err', role: 'alert' });
+    const go = h('button', { class: 'btn primary', type: 'button', onclick: async () => {
+      go.disabled = true;
+      error.textContent = '';
+      try {
+        await request('api/close', { machine: machineId, session: sessionId });
+        sheet.close();
+        location.hash = '#/';
+      } catch (err) {
+        error.textContent = err.message;
+        go.disabled = false;
+      }
+    } }, 'Close session');
+    const sheet = openSheet('Close this session?', [
+      h('p', { class: 'msg' }, `${name}’s agent stops on ${machine?.name || 'its machine'}, also in any tab that follows it there. Its conversation stays in the history.`),
+      h('div', { class: 'acts' }, h('button', { class: 'btn sec', type: 'button', onclick: () => sheet.close() }, 'Cancel'), go),
+      error,
+    ]);
   }
 
   // -- images

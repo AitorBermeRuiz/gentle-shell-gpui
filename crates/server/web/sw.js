@@ -1,7 +1,7 @@
 // Caches the app shell only, so the installed app opens without the host.
 // Everything under api/ goes straight to the network and is never stored.
-const CACHE = 'gentle-shell-shell-v3';
-const SHELL = ['./', 'app.js', 'dom.js', 'rich.js', 'surfaces.js', 'app.css', 'manifest.webmanifest', 'icon.svg'];
+const CACHE = 'gentle-shell-shell-v4';
+const SHELL = ['./', 'app.js', 'dom.js', 'rich.js', 'surfaces.js', 'app.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'badge.png'];
 const scope = new URL('./', self.location.href);
 const shellUrls = new Set(SHELL.map((path) => new URL(path, scope).href));
 const apiPath = new URL('api/', scope).pathname;
@@ -89,8 +89,10 @@ self.addEventListener('push', (event) => {
       tag,
       renotify: data.state === 'waiting',
       requireInteraction: data.state === 'waiting',
-      icon: new URL('icon.svg', scope).href,
-      badge: new URL('icon.svg', scope).href,
+      icon: new URL('icon-192.png', scope).href,
+      // Android draws the status bar icon from its alpha alone: a white
+      // silhouette, never the SVG (a white square).
+      badge: new URL('badge.png', scope).href,
       data,
       actions: data.confirm ? [{ action: 'approve', title: 'Approve' }, { action: 'deny', title: 'Deny' }] : [],
     });
@@ -117,7 +119,8 @@ self.addEventListener('notificationclick', (event) => {
       await self.registration.showNotification(data.title || 'Gentle Shell', {
         body: failed ? `Not answered: ${failed}. Open it to answer.` : event.action === 'approve' ? 'Approved' : 'Denied',
         tag: `${data.machine}\n${data.session}`,
-        icon: new URL('icon.svg', scope).href,
+        icon: new URL('icon-192.png', scope).href,
+        badge: new URL('badge.png', scope).href,
         data: { ...data, confirm: false },
       });
     })());

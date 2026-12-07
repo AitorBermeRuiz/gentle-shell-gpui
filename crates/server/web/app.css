@@ -512,6 +512,11 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .sgroup > .btn.small { margin: 0 var(--inset) var(--gap) }
 .sgroup > .hint, .sgroup > .err { padding: 0 var(--inset) var(--gap) }
 
+/* Closing a session */
+.convhead .close { margin-left: auto; flex: none; width: 44px; height: 44px; display: grid; place-items: center; border-radius: var(--row-radius); color: var(--muted) }
+.convhead .close:hover { background: var(--hover); color: var(--fg) }
+.sheet .acts .btn { flex: 1 }
+
 /* Stats */
 .sgroup.stats { display: grid; gap: var(--inset); padding: var(--inset) }
 .usage { display: grid; gap: var(--gap) }
