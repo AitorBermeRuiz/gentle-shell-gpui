@@ -28,7 +28,7 @@ impl Workspace {
             .child(self.workspace_section(cx));
         let query = self.tab_search.read(cx).value().trim().to_lowercase();
         let mut matches = 0;
-        for space in self.sidebar_spaces() {
+        for space in self.sidebar_spaces(cx) {
             let tabs = self.visible_tabs(space.index, cx);
             if searching && tabs.is_empty() && !space.name.to_lowercase().contains(&query) {
                 continue;
@@ -71,12 +71,14 @@ impl Workspace {
             }
             list = list.child(guide);
         }
-        if searching && matches == 0 {
+        let machines = self.machines_section(cx);
+        if searching && matches == 0 && machines.is_none() {
             list = list.child(Self::quiet_row(
                 language::text(cx, "workspace.sidebar.no_match"),
                 0.,
             ));
         }
+        list = list.children(machines);
         v_flex()
             .size_full()
             .pt_2()

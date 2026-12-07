@@ -133,6 +133,9 @@ impl PaletteView {
             })
             .collect();
         if all {
+            if !query.is_empty() {
+                rows.extend(self.machine_rows(cx));
+            }
             return rows;
         }
         let exists = self
@@ -183,6 +186,7 @@ impl PaletteView {
             workspace: None,
             current: false,
         });
+        rows.extend(self.machine_rows(cx));
         // Folders last opened or closed as workspaces, most recent first.
         rows.extend(self.recent.iter().filter_map(|folder| {
             let (parent, name) = ui::split_path(folder);
@@ -199,6 +203,90 @@ impl PaletteView {
                 current: false,
             })
         }));
+        rows
+    }
+
+    /// The machines this computer reaches, each with its sessions and,
+    /// when connected, a new one: where the sidebar's Machines goes.
+    fn machine_rows(&self, cx: &App) -> Vec<Row> {
+        use crate::features::remote::{self, MachineState, SessionRef};
+        let Some(state) = remote::get(cx) else {
+            return Vec::new();
+        };
+        let found = |text: &str| fuzzy_score(&self.needle.lower, text).is_some();
+        let mut rows = Vec::new();
+        for machine in state.machines() {
+            let name = &machine.saved.name;
+            let named = found(name);
+            let sessions: Vec<_> = machine
+                .sessions
+                .iter()
+                .filter(|(_, title)| named || found(title))
+                .collect();
+            if !named && sessions.is_empty() {
+                continue;
+            }
+            let connected = machine.state == MachineState::Connected;
+            let count = machine.sessions.len();
+            let unit = language::text(
+                cx,
+                if count == 1 {
+                    "palette.machines.session_one"
+                } else {
+                    "palette.machines.session_other"
+                },
+            );
+            let on = language::text(cx, "palette.machines.on").replace("{}", name);
+            rows.push(Row {
+                icon: if machine.saved.is_server() {
+                    IconName::Server
+                } else {
+                    IconName::Monitor
+                },
+                title: name.clone(),
+                meta: if connected {
+                    format!("{count} {unit}")
+                } else {
+                    language::text(cx, "palette.machines.not_connected")
+                },
+                detail: String::new(),
+                group: language::text(cx, "palette.group.machines"),
+                action: PaletteAction::SelectMachine(machine.saved.fingerprint.clone()),
+                pending: false,
+                workspace: None,
+                current: false,
+            });
+            rows.extend(sessions.into_iter().map(|(id, title)| Row {
+                icon: IconName::MessageSquare,
+                title: title.clone(),
+                meta: String::new(),
+                detail: on.clone(),
+                group: language::text(cx, "palette.group.machines"),
+                action: PaletteAction::OpenRemoteSession(SessionRef {
+                    machine: machine.saved.fingerprint.clone(),
+                    machine_name: name.clone(),
+                    session: id.clone(),
+                    title: title.clone(),
+                }),
+                pending: false,
+                workspace: None,
+                current: false,
+            }));
+            if connected && named {
+                rows.push(Row {
+                    icon: IconName::Plus,
+                    title: language::text(cx, "workspace.machines.new_session_on")
+                        .replace("{}", name),
+                    meta: String::new(),
+                    detail: String::new(),
+                    group: language::text(cx, "palette.group.machines"),
+                    action: PaletteAction::NewRemoteSession(machine.saved.fingerprint.clone()),
+                    pending: false,
+                    workspace: None,
+                    current: false,
+                });
+            }
+        }
         rows
     }
 

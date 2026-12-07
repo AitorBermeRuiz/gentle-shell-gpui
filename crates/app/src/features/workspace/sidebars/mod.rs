@@ -11,6 +11,7 @@ use crate::shared::language;
 mod accordion;
 mod compact;
 mod keys;
+mod machines;
 mod parts;
 
 pub use keys::bind_keys;
@@ -194,7 +195,10 @@ impl Workspace {
         }
     }
 
-    pub(super) fn sidebar_spaces(&self) -> Vec<SpaceEntry> {
+    /// The workspaces as the sidebar lists them. While a machine is
+    /// selected none shows as current: there is one selection, and the
+    /// shortcuts act on it.
+    pub(super) fn sidebar_spaces(&self, cx: &App) -> Vec<SpaceEntry> {
         self.spaces
             .iter()
             .enumerate()
@@ -202,21 +206,36 @@ impl Workspace {
                 index,
                 name: space.name.clone().into(),
                 mark: Mark::of(space),
-                current: index == self.current,
+                current: index == self.current && self.selected_machine.is_none(),
                 activity: self.space_activity(space),
-                tabs: space.tabs.len(),
+                tabs: space
+                    .tabs
+                    .iter()
+                    .filter(|tab| self.tab_machine(&tab.state, cx).is_none())
+                    .count(),
             })
             .collect()
     }
 
+    /// The machine (its key) whose session a tab follows: such a tab lists
+    /// under that machine, not under its workspace.
+    pub(in super::super) fn tab_machine(&self, state: &TabState, cx: &App) -> Option<String> {
+        let TabState::Built { focused, .. } = state else {
+            return None;
+        };
+        let session = self.panes.get(focused)?.session.as_ref()?.read(cx);
+        session.remote_session().map(|at| at.machine.clone())
+    }
+
     /// The tabs of workspace `index`: built ones with their panes' titles and
-    /// state, unbuilt ones from what was saved (idle, no live pane).
+    /// state, unbuilt ones from what was saved (idle, no live pane). Tabs
+    /// following another machine's session list under that machine.
     /// They come in the order they are drawn ([`tab_order`]).
     pub(super) fn sidebar_tabs(&self, index: usize, cx: &App) -> Vec<TabEntry> {
         let Some(space) = self.spaces.get(index) else {
             return Vec::new();
         };
-        let current = index == self.current;
+        let current = index == self.current && self.selected_machine.is_none();
         let mut entries: Vec<Option<TabEntry>> = space
             .tabs
             .iter()
@@ -269,6 +288,13 @@ impl Workspace {
             })
             .map(Some)
             .collect();
+        // Another machine's tabs list under it, not here; `entries` stays
+        // indexed by tab, as the display order reads it.
+        for (entry, tab) in entries.iter_mut().zip(&space.tabs) {
+            if self.tab_machine(&tab.state, cx).is_some() {
+                *entry = None;
+            }
+        }
         self.tab_display_order(index, cx)
             .into_iter()
             .filter_map(|i| entries.get_mut(i)?.take())

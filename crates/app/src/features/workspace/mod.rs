@@ -630,6 +630,9 @@ pub struct Workspace {
     pane_mode_focus: FocusHandle,
     /// The leader guide, pending until a choice, from whatever focus opened it.
     leader: Option<(Option<FocusHandle>, LeaderSelection)>,
+    /// The machine selected in the sidebar's Machines (its key): ⌘O browses
+    /// its folders instead of this computer's.
+    selected_machine: Option<String>,
     /// The which-key panel for a sequence GPUI holds pending (`gg`); the
     /// leader and pane mode draw their own.
     which_key: Option<which_key::WhichKey>,
@@ -837,6 +840,7 @@ impl Workspace {
             pane_mode: false,
             pane_mode_focus: cx.focus_handle(),
             leader: None,
+            selected_machine: None,
             which_key: None,
             tab_list: sidebars::TabList::new(cx),
             closed: Vec::new(),
