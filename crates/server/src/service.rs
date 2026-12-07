@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use pi_rpc::remote::{Connection, plain};
+use pi_rpc::remote::{Connection, plain, relay};
 use serde_json::json;
 
 use crate::bridge;
@@ -175,9 +175,73 @@ pub fn status(paths: &Paths) -> Result<()> {
     Ok(())
 }
 
+/// `list`: this machine's sessions (id, state, title, folder), as a table
+/// or, with `json`, a JSON array. It fails when no server answers, and
+/// never starts one. Sessions closed with undo are out of it, as out of
+/// every list a person sees.
+pub fn list(paths: &Paths, json: bool) -> Result<()> {
+    let connection = connect(paths).map_err(|error| {
+        anyhow!("no server runs here ({error:#}); `gentle-shell-server start` starts one")
+    })?;
+    connection.send(&json!({"type": "list"}))?;
+    let listed = loop {
+        let message = plain::first_message(&connection, ANSWER_DEADLINE)
+            .ok_or_else(|| anyhow!("the server did not list its sessions"))?;
+        if message["type"] == "sessions" {
+            break message;
+        }
+    };
+    let sessions: Vec<relay::SessionInfo> = relay::parse_sessions(&listed)
+        .into_iter()
+        .filter(|session| !session.closed)
+        .collect();
+    let state = |session: &relay::SessionInfo| session.activity.map_or("", |a| a.as_str());
+    if json {
+        let entries: Vec<serde_json::Value> = sessions
+            .iter()
+            .map(|session| {
+                json!({"id": session.id, "state": session.activity.map(|a| a.as_str()),
+                    "title": session.title, "cwd": session.cwd})
+            })
+            .collect();
+        println!("{}", serde_json::Value::Array(entries));
+        return Ok(());
+    }
+    if sessions.is_empty() {
+        println!("no sessions");
+        return Ok(());
+    }
+    let width = |header: &str, column: &dyn Fn(&relay::SessionInfo) -> usize| {
+        sessions
+            .iter()
+            .map(column)
+            .chain([header.len()])
+            .max()
+            .unwrap_or(0)
+    };
+    let id = width("ID", &|s| s.id.chars().count());
+    let states = width("STATE", &|s| state(s).len());
+    let title = width("TITLE", &|s| s.title.chars().count());
+    println!("{:id$}  {:states$}  {:title$}  CWD", "ID", "STATE", "TITLE");
+    for session in &sessions {
+        println!(
+            "{:id$}  {:states$}  {:title$}  {}",
+            session.id,
+            state(session),
+            session.title,
+            session.cwd.as_deref().unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
 /// A client connection to the running server, past `hello`.
 fn connect(paths: &Paths) -> Result<Connection> {
-    let socket = local::connect(paths)?;
+    join(local::connect(paths)?)
+}
+
+/// A client connection over `socket`, the server's endpoint, past `hello`.
+pub fn join(socket: local::LocalStream) -> Result<Connection> {
     let connection = Connection::plain(local::relay_stream(socket), "local".into())?;
     plain::greet(&connection, ANSWER_DEADLINE)?
         .ok_or_else(|| anyhow!("the server did not answer"))?;
@@ -485,6 +549,7 @@ mod tests {
         Options {
             tailnet: Some(47471),
             allow_identified: true,
+            ..Options::default()
         }
     }
 

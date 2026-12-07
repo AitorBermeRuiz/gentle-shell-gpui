@@ -1727,6 +1727,85 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A reopened tab (⇧⌘T) follows again the session its server keeps
+    /// running hidden after the tab closed, which no list shows; once the
+    /// server stopped it, the tab opens its conversation anew.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_reopened_tab_follows_again_the_closed_session_its_server_keeps(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use pi_rpc::remote::relay::SessionInfo;
+        use std::io::BufRead as _;
+
+        // The tab resolves a launcher before it asks the server.
+        if crate::features::workspace::isolated_with_shell(
+            "features::session::lifecycle::tests::a_reopened_tab_follows_again_the_closed_session_its_server_keeps",
+            false,
+        ) {
+            return;
+        }
+        let dir = temp_dir("reopened");
+        cx.executor().allow_parking();
+        let (view, cx) = tab_on(&dir.join("gentle-shell"), cx);
+        cx.update(|_, cx| crate::features::remote::load(None, None, false, cx));
+        // What the server gets when the reopened tab of `served` starts.
+        let mut reopen = |served: &str, sessions: Vec<SessionInfo>| {
+            let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+            let connection = pi_rpc::remote::Connection::plain(
+                pi_rpc::remote::Stream::Unix(ours),
+                "this machine".into(),
+            )
+            .unwrap();
+            let (sent, received) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(theirs).lines() {
+                    let Ok(line) = line else { break };
+                    let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) else {
+                        continue;
+                    };
+                    let kind = message["type"].as_str().unwrap_or_default();
+                    if ["attach", "restart", "open"].contains(&kind) {
+                        let session = message["session"].as_str().unwrap_or_default();
+                        let _ = sent.send(format!("{kind} {session}").trim_end().to_string());
+                    }
+                }
+            });
+            cx.update(|_, cx| {
+                crate::features::remote::serve_this_machine(connection, sessions, cx)
+            });
+            // Hidden from every list a person sees.
+            let shown = cx.update(|_, cx| {
+                crate::features::remote::get(cx).unwrap().machines()[0]
+                    .sessions
+                    .len()
+            });
+            assert_eq!(shown, 0);
+            view.update_in(cx, |view, window, cx| {
+                view.runs_on = Some(gentle_core::backend::Backend::Local);
+                view.follow_served(Some(served.into()));
+                view.start(window, cx);
+            });
+            let mut asked = Vec::new();
+            within(|| {
+                cx.run_until_parked();
+                asked.extend(received.try_iter());
+                asked
+                    .iter()
+                    .any(|sent: &String| sent.starts_with("attach") || sent == "open")
+            });
+            asked
+        };
+
+        let closed = SessionInfo {
+            closed: true,
+            ..SessionInfo::named("closed", "closed")
+        };
+        assert_eq!(reopen("closed", vec![closed]), ["attach closed"]);
+        assert_eq!(reopen("closed", Vec::new()), ["open"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A WSL distro or a command backend still runs its agent from the
     /// app, whatever this machine's server does.
     #[cfg(unix)]

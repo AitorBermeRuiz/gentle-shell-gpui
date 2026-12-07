@@ -22,3 +22,11 @@ dunce = "1"
 # Both already in Cargo.lock through pi-rpc.
 ring = "0.17"
 subtle = "2.6"
+# Phone access: parsing HTTP requests on loopback (`web.rs`). Already in
+# Cargo.lock.
+httparse = "1.10"
+# Web Push (`push.rs`): base64url keys and tokens, and the POST to the push
+# service, with the platform's certificates. Both already in Cargo.lock
+# through pi-rpc and the app.
+base64 = "0.22"
+ureq = { version = "3", features = ["platform-verifier"] }

@@ -2,16 +2,19 @@
 //! (a pairing link, or a server's SSH or tailnet address); then sharing
 //! this machine: as a host (on or off, where it listens and the address
 //! other machines reach it by), its pairing code, the device asking to pair
-//! and its paired devices, and its tailnet address as a QR. Listening,
-//! pairing, revoking and keeping machines connected are
+//! and its paired devices, and whether it is reachable from the tailnet,
+//! with its tailnet address as a QR, and while it is the host, Phone
+//! access with the `tailscale serve` command. Each machine may be made the
+//! host, which keeps the machine list every computer shares. Listening,
+//! pairing, revoking, keeping machines connected and the host are
 //! `features::remote`'s.
 
 use gentle_core::remote_host::{RemoteHost, parse_listen, parse_port, parse_reach};
-use gentle_core::remote_machines::NewMachine;
+use gentle_core::remote_machines::{HostOffer, NewMachine, THIS_MACHINE};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -380,24 +383,150 @@ impl SettingsView {
             .child(actions().child(create))
     }
 
-    /// Where the tailnet reaches this machine's server, as a QR another of
-    /// the owner's devices scans; only while it listens there.
-    pub(super) fn remote_tailnet_section(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let tailnet = remote::get(cx)?.tailnet()?;
-        let (qr, address) = (tailnet.qr.clone(), tailnet.address.clone());
-        Some(
-            section(
-                IconName::Globe,
-                language::text(cx, "settings.remote.tailnet.section"),
+    /// Reachable from the tailnet: the switch, how the server's tailnet
+    /// listener stands under it and, while it listens there with a name,
+    /// the address as a QR another of the owner's devices scans. Phone
+    /// access comes first while this machine is the host.
+    pub(super) fn remote_tailnet_section(&self, cx: &mut Context<Self>) -> Div {
+        let section = section(
+            IconName::Globe,
+            language::text(cx, "settings.remote.tailnet.section"),
+        );
+        let phone = self.remote_phone_rows(cx);
+        let section = section.children(phone);
+        let Some(state) = remote::get(cx) else {
+            return section;
+        };
+        // Dimmed while this machine's server isn't connected.
+        let on = state.tailnet_on();
+        let status = match (on, state.tailnet_error()) {
+            (Some(true), Some(error)) => Some(note(
+                Tone::Danger,
+                language::text(cx, "settings.remote.tailnet.not_listening").replace("{}", error),
+            )),
+            (Some(true), None) => Some(note(
+                Tone::Success,
+                language::text(cx, "settings.remote.tailnet.listening"),
+            )),
+            _ => None,
+        };
+        let tailnet = state
+            .tailnet()
+            .map(|tailnet| (tailnet.qr.clone(), tailnet.address.clone()));
+        let toggle = switch(
+            "remote-tailnet",
+            on == Some(true),
+            cx.listener(|_, on: &bool, _, cx| {
+                remote::set_tailnet(*on, cx);
+                cx.notify();
+            }),
+        )
+        .disabled(on.is_none());
+        section
+            .child(
+                setting(
+                    language::text(cx, "settings.remote.tailnet.switch"),
+                    Some(language::text(cx, "settings.remote.tailnet.switch_hint").into()),
+                    toggle,
+                )
+                .when(on.is_none(), |row| row.opacity(0.6)),
             )
-            .child(shareable(
-                "remote-tailnet",
-                qr,
-                address,
-                language::text(cx, "settings.remote.tailnet.hint"),
-                language::text(cx, "settings.remote.tailnet.copy"),
+            .children(status.map(|line| div().pb_2().child(line)))
+            .children(tailnet.map(|(qr, address)| {
+                shareable(
+                    "remote-tailnet",
+                    qr,
+                    address,
+                    language::text(cx, "settings.remote.tailnet.hint"),
+                    language::text(cx, "settings.remote.tailnet.copy"),
+                    None,
+                    cx,
+                )
+            }))
+    }
+
+    /// Phone access, while this machine is the host: the switch, how it
+    /// stands and, while it serves, the exact `tailscale serve` command that
+    /// puts it on the owner's tailnet.
+    fn remote_phone_rows(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let state = remote::get(cx)?;
+        if state.host() != Some(THIS_MACHINE) {
+            return None;
+        }
+        let web = state.web().cloned();
+        let on = web.as_ref().map(|web| web.on);
+        let status = match &web {
+            Some(web) if web.on => Some(match &web.error {
+                Some(error) => note(
+                    Tone::Danger,
+                    language::text(cx, "settings.remote.web.not_serving").replace("{}", error),
+                ),
+                None => note(
+                    Tone::Success,
+                    language::text(cx, "settings.remote.web.serving").replace(
+                        "{}",
+                        &format!("http://127.0.0.1:{}/{}/", web.port, web.prefix),
+                    ),
+                ),
+            }),
+            _ => None,
+        };
+        let toggle = switch(
+            "remote-web",
+            on == Some(true),
+            cx.listener(|_, on: &bool, _, cx| {
+                remote::set_web(*on, cx);
+                cx.notify();
+            }),
+        )
+        .disabled(on.is_none());
+        let rows = v_flex()
+            .child(
+                setting(
+                    language::text(cx, "settings.remote.web.switch"),
+                    Some(language::text(cx, "settings.remote.web.switch_hint").into()),
+                    toggle,
+                )
+                .when(on.is_none(), |row| row.opacity(0.6)),
+            )
+            .children(status.map(|line| div().pb_2().child(line)));
+        let Some(serving) = web.filter(|web| web.on && web.error.is_none()) else {
+            return Some(rows);
+        };
+        let command = format!(
+            "tailscale serve --bg http://127.0.0.1:{}/{}",
+            serving.port, serving.prefix
+        );
+        let copied = language::text(cx, "session.view.copied");
+        let copy = command.clone();
+        Some(
+            rows.child(stacked(
+                language::text(cx, "settings.remote.web.command"),
                 None,
-                cx,
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        ui::well_box()
+                            .id("remote-web-command")
+                            .flex_1()
+                            .min_w_0()
+                            .px_3()
+                            .py_2()
+                            .text_color(ui::fg())
+                            .child(command),
+                    )
+                    .child(
+                        ActionButton::new("remote-copy-web-command")
+                            .xsmall()
+                            .secondary()
+                            .icon(Icon::new(IconName::Copy))
+                            .label(language::text(cx, "settings.remote.web.copy"))
+                            .on_click(move |_, window, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                window.push_notification(Notification::success(copied.clone()), cx);
+                            }),
+                    ),
             )),
         )
     }
@@ -528,11 +657,16 @@ impl SettingsView {
                     .map(|info| (info.id.clone(), info.title.clone(), machine.status(info)))
                     .collect();
                 let open_error = machine.open_error.clone();
+                let host = HostPart {
+                    offer: machine.host_offer(),
+                    is_host: state.host() == Some(machine.saved.fingerprint.as_str()),
+                };
                 (
                     machine.saved.clone(),
                     machine.state.clone(),
                     sessions,
                     open_error,
+                    host,
                 )
             })
             .collect();
@@ -557,9 +691,7 @@ impl SettingsView {
         let items: Vec<Div> = machines
             .iter()
             .enumerate()
-            .map(|(ix, (saved, connection, sessions, open_error))| {
-                self.machine_item(ix, saved, connection, sessions, open_error.as_deref(), cx)
-            })
+            .map(|(ix, listed)| self.machine_item(ix, listed, cx))
             .collect();
         // This computer's name there matters only when pairing.
         let pairing = matches!(
@@ -624,24 +756,15 @@ impl SettingsView {
             ))
     }
 
-    /// One machine: a dot and a chip for how its connection stands, its name
-    /// (or the field renaming it) and where it is, Rename and Remove; then
-    /// its sessions with Open, and New session. This machine shows how its
-    /// server stands only: its sessions are under Workspaces in the sidebar,
-    /// where new ones start too.
-    fn machine_item(
-        &self,
-        ix: usize,
-        saved: &remote::SavedMachine,
-        connection: &remote::MachineState,
-        sessions: &[(
-            String,
-            String,
-            Option<gentle_core::remote_machines::SessionStatus>,
-        )],
-        open_error: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// One machine: a tile, its name (or the field renaming it) and where it
+    /// is, chips for whether it is the host and how its connection stands,
+    /// Make host, Rename and Remove; then its sessions with Open, and New
+    /// session. This machine shows how its server stands only: its sessions
+    /// are under Workspaces in the sidebar, where new ones start too. A
+    /// Windows machine says why it can't be the host.
+    fn machine_item(&self, ix: usize, listed: &Listed, cx: &mut Context<Self>) -> Div {
+        let (saved, connection, sessions, open_error, host) = listed;
+        let (open_error, host) = (open_error.as_deref(), *host);
         let fingerprint = saved.fingerprint.clone();
         let renaming = self.remote.renaming.as_deref() == Some(fingerprint.as_str());
         let (label, color, reason) = match connection {
@@ -663,6 +786,28 @@ impl SettingsView {
             ),
         };
         let label = language::text(cx, label);
+        let connected = matches!(connection, remote::MachineState::Connected);
+        let make_host = (host.offer == HostOffer::Offered && !host.is_host).then(|| {
+            let fingerprint = fingerprint.clone();
+            ActionButton::new(("remote-make-host", ix))
+                .xsmall()
+                .secondary()
+                .icon(Icon::new(IconName::Crown))
+                .label(language::text(cx, "settings.remote.machines.make_host"))
+                .tooltip(language::text(cx, "settings.remote.machines.make_host_tip"))
+                .disabled(!connected)
+                .on_click(move |_, window, cx| {
+                    if let Err(why) = remote::make_host(&fingerprint, cx) {
+                        window.push_notification(Notification::warning(why), cx);
+                    }
+                })
+        });
+        let windows = (host.offer == HostOffer::Windows).then(|| {
+            note(
+                Tone::Info,
+                language::text(cx, "settings.remote.machines.host_windows"),
+            )
+        });
         let name: AnyElement = if renaming {
             v_flex()
                 .gap_1()
@@ -739,7 +884,14 @@ impl SettingsView {
                     .flex_none()
                     .gap_1p5()
                     .items_center()
+                    .when(host.is_host, |row| {
+                        row.child(ui::chip(
+                            language::text(cx, "settings.remote.machines.host_chip"),
+                            ui::accent(),
+                        ))
+                    })
                     .child(ui::chip(label, color))
+                    .children(make_host)
                     // This machine is always there, under its own name.
                     .when(!saved.is_this_machine(), |row| {
                         row.child(
@@ -802,12 +954,16 @@ impl SettingsView {
                     open_error.map(|why| div().pt_1().child(note(Tone::Danger, why.to_string()))),
                 )
         });
-        item().child(head).children(reason).children(sessions)
+        item()
+            .child(head)
+            .children(reason)
+            .children(windows)
+            .children(sessions)
     }
 }
 
-/// A saved machine, how its connection stands, its sessions and why the
-/// last one it was asked to start didn't.
+/// A saved machine, how its connection stands, its sessions, why the last
+/// one it was asked to start didn't, and its part as the host.
 type Listed = (
     remote::SavedMachine,
     remote::MachineState,
@@ -817,7 +973,16 @@ type Listed = (
         Option<gentle_core::remote_machines::SessionStatus>,
     )>,
     Option<String>,
+    HostPart,
 );
+
+/// A machine's part as the host: whether its item offers Make host, and
+/// whether it is the host.
+#[derive(Clone, Copy)]
+struct HostPart {
+    offer: HostOffer,
+    is_host: bool,
+}
 
 /// One of a machine's sessions: its title, what it does, and Open, which
 /// never yields; it opens as a tab of the shown workspace.

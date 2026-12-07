@@ -6,14 +6,20 @@
 //! asks it for pairing codes and its paired devices, and shows what it
 //! answers: a device asking to pair, with the code it shows, waits until
 //! the person confirms or denies it here, and with `--tailnet` the address
-//! the tailnet reaches the server at shows as a QR. The server keeps
+//! the tailnet reaches the server at shows as a QR. Reachable from the
+//! tailnet switches the server's tailnet listener on and off ([`set_tailnet`]),
+//! which it keeps across restarts, and Phone access, while this machine is
+//! the host, its web client for the phone on loopback ([`set_web`]). The
+//! server keeps
 //! listening after the app quits, so a paired device reaches the agents
 //! running here. The title bar shows a Host chip while it listens.
 //!
 //! The other way round, this computer reaches machines it paired with
 //! (`machines.rs`): each is added from its pairing link, saved next to this
 //! computer's identity and kept connected while the app is open. Their
-//! sessions open as conversation-only tabs ([`OpenSession`]).
+//! sessions open as conversation-only tabs ([`OpenSession`]). One of them
+//! (this machine too) may be made the host, which keeps the machine list
+//! every computer shares ([`make_host`]).
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -35,11 +41,11 @@ mod tests;
 pub use gentle_core::remote_machines::Machine as SavedMachine;
 pub use machines::{
     Machine, State as MachineState, add as add_machine, browse, close as close_session, follow,
-    open_session, opening as opening_session, remove as remove_machine, rename as rename_machine,
-    serves, start_here, this_machine,
+    is_server, make_host, open_session, opening as opening_session, remove as remove_machine,
+    rename as rename_machine, serves, start_here, this_machine,
 };
 #[cfg(all(test, unix))]
-pub(crate) use machines::{serve_this_machine, set_this_machine};
+pub(crate) use machines::{serve_machine, serve_this_machine, set_this_machine};
 
 /// One of a machine's sessions, as a tab follows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,6 +140,8 @@ pub struct Remote {
     hosting: Option<Hosting>,
     /// The tailnet address `hosting` gave, as shown.
     tailnet: Option<Tailnet>,
+    /// How phone access stands, as `hosting` said.
+    web: Option<wire::WebStatus>,
     /// The code asked for last, or why it could not be minted; `None` while
     /// the server mints it too.
     pairing: Option<Result<Pairing, String>>,
@@ -215,6 +223,7 @@ pub(crate) fn load(store: Option<PathBuf>, dir: Option<PathBuf>, this_machine: b
         save_error: None,
         hosting: None,
         tailnet: None,
+        web: None,
         pairing: None,
         pairing_id: None,
         pairings: 0,
@@ -271,6 +280,30 @@ impl Remote {
     /// there.
     pub fn tailnet(&self) -> Option<&Tailnet> {
         self.tailnet.as_ref()
+    }
+
+    /// Whether this machine's server is switched to listen on the tailnet;
+    /// `None` while the server isn't connected.
+    pub fn tailnet_on(&self) -> Option<bool> {
+        Some(self.hosting.as_ref()?.tailnet.is_some())
+    }
+
+    /// Why this machine's server doesn't listen on the tailnet although it
+    /// is switched on.
+    pub fn tailnet_error(&self) -> Option<&str> {
+        self.hosting.as_ref()?.tailnet.as_ref()?.error.as_deref()
+    }
+
+    /// The key of the machine that keeps the shared machine list, once one
+    /// was made host.
+    pub fn host(&self) -> Option<&str> {
+        self.machines.host.as_deref()
+    }
+
+    /// How this machine's server says phone access stands; `None` while the
+    /// server isn't connected.
+    pub fn web(&self) -> Option<&wire::WebStatus> {
+        self.web.as_ref()
     }
 
     /// The code this computer shows while another machine's owner confirms
@@ -359,6 +392,21 @@ pub fn set(setting: RemoteHost, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// Switch this machine's server's tailnet listener on or off; it keeps the
+/// choice, and every app on this machine hears the `hosting` that follows.
+/// Not connected, nothing changes.
+pub fn set_tailnet(on: bool, cx: &mut App) {
+    let _ = machines::tell_this_machine(&wire::tailnet(Some(on)), cx);
+}
+
+/// Switch phone access on this machine's server on or off; it keeps the
+/// choice, and serves only while this machine is the host. Every app on
+/// this machine hears the `hosting` that follows. Not connected, nothing
+/// changes.
+pub fn set_web(on: bool, cx: &mut App) {
+    let _ = machines::tell_this_machine(&wire::web(Some(on)), cx);
+}
+
 /// This machine's server connected: it gets the setting, which it saves
 /// and listens by, and is asked for its devices.
 pub(crate) fn this_machine_connected(connection: &pi_rpc::remote::Connection, cx: &App) {
@@ -377,6 +425,7 @@ pub(crate) fn this_machine_lost(cx: &mut App) {
     let remote = cx.global_mut::<Remote>();
     remote.hosting = None;
     remote.tailnet = None;
+    remote.web = None;
     if remote.pairing_id.take().is_some() {
         remote.pairing = None;
     }
@@ -394,10 +443,11 @@ pub(crate) fn heard_from_this_machine(message: &Value, cx: &mut App) -> bool {
     match message["type"].as_str() {
         Some("hosting") => {
             remote.hosting = wire::parse_hosting(message);
+            remote.web = wire::WebStatus::parse(message);
             let address = remote
                 .hosting
                 .as_ref()
-                .and_then(|hosting| hosting.tailnet.as_deref())
+                .and_then(|hosting| hosting.tailnet.as_ref()?.address.as_deref())
                 .and_then(|address| TailnetAddress::parse(address).ok())
                 .map(|address| address.to_url());
             if remote.tailnet.as_ref().map(|shown| &shown.address) != address.as_ref() {

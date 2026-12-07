@@ -5,7 +5,8 @@
 //! With no other machine the section isn't drawn.
 //!
 //! This machine's sessions list under Workspaces instead, each once: as
-//! the tab that holds it, or, held by none, detached under the workspace
+//! the tab that holds it, or, held by none (left running in background;
+//! a closed tab's runs on hidden), detached under the workspace
 //! whose folder holds its own (`remote_machines::place_sessions`), where
 //! opening it gives a tab attached to it and its × stops it.
 
@@ -572,7 +573,7 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |_, _, window, cx| {
                         cx.stop_propagation();
-                        if let Err(why) = remote::close_session(&machine, &session, cx) {
+                        if let Err(why) = remote::close_session(&machine, &session, None, cx) {
                             window.push_notification(Notification::error(why), cx);
                         }
                     }))
@@ -591,9 +592,10 @@ mod tests {
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
     use super::super::super::render::tests::drawn_workspace;
     use super::super::super::{Space, Tab, TabState};
-    use super::{Placement, remote};
+    use super::{Placement, SavedMachine, SessionRef, remote};
     use crate::features::workspaces::{SavedPane, SavedTab};
     use crate::shared::pane::{PaneKind, PaneTree};
+    use gentle_core::remote_machines::SshAddress;
 
     /// A folder for Remote access's files, removed after.
     struct Scratch(PathBuf);
@@ -609,6 +611,372 @@ mod tests {
             cwd: Some(cwd.to_string_lossy().into_owned()),
             ..SessionInfo::named(id, id)
         }
+    }
+
+    /// A tab not built yet whose agent runs in this machine's server as
+    /// `served`, in `root`.
+    fn served_tab(id: usize, served: &str, root: &std::path::Path) -> Tab {
+        Tab {
+            id,
+            pinned: false,
+            state: TabState::Unbuilt(SavedTab {
+                layout: PaneTree::Leaf(SavedPane {
+                    kind: PaneKind::Agent,
+                    cwd: root.to_path_buf(),
+                    path: None,
+                    session: None,
+                    title: Some(served.into()),
+                    served: Some(served.into()),
+                }),
+                pinned: false,
+                focused: 0,
+                stamps: Default::default(),
+            }),
+        }
+    }
+
+    /// A machine's connection whose other end records each message sent.
+    fn recorded() -> (
+        pi_rpc::remote::Connection,
+        std::sync::mpsc::Receiver<serde_json::Value>,
+    ) {
+        use std::io::BufRead as _;
+
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let connection =
+            pi_rpc::remote::Connection::plain(pi_rpc::remote::Stream::Unix(ours), "here".into())
+                .unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(theirs).lines() {
+                let Ok(line) = line else { break };
+                if let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) {
+                    let _ = sent.send(message);
+                }
+            }
+        });
+        (connection, received)
+    }
+
+    /// The next `close` or `detach` sent, whichever comes first: how a tab
+    /// lets go of its session. Sends go out on the connection's own thread:
+    /// the wait is long enough for a loaded machine, and ends as one comes.
+    fn let_go(received: &std::sync::mpsc::Receiver<serde_json::Value>) -> serde_json::Value {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+            match received.recv_timeout(left) {
+                Ok(message) if matches!(message["type"].as_str(), Some("close" | "detach")) => {
+                    return message;
+                }
+                Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        panic!("the tab sent neither close nor detach");
+    }
+
+    /// A `close` of a session no tab follows: whatever was sent before it
+    /// on `machine`'s connection came first.
+    fn mark(machine: &str, cx: &mut gpui_kit::VisualTestContext) -> serde_json::Value {
+        cx.update(|_, cx| remote::close_session(machine, "mark", None, cx))
+            .unwrap();
+        serde_json::json!({"type": "close", "session": "mark"})
+    }
+
+    /// Closing a tab ends its agent in this machine's server, which keeps it
+    /// running hidden for a while: no detached row, and reopening the tab
+    /// follows the same session. "Leave running in background" only
+    /// detaches: that session lists as detached.
+    #[gpui_kit::test]
+    fn closing_a_served_tab_ends_it_undoably_and_leaving_it_running_detaches_it(
+        cx: &mut TestAppContext,
+    ) {
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-undo-close-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let root = scratch.0.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut space = Space::new("app".into(), root.clone());
+        space.tabs.push(served_tab(1, "closed", &root));
+        space.tabs.push(served_tab(2, "kept", &root));
+        // The tabs keep their session views without starting an agent.
+        cx.update(|cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ))
+        });
+        let (workspace, mut cx) = drawn_workspace(cx, space, 1280., 1.);
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        cx.update(|_, cx| remote::load(Some(store), Some(dir), false, cx));
+        let (connection, received) = recorded();
+        let sessions = vec![listed("closed", &root), listed("kept", &root)];
+        cx.update(|_, cx| remote::serve_this_machine(connection, sessions, cx));
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.ensure_tab_built(0, 0, window, cx);
+                ws.ensure_tab_built(0, 1, window, cx);
+                // Both run in the server: both offer to be left running.
+                let tabs = &ws.spaces[0].tabs;
+                assert!(tabs.iter().all(|tab| ws.tab_runs_on_server(tab, cx)));
+            })
+        });
+        let detached = |cx: &mut gpui_kit::VisualTestContext| {
+            workspace.update(cx, |ws, cx| {
+                ws.detached_sessions(cx)
+                    .into_iter()
+                    .map(|d| (d.at.session, d.placement))
+                    .collect::<Vec<_>>()
+            })
+        };
+        // ×: the agent ends with an undo window, and lists nowhere.
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.close_tab(0, window, cx)));
+        assert_eq!(
+            let_go(&received),
+            serde_json::json!({"type": "close", "session": "closed", "undo": 300})
+        );
+        assert_eq!(detached(&mut cx), []);
+
+        // ⇧⌘T: the tab comes back on the same session.
+        let reopened = cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.reopen_closed(window, cx);
+                let pane = ws.focused_pane().unwrap();
+                let session = ws.panes[&pane].session.clone().unwrap();
+                session.read(cx).served().map(str::to_string)
+            })
+        });
+        assert_eq!(reopened.as_deref(), Some("closed"));
+
+        // Left running: nothing ends, and it lists detached in its workspace.
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                let id = ws.spaces[0]
+                    .tabs
+                    .iter()
+                    .find(|tab| {
+                        tab.leaves().into_iter().any(|pane| {
+                            ws.pane_agent(pane, cx)
+                                .is_some_and(|agent| agent.read(cx).served() == Some("kept"))
+                        })
+                    })
+                    .unwrap()
+                    .id;
+                ws.leave_tab_running(0, id, window, cx);
+            })
+        });
+        let mark = mark(gentle_core::remote_machines::THIS_MACHINE, &mut cx);
+        assert_eq!(let_go(&received), mark);
+        assert_eq!(
+            detached(&mut cx),
+            [("kept".to_string(), Placement::Workspace(0))]
+        );
+    }
+
+    /// Another machine's server keeps a closed tab's session the same way:
+    /// it ends with an undo window, and reopening follows it again.
+    #[gpui_kit::test]
+    fn closing_another_servers_tab_ends_it_undoably_and_reopening_follows_it(
+        cx: &mut TestAppContext,
+    ) {
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-undo-remote-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let root = scratch.0.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        cx.update(|cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ))
+        });
+        let (workspace, mut cx) = drawn_workspace(cx, Space::new("app".into(), root), 1280., 1.);
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        cx.update(|_, cx| remote::load(Some(store), Some(dir), false, cx));
+        let saved = SavedMachine::over_ssh(&SshAddress::parse("ssh://me@box").unwrap());
+        let at = SessionRef {
+            machine: saved.fingerprint.clone(),
+            machine_name: saved.name.clone(),
+            session: "far".into(),
+            title: "far".into(),
+        };
+        let (connection, received) = recorded();
+        let sessions = vec![SessionInfo::named("far", "far")];
+        let hello = serde_json::json!({"type": "hello", "version": 1, "closeUndo": true});
+        cx.update(|_, cx| remote::serve_machine(saved, connection, &hello, sessions, cx));
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.on_open_remote_session(&remote::OpenSession(at.clone()), window, cx);
+                let index = ws.spaces[0].active;
+                ws.close_tab(index, window, cx);
+            })
+        });
+        assert_eq!(
+            let_go(&received),
+            serde_json::json!({"type": "close", "session": "far", "undo": 300})
+        );
+        let reopened = cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.reopen_closed(window, cx);
+                let pane = ws.focused_pane().unwrap();
+                let session = ws.panes[&pane].session.clone().unwrap();
+                session.read(cx).remote_session().cloned()
+            })
+        });
+        assert_eq!(reopened, Some(at));
+    }
+
+    /// A server from before the undo window stops an agent on any `close`:
+    /// closing its tab only detaches, as it did then, and the session stays.
+    #[gpui_kit::test]
+    fn closing_a_tab_of_a_server_without_undo_only_detaches(cx: &mut TestAppContext) {
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-no-undo-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let root = scratch.0.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        // No inert backend: the tab follows the session (`attach`), as a
+        // remote tab starts no agent here.
+        let (workspace, mut cx) = drawn_workspace(cx, Space::new("app".into(), root), 1280., 1.);
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        cx.update(|_, cx| remote::load(Some(store), Some(dir), false, cx));
+        let saved = SavedMachine::over_ssh(&SshAddress::parse("ssh://me@old").unwrap());
+        let fingerprint = saved.fingerprint.clone();
+        let at = SessionRef {
+            machine: saved.fingerprint.clone(),
+            machine_name: saved.name.clone(),
+            session: "far".into(),
+            title: "far".into(),
+        };
+        let (connection, received) = recorded();
+        let sessions = vec![SessionInfo::named("far", "far")];
+        // Its hello says nothing about closing with undo.
+        let hello = pi_rpc::remote::plain::hello();
+        cx.update(|_, cx| remote::serve_machine(saved, connection, &hello, sessions, cx));
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.on_open_remote_session(&remote::OpenSession(at), window, cx);
+                let index = ws.spaces[0].active;
+                ws.close_tab(index, window, cx);
+            })
+        });
+        assert_eq!(
+            let_go(&received),
+            serde_json::json!({"type": "detach", "session": "far"})
+        );
+        let listed = cx.update(|_, cx| {
+            remote::get(cx)
+                .unwrap()
+                .machines()
+                .iter()
+                .find(|machine| machine.saved.fingerprint == fingerprint)
+                .map(|machine| machine.sessions.len())
+        });
+        assert_eq!(listed, Some(1));
+    }
+
+    /// Another machine's server, which closes with undo, and its session
+    /// `far` in a workspace rooted in `root`, with nothing to start here.
+    fn far_session(
+        cx: &mut TestAppContext,
+        scratch: &Scratch,
+    ) -> (
+        gpui::Entity<super::super::super::Workspace>,
+        gpui_kit::VisualTestContext,
+        SessionRef,
+        std::sync::mpsc::Receiver<serde_json::Value>,
+    ) {
+        let root = scratch.0.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        // No inert backend: the tab follows the session (`attach`), as a
+        // remote tab starts no agent here.
+        let (workspace, mut cx) = drawn_workspace(cx, Space::new("app".into(), root), 1280., 1.);
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        cx.update(|_, cx| remote::load(Some(store), Some(dir), false, cx));
+        let saved = SavedMachine::over_ssh(&SshAddress::parse("ssh://me@box").unwrap());
+        let at = SessionRef {
+            machine: saved.fingerprint.clone(),
+            machine_name: saved.name.clone(),
+            session: "far".into(),
+            title: "far".into(),
+        };
+        let (connection, received) = recorded();
+        let sessions = vec![SessionInfo::named("far", "far")];
+        let hello = serde_json::json!({"type": "hello", "version": 1, "closeUndo": true});
+        cx.update(|_, cx| remote::serve_machine(saved, connection, &hello, sessions, cx));
+        (workspace, cx, at, received)
+    }
+
+    /// Removing a workspace leaves the agents its servers run running,
+    /// detached, as "Leave running in background" does: a built tab's and
+    /// one not built yet. Nothing is closed.
+    #[gpui_kit::test]
+    fn removing_a_workspace_detaches_its_served_agents(cx: &mut TestAppContext) {
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-remove-space-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let (workspace, mut cx, at, from_far) = far_session(cx, &scratch);
+        let other = scratch.0.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let (here, from_here) = recorded();
+        let idle = vec![listed("idle", &other)];
+        cx.update(|_, cx| remote::serve_this_machine(here, idle, cx));
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                let index = ws.push_space(Some("other".into()), other.clone());
+                ws.switch_workspace(index, window, cx);
+                ws.on_open_remote_session(&remote::OpenSession(at), window, cx);
+                ws.spaces[index].tabs.push(served_tab(99, "idle", &other));
+                ws.delete_workspace(index, window, cx);
+            })
+        });
+        assert_eq!(
+            let_go(&from_far),
+            serde_json::json!({"type": "detach", "session": "far"})
+        );
+        let mark = mark(gentle_core::remote_machines::THIS_MACHINE, &mut cx);
+        assert_eq!(let_go(&from_here), mark);
+    }
+
+    /// Moving a served tab to another workspace, and quitting (the window's
+    /// close quits too), never close its agent: the tab keeps following it,
+    /// and quitting only lets go of it, which runs on.
+    #[gpui_kit::test]
+    fn moving_or_quitting_never_closes_a_served_tab(cx: &mut TestAppContext) {
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-quit-served-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let (workspace, mut cx, at, received) = far_session(cx, &scratch);
+        let other = scratch.0.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                let index = ws.push_space(Some("other".into()), other.clone());
+                ws.on_open_remote_session(&remote::OpenSession(at.clone()), window, cx);
+                let pane = ws.focused_pane().unwrap();
+                let agent = ws.pane_agent(pane, cx).unwrap();
+                let id = ws.spaces[0].tabs[ws.spaces[0].active].id;
+                ws.move_tab_to_workspace(id, index, window, cx);
+                // The same agent, still following the session.
+                let moved = ws.spaces[index].tabs[0].leaves();
+                assert_eq!(ws.pane_agent(moved[0], cx), Some(agent.clone()));
+                assert_eq!(agent.read(cx).remote_session(), Some(&at));
+            })
+        });
+        drop(workspace);
+        cx.quit();
+        assert_eq!(
+            let_go(&received),
+            serde_json::json!({"type": "detach", "session": "far"})
+        );
     }
 
     #[gpui_kit::test]

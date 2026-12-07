@@ -1,6 +1,11 @@
 //! The opening of a plain connection to a headless server, however it was
 //! reached (its local socket, SSH, the tailnet): each end sends `hello` in
-//! [`PROTOCOL_VERSION`] first; the server's adds its version, or the
+//! [`PROTOCOL_VERSION`] first; the server's adds its version,
+//! `"closeUndo": true` ([`closes_with_undo`]), the system it runs on
+//! (`"os"`, [`server_os`]) and whether it keeps the machine list (`"host"`,
+//! [`is_host`]; with `"hostMoved"` where the host moved once it stepped
+//! down), and the id of this run of the server (`"instance"`, which a host
+//! compares with its own to tell itself in its machine list), or the
 //! server answers `refused` with why it won't serve this caller.
 
 use super::{Connection, PROTOCOL_VERSION};
@@ -39,6 +44,25 @@ pub fn check_hello(message: &Value) -> Result<()> {
         ),
         _ => bail!("the server sent an unexpected reply"),
     }
+}
+
+/// Whether the server whose `hello` this is keeps a session closed with
+/// `undo` running for that long (`"closeUndo": true`). One that doesn't
+/// say so stops the agent at once, whatever the `close` asks.
+pub fn closes_with_undo(hello: &Value) -> bool {
+    hello["closeUndo"] == true
+}
+
+/// The system the server whose `hello` this is runs on, as Rust names it
+/// (`"macos"`, `"linux"`, `"windows"`); `None` from one that doesn't say.
+pub fn server_os(hello: &Value) -> Option<&str> {
+    hello["os"].as_str()
+}
+
+/// Whether the server whose `hello` this is is the host: it keeps the
+/// machine list (`make_host`).
+pub fn is_host(hello: &Value) -> bool {
+    hello["host"] == true
 }
 
 /// Send `hello` on `connection` and wait up to `deadline` for the server's.

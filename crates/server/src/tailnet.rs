@@ -6,9 +6,14 @@
 //! `--tailnet-allow-identified`, anyone Tailscale identifies (the tailnet's
 //! access rules then decide who can reach the port). A tagged machine has
 //! no owner, so it lets in nobody without that option.
+//!
+//! Besides `--tailnet`, this machine's own programs switch the listener on
+//! and off while the server runs (Configuration → Remote access, "Reachable
+//! from the tailnet"); the switch is kept in `<server state>/tailnet.json`
+//! ([`Switch`]), so the server listens again when it starts.
 
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -17,6 +22,54 @@ use serde_json::Value;
 
 /// How long a `tailscale` command may take.
 const CLI_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Whether the server listens on the tailnet, and on which port, as this
+/// machine's programs last switched it: `{"enabled":bool,"port":n}`. Phone
+/// access is switched the same way, in its own file (`web.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Switch {
+    pub enabled: bool,
+    pub port: u16,
+}
+
+impl Switch {
+    fn file(state: &Path) -> PathBuf {
+        state.join("tailnet.json")
+    }
+
+    /// The switch saved in `state`; off on the default port when there is
+    /// none or it can't be read.
+    pub fn load(state: &Path) -> Self {
+        Self::read(&Self::file(state), pi_rpc::remote::tailnet::DEFAULT_PORT)
+    }
+
+    pub fn save(&self, state: &Path) -> Result<()> {
+        self.write(&Self::file(state))
+    }
+
+    /// The switch saved in `file`; off on `port` when there is none or it
+    /// can't be read.
+    pub fn read(file: &Path, port: u16) -> Self {
+        let saved = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let saved = saved.as_ref();
+        Self {
+            enabled: saved.is_some_and(|saved| saved["enabled"] == true),
+            port: saved
+                .and_then(|saved| saved["port"].as_u64())
+                .and_then(|port| u16::try_from(port).ok())
+                .filter(|port| *port > 0)
+                .unwrap_or(port),
+        }
+    }
+
+    /// Save it in `file`, owner only.
+    pub fn write(&self, file: &Path) -> Result<()> {
+        let text = serde_json::json!({"enabled": self.enabled, "port": self.port});
+        crate::saved::write_private(file, &text.to_string())
+    }
+}
 
 /// The Tailscale CLI of this machine.
 pub struct Tailscale {
@@ -50,6 +103,15 @@ pub struct Caller {
 pub struct Policy {
     owner: Option<i64>,
     allow_identified: bool,
+}
+
+impl Status {
+    /// Its Tailscale machine name: its MagicDNS name's first label (not
+    /// `Self.HostName`, the OS's hostname); `None` without MagicDNS.
+    pub fn machine(&self) -> Option<&str> {
+        let name = self.name.as_deref()?.split('.').next()?;
+        (!name.is_empty()).then_some(name)
+    }
 }
 
 impl Tailscale {
@@ -187,13 +249,19 @@ impl Policy {
                 caller.node
             ));
         }
-        if Some(caller.user) != self.owner {
+        if !self.is_owner(caller) {
             return Err(format!(
                 "{} is not this machine's owner in Tailscale",
                 caller.login
             ));
         }
         Ok(())
+    }
+
+    /// Whether `caller` is this machine's owner, from an untagged device:
+    /// whom `--tailnet-allow-identified` doesn't need to let in.
+    pub fn is_owner(&self, caller: &Caller) -> bool {
+        !caller.tagged && Some(caller.user) == self.owner
     }
 
     /// Who it lets in, for the log.
@@ -250,11 +318,13 @@ mod tests {
     fn the_status_names_the_machine_by_its_magicdns_name() {
         let mut named = status(json!(null));
         assert_eq!(parse_status(&named).unwrap().name, None);
+        assert_eq!(parse_status(&named).unwrap().machine(), None);
         named["Self"]["DNSName"] = json!("box.tail1234.ts.net.");
-        assert_eq!(
-            parse_status(&named).unwrap().name.as_deref(),
-            Some("box.tail1234.ts.net")
-        );
+        // Its OS hostname is not its Tailscale machine name.
+        named["Self"]["HostName"] = json!("gentleman");
+        let parsed = parse_status(&named).unwrap();
+        assert_eq!(parsed.name.as_deref(), Some("box.tail1234.ts.net"));
+        assert_eq!(parsed.machine(), Some("box"));
         named["Self"]["DNSName"] = json!("");
         assert_eq!(parse_status(&named).unwrap().name, None);
     }

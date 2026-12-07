@@ -27,13 +27,17 @@ const STOP_DEADLINE: Duration = Duration::from_secs(60);
 const STDERR_LIMIT: usize = 8 * 1024;
 
 /// Connect to this machine's server through `program stdio`, with `env`
-/// added to its environment (its state folder, for an isolated app). A
-/// server older than `version` is replaced first.
-pub fn connect(program: &Path, env: &[(String, OsString)], version: &str) -> Result<Connection> {
+/// added to its environment (its state folder, for an isolated app), with
+/// the server's `hello`. A server older than `version` is replaced first.
+pub fn connect(
+    program: &Path,
+    env: &[(String, OsString)],
+    version: &str,
+) -> Result<(Connection, Value)> {
     let (connection, hello) = attempt(program, env)?;
     let running = hello["server"].as_str().unwrap_or_default();
     if !older(running, version) {
-        return Ok(connection);
+        return Ok((connection, hello));
     }
     // Its agents stop and the next one brings them back (`sessions.json`).
     connection.send(&json!({"type": "stop_server"}))?;
@@ -42,7 +46,7 @@ pub fn connect(program: &Path, env: &[(String, OsString)], version: &str) -> Res
     let mut last = None;
     for _ in 0..5 {
         match attempt(program, env) {
-            Ok((connection, _)) => return Ok(connection),
+            Ok(reached) => return Ok(reached),
             Err(error) => last = Some(error),
         }
         std::thread::sleep(Duration::from_secs(1));

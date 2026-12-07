@@ -440,8 +440,14 @@ impl Workspace {
         self.forget_closed_in(index);
         for tab in space.tabs {
             for pane in tab.leaves() {
-                // Dropping a session drops its PiProcess, which shuts the backend down.
-                self.drop_pane(pane);
+                // An agent a server runs is left running there, detached,
+                // as "Leave running in background" leaves it; a tab not
+                // built yet never attached. Dropping any other session
+                // drops its PiProcess, which shuts the backend down.
+                if let Some(agent) = self.pane_agent(pane, cx) {
+                    agent.update(cx, |agent, _| agent.leave_running());
+                }
+                self.drop_pane(pane, cx);
             }
         }
         if self.current > index {

@@ -19,28 +19,36 @@
 //! Who may connect is who can open its local endpoint (`local.rs`): a
 //! socket in a folder that is the owner's alone, or on Windows a loopback
 //! port whose token only the owner can read. SSH clients arrive through
-//! `stdio` as that same account. With `--tailnet`, the server also listens
-//! on its machine's tailnet addresses and lets in whom the machine's
-//! Tailscale says the caller is, when [`crate::tailnet`]'s policy allows it.
+//! `stdio` as that same account. With `--tailnet`, or switched on from
+//! this machine (`tailnet`), the server also listens on its machine's
+//! tailnet addresses and lets in whom the machine's Tailscale says the
+//! caller is, when [`crate::tailnet`]'s policy allows it. Made host
+//! (`make_host`), it keeps the owner's machine list ([`crate::role`]),
+//! keeps those machines connected ([`crate::hub`]) and, switched on
+//! (`--web`, or `web` from this machine), serves the phone on loopback
+//! ([`crate::web`]).
 
 use std::collections::HashMap;
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
-use pi_rpc::remote::relay::{self as wire, Activity, DeviceMessage, Launch, SessionInfo, Via};
+use pi_rpc::remote::relay::{self as wire, Activity, DeviceMessage, Launch, SessionInfo};
 use pi_rpc::remote::{Connection, Stream, plain};
 use pi_rpc::{Incoming, PiProcess, UiAnswer, UiRequest};
 use serde_json::{Value, json};
 
+use crate::hub::Hub;
 use crate::local;
 use crate::pairing::Pairing;
 use crate::paths::{self, Paths};
+use crate::role::Role;
 use crate::saved::{self, Saved};
 use crate::tailnet::{self, Tailscale};
+use crate::web;
 
 /// How the server listens besides its socket.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -49,24 +57,36 @@ pub struct Options {
     pub tailnet: Option<u16>,
     /// Let in anyone Tailscale identifies, not only the machine's owner.
     pub allow_identified: bool,
+    /// Serve the phone on this loopback port while this machine is host.
+    pub web: Option<u16>,
+    /// Serve the phone requests without `Tailscale-User-Login` too.
+    pub web_local: bool,
 }
 
 impl Options {
-    /// `--tailnet[=PORT]` and `--tailnet-allow-identified`, in any order.
+    /// `--tailnet[=PORT]`, `--tailnet-allow-identified`, `--web[=PORT]` and
+    /// `--web-local`, in any order.
     pub fn parse(args: &[String]) -> Result<Self> {
         let mut options = Self::default();
+        let port = |arg: &str, port: &str| {
+            let port = port.parse::<u16>().ok().filter(|port| *port > 0);
+            port.with_context(|| format!("{arg}: not a port"))
+        };
         for arg in args {
             match arg.as_str() {
                 "--tailnet" => options.tailnet = Some(pi_rpc::remote::tailnet::DEFAULT_PORT),
                 "--tailnet-allow-identified" => options.allow_identified = true,
-                other => match other.strip_prefix("--tailnet=") {
-                    Some(port) => {
-                        let port = port.parse::<u16>().ok().filter(|port| *port > 0);
-                        options.tailnet =
-                            Some(port.with_context(|| format!("{other}: not a port"))?);
+                "--web" => options.web = Some(web::DEFAULT_PORT),
+                "--web-local" => options.web_local = true,
+                other => {
+                    if let Some(given) = other.strip_prefix("--tailnet=") {
+                        options.tailnet = Some(port(other, given)?);
+                    } else if let Some(given) = other.strip_prefix("--web=") {
+                        options.web = Some(port(other, given)?);
+                    } else {
+                        bail!("unknown option {other:?}; see gentle-shell-server help");
                     }
-                    None => bail!("unknown option {other:?}; see gentle-shell-server help"),
-                },
+                }
             }
         }
         if options.allow_identified && options.tailnet.is_none() {
@@ -84,9 +104,23 @@ impl Options {
         if self.allow_identified {
             args.push("--tailnet-allow-identified".into());
         }
+        if let Some(port) = self.web {
+            args.push(format!("--web={port}"));
+        }
+        if self.web_local {
+            args.push("--web-local".into());
+        }
         args
     }
 }
+
+/// Why phone access is off although it is switched on.
+const NOT_HOST: &str = "this machine isn't the host: make it the host to serve phone access";
+
+/// How often phone access switched on, on the host, but not serving (its
+/// port taken) is tried again, until it serves, is switched off, the
+/// machine steps down or the server stops.
+const WEB_RETRY: Duration = Duration::from_secs(30);
 
 /// How many of a session's records may wait for one client. One that falls
 /// this far behind is dropped: its connection closes.
@@ -97,6 +131,16 @@ const WINDOW: usize = 1024 * 1024;
 
 /// How often a forwarder waiting on its client looks again.
 const WAIT_STEP: Duration = Duration::from_millis(20);
+
+/// How long a tailnet listener sleeps with nothing to accept: its stop's wait.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
+
+/// How often a tailnet switched on but not listening at start (Tailscale
+/// not running yet) is tried again, at first and then after
+/// [`TAILNET_RETRY_FAST_FOR`].
+const TAILNET_RETRY: Duration = Duration::from_secs(5);
+const TAILNET_RETRY_FAST_FOR: Duration = Duration::from_secs(180);
+const TAILNET_RETRY_SLOW: Duration = Duration::from_secs(60);
 
 /// How long a client has to say `hello`.
 const HELLO_DEADLINE: Duration = Duration::from_secs(10);
@@ -114,12 +158,39 @@ const FILE_DEADLINE: Duration = Duration::from_secs(5);
 /// so, until a client asks the server to stop.
 pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
     paths.create()?;
+    // With --tailnet it listens there or doesn't start; else as this
+    // machine's programs last switched it.
+    let mut switch = tailnet::Switch::load(&paths.dir);
     let tailnet = match options.tailnet {
-        Some(port) => Some(listen_on_tailnet(port, options.allow_identified)?),
+        Some(port) => {
+            let bound = listen_on_tailnet(port, options.allow_identified)?;
+            // Its port is kept, for when the switch is turned on later.
+            if switch.port != port {
+                let kept = tailnet::Switch { port, ..switch };
+                if let Err(error) = kept.save(&paths.dir) {
+                    eprintln!("could not save the tailnet switch: {error:#}");
+                }
+            }
+            switch = tailnet::Switch {
+                enabled: true,
+                port,
+            };
+            Some(bound)
+        }
         None => None,
     };
-    // Where another of the owner's devices reaches it on the tailnet.
-    let reached = tailnet.as_ref().and_then(|(_, _, _, name)| name.clone());
+    // With --web it serves the phone while host; else as last switched.
+    let web_file = paths.dir.join("web.json");
+    let mut web_switch = tailnet::Switch::read(&web_file, web::DEFAULT_PORT);
+    if let Some(port) = options.web {
+        web_switch = tailnet::Switch {
+            enabled: true,
+            port,
+        };
+        if let Err(error) = web_switch.write(&web_file) {
+            eprintln!("could not save the phone access switch: {error:#}");
+        }
+    }
     let listener = local::Listener::bind(paths)?;
     eprintln!(
         "gentle-shell-server {} listening at {}",
@@ -131,18 +202,39 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         state: Mutex::default(),
         counter: AtomicU64::new(0),
         pairing: Mutex::new(Pairing::load(&paths.dir)),
-        tailnet: reached,
+        tailnet: Mutex::new(Tailnet {
+            switch,
+            allow_identified: options.allow_identified,
+            listening: None,
+            error: None,
+        }),
+        role: Mutex::new(Role::load(&paths.dir)),
+        instance: saved::new_id(),
+        hub: Mutex::default(),
+        web: Mutex::new(Web {
+            switch: web_switch,
+            local: options.web_local,
+            running: None,
+            error: None,
+            retry: None,
+        }),
     });
     server.restore();
     server.apply_hosting(None);
-    if let Some((tailscale, policy, listeners, _)) = tailnet {
-        let tailscale = Arc::new(tailscale);
-        for listener in listeners {
-            let (server, tailscale) = (server.clone(), tailscale.clone());
-            std::thread::Builder::new()
-                .name("tailnet".into())
-                .spawn(move || server.serve_tailnet(&listener, &tailscale, policy))?;
+    // Its own endpoint listens: the hub reaches this machine there.
+    server.apply_web(None, None);
+    match tailnet {
+        Some(bound) => {
+            let listening = server.run_tailnet(bound);
+            server.tailnet.lock().unwrap().listening = Some(listening);
         }
+        None if switch.enabled => {
+            server.apply_tailnet(None);
+            if server.tailnet.lock().unwrap().listening.is_none() {
+                server.retry_tailnet();
+            }
+        }
+        None => {}
     }
     let token: Option<Arc<str>> = listener.token().map(Arc::from);
     loop {
@@ -169,7 +261,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
                         return;
                     }
                 }
-                server.admit(connection, Peer::here(), None);
+                server.admit(connection, Via::Local, Peer::default(), None);
             });
         if let Err(error) = spawned {
             eprintln!("could not serve a client: {error}");
@@ -181,13 +273,14 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
     Ok(())
 }
 
+/// The tailnet listeners bound, with who may come in that way and, when
+/// MagicDNS names the machine, its address there.
+type Bound = (Tailscale, tailnet::Policy, Vec<TcpListener>, Option<String>);
+
 /// Bind `port` on each of this machine's tailnet addresses, and read who
 /// may come in that way and, when MagicDNS names the machine, its address
 /// there (`tailscale://<name>:<port>`).
-fn listen_on_tailnet(
-    port: u16,
-    allow_identified: bool,
-) -> Result<(Tailscale, tailnet::Policy, Vec<TcpListener>, Option<String>)> {
+fn listen_on_tailnet(port: u16, allow_identified: bool) -> Result<Bound> {
     let tailscale = Tailscale::find()?;
     let status = tailscale.status()?;
     let policy = tailnet::Policy::new(&status, allow_identified)?;
@@ -196,6 +289,8 @@ fn listen_on_tailnet(
         let listener = TcpListener::bind((*ip, port))
             .with_context(|| format!("could not listen on {ip} port {port}"))?;
         eprintln!("listening on the tailnet at {}", listener.local_addr()?);
+        // Polled, so a stop needs no caller to wake it.
+        listener.set_nonblocking(true)?;
         listeners.push(listener);
     }
     eprintln!("{}", policy.describe());
@@ -214,8 +309,69 @@ struct Server {
     counter: AtomicU64,
     /// Its pairing host, for devices that pair with a code.
     pairing: Mutex<Pairing>,
-    /// Where the tailnet reaches it, with `--tailnet` and MagicDNS.
-    tailnet: Option<String>,
+    tailnet: Mutex<Tailnet>,
+    /// Whether it keeps the machine list.
+    role: Mutex<Role>,
+    /// This run of the server, in `hello`: a host tells itself by it.
+    instance: String,
+    /// While host, its machines kept connected.
+    hub: Mutex<Option<Arc<Hub>>>,
+    /// Phone access.
+    web: Mutex<Web>,
+}
+
+/// Phone access: how it is switched, and while it serves, where.
+struct Web {
+    switch: tailnet::Switch,
+    /// `--web-local`.
+    local: bool,
+    running: Option<web::Running>,
+    /// Why it doesn't serve although it is switched on.
+    error: Option<String>,
+    /// While it is tried again ([`WEB_RETRY`]); dropped to stop that.
+    retry: Option<mpsc::Sender<()>>,
+}
+
+/// The tailnet listener: how it is switched, and while it listens, where.
+struct Tailnet {
+    switch: tailnet::Switch,
+    /// `--tailnet-allow-identified`.
+    allow_identified: bool,
+    listening: Option<Listening>,
+    /// Why it isn't listening although it is switched on.
+    error: Option<String>,
+}
+
+/// A tailnet listener running: a thread per address.
+struct Listening {
+    /// Where the tailnet reaches it, with MagicDNS.
+    address: Option<String>,
+    /// Tells its threads to stop, which they check between callers.
+    stop: Arc<AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Listening {
+    /// Stop listening: once this returns, nothing listens on its port.
+    fn stop(self) {
+        self.stop.store(true, Ordering::SeqCst);
+        for thread in self.threads {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// How a client came in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Via {
+    /// The local endpoint: a program of this account on this machine (the
+    /// app, or `stdio` over SSH).
+    Local,
+    /// The tailnet listener, as whom its policy lets in: the machine's
+    /// owner in Tailscale, or not (`--tailnet-allow-identified`).
+    Tailnet { owner: bool },
+    /// The pairing host, as a paired device.
+    Paired,
 }
 
 #[derive(Default)]
@@ -247,6 +403,11 @@ struct Session {
     ended: Option<String>,
     /// A client closed it, so its agent's exit is no failure.
     closing: bool,
+    /// A client closed it with an undo window: its agent runs on, listed
+    /// `closed` and not saved, until the close is undone by an attach or
+    /// its window ends ([`Server::close_later`]). Dropping it (an undo, a
+    /// newer close, the session gone) ends that close's timer at once.
+    closed: Option<mpsc::Sender<()>>,
     /// What the list last said it was doing, and since when (Unix ms).
     activity: Activity,
     since: u64,
@@ -282,6 +443,10 @@ struct Client {
     number: u64,
     connection: Arc<Connection>,
     attached: Vec<Attachment>,
+    /// Only one that came in through the local endpoint may choose how an
+    /// agent starts; a paired device may not touch the machine list.
+    via: Via,
+    /// What it is known by, for the client list.
     peer: Peer,
     /// Unix milliseconds it connected.
     since: u64,
@@ -290,17 +455,15 @@ struct Client {
 }
 
 impl Client {
-    /// It came in through the local endpoint: a program of this account on
-    /// this machine (the app, or `stdio` over SSH), which may choose how an
-    /// agent starts. Tailnet callers and paired devices may not.
-    fn local(&self) -> bool {
-        matches!(self.peer.via, Via::Here | Via::Ssh)
-    }
-
     fn info(&self) -> wire::ClientInfo {
         wire::ClientInfo {
             id: self.number,
-            via: self.peer.via,
+            via: match self.via {
+                Via::Local if self.peer.ssh => wire::Via::Ssh,
+                Via::Local => wire::Via::Here,
+                Via::Tailnet { .. } => wire::Via::Tailnet,
+                Via::Paired => wire::Via::Paired,
+            },
             name: self.peer.name.clone(),
             address: self.peer.address.clone(),
             since: self.since,
@@ -310,22 +473,14 @@ impl Client {
     }
 }
 
-/// How a client reached the server, and what it is known by.
-#[derive(Clone)]
+/// What a client is known by, for the client list: its name (its own, its
+/// device's or its Tailscale machine's), where it connects from, and
+/// whether `stdio` run by sshd brought it.
+#[derive(Clone, Default)]
 struct Peer {
-    via: Via,
     name: Option<String>,
     address: Option<String>,
-}
-
-impl Peer {
-    fn here() -> Self {
-        Self {
-            via: Via::Here,
-            name: None,
-            address: None,
-        }
-    }
+    ssh: bool,
 }
 
 /// What starting a session's agent takes.
@@ -418,6 +573,7 @@ impl State {
                 since: Some(s.since),
                 error: s.ended.clone(),
                 restored: s.restored,
+                closed: s.closed.is_some(),
             })
             .collect();
         wire::sessions(&list)
@@ -459,9 +615,11 @@ impl State {
         if self.stopping {
             return;
         }
+        // One closed and waiting to stop doesn't come back after a restart.
         let list: Vec<Saved> = self
             .sessions
             .iter()
+            .filter(|s| s.closed.is_none())
             .map(|s| Saved {
                 id: s.id.clone(),
                 title: s.title.clone(),
@@ -567,19 +725,129 @@ impl Server {
         self.state.lock().unwrap().stopping
     }
 
+    /// Listen on the tailnet listeners `bound`, a thread each.
+    fn run_tailnet(self: &Arc<Self>, bound: Bound) -> Listening {
+        let (tailscale, policy, listeners, address) = bound;
+        let tailscale = Arc::new(tailscale);
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut threads = Vec::new();
+        for listener in listeners {
+            let (server, tailscale, stop) = (self.clone(), tailscale.clone(), stop.clone());
+            match std::thread::Builder::new()
+                .name("tailnet".into())
+                .spawn(move || server.serve_tailnet(&listener, &tailscale, policy, &stop))
+            {
+                Ok(thread) => threads.push(thread),
+                Err(error) => eprintln!("could not listen on the tailnet: {error}"),
+            }
+        }
+        Listening {
+            address,
+            stop,
+            threads,
+        }
+    }
+
+    /// Switched on but not listening at start: try again in the background,
+    /// every [`TAILNET_RETRY`] and after [`TAILNET_RETRY_FAST_FOR`] every
+    /// [`TAILNET_RETRY_SLOW`], until it listens, the switch is turned off or
+    /// the server stops. Each try tells this machine's clients how it stands.
+    fn retry_tailnet(self: &Arc<Self>) {
+        let server = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new()
+            .name("tailnet-retry".into())
+            .spawn(move || {
+                let started = Instant::now();
+                loop {
+                    std::thread::sleep(if started.elapsed() < TAILNET_RETRY_FAST_FOR {
+                        TAILNET_RETRY
+                    } else {
+                        TAILNET_RETRY_SLOW
+                    });
+                    let Some(server) = server.upgrade() else {
+                        return;
+                    };
+                    let waiting = {
+                        let tailnet = server.tailnet.lock().unwrap();
+                        tailnet.switch.enabled && tailnet.listening.is_none()
+                    };
+                    if !waiting || server.stopping() {
+                        return;
+                    }
+                    server.apply_tailnet(None);
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("could not try the tailnet again: {error}");
+        }
+    }
+
+    /// Listen on the tailnet as `enabled` switches it (saved), or as it is
+    /// switched; how it stands then. Switched off, the listener stops and
+    /// whoever came in that way is let go. Every local client is told.
+    fn apply_tailnet(self: &Arc<Self>, enabled: Option<bool>) -> wire::Hosting {
+        let (on, stopped) = {
+            let mut tailnet = self.tailnet.lock().unwrap();
+            if let Some(enabled) = enabled {
+                tailnet.switch.enabled = enabled;
+                if let Err(error) = tailnet.switch.save(&self.paths.dir) {
+                    eprintln!("could not save the tailnet switch: {error:#}");
+                }
+            }
+            let mut stopped = None;
+            if !tailnet.switch.enabled {
+                tailnet.error = None;
+                stopped = tailnet.listening.take();
+            } else if tailnet.listening.is_none() {
+                match listen_on_tailnet(tailnet.switch.port, tailnet.allow_identified) {
+                    Ok(bound) => {
+                        tailnet.error = None;
+                        tailnet.listening = Some(self.run_tailnet(bound));
+                    }
+                    Err(error) => {
+                        eprintln!("could not listen on the tailnet: {error:#}");
+                        tailnet.error = Some(format!("{error:#}"));
+                    }
+                }
+            }
+            (tailnet.switch.enabled, stopped)
+        };
+        // Out of the lock: how it stands is read meanwhile.
+        if let Some(listening) = stopped {
+            listening.stop();
+            eprintln!("stopped listening on the tailnet");
+        }
+        if !on {
+            for client in &self.state.lock().unwrap().clients {
+                if matches!(client.via, Via::Tailnet { .. }) {
+                    client.connection.finish();
+                }
+            }
+        }
+        let status = self.hosting();
+        self.tell_local(&self.hosting_message());
+        status
+    }
+
     /// Take tailnet callers on `listener`: each is served once the
     /// machine's Tailscale names it and `policy` lets it in, and refused
-    /// with why otherwise.
+    /// with why otherwise. Ends within a pause of `stop`.
     fn serve_tailnet(
         self: Arc<Self>,
         listener: &TcpListener,
         tailscale: &Arc<Tailscale>,
         policy: tailnet::Policy,
+        stop: &AtomicBool,
     ) {
-        for socket in listener.incoming() {
-            let Ok(socket) = socket else {
+        while !stop.load(Ordering::SeqCst) {
+            let Ok((socket, _)) = listener.accept() else {
+                std::thread::sleep(ACCEPT_PAUSE);
                 continue;
             };
+            // Accepted sockets may inherit the listener's non-blocking mode.
+            if socket.set_nonblocking(false).is_err() {
+                continue;
+            }
             let (server, tailscale) = (self.clone(), tailscale.clone());
             let _ = std::thread::Builder::new()
                 .name("tailnet-client".into())
@@ -594,6 +862,7 @@ impl Server {
                             Some(format!("Tailscale could not say who {peer} is: {error:#}"))
                         }
                     };
+                    let owner = caller.as_ref().is_ok_and(|caller| policy.is_owner(caller));
                     let label = match &caller {
                         Ok(caller) => format!("{} on {}", caller.login, caller.node),
                         Err(_) => peer.to_string(),
@@ -605,15 +874,15 @@ impl Server {
                             .map_or("connected".into(), |why| format!("refused: {why}"))
                     );
                     let known = Peer {
-                        via: Via::Tailnet,
                         name: caller.as_ref().ok().map(|caller| caller.node.clone()),
                         address: Some(match &caller {
                             Ok(caller) => format!("{} · {}", caller.login, peer.ip()),
                             Err(_) => peer.ip().to_string(),
                         }),
+                        ssh: false,
                     };
                     if let Ok(connection) = Connection::plain(Stream::Tcp(socket), label) {
-                        server.admit(connection, known, refusal);
+                        server.admit(connection, Via::Tailnet { owner }, known, refusal);
                     }
                 });
         }
@@ -621,7 +890,13 @@ impl Server {
 
     /// Serve `connection` until it closes: `hello`, then its messages in
     /// order. With a `refusal`, it is told why after its `hello`, and closed.
-    fn admit(self: Arc<Self>, connection: Connection, peer: Peer, refusal: Option<String>) {
+    fn admit(
+        self: Arc<Self>,
+        connection: Connection,
+        via: Via,
+        peer: Peer,
+        refusal: Option<String>,
+    ) {
         let hello = plain::first_message(&connection, HELLO_DEADLINE);
         if hello
             .as_ref()
@@ -638,35 +913,42 @@ impl Server {
         }
         let mut hello = plain::hello();
         hello["server"] = json!(crate::VERSION);
+        // `close` with `undo` keeps the agent that long (plain::closes_with_undo).
+        hello["closeUndo"] = json!(true);
+        hello["os"] = json!(std::env::consts::OS);
+        let role = wire::machine_list(self.role.lock().unwrap().list());
+        hello["host"] = role["host"].clone();
+        hello["hostMoved"] = role["hostMoved"].clone();
+        hello["instance"] = json!(self.instance);
         if connection.send(&hello).is_err() {
             return;
         }
-        self.serve_client(connection, peer);
+        self.serve_client(connection, via, peer);
     }
 
     /// Serve `connection`, past `hello`, until it closes: its messages in
     /// order.
-    fn serve_client(self: Arc<Self>, connection: Connection, peer: Peer) {
+    fn serve_client(self: Arc<Self>, connection: Connection, via: Via, peer: Peer) {
+        let local = via == Via::Local;
         let messages = connection.incoming();
         let number = self.next();
-        let client = Client {
+        self.state.lock().unwrap().clients.push(Client {
             number,
             connection: Arc::new(connection),
             attached: Vec::new(),
+            via,
             peer,
             since: now_ms(),
             watching: false,
-        };
-        let local = client.local();
-        self.state.lock().unwrap().clients.push(client);
+        });
         self.announce_clients();
         while let Ok(message) = messages.recv_blocking() {
             // `stdio` run by sshd says so after its client's hello.
             if message["type"] == "via" && local {
                 if let Some(client) = self.state.lock().unwrap().client(number)
-                    && client.peer.via == Via::Here
+                    && !client.peer.ssh
                 {
-                    client.peer.via = Via::Ssh;
+                    client.peer.ssh = true;
                     client.peer.address = message["ssh"].as_str().map(str::to_string);
                 }
                 self.announce_clients();
@@ -724,7 +1006,7 @@ impl Server {
                         let Some(server) = server.upgrade() else {
                             return;
                         };
-                        server.tell_local(&wire::hosting(&server.hosting()));
+                        server.tell_local(&server.hosting_message());
                     }
                 });
             let server = Arc::downgrade(self);
@@ -751,35 +1033,204 @@ impl Server {
                             })
                             .map(|device| device.name);
                         let peer = Peer {
-                            via: Via::Paired,
                             name,
-                            address: None,
+                            ..Peer::default()
                         };
                         let _ = std::thread::Builder::new()
                             .name("device".into())
-                            .spawn(move || server.serve_client(connection, peer));
+                            .spawn(move || server.serve_client(connection, Via::Paired, peer));
                     }
                 });
         }
-        self.tell_local(&wire::hosting(&status));
+        self.tell_local(&self.hosting_message());
         status
     }
 
-    /// How its pairing host stands, and where the tailnet reaches it.
+    /// `hosting`, with how phone access stands (`web`).
+    fn hosting_message(&self) -> Value {
+        let mut message = wire::hosting(&self.hosting());
+        let web = self.web.lock().unwrap();
+        message["web"] = wire::WebStatus {
+            on: web.switch.enabled,
+            port: web.switch.port,
+            error: web.error.clone(),
+            prefix: web
+                .running
+                .as_ref()
+                .map(|running| running.prefix.clone())
+                .unwrap_or_default(),
+        }
+        .to_json();
+        message
+    }
+
+    /// Keep the hub as the role and phone access (`on`) say: while host with
+    /// phone access on, it follows the machine list; otherwise it doesn't run,
+    /// so no machine is connected (and its server started again) for a phone
+    /// that can't come. The hub, while it runs.
+    fn apply_role(&self, on: bool) -> Option<Arc<Hub>> {
+        let list = self.role.lock().unwrap().list().clone();
+        let stale = {
+            let mut hub = self.hub.lock().unwrap();
+            match hub.as_ref() {
+                Some(hub) if list.host && on => {
+                    hub.set_machines(&list.machines);
+                    None
+                }
+                None if list.host && on => {
+                    let started =
+                        Hub::start(self.paths.clone(), self.instance.clone(), &list.machines);
+                    *hub = Some(started);
+                    None
+                }
+                _ => hub.take(),
+            }
+        };
+        if let Some(hub) = stale {
+            hub.stop();
+        }
+        self.hub.lock().unwrap().clone()
+    }
+
+    /// Serve the phone as `enabled` and `port` switch it (saved), or as it
+    /// is switched, while this machine is the host. Its hub runs only while
+    /// it serves; failing to (its port taken), it is tried again every
+    /// [`WEB_RETRY`]. Every local client is told how it stands.
+    fn apply_web(self: &Arc<Self>, enabled: Option<bool>, port: Option<u16>) {
+        let stopped = {
+            let mut web = self.web.lock().unwrap();
+            let before = web.switch;
+            if let Some(enabled) = enabled {
+                web.switch.enabled = enabled;
+            }
+            if let Some(port) = port {
+                web.switch.port = port;
+            }
+            if web.switch != before
+                && let Err(error) = web.switch.write(&self.paths.dir.join("web.json"))
+            {
+                eprintln!("could not save the phone access switch: {error:#}");
+            }
+            let (port, local) = (web.switch.port, web.local);
+            let host = self.role.lock().unwrap().list().host;
+            if !(web.switch.enabled && host) {
+                self.apply_role(false);
+                web.retry = None;
+                web.error = web.switch.enabled.then(|| NOT_HOST.to_string());
+                web.running.take()
+            } else if web
+                .running
+                .as_ref()
+                .is_some_and(|running| running.port == port)
+            {
+                self.apply_role(true);
+                None
+            } else {
+                let stale = web.running.take();
+                // The port first: the hub starts only once it is taken.
+                let started = web::bind(port, &self.paths.dir).and_then(|bound| {
+                    let hub = self
+                        .apply_role(true)
+                        .ok_or_else(|| anyhow::anyhow!(NOT_HOST))?;
+                    bound.serve(hub, local)
+                });
+                match started {
+                    Ok(running) => {
+                        web.running = Some(running);
+                        web.error = None;
+                        web.retry = None;
+                    }
+                    Err(error) => {
+                        eprintln!("phone access: {error:#}");
+                        self.apply_role(false);
+                        web.error = Some(format!("{error:#}"));
+                        if web.retry.is_none() {
+                            web.retry = self.retry_web();
+                        }
+                    }
+                }
+                stale
+            }
+        };
+        // Out of the lock: how it stands is read meanwhile.
+        if let Some(stopped) = stopped {
+            stopped.stop();
+            eprintln!("phone access: stopped");
+        }
+        self.tell_local(&self.hosting_message());
+    }
+
+    /// Try phone access again every [`WEB_RETRY`] until the sender returned
+    /// is dropped (it serves, is switched off, or this machine steps down)
+    /// or the server stops.
+    fn retry_web(self: &Arc<Self>) -> Option<mpsc::Sender<()>> {
+        let (cancel, cancelled) = mpsc::channel::<()>();
+        let server = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new()
+            .name("web-retry".into())
+            .spawn(move || {
+                while let Err(mpsc::RecvTimeoutError::Timeout) = cancelled.recv_timeout(WEB_RETRY) {
+                    let Some(server) = server.upgrade() else {
+                        return;
+                    };
+                    if server.stopping() {
+                        return;
+                    }
+                    server.apply_web(None, None);
+                }
+            });
+        match spawned {
+            Ok(_) => Some(cancel),
+            Err(error) => {
+                eprintln!("could not try phone access again: {error}");
+                None
+            }
+        }
+    }
+
+    /// How its pairing host stands, and its tailnet listener.
     fn hosting(&self) -> wire::Hosting {
+        let tailnet = self.tailnet.lock().unwrap();
         wire::Hosting {
-            tailnet: self.tailnet.clone(),
+            tailnet: tailnet.switch.enabled.then(|| wire::TailnetStatus {
+                address: tailnet
+                    .listening
+                    .as_ref()
+                    .and_then(|listening| listening.address.clone()),
+                error: tailnet.error.clone(),
+            }),
             ..self.pairing.lock().unwrap().status()
         }
     }
 
     /// Send `message` to every client on this machine.
     fn tell_local(&self, message: &Value) {
+        self.tell(message, |via| via == Via::Local);
+    }
+
+    /// Send `message` to every client that came in a way `to` takes.
+    fn tell(&self, message: &Value, to: impl Fn(Via) -> bool) {
         for client in &self.state.lock().unwrap().clients {
-            if client.local() {
+            if to(client.via) {
                 let _ = client.connection.send(message);
             }
         }
+    }
+
+    /// Change the machine list with `change`; every client but paired
+    /// devices hears the list that follows, and the hub follows it.
+    fn change_role(
+        self: &Arc<Self>,
+        change: impl FnOnce(&mut Role) -> Result<(), String>,
+    ) -> Result<Option<Value>, String> {
+        let list = {
+            let mut role = self.role.lock().unwrap();
+            change(&mut role)?;
+            wire::machine_list(role.list())
+        };
+        self.tell(&list, |via| via != Via::Paired);
+        self.apply_web(None, None);
+        Ok(None)
     }
 
     /// The paired devices, to every client on this machine.
@@ -801,6 +1252,18 @@ impl Server {
         // Before the local endpoint closes and `stop` (the command) returns,
         // so a server started next can listen on the same port.
         self.pairing.lock().unwrap().close();
+        let serving = {
+            let mut web = self.web.lock().unwrap();
+            web.retry = None;
+            web.running.take()
+        };
+        if let Some(serving) = serving {
+            serving.stop();
+        }
+        let hub = self.hub.lock().unwrap().take();
+        if let Some(hub) = hub {
+            hub.stop();
+        }
         let ids: Vec<String> = {
             let state = self.state.lock().unwrap();
             state.sessions.iter().map(|s| s.id.clone()).collect()
@@ -871,9 +1334,27 @@ impl Server {
 
     fn act(self: &Arc<Self>, number: u64, message: DeviceMessage) -> Result<Option<Value>, String> {
         // How an agent starts is for this machine's own programs to choose.
-        let local = || {
+        let via = || {
             let mut state = self.state.lock().unwrap();
-            state.client(number).is_some_and(|client| client.local())
+            state.client(number).map(|client| client.via)
+        };
+        let local = || via() == Some(Via::Local);
+        // The machine list is the owner's: read by any client but a
+        // paired device, changed only by this machine's programs or its
+        // owner over the tailnet.
+        let unpaired = |what: &str| {
+            if via() == Some(Via::Paired) {
+                Err(format!("a paired device may not {what}"))
+            } else {
+                Ok(())
+            }
+        };
+        let owner = |what: &str| {
+            unpaired(what)?;
+            match via() {
+                Some(Via::Local | Via::Tailnet { owner: true }) => Ok(()),
+                _ => Err(format!("only this machine's owner may {what}")),
+            }
         };
         let choose = |launch: &Option<Launch>, resume: &Option<String>| {
             if (launch.is_some() || resume.is_some()) && !local() {
@@ -893,11 +1374,10 @@ impl Server {
             DeviceMessage::List => Ok(Some(self.state.lock().unwrap().sessions())),
             DeviceMessage::Host { setting } => {
                 only_here("change how devices pair")?;
-                let status = match setting {
-                    Some(setting) => self.apply_hosting(Some(setting)),
-                    None => self.hosting(),
-                };
-                Ok(Some(wire::hosting(&status)))
+                if let Some(setting) = setting {
+                    self.apply_hosting(Some(setting));
+                }
+                Ok(Some(self.hosting_message()))
             }
             DeviceMessage::Pair { id, reach } => {
                 only_here("change how devices pair")?;
@@ -912,7 +1392,7 @@ impl Server {
             DeviceMessage::Clients { name } => {
                 let mut state = self.state.lock().unwrap();
                 let client = state.client(number).ok_or("this client is gone")?;
-                if client.peer.via == Via::Paired {
+                if client.via == Via::Paired {
                     return Err("a paired device can't list who is connected".into());
                 }
                 client.watching = true;
@@ -965,14 +1445,31 @@ impl Server {
                 let (path, entries) = browse(&path)?;
                 Ok(Some(wire::folder(&id, &path, &entries)))
             }
-            DeviceMessage::Close { session } => {
+            DeviceMessage::Close { session, undo } => {
                 let mut state = self.state.lock().unwrap();
+                // Another client still follows it: a close it could undo
+                // only lets go of this client, as a detach.
+                let followed = state.clients.iter().any(|client| {
+                    client.number != number && client.attached.iter().any(|a| a.session == session)
+                });
                 let found = state.session(&session).ok_or(NO_SESSION)?;
                 if found.ended.is_some() {
                     // Its agent is gone already: closing only unlists it.
                     state.sessions.retain(|s| s.id != session);
                     state.persist(&self.saved_path());
                     state.announce();
+                } else if undo.is_some() && followed {
+                    drop(state);
+                    return Ok(self.detach(number, &session).unwrap_or(None));
+                } else if let Some(secs) = undo {
+                    // A newer close replaces the timer of an older one.
+                    let (pending, cancelled) = mpsc::channel();
+                    found.closed = Some(pending);
+                    state.persist(&self.saved_path());
+                    state.announce();
+                    drop(state);
+                    eprintln!("session {session}: closed, undoable for {secs} s");
+                    self.close_later(&session, cancelled, Duration::from_secs(secs));
                 } else {
                     found.closing = true;
                     found.process.shutdown(STOP_GRACE);
@@ -980,17 +1477,7 @@ impl Server {
                 Ok(None)
             }
             DeviceMessage::Attach { session } => self.attach(number, session).map(|()| None),
-            DeviceMessage::Detach { session } => {
-                let mut state = self.state.lock().unwrap();
-                let client = state.client(number).ok_or(NOT_ATTACHED)?;
-                let at = client
-                    .attached
-                    .iter()
-                    .position(|attachment| attachment.session == session)
-                    .ok_or(NOT_ATTACHED)?;
-                client.attached.remove(at);
-                Ok(Some(wire::detached(&session, "the client detached")))
-            }
+            DeviceMessage::Detach { session } => self.detach(number, &session),
             DeviceMessage::Request {
                 session,
                 id,
@@ -1022,6 +1509,42 @@ impl Server {
                 answer_question(found, &id, answer)?;
                 state.touched(&session);
                 Ok(None)
+            }
+            DeviceMessage::Tailnet { enabled } => {
+                only_here("switch listening on the tailnet")?;
+                match enabled {
+                    // Every local client hears the `hosting` that follows.
+                    Some(enabled) => {
+                        self.apply_tailnet(Some(enabled));
+                        Ok(None)
+                    }
+                    None => Ok(Some(self.hosting_message())),
+                }
+            }
+            DeviceMessage::Web { enabled, port } => {
+                only_here("switch phone access")?;
+                if enabled.is_none() && port.is_none() {
+                    return Ok(Some(self.hosting_message()));
+                }
+                // Every local client hears the `hosting` that follows.
+                self.apply_web(enabled, port);
+                Ok(None)
+            }
+            DeviceMessage::MakeHost { machines } => {
+                owner("make this machine the host")?;
+                self.change_role(|role| role.make_host(machines))
+            }
+            DeviceMessage::Machines => {
+                unpaired("read the machine list")?;
+                Ok(Some(wire::machine_list(self.role.lock().unwrap().list())))
+            }
+            DeviceMessage::PutMachines { machines } => {
+                owner("change the machine list")?;
+                self.change_role(|role| role.put(machines))
+            }
+            DeviceMessage::StepDown { host } => {
+                owner("change which machine is the host")?;
+                self.change_role(|role| role.step_down(host))
             }
         }
     }
@@ -1132,6 +1655,7 @@ impl Server {
                 running: false,
                 ended: None,
                 closing: false,
+                closed: None,
                 activity: Activity::Idle,
                 since: now_ms(),
                 session_file: start.resume,
@@ -1180,6 +1704,8 @@ impl Server {
             let mut state = self.state.lock().unwrap();
             let session = state.session(id).ok_or(NO_SESSION)?;
             session.closing = true;
+            // Restarted: a close waiting to stop it is undone.
+            session.closed = None;
             session.generation += 1;
             let launch = launch.or_else(|| session.launch.clone());
             let old = session.process.clone();
@@ -1325,6 +1851,55 @@ impl Server {
         state.announce();
     }
 
+    /// Client `number` stops following `session`, which runs on.
+    fn detach(&self, number: u64, session: &str) -> Result<Option<Value>, String> {
+        let mut state = self.state.lock().unwrap();
+        let client = state.client(number).ok_or(NOT_ATTACHED)?;
+        let at = client
+            .attached
+            .iter()
+            .position(|attachment| attachment.session == session)
+            .ok_or(NOT_ATTACHED)?;
+        client.attached.remove(at);
+        Ok(Some(wire::detached(session, "the client detached")))
+    }
+
+    /// Stop session `id`'s agent once `after` passes, unless its close was
+    /// undone meanwhile (an attach, a restart), replaced, or overtaken by a
+    /// close without undo. Undone or replaced, the close's sender is
+    /// dropped, which wakes this timer to end at once.
+    fn close_later(self: &Arc<Self>, id: &str, cancelled: mpsc::Receiver<()>, after: Duration) {
+        let server = Arc::downgrade(self);
+        let id = id.to_string();
+        std::thread::spawn(move || {
+            if !matches!(
+                cancelled.recv_timeout(after),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                return;
+            }
+            let Some(server) = server.upgrade() else {
+                return;
+            };
+            let mut state = server.state.lock().unwrap();
+            // Still its close: undone or replaced since, the sender is gone.
+            let current = matches!(cancelled.try_recv(), Err(mpsc::TryRecvError::Empty));
+            let pending = state.session(&id).filter(|s| current && !s.closing);
+            let Some(session) = pending else {
+                return;
+            };
+            eprintln!("session {id}: closed");
+            if session.ended.is_some() {
+                // Its agent stopped on its own meanwhile.
+                state.sessions.retain(|s| s.id != id);
+                state.announce();
+            } else {
+                session.closing = true;
+                session.process.shutdown(STOP_GRACE);
+            }
+        });
+    }
+
     /// Resolve the dialog `question` of session `id` as unanswered once its
     /// `timeout` (ms) passes, as the agent itself does then.
     fn expire_later(self: &Arc<Self>, id: &str, question: String, timeout: u64) {
@@ -1382,13 +1957,21 @@ impl Server {
             process: Arc::downgrade(&process),
         };
         client.attached.push(Attachment {
-            session,
+            session: session.clone(),
             number: serial,
             pending,
             gate,
             process: Arc::downgrade(&process),
             records,
         });
+        // Attached again: a close waiting to stop it is undone.
+        if let Some(found) = state.session(&session)
+            && found.closed.take().is_some()
+        {
+            eprintln!("session {session}: close undone");
+            state.persist(&self.saved_path());
+            state.announce();
+        }
         drop(state);
         let server = self.clone();
         std::thread::Builder::new()
@@ -1634,8 +2217,16 @@ mod tests {
         let open =
             Options::parse(&args(&["--tailnet-allow-identified", "--tailnet=7297"])).unwrap();
         assert_eq!(Options::parse(&open.args()).unwrap(), open);
+        assert_eq!(
+            Options::parse(&args(&["--web"])).unwrap().web,
+            Some(web::DEFAULT_PORT)
+        );
+        let phone = Options::parse(&args(&["--web-local", "--web=8080", "--tailnet"])).unwrap();
+        assert_eq!((phone.web, phone.web_local), (Some(8080), true));
+        assert_eq!(Options::parse(&phone.args()).unwrap(), phone);
         for wrong in [
-            &["--tailnet=0"][..],
+            &["--web=0"][..],
+            &["--tailnet=0"],
             &["--tailnet=x"],
             &["--tailnet-allow-identified"],
             &["--listen"],

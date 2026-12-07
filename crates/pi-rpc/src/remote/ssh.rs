@@ -15,6 +15,7 @@ use super::connection::Stream;
 use super::plain::{check_hello, first_message, hello};
 use super::{Connection, Unreachable};
 use anyhow::{Result, anyhow, bail};
+use serde_json::Value;
 use std::io::Read as _;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -50,8 +51,8 @@ const STDERR_LIMIT: usize = 8 * 1024;
 
 /// Connect to the server of the SSH login `destination` (`[user@]host`, or
 /// a `Host` of the person's ssh config) on `port` (ssh's own choice when
-/// `None`).
-pub fn connect(destination: &str, port: Option<u16>) -> Result<Connection> {
+/// `None`), with the server's `hello`.
+pub fn connect(destination: &str, port: Option<u16>) -> Result<(Connection, Value)> {
     if destination.is_empty() || destination.starts_with('-') {
         bail!("{destination:?} is not an SSH destination");
     }
@@ -60,7 +61,7 @@ pub fn connect(destination: &str, port: Option<u16>) -> Result<Connection> {
     let mut first = None;
     for remote in REMOTE_COMMANDS {
         match attempt(destination, port, remote)? {
-            Ok(connection) => return Ok(connection),
+            Ok(reached) => return Ok(reached),
             Err(said) if first.is_none() && !missed(&said) => {
                 return Err(failure(destination, &said));
             }
@@ -93,7 +94,7 @@ fn attempt(
     destination: &str,
     port: Option<u16>,
     remote: &str,
-) -> Result<std::result::Result<Connection, String>> {
+) -> Result<std::result::Result<(Connection, Value), String>> {
     let ssh = crate::find_program("ssh").unwrap_or_else(|| "ssh".into());
     let mut command = crate::command(ssh);
     command.args([
@@ -151,7 +152,7 @@ fn attempt(
     match reply {
         Some(reply) => {
             check_hello(&reply)?;
-            Ok(Ok(connection))
+            Ok(Ok((connection, reply)))
         }
         None => {
             // Kills ssh, so its stderr ends.
