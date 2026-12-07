@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
-use pi_rpc::remote::relay::{self as wire, Activity, DeviceMessage, Launch, SessionInfo};
+use pi_rpc::remote::relay::{self as wire, Activity, DeviceMessage, Launch, SessionInfo, Via};
 use pi_rpc::remote::{Connection, Stream, plain};
 use pi_rpc::{Incoming, PiProcess, UiAnswer, UiRequest};
 use serde_json::{Value, json};
@@ -169,7 +169,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
                         return;
                     }
                 }
-                server.admit(connection, true, None);
+                server.admit(connection, Peer::here(), None);
             });
         if let Err(error) = spawned {
             eprintln!("could not serve a client: {error}");
@@ -223,6 +223,8 @@ struct State {
     sessions: Vec<Session>,
     clients: Vec<Client>,
     stopping: bool,
+    /// The client list last sent to the clients watching it.
+    clients_shown: Vec<wire::ClientInfo>,
 }
 
 struct Session {
@@ -280,10 +282,50 @@ struct Client {
     number: u64,
     connection: Arc<Connection>,
     attached: Vec<Attachment>,
+    peer: Peer,
+    /// Unix milliseconds it connected.
+    since: u64,
+    /// It asked who is connected: it hears each change.
+    watching: bool,
+}
+
+impl Client {
     /// It came in through the local endpoint: a program of this account on
     /// this machine (the app, or `stdio` over SSH), which may choose how an
-    /// agent starts. Tailnet callers may not.
-    local: bool,
+    /// agent starts. Tailnet callers and paired devices may not.
+    fn local(&self) -> bool {
+        matches!(self.peer.via, Via::Here | Via::Ssh)
+    }
+
+    fn info(&self) -> wire::ClientInfo {
+        wire::ClientInfo {
+            id: self.number,
+            via: self.peer.via,
+            name: self.peer.name.clone(),
+            address: self.peer.address.clone(),
+            since: self.since,
+            sessions: self.attached.iter().map(|a| a.session.clone()).collect(),
+            you: false,
+        }
+    }
+}
+
+/// How a client reached the server, and what it is known by.
+#[derive(Clone)]
+struct Peer {
+    via: Via,
+    name: Option<String>,
+    address: Option<String>,
+}
+
+impl Peer {
+    fn here() -> Self {
+        Self {
+            via: Via::Here,
+            name: None,
+            address: None,
+        }
+    }
 }
 
 /// What starting a session's agent takes.
@@ -562,8 +604,16 @@ impl Server {
                             .as_deref()
                             .map_or("connected".into(), |why| format!("refused: {why}"))
                     );
+                    let known = Peer {
+                        via: Via::Tailnet,
+                        name: caller.as_ref().ok().map(|caller| caller.node.clone()),
+                        address: Some(match &caller {
+                            Ok(caller) => format!("{} · {}", caller.login, peer.ip()),
+                            Err(_) => peer.ip().to_string(),
+                        }),
+                    };
                     if let Ok(connection) = Connection::plain(Stream::Tcp(socket), label) {
-                        server.admit(connection, false, refusal);
+                        server.admit(connection, known, refusal);
                     }
                 });
         }
@@ -571,8 +621,7 @@ impl Server {
 
     /// Serve `connection` until it closes: `hello`, then its messages in
     /// order. With a `refusal`, it is told why after its `hello`, and closed.
-    /// `local` when it came through the local endpoint.
-    fn admit(self: Arc<Self>, connection: Connection, local: bool, refusal: Option<String>) {
+    fn admit(self: Arc<Self>, connection: Connection, peer: Peer, refusal: Option<String>) {
         let hello = plain::first_message(&connection, HELLO_DEADLINE);
         if hello
             .as_ref()
@@ -592,21 +641,37 @@ impl Server {
         if connection.send(&hello).is_err() {
             return;
         }
-        self.serve_client(connection, local);
+        self.serve_client(connection, peer);
     }
 
     /// Serve `connection`, past `hello`, until it closes: its messages in
-    /// order. `local` when it came through the local endpoint.
-    fn serve_client(self: Arc<Self>, connection: Connection, local: bool) {
+    /// order.
+    fn serve_client(self: Arc<Self>, connection: Connection, peer: Peer) {
         let messages = connection.incoming();
         let number = self.next();
-        self.state.lock().unwrap().clients.push(Client {
+        let client = Client {
             number,
             connection: Arc::new(connection),
             attached: Vec::new(),
-            local,
-        });
+            peer,
+            since: now_ms(),
+            watching: false,
+        };
+        let local = client.local();
+        self.state.lock().unwrap().clients.push(client);
+        self.announce_clients();
         while let Ok(message) = messages.recv_blocking() {
+            // `stdio` run by sshd says so after its client's hello.
+            if message["type"] == "via" && local {
+                if let Some(client) = self.state.lock().unwrap().client(number)
+                    && client.peer.via == Via::Here
+                {
+                    client.peer.via = Via::Ssh;
+                    client.peer.address = message["ssh"].as_str().map(str::to_string);
+                }
+                self.announce_clients();
+                continue;
+            }
             // Only this machine's own programs stop the server.
             if message["type"] == "stop_server" && local {
                 self.state.lock().unwrap().stopping = true;
@@ -618,12 +683,28 @@ impl Server {
             if !self.handle(number, &message) {
                 break;
             }
+            self.announce_clients();
         }
         self.state
             .lock()
             .unwrap()
             .clients
             .retain(|client| client.number != number);
+        self.announce_clients();
+    }
+
+    /// Send who is connected to the clients watching, when it changed since
+    /// they last heard.
+    fn announce_clients(&self) {
+        let mut state = self.state.lock().unwrap();
+        let list: Vec<wire::ClientInfo> = state.clients.iter().map(Client::info).collect();
+        if list == state.clients_shown {
+            return;
+        }
+        for client in state.clients.iter().filter(|client| client.watching) {
+            let _ = client.connection.send(&wire::clients(&list, client.number));
+        }
+        state.clients_shown = list;
     }
 
     /// Listen for paired devices as `setting` says (saved), or as the saved
@@ -657,9 +738,26 @@ impl Server {
                         };
                         // A device that just paired is in the list now.
                         server.announce_devices();
+                        let name = server
+                            .pairing
+                            .lock()
+                            .unwrap()
+                            .devices()
+                            .ok()
+                            .and_then(|devices| {
+                                devices
+                                    .into_iter()
+                                    .find(|device| device.key == connection.peer_key())
+                            })
+                            .map(|device| device.name);
+                        let peer = Peer {
+                            via: Via::Paired,
+                            name,
+                            address: None,
+                        };
                         let _ = std::thread::Builder::new()
                             .name("device".into())
-                            .spawn(move || server.serve_client(connection, false));
+                            .spawn(move || server.serve_client(connection, peer));
                     }
                 });
         }
@@ -678,7 +776,7 @@ impl Server {
     /// Send `message` to every client on this machine.
     fn tell_local(&self, message: &Value) {
         for client in &self.state.lock().unwrap().clients {
-            if client.local {
+            if client.local() {
                 let _ = client.connection.send(message);
             }
         }
@@ -775,7 +873,7 @@ impl Server {
         // How an agent starts is for this machine's own programs to choose.
         let local = || {
             let mut state = self.state.lock().unwrap();
-            state.client(number).is_some_and(|client| client.local)
+            state.client(number).is_some_and(|client| client.local())
         };
         let choose = |launch: &Option<Launch>, resume: &Option<String>| {
             if (launch.is_some() || resume.is_some()) && !local() {
@@ -810,6 +908,27 @@ impl Server {
                 only_here("change how devices pair")?;
                 let devices = self.pairing.lock().unwrap().devices()?;
                 Ok(Some(wire::devices(&devices)))
+            }
+            DeviceMessage::Clients { name } => {
+                let mut state = self.state.lock().unwrap();
+                let client = state.client(number).ok_or("this client is gone")?;
+                if client.peer.via == Via::Paired {
+                    return Err("a paired device can't list who is connected".into());
+                }
+                client.watching = true;
+                if name.is_some() {
+                    client.peer.name = name;
+                }
+                // It hears the list now; the others when it changed.
+                let list: Vec<wire::ClientInfo> = state.clients.iter().map(Client::info).collect();
+                let changed = list != state.clients_shown;
+                for client in &state.clients {
+                    if client.number == number || (changed && client.watching) {
+                        let _ = client.connection.send(&wire::clients(&list, client.number));
+                    }
+                }
+                state.clients_shown = list;
+                Ok(None)
             }
             DeviceMessage::Revoke { key } => {
                 only_here("change how devices pair")?;
@@ -1285,22 +1404,26 @@ impl Server {
     /// Attachment `serial` of client `number` stopped forwarding: a client
     /// that fell behind is dropped, one whose agent stopped is told.
     fn ended(&self, number: u64, serial: u64, end: End) {
-        let mut state = self.state.lock().unwrap();
-        let Some(client) = state.client(number) else {
-            return;
-        };
-        let Some(at) = client.attached.iter().position(|a| a.number == serial) else {
-            return;
-        };
-        let attachment = client.attached.remove(at);
-        match end {
-            End::Stopped => {
-                let detached = wire::detached(&attachment.session, "the session's agent stopped");
-                let _ = client.connection.send(&detached);
+        {
+            let mut state = self.state.lock().unwrap();
+            let Some(client) = state.client(number) else {
+                return;
+            };
+            let Some(at) = client.attached.iter().position(|a| a.number == serial) else {
+                return;
+            };
+            let attachment = client.attached.remove(at);
+            match end {
+                End::Stopped => {
+                    let detached =
+                        wire::detached(&attachment.session, "the session's agent stopped");
+                    let _ = client.connection.send(&detached);
+                }
+                End::Behind => state.clients.retain(|client| client.number != number),
+                End::Detached => {}
             }
-            End::Behind => state.clients.retain(|client| client.number != number),
-            End::Detached => {}
         }
+        self.announce_clients();
     }
 }
 
