@@ -1,5 +1,6 @@
-//! Machines this computer reaches: added from a pairing link, saved, kept
-//! connected, renamed and removed. The other machine is a host in this test
+//! Machines this computer reaches: added from Add a machine's one field (a
+//! pairing link or a server's address), saved, kept connected, renamed and
+//! removed. The other machine is a host in this test
 //! process, over 127.0.0.1.
 
 use std::net::Ipv4Addr;
@@ -11,40 +12,60 @@ use gpui_kit::TestAppContext;
 use pi_rpc::remote::{CODE_LIFETIME, Connection, Host, Identity, Listener, PairingLink};
 use serde_json::json;
 
-use super::super::{
-    MachineState, Remote, add_machine, add_server, get, new_pairing, remove_machine,
-    rename_machine, set,
-};
-use super::{Scratch, free_port, on, shown_link};
+use super::super::{MachineState, Remote, add_machine, get, remove_machine, rename_machine};
+use super::{Scratch, free_port};
 
 /// Another machine hosting, with its own identity and devices.
-struct Other {
-    host: Arc<Host>,
+pub(super) struct Other {
+    pub(super) host: Arc<Host>,
     port: u16,
     listener: Option<Listener>,
+    /// Its owner confirms every device that asks to pair.
+    confirms: bool,
 }
 
 impl Other {
-    fn new(scratch: &Scratch, name: &str) -> Self {
+    pub(super) fn new(scratch: &Scratch, name: &str) -> Self {
+        Self::owned(scratch, name, true)
+    }
+
+    /// One whose owner answers by hand ([`Host::decide`]).
+    fn asking(scratch: &Scratch, name: &str) -> Self {
+        Self::owned(scratch, name, false)
+    }
+
+    fn owned(scratch: &Scratch, name: &str, confirms: bool) -> Self {
         let host = Host::open(&scratch.0.join(name)).unwrap();
         let port = free_port();
         let mut other = Self {
             host,
             port,
             listener: None,
+            confirms,
         };
         other.listen();
         other
     }
 
-    fn listen(&mut self) {
+    pub(super) fn listen(&mut self) {
         let address = (Ipv4Addr::LOCALHOST, self.port).into();
-        self.listener = Some(self.host.listen(address).unwrap());
+        let listener = self.host.listen(address).unwrap();
+        if self.confirms {
+            let (owner, requests) = (self.host.clone(), listener.requests());
+            std::thread::spawn(move || {
+                while requests.recv_blocking().is_ok() {
+                    if let Some(request) = owner.request() {
+                        owner.decide(&request.key, true);
+                    }
+                }
+            });
+        }
+        self.listener = Some(listener);
     }
 
     /// Stop hosting: the listener goes, and connections it had not handed
     /// over with it.
-    fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         self.listener = None;
     }
 
@@ -55,12 +76,12 @@ impl Other {
             .to_string()
     }
 
-    fn link(&self) -> String {
+    pub(super) fn link(&self) -> String {
         self.link_issued(SystemTime::now())
     }
 
     /// The next connection this machine admits.
-    fn admitted(&self, cx: &mut TestAppContext) -> Connection {
+    pub(super) fn admitted(&self, cx: &mut TestAppContext) -> Connection {
         let connections = self.listener.as_ref().unwrap().connections();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -170,11 +191,49 @@ fn adding_a_machine_pairs_saves_it_and_reconnects_at_the_next_start(cx: &mut Tes
     connected(cx);
 }
 
+/// The other machine's owner sees this computer ask, with the code it shows
+/// here, and confirms it; or declines it, and nothing is saved.
+#[gpui_kit::test]
+fn this_computer_shows_the_code_the_other_machines_owner_confirms(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("machines-confirm");
+    start(&scratch, cx);
+    let other = Other::asking(&scratch, "studio");
+    cx.update(|cx| add_machine(&other.link(), "laptop", cx));
+    wait_for(cx, "the code", |remote| remote.confirming().is_some());
+    let request = other.host.request().unwrap();
+    let shown = cx.update(|cx| get(cx).unwrap().confirming().map(str::to_string));
+    assert_eq!(shown.as_deref(), Some(request.code.as_str()));
+    assert_eq!(request.name, "laptop");
+    assert!(cx.update(|cx| get(cx).unwrap().adding_machine()));
+    assert!(saved(&scratch).is_empty());
+
+    assert!(other.host.decide(&request.key, true));
+    wait_for(cx, "the pairing", |remote| !remote.adding_machine());
+    cx.update(|cx| {
+        let remote = get(cx).unwrap();
+        assert_eq!(remote.add_machine_error(), None);
+        assert_eq!(remote.confirming(), None);
+    });
+    assert_eq!(saved(&scratch).len(), 1);
+
+    // Declined: nothing saved, and why.
+    let declining = Other::asking(&scratch, "attic");
+    cx.update(|cx| add_machine(&declining.link(), "laptop", cx));
+    wait_for(cx, "the code", |remote| remote.confirming().is_some());
+    let request = declining.host.request().unwrap();
+    assert!(declining.host.decide(&request.key, false));
+    wait_for(cx, "the refusal", |remote| !remote.adding_machine());
+    let error = add_error(cx).unwrap();
+    assert!(error.contains("declined"), "{error}");
+    cx.update(|cx| assert_eq!(get(cx).unwrap().confirming(), None));
+    assert_eq!(saved(&scratch).len(), 1);
+}
+
 #[gpui_kit::test]
 fn a_bad_link_is_refused_in_plain_words_and_nothing_is_saved(cx: &mut TestAppContext) {
     let scratch = Scratch::new("machines-bad-link");
     start(&scratch, cx);
-    cx.update(|cx| add_machine("https://example.com/pair?code=x", "laptop", cx));
+    cx.update(|cx| add_machine("gentle-shell://pair?code=x", "laptop", cx));
     assert_eq!(
         add_error(cx).as_deref(),
         Some(
@@ -386,8 +445,9 @@ fn adding_a_server_already_listed_says_so_and_keeps_one(cx: &mut TestAppContext)
     start(&scratch, cx);
     let before = cx.update(|cx| get(cx).unwrap().adds());
 
-    // The same server, its default port spelled out this time.
-    cx.update(|cx| add_server("tailscale://build-box:47471", cx));
+    // The same server, its default port spelled out this time, in the
+    // field a pairing link also goes in.
+    cx.update(|cx| add_machine("tailscale://build-box:47471", "laptop", cx));
     cx.update(|cx| {
         let remote = get(cx).unwrap();
         assert!(!remote.adding_machine());
@@ -402,16 +462,69 @@ fn adding_a_server_already_listed_says_so_and_keeps_one(cx: &mut TestAppContext)
     assert_eq!(saved(&scratch), vec![listed]);
 }
 
+const ENTER: &str = "Paste a machine's pairing link, or enter its SSH address (user@host) \
+                     or tailnet address (tailscale://host).";
+
 #[gpui_kit::test]
-fn this_apps_own_host_can_be_added_as_a_machine(cx: &mut TestAppContext) {
-    let scratch = Scratch::new("machines-self");
+fn the_add_field_refuses_empty_or_garbage_text_and_saves_nothing(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("machines-garbage");
     start(&scratch, cx);
-    cx.update(|cx| set(on(free_port()), cx));
-    cx.update(new_pairing);
-    let link = shown_link(cx);
-    assert_eq!(add(&link, cx), None);
-    connected(cx);
-    wait_for(cx, "the host's own connection", |remote| {
-        remote.connections() == 1
-    });
+    let before = cx.update(|cx| get(cx).unwrap().adds());
+    for text in ["", "  ", "hello world", "https://example.com/pair?code=x"] {
+        cx.update(|cx| add_machine(text, "laptop", cx));
+        cx.update(|cx| {
+            let remote = get(cx).unwrap();
+            assert!(!remote.adding_machine(), "{text:?}");
+            assert_eq!(remote.add_machine_error(), Some(ENTER), "{text:?}");
+            assert_eq!(remote.added_machine(), None, "{text:?}");
+            assert_eq!(remote.adds(), before, "{text:?}");
+            assert!(remote.machines().is_empty(), "{text:?}");
+        });
+    }
+    assert!(saved(&scratch).is_empty());
+}
+
+/// The field has one outcome line: the last add's, whichever kind it was.
+#[gpui_kit::test]
+fn the_last_add_replaces_the_outcome_before_it(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("machines-one-outcome");
+    let listed = gentle_core::remote_machines::ServerAddress::parse("tailscale://build-box")
+        .unwrap()
+        .machine();
+    std::fs::create_dir_all(scratch.0.join("remote")).unwrap();
+    std::fs::write(
+        scratch.0.join("remote/machines.json"),
+        remote_machines::to_text(std::slice::from_ref(&listed)),
+    )
+    .unwrap();
+    start(&scratch, cx);
+    let outcome = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let remote = get(cx).unwrap();
+            (
+                remote.add_machine_error().map(str::to_string),
+                remote.added_machine().map(str::to_string),
+            )
+        })
+    };
+
+    cx.update(|cx| add_machine("ts://build-box", "laptop", cx));
+    let added = Some("build-box is already in your machines.".to_string());
+    assert_eq!(outcome(cx), (None, added.clone()));
+    cx.update(|cx| add_machine("gentle-shell://pair?code=x", "laptop", cx));
+    assert_eq!(
+        outcome(cx),
+        (
+            Some(
+                "That isn't a pairing link. Copy the whole link the other machine shows, \
+                 starting with gentle-shell://pair."
+                    .to_string()
+            ),
+            None
+        )
+    );
+    cx.update(|cx| add_machine("tailscale://build-box:47471", "laptop", cx));
+    assert_eq!(outcome(cx), (None, added));
+    cx.update(|cx| add_machine("", "laptop", cx));
+    assert_eq!(outcome(cx), (Some(ENTER.to_string()), None));
 }

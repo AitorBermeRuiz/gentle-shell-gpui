@@ -374,7 +374,8 @@ fn the_tailnet_listener_lets_in_the_machine_owner_only() {
     let status = |tags: Value| {
         let status = json!({
             "BackendState": "Running",
-            "Self": {"UserID": 7, "Tags": tags, "TailscaleIPs": ["127.0.0.1"]},
+            "Self": {"UserID": 7, "Tags": tags, "TailscaleIPs": ["127.0.0.1"],
+                "DNSName": "box.tail1234.ts.net."},
             "User": {"7": {"ID": 7, "LoginName": "me@example.com"}}
         });
         std::fs::write(scratch.0.join("status.json"), status.to_string()).unwrap();
@@ -416,6 +417,16 @@ fn the_tailnet_listener_lets_in_the_machine_owner_only() {
 
     status(json!(null));
     assert!(start(&[]).status.success());
+    // This machine's clients are told where the tailnet reaches it: the
+    // address alone, for a QR code another device of the owner scans.
+    let local = scratch.client();
+    local.send(&relay::host(None)).unwrap();
+    assert_eq!(
+        relay::parse_hosting(&next(&local, "hosting"))
+            .unwrap()
+            .tailnet,
+        Some(format!("tailscale://box.tail1234.ts.net:{port}"))
+    );
     whois(7);
     let (owner, greeted) = dial();
     assert!(greeted.unwrap().is_some());
@@ -903,4 +914,195 @@ fn a_bridge_ends_when_its_client_goes_while_attached_to_a_quiet_agent() {
         let _ = bridge.kill();
     }
     assert!(ended.is_some(), "the bridge outlived its client");
+}
+
+/// A loopback port nothing listens on, from 20000-29999 (no system hands
+/// those out for port 0), so a parallel test can't take it first.
+fn free_port() -> u16 {
+    let start = (std::process::id() % 10_000) as u16;
+    (0..10_000)
+        .map(|step| 20_000 + (start + step * 7) % 10_000)
+        .find(|port| std::net::TcpStream::connect(("127.0.0.1", *port)).is_err())
+        .expect("a free port")
+}
+
+/// Pair `identity` with `link` on its own thread: the code the device shows
+/// comes on the first receiver, the outcome on the second.
+fn pairing_in_background(
+    link: &pi_rpc::remote::PairingLink,
+    name: &str,
+    identity: &pi_rpc::remote::Identity,
+) -> (
+    std::sync::mpsc::Receiver<String>,
+    std::sync::mpsc::Receiver<anyhow::Result<Connection>>,
+) {
+    let (shown, code) = std::sync::mpsc::channel();
+    let (done, outcome) = std::sync::mpsc::channel();
+    let (link, name, identity) = (link.clone(), name.to_string(), identity.clone());
+    std::thread::spawn(move || {
+        let paired = pi_rpc::remote::pair(&link, &name, &identity, move |code| {
+            let _ = shown.send(code.to_string());
+        });
+        let _ = done.send(paired);
+    });
+    (code, outcome)
+}
+
+/// The device asking to pair, as the next `hosting` naming one says.
+fn asked(client: &Connection) -> pi_rpc::remote::PairingRequest {
+    loop {
+        if let Some(request) = relay::parse_hosting(&next(client, "hosting"))
+            .unwrap()
+            .request
+        {
+            return request;
+        }
+    }
+}
+
+#[test]
+fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
+    use pi_rpc::remote::{Identity, PairingLink};
+
+    let scratch = Scratch::new("pairing");
+    let client = scratch.client();
+    let setting = relay::HostSetting {
+        enabled: true,
+        address: "127.0.0.1".parse().unwrap(),
+        port: free_port(),
+    };
+    client.send(&relay::host(Some(&setting))).unwrap();
+    let hosting = relay::parse_hosting(&next(&client, "hosting")).unwrap();
+    assert_eq!(hosting.error, None);
+    assert_eq!(hosting.listening.map(|a| a.port()), Some(setting.port));
+
+    client.send(&relay::pair("p1", "localhost")).unwrap();
+    let pairing = next(&client, "pairing");
+    assert_eq!(pairing["id"], "p1");
+    let link = PairingLink::parse(pairing["link"].as_str().unwrap()).unwrap();
+    let identity = Identity::load_or_create(&scratch.0.join("phone")).unwrap();
+    let (shown, phone) = pairing_in_background(&link, "Phone", &identity);
+
+    // This machine is asked about the device, with the code the device
+    // shows, and confirms it.
+    let request = asked(&client);
+    let code = shown.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(
+        request,
+        pi_rpc::remote::PairingRequest {
+            name: "Phone".into(),
+            key: identity.public_key(),
+            code,
+        }
+    );
+    client
+        .send(&relay::confirm(&identity.public_key()))
+        .unwrap();
+    let phone = phone
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    // Told the new device, and no longer asked about it, in either order.
+    let (mut devices, mut answered) = (Vec::new(), false);
+    while devices.is_empty() || !answered {
+        let message = plain::first_message(&client, Duration::from_secs(10)).expect("news");
+        match message["type"].as_str() {
+            Some("devices") => devices = relay::parse_devices(&message),
+            Some("hosting") => answered = relay::parse_hosting(&message).unwrap().request.is_none(),
+            _ => {}
+        }
+    }
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].name, "Phone");
+    assert_eq!(devices[0].key, identity.public_key());
+
+    // The device drives sessions like any client, but can't pair others,
+    // change the host, or stop the server.
+    phone.send(&json!({"type": "list"})).unwrap();
+    next(&phone, "sessions");
+    for message in [
+        relay::pair("p2", "localhost"),
+        relay::host(None),
+        json!({"type": "devices"}),
+        relay::revoke(&devices[0].key),
+        relay::confirm(&devices[0].key),
+        relay::deny(&devices[0].key),
+    ] {
+        phone.send(&message).unwrap();
+        let error = next(&phone, "error");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("only a client on this machine"),
+            "{error}"
+        );
+    }
+    phone.send(&json!({"type": "stop_server"})).unwrap();
+    phone.send(&json!({"type": "list"})).unwrap();
+    next(&phone, "sessions");
+
+    // The same setting again (the app sends it whenever it connects): the
+    // device stays connected, and a code minted before can't pair.
+    client.send(&relay::pair("p3", "localhost")).unwrap();
+    let shown = next(&client, "pairing");
+    let shown = PairingLink::parse(shown["link"].as_str().unwrap()).unwrap();
+    client.send(&relay::host(Some(&setting))).unwrap();
+    next(&client, "hosting");
+    phone.send(&json!({"type": "list"})).unwrap();
+    next(&phone, "sessions");
+    let late = Identity::load_or_create(&scratch.0.join("late")).unwrap();
+    assert!(pi_rpc::remote::pair(&shown, "Late", &late, |_| {}).is_err());
+
+    // A device this machine denies is refused and not listed; confirming
+    // one nobody asked for says so.
+    client.send(&relay::pair("p4", "localhost")).unwrap();
+    let fresh = PairingLink::parse(next(&client, "pairing")["link"].as_str().unwrap()).unwrap();
+    let (_, stranger) = pairing_in_background(&fresh, "Stranger", &late);
+    let request = asked(&client);
+    client.send(&relay::deny(&request.key)).unwrap();
+    let refused = stranger.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(
+        format!("{:#}", refused.err().unwrap()).contains("declined"),
+        "the denied device paired"
+    );
+    client.send(&relay::confirm(&request.key)).unwrap();
+    assert_eq!(
+        next(&client, "error")["message"],
+        "no device is asking to pair with that key"
+    );
+    client.send(&json!({"type": "devices"})).unwrap();
+    assert_eq!(relay::parse_devices(&next(&client, "devices")).len(), 1);
+
+    // A restarted server listens again, and knows the device.
+    assert!(scratch.command("stop").output().unwrap().status.success());
+    drop((client, phone));
+    let client = scratch.client();
+    client.send(&relay::host(None)).unwrap();
+    let hosting = relay::parse_hosting(&next(&client, "hosting")).unwrap();
+    assert_eq!(hosting.listening.map(|a| a.port()), Some(setting.port));
+    let phone =
+        pi_rpc::remote::connect("127.0.0.1", setting.port, &link.fingerprint, &identity).unwrap();
+
+    // Revoked, its connection closes.
+    client.send(&relay::revoke(&identity.public_key())).unwrap();
+    // (Its connecting sent the list too.)
+    while !relay::parse_devices(&next(&client, "devices")).is_empty() {}
+    let incoming = phone.incoming();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while incoming.recv_blocking().is_ok() {
+        assert!(std::time::Instant::now() < deadline, "still open");
+    }
+
+    // Off, it stops listening.
+    let off = relay::HostSetting {
+        enabled: false,
+        ..setting
+    };
+    client.send(&relay::host(Some(&off))).unwrap();
+    let hosting = relay::parse_hosting(&next(&client, "hosting")).unwrap();
+    assert_eq!(hosting.listening, None);
+    assert!(
+        pi_rpc::remote::connect("127.0.0.1", setting.port, &link.fingerprint, &identity).is_err()
+    );
 }

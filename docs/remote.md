@@ -54,25 +54,23 @@ flowchart LR
     SSHD --> Bridge --> Server
     Server --> Agents
     Server -. "tailscale whois" .-> TS
-  end
-  subgraph Other["Another computer's app (paired)"]
-    Host["Remote access host<br/>features/remote/relay.rs"]
-    Tabs["its agent tabs"]
-    Host --> Tabs
+    Pair["pairing host (in the server)<br/>crates/server/src/pairing.rs"]
+    Pair --> Server
   end
   Machines -- "ssh://user@host<br/>system ssh, BatchMode" --> SSHD
   Machines -- "tailscale://host<br/>TCP 47471 inside WireGuard" --> Server
-  Machines -- "pairing link<br/>TLS, pinned key" --> Host
+  Machines -- "pairing link<br/>TLS, pinned key" --> Pair
 ```
 
 | Piece | Where | What it does |
 | --- | --- | --- |
 | `gentle-shell-server` | `crates/server` | Runs agents with no window; they keep running while nobody is connected. One per account. No GPUI. |
-| The relay messages | `crates/pi-rpc/src/remote/relay.rs` | The protocol both hosts speak, one JSON object per line. |
+| The relay messages | `crates/pi-rpc/src/remote/relay.rs` | The protocol the server speaks to every client, one JSON object per line. |
 | Connections | `crates/pi-rpc/src/remote/{connection,ssh,tailnet}.rs` | One `Connection` over a TCP stream, a Unix socket, or `ssh`'s pipes, with or without TLS. |
 | A tab following a session | `crates/pi-rpc/src/remote/session.rs` (`RemoteSession`) | Gives the tab the same records a local backend would. |
 | The machines this computer reaches | `crates/app/src/features/remote/machines.rs` | Saves them (`machines.json`), keeps each connected, lists their sessions, opens and closes sessions. |
-| This app as a host | `crates/app/src/features/remote/relay.rs` | Serves the window's own tabs to paired devices. |
+| The server's pairing host | `crates/server/src/pairing.rs` | Listens for paired devices (TLS, pinned keys, one-time codes) when Remote access is on; this machine's app sets it. A device that presents a code is added only once the owner confirms it on this machine. |
+| Remote access settings | `crates/app/src/features/remote/mod.rs` | Sends the Host setting to this machine's server, asks it for pairing codes and devices, shows what it answers: the device asking to pair, with Confirm and Deny, and the tailnet address as a QR. |
 | Addresses | `crates/core/src/remote_machines.rs` | Parses `ssh://` and `tailscale://`, pure and tested. |
 
 ## Three ways in
@@ -81,7 +79,26 @@ flowchart LR
 | --- | --- | --- | --- |
 | `ssh://user@host` (or `user@host:2222`, or a `~/.ssh/config` alias) | The system `ssh -T -o BatchMode=yes … <destination> gentle-shell-server stdio` | Whoever `sshd` lets in with their keys | sshd on the machine; a key that logs in without a prompt |
 | `tailscale://host` (MagicDNS name or tailnet address; port 47471 by default) | Plain TCP to a Tailscale address (`100.64.0.0/10`, `fd7a:115c:a1e0::/48` only), inside WireGuard | The Tailscale user who owns the machine, from an untagged device (or anyone Tailscale identifies, with `--tailnet-allow-identified`) | Tailscale on both machines, the server installed with `--tailnet` |
-| A pairing link from another app | TLS with the other app's key pinned | Devices paired with that app | That app open, with Remote access on |
+| A pairing link from another machine's server | TLS with that server's key pinned | Devices paired with that server | The server running there with Remote access on (set from that machine's app) |
+
+### Pairing a device
+
+```mermaid
+sequenceDiagram
+  participant Device as Device (phone, other computer)
+  participant Host as gentle-shell-server (pairing host)
+  participant App as App on the server's machine
+  App->>Host: {"type":"pair","id":"p1","reach":"studio.local"}
+  Host-->>App: {"type":"pairing","id":"p1","link":"gentle-shell://pair?…"}
+  Device->>Host: TLS (host key pinned from the link), {"type":"pair","code":"…","name":"Phone"}
+  Host-->>Device: {"type":"confirming","code":"123 456"}
+  Host-->>App: {"type":"hosting",…,"request":{"name":"Phone","key":"…","code":"123 456"}}
+  Note over Device,App: the owner checks the device shows 123 456
+  App->>Host: {"type":"confirm","key":"…"} (or "deny")
+  Host-->>Device: {"type":"paired"} (or "refused")
+```
+
+The link works once and for 10 minutes: the first device that presents it spends it, and then waits up to 2 minutes for the owner. Its code is six random digits the host sends it over the pinned connection, so only the device that asked can show it. Making the link, confirming, denying and revoking work only through the server's local endpoint (this machine's app); a paired device or a tailnet client asking gets "only a client on this machine may change how devices pair". Switching the host off or changing its address refuses a device still waiting.
 
 ### Over SSH
 
@@ -122,14 +139,16 @@ sequenceDiagram
 
 The app only dials addresses in Tailscale's ranges, so a name that resolves elsewhere never gets the session. The server reads Tailscale through its CLI: `tailscale-rs` is unaudited, so there is no built-in Tailscale node and no Tailscale Serve.
 
+Like `rex server tailscale pair`, the server's machine shows its tailnet address as a QR: with `--tailnet` and MagicDNS on, the server puts `tailscale://<MagicDNS name>:<port>` (from `tailscale status`'s `Self.DNSName`) in the `hosting` it sends this machine's clients, and Configuration → Remote access shows it as a QR and text. It holds only the address, no code or key: the device that scans it must be on the same tailnet and signed in as the machine's owner, and adds it under Machines like a typed `tailscale://` address.
+
 ## Sessions
 
-A session is one agent: a `gentle-shell --mode rpc` the server started (or, on a paired app, one of its agent tabs). A tab on this computer *follows* it: closing the tab ends a server's agent after a 5-minute undo window (⇧⌘T brings it back); **Leave running in background** only detaches. A paired app's session is its window's: closing the tab here only detaches.
+A session is one agent: a `gentle-shell --mode rpc` the server started. A tab on this computer *follows* it: closing the tab ends its agent after a 5-minute undo window (⇧⌘T brings it back); **Leave running in background** only detaches. A paired machine's tab only detaches: the `hello` its pairing host answers doesn't say `"closeUndo": true`.
 
 ```mermaid
 sequenceDiagram
   participant Tab as Remote tab
-  participant Host as Server or paired app
+  participant Host as Server
   participant Agent as gentle-shell --mode rpc
   Tab->>Host: {"type":"open","id":"o1","cwd":"~/code/app"}
   Host->>Agent: starts it in that folder
@@ -151,11 +170,11 @@ sequenceDiagram
   Tab->>Host: {"type":"close","session":"19a…-7"} (× of a detached row): the agent stops
 ```
 
-- **Open.** A server starts an agent in the folder. A paired app opens an agent tab in its window, in the workspace for that folder.
-- **Close.** A server stops the agent; with `undo` (seconds, at most 600), it first keeps it running that long, listed `closed` (no client shows it) and no longer saved for a restart, and an `attach` meanwhile undoes the close. While another client is attached to it, a close with `undo` only detaches the closing client (answered `detached`): the agent runs on for the other. A paired app closes the tab in its window, through the same close as its × button, so it asks there first while the agent works.
-- **Ids.** A server's session id is 64 random bits in hex and survives restarts; a paired app's is `<run>-<n>` (its start time in hex, then its own number). Neither is reused, so a tab still following a session that is gone gets "there is no such session" and never picks up another session.
+- **Open.** The server starts an agent in the folder.
+- **Close.** The server stops the agent; with `undo` (seconds, at most 600), it first keeps it running that long, listed `closed` (no client shows it) and no longer saved for a restart, and an `attach` meanwhile undoes the close. While another client is attached to it, a close with `undo` only detaches the closing client (answered `detached`): the agent runs on for the other.
+- **Ids.** A session id is 64 random bits in hex and survives restarts. It is never reused, so a tab still following a session that is gone gets "there is no such session" and never picks up another session.
 - **Restarts.** A server saves its sessions (folder, title, conversation file) and starts them again when it starts: same id, the conversation resumed, marked "restored" until the agent runs again. What was running at the restart, and its open questions, are lost; tabs following the session reattach to it.
-- **Answers.** A question (confirm, select, input) goes to every client; the first fitting answer wins, from the window or any device, and everyone sees it resolved.
+- **Answers.** A question (confirm, select, input) goes to every client; the first fitting answer wins, from any client, and everyone sees it resolved.
 - **Activity.** A server's list says what each agent does: `working`, `waiting` (a question is open), `idle`, or `error` (it exited failing; the session stays listed with why until it is closed), and since when. The sidebar shows a spinner, an amber dot or a red dot; while the machine is unreachable its sessions read "last seen <time>", never as still working.
 - **Back-pressure.** A client more than 256 records behind is dropped; the others never wait for it.
 
@@ -176,7 +195,7 @@ While a machine reconnects, its tabs say "Reconnecting to <machine>…" and atta
 
 ## The Gentle Desktop channel through the relay
 
-Profiles, the permission mode, subagents and jobs, review mode and the rest of Configuration's live state come from Gentle Shell's Desktop channel: the app sends `/gentle:desktop <json>` prompts and Gentle Shell answers with a widget record carrying the same `requestId`. On a remote tab those must come from the remote machine, and the session may be followed by several clients at once (this computer, another device, the paired app's own window), each numbering its requests `desktop-1`, `desktop-2`…
+Profiles, the permission mode, subagents and jobs, review mode and the rest of Configuration's live state come from Gentle Shell's Desktop channel: the app sends `/gentle:desktop <json>` prompts and Gentle Shell answers with a widget record carrying the same `requestId`. On a remote tab those must come from the remote machine, and the session may be followed by several clients at once (this computer, another computer, a paired device), each numbering its requests `desktop-1`, `desktop-2`…
 
 So a remote tab never sends that prompt as a `request`. `RemoteSession` sends a `desktop` message instead, and the host tags the request with the attachment before it reaches Gentle Shell:
 
@@ -191,14 +210,13 @@ sequenceDiagram
   GS-->>Host: setWidget gentle-desktop-rpc {…"requestId":"relay-4-desktop-1"…}
   Host-->>A: event with "requestId":"desktop-1"
   Note over Host,B: B gets nothing for it: not its tag
-  Note over GS: A paired app's own window ignores relay-… answers
   GS-->>Host: setWidget {…"seq":12,"event":"config_changed"…}
   Host-->>A: event (events reach everyone)
   Host-->>B: event
 ```
 
 - The device's payload must be a JSON object of at most 64 KiB with a `requestId` of 1 to 64 bytes; the tag goes before it.
-- Requests with the window's own prompts (`/gentle:desktop`, `/gentle-ui:event`) are still refused inside `request`, in any spelling.
+- A `/gentle:desktop` prompt is refused inside `request`, in any spelling: Desktop requests go as `desktop`. A `/gentle-ui:event` prompt is tagged per attachment, so its outcome reaches only the client that sent it.
 - A host from before `desktop` answers "unknown message type"; the tab then says that machine's `gentle-shell-server` needs updating, and Profiles stays unavailable there.
 
 ## Where to find it in the app
@@ -213,7 +231,8 @@ sequenceDiagram
 | Palette (⌘K) → **Add a machine** | Opens Configuration → Remote access, where machines are added. |
 | Workspace menu (horizontal tabs) | The machines, their sessions and a new one. |
 | ⌘O with a machine selected | Browses that machine's folders instead of this computer's. |
-| Configuration → **Remote access** → Machines | Add a machine (pairing link) or a server (`ssh://…`, `tailscale://…`), rename, remove. The result of an add shows under the form it came from. |
+| Configuration → **Remote access** → Machines (first on the page) | The other machines, and This machine with how its own server stands (its sessions are under Workspaces). One **Add a machine** field takes a pairing link (`gentle-shell://pair…`), an SSH address (`ssh://user@host`, `user@host`) or a tailnet one (`tailscale://host`, `ts://host`), told apart by `gentle_core::remote_machines::NewMachine`; **This computer's name there** shows only while it holds a pairing link. **Add** (or Enter) adds it; rename, remove. While a pairing link is added, the code the other machine's owner confirms shows here. The last add's result shows under the field. |
+| Configuration → **Remote access** → Share this machine (Host, Pair a device, Paired devices, Tailnet) | This machine's server as a pairing host: on/off, listen address and port, the address devices reach, a one-time code as QR and link, the device asking to pair with the code it shows and Confirm or Deny, paired devices with Revoke; with `--tailnet`, the tailnet address as a QR. The app sends the setting to its server and shows what the server answers; the server keeps listening after the app quits. A **Host** chip in the title bar while it listens. |
 
 A remote tab is conversation-only: Files, Git, Terminal and Browser read this computer, so they say so instead of showing the wrong machine. Providers still reads this computer's sign-ins; the models the picker lists are the remote agent's.
 
@@ -230,18 +249,18 @@ gentle-shell-server status                  # lists its sessions
 
 Windows: `irm https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell-gpui/main/packaging/server/install.ps1 | iex`. Gentle Shell and its sign-ins must be set up on that machine: the server starts agents the way the app does (`$GENTLE_SHELL_BIN`, the self-contained install, else `gentle-shell` on the login PATH).
 
-Then in the app: Configuration → Remote access → Machines → **Server address** → `ssh://user@host` or `tailscale://host` → **Add server**.
+Then in the app: Configuration → Remote access → Machines → **Add a machine** → `ssh://user@host` or `tailscale://host` → **Add**.
 
-After updating the server (or a paired app) to a version with new messages, restart it there: `gentle-shell-server install` restarts the service. A server brings its sessions back with their conversations; what was running in them at that moment is interrupted. A paired app's sessions stop.
+After updating the server to a version with new messages, restart it there: `gentle-shell-server install` restarts the service. It brings its sessions back with their conversations; what was running in them at that moment is interrupted.
 
 ## Security in one table
 
 | Question | Answer |
 | --- | --- |
-| What listens on the network? | Over SSH, only sshd. With `--tailnet`, the server on its Tailscale addresses only. A paired app, on the address and port in its Remote access. |
-| Who can connect? | SSH: whoever sshd admits. Tailscale: the machine's owner (by `tailscale whois`). Paired app: devices that paired with a one-time code and whose key it still lists. |
+| What listens on the network? | Over SSH, only sshd. With `--tailnet`, the server on its Tailscale addresses only. With Remote access on, the server's pairing host, on the address and port set in that machine's app (it keeps listening after the app quits). |
+| Who can connect? | SSH: whoever sshd admits. Tailscale: the machine's owner (by `tailscale whois`). Pairing host: devices that paired with a one-time code, confirmed by the owner on that machine, and whose key it still lists; they can't change pairing, choose how an agent starts, or stop the server. |
 | Locally, on the server's machine? | Unix: a socket in a 0700 folder. Windows: `127.0.0.1` plus a 256-bit token in the account's `%LOCALAPPDATA%`, compared in constant time. |
 | What can a client do? | What the person could do at that machine's own app: run prompts, answer questions, open and close sessions, list folders. Nothing an account there couldn't. |
-| Encryption | SSH, WireGuard (Tailscale), or TLS with a pinned key (paired app). |
+| Encryption | SSH, WireGuard (Tailscale), or TLS with a pinned key (pairing host). |
 
 More in [`security.md`](security.md).

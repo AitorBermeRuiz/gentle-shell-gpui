@@ -1,6 +1,7 @@
 //! The machines this computer reaches. Each one is added from the pairing
 //! link its host shows (Configuration → Remote access → Machines): this
-//! computer pairs with it under the name the person gives, pins its key and
+//! computer pairs with it under the name the person gives, showing the code
+//! that host's owner confirms it by, pins its key and
 //! saves it in `<remote>/machines.json` (`gentle_core::remote_machines`),
 //! next to `identity.key`, the key this computer is known by as a host and
 //! as a device alike. Or it is added by its SSH or tailnet address, when it
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use gentle_core::remote_machines::{self, Machine as Saved, ServerAddress};
+use gentle_core::remote_machines::{self, Machine as Saved, NewMachine, ServerAddress};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
@@ -98,13 +99,6 @@ pub struct Machine {
     _follow: Task<()>,
 }
 
-/// Where a machine is added from: its pairing link, or its server address.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AddVia {
-    Link,
-    Server,
-}
-
 pub(super) struct Machines {
     /// `<app data dir>/remote`; `None` when the system has no data dir.
     dir: Option<PathBuf>,
@@ -113,12 +107,13 @@ pub(super) struct Machines {
     pub(super) error: Option<String>,
     pub(super) adding: bool,
     pub(super) add_error: Option<String>,
-    /// Which form the last add came from: its outcome shows under it.
-    pub(super) add_via: AddVia,
     /// What the last add that worked did, said in words.
     pub(super) added: Option<String>,
-    /// Counts adds that worked, so a form can clear its field once.
+    /// Counts adds that worked, so the form can clear its field once.
     pub(super) adds: u64,
+    /// The code this computer shows while the machine being added from a
+    /// link waits for its owner to confirm it.
+    pub(super) confirming: Option<String>,
     /// This computer's key, read on first use.
     identity: Option<Identity>,
     /// Numbers `open` requests.
@@ -136,9 +131,9 @@ impl Machines {
             error: None,
             adding: false,
             add_error: None,
-            add_via: AddVia::Link,
             added: None,
             adds: 0,
+            confirming: None,
             identity: None,
             opens: 0,
             _adding: Task::ready(()),
@@ -350,10 +345,13 @@ fn set_state(fingerprint: &str, state: State, cx: &mut App) {
 /// `close_undo`): it is asked for its sessions, and the tabs following them
 /// attach again.
 fn attached(fingerprint: &str, connection: Arc<Connection>, close_undo: bool, cx: &mut App) {
-    let Some(machine) = machine(fingerprint, cx) else {
+    let _ = connection.send(&json!({"type": "list"}));
+    if fingerprint == remote_machines::THIS_MACHINE {
+        super::this_machine_connected(&connection, cx);
+    }
+    let Some(machine) = self::machine(fingerprint, cx) else {
         return;
     };
-    let _ = connection.send(&json!({"type": "list"}));
     for follower in machine.followers() {
         follower.attach(connection.clone());
     }
@@ -367,6 +365,10 @@ fn attached(fingerprint: &str, connection: Arc<Connection>, close_undo: bool, cx
 /// Give `message` from the machine to whom it is for: its session list to
 /// the machine, a session's messages to the tabs following that session.
 fn route(fingerprint: &str, message: &Value, cx: &mut App) {
+    // What this machine's server says of its host.
+    if fingerprint == remote_machines::THIS_MACHINE && super::heard_from_this_machine(message, cx) {
+        return;
+    }
     let Some(machine) = machine(fingerprint, cx) else {
         return;
     };
@@ -595,6 +597,9 @@ pub fn opening(fingerprint: &str, cx: &App) -> bool {
 
 /// The connection to the machine is gone: its tabs show they reconnect.
 fn lost(fingerprint: &str, cx: &mut App) {
+    if fingerprint == remote_machines::THIS_MACHINE {
+        super::this_machine_lost(cx);
+    }
     let Some(machine) = machine(fingerprint, cx) else {
         return;
     };
@@ -615,6 +620,23 @@ fn lost(fingerprint: &str, cx: &mut App) {
         follower.lost();
     }
     cx.refresh_windows();
+}
+
+/// Send `message` to this machine's server; why not when it isn't
+/// connected.
+pub(super) fn tell_this_machine(message: &Value, cx: &App) -> Result<(), String> {
+    cx.try_global::<Remote>()
+        .and_then(|remote| {
+            remote
+                .machines
+                .list
+                .iter()
+                .find(|machine| machine.saved.is_this_machine())
+        })
+        .and_then(|machine| machine.connection.clone())
+        .ok_or("this machine's gentle-shell-server isn't connected")?
+        .send(message)
+        .map_err(|err| format!("{err:#}"))
 }
 
 /// How this machine's server stands; `None` when the app doesn't reach it
@@ -795,7 +817,8 @@ pub fn follow(
 /// Connect to `target` the way it was added: over SSH, over the tailnet,
 /// as a paired host with its pinned key, or, for this machine, through the
 /// server program the app ships with. With whether its server said in its
-/// `hello` that it closes with undo (a paired app's window never does).
+/// `hello` that it closes with undo (a paired host's TLS `hello` never
+/// says so).
 fn reach(target: &Saved, identity: Option<&Identity>) -> anyhow::Result<(Connection, bool)> {
     let server = if target.is_this_machine() {
         let (program, env) = super::this_machine_server()?;
@@ -865,17 +888,36 @@ pub(super) fn failure(error: &anyhow::Error, target: &Saved, pairing: bool) -> S
     ))
 }
 
-/// Pair with the machine whose pairing link is `link`, this computer named
-/// `device` there, and save it. A machine paired again keeps its name.
-pub fn add(link: &str, device: &str, cx: &mut App) {
+/// Add the machine `text` names, as Add a machine's field holds it: pair
+/// with it when it is a pairing link, this computer named `device` there;
+/// reach its server when it is an SSH or tailnet address. Why not, when it
+/// is neither.
+pub fn add(text: &str, device: &str, cx: &mut App) {
     if !cx.has_global::<Remote>() {
         return;
     }
+    match NewMachine::parse(text) {
+        Ok(NewMachine::PairingLink) => pair(text, device, cx),
+        Ok(NewMachine::Server(address)) => add_server(&address, cx),
+        Err(why) => {
+            let machines = &mut cx.global_mut::<Remote>().machines;
+            if machines.adding {
+                return;
+            }
+            machines.added = None;
+            machines.add_error = Some(why.to_string());
+            cx.refresh_windows();
+        }
+    }
+}
+
+/// Pair with the machine whose pairing link is `link`, this computer named
+/// `device` there, and save it. A machine paired again keeps its name.
+fn pair(link: &str, device: &str, cx: &mut App) {
     let machines = &mut cx.global_mut::<Remote>().machines;
     if machines.adding {
         return;
     }
-    machines.add_via = AddVia::Link;
     machines.added = None;
     let checked = PairingLink::parse(link.trim())
         .map_err(|_| BAD_LINK.to_string())
@@ -894,10 +936,29 @@ pub fn add(link: &str, device: &str, cx: &mut App) {
     };
     machines.adding = true;
     machines.add_error = None;
+    // The code the other machine's owner checks, shown here while they do.
+    let (show, shown) = async_channel::bounded::<String>(1);
+    cx.spawn(async move |cx| {
+        if let Ok(code) = shown.recv().await {
+            cx.update(|cx| {
+                let machines = &mut cx.global_mut::<Remote>().machines;
+                if machines.adding {
+                    machines.confirming = Some(code);
+                }
+                cx.refresh_windows();
+            });
+        }
+    })
+    .detach();
     let pairing = cx.spawn(async move |cx| {
         let paired = {
             let (link, identity) = (link.clone(), identity.clone());
-            on_own_thread(move || pi_rpc::remote::pair(&link, &device, &identity)).await
+            on_own_thread(move || {
+                pi_rpc::remote::pair(&link, &device, &identity, |code| {
+                    let _ = show.try_send(code.to_string());
+                })
+            })
+            .await
         };
         let new = Saved {
             name: link.host.clone(),
@@ -914,23 +975,15 @@ pub fn add(link: &str, device: &str, cx: &mut App) {
 
 /// Add the machine at `address` (SSH, or `tailscale://`), which runs
 /// `gentle-shell-server`, once this computer reaches it.
-pub fn add_server(address: &str, cx: &mut App) {
-    if !cx.has_global::<Remote>() {
-        return;
-    }
+fn add_server(address: &ServerAddress, cx: &mut App) {
     let machines = &mut cx.global_mut::<Remote>().machines;
     if machines.adding {
         return;
     }
-    machines.add_via = AddVia::Server;
     machines.added = None;
-    let checked = ServerAddress::parse(address)
-        .map_err(|_| {
-            "Enter an SSH address like ssh://user@host, or a tailnet one like \
-             tailscale://build-box."
-                .to_string()
-        })
-        .and_then(|address| Ok((address.machine(), machines.identity()?)));
+    let checked = machines
+        .identity()
+        .map(|identity| (address.machine(), identity));
     let (new, identity) = match checked {
         Ok(checked) => checked,
         Err(error) => {
@@ -975,6 +1028,7 @@ fn added(
 ) {
     let machines = &mut cx.global_mut::<Remote>().machines;
     machines.adding = false;
+    machines.confirming = None;
     let connection = match reached {
         Ok(connection) => connection,
         Err(error) => {

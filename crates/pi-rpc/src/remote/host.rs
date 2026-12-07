@@ -1,10 +1,11 @@
-//! The host side: its identity, its paired devices, the pairing code, and the
-//! listener that admits devices.
+//! The host side: its identity, its paired devices, the pairing code, the
+//! device asking to pair while its owner confirms it, and the listener that
+//! admits devices.
 
 use super::connection::Wire;
 use super::devices::{self, Device};
 use super::identity::{Identity, parse_key};
-use super::pairing::{PairingLink, PendingCode, valid_host};
+use super::pairing::{PairingLink, PendingCode, confirmation_code, valid_host};
 use super::tls::Handshake;
 use super::{Connection, LIMITS, Limits, PROTOCOL_VERSION};
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -13,13 +14,38 @@ use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const NOT_PAIRED: &str = "this device is not paired with this host";
 const BAD_CODE: &str = "the pairing code is wrong, expired or already used";
+const DECLINED: &str = "this host's owner declined this device";
+const UNANSWERED: &str = "this host's owner didn't confirm this device in time";
+const REPLACED: &str = "another device asked to pair with this host";
+const STOPPED: &str = "the host stopped listening";
+
+/// A device that presented the pairing code and waits for this host's owner
+/// to confirm it ([`Host::decide`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairingRequest {
+    /// The name it asks to be listed under.
+    pub name: String,
+    /// Its public key, in [`super::Identity::public_key`]'s form.
+    pub key: String,
+    /// The code it shows: the owner confirms when the device shows this one.
+    pub code: String,
+}
+
+/// The request waiting, and how it was answered.
+struct Asking {
+    request: PairingRequest,
+    /// Tells this request from the one that may replace it.
+    serial: u64,
+    /// `Ok` once confirmed; why it is refused otherwise.
+    answer: Option<Result<(), &'static str>>,
+}
 
 /// How many connections may be authenticating at once; one more is closed
 /// as soon as it is accepted. Authenticated connections do not count.
@@ -95,6 +121,11 @@ pub struct Host {
     devices: Mutex<()>,
     /// The code minted last, until it is used.
     code: Mutex<Option<PendingCode>>,
+    /// The device that spent the code and waits for the owner, if any.
+    asking: Mutex<Option<Asking>>,
+    /// Wakes the device waiting when it is answered or replaced.
+    answered: Condvar,
+    requests: AtomicU64,
     /// The connections admitted, by device key, so revoking a device closes
     /// them. Entries of closed connections go when the next one is added.
     live: Mutex<Vec<(String, Weak<Wire>)>>,
@@ -118,6 +149,9 @@ impl Host {
             limits,
             devices: Mutex::default(),
             code: Mutex::default(),
+            asking: Mutex::default(),
+            answered: Condvar::new(),
+            requests: AtomicU64::new(0),
             live: Mutex::default(),
         }))
     }
@@ -216,9 +250,91 @@ impl Host {
         Ok(link)
     }
 
+    /// The device asking to pair now, while its owner hasn't answered.
+    pub fn request(&self) -> Option<PairingRequest> {
+        let asking = self.asking.lock().unwrap();
+        asking
+            .as_ref()
+            .filter(|asking| asking.answer.is_none())
+            .map(|asking| asking.request.clone())
+    }
+
+    /// Confirm (`confirmed`) or decline the device with public key `key`
+    /// that asks to pair: confirmed, it is added and admitted; declined, it
+    /// is refused. `false` when no such device is asking.
+    pub fn decide(&self, key: &str, confirmed: bool) -> bool {
+        let mut asking = self.asking.lock().unwrap();
+        match asking.as_mut() {
+            Some(waiting) if waiting.request.key == key && waiting.answer.is_none() => {
+                waiting.answer = Some(if confirmed { Ok(()) } else { Err(DECLINED) });
+                self.answered.notify_all();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Refuse the device asking, if any: its listener stopped.
+    fn withdraw(&self) {
+        let mut asking = self.asking.lock().unwrap();
+        if let Some(waiting) = asking.as_mut().filter(|asking| asking.answer.is_none()) {
+            waiting.answer = Some(Err(STOPPED));
+            self.answered.notify_all();
+        }
+    }
+
+    /// Ask the owner about `request` and wait for the answer, up to the
+    /// confirmation's lifetime. A request made meanwhile replaces it, and
+    /// `asked` hears each one come and end. Refused at once when its
+    /// listener has `stopped`: checked under the lock [`Self::withdraw`]
+    /// takes after the listener sets it, so a request that spent its code
+    /// just before the listener went is never left for the owner to confirm.
+    fn ask(
+        &self,
+        request: PairingRequest,
+        asked: &async_channel::Sender<()>,
+        stopped: &AtomicBool,
+    ) -> Result<(), &'static str> {
+        let serial = self.requests.fetch_add(1, Ordering::Relaxed);
+        let deadline = Instant::now() + self.limits.confirm_lifetime;
+        let mut asking = self.asking.lock().unwrap();
+        if stopped.load(Ordering::SeqCst) {
+            return Err(STOPPED);
+        }
+        *asking = Some(Asking {
+            request,
+            serial,
+            answer: None,
+        });
+        // The one it replaces, if any, learns so.
+        self.answered.notify_all();
+        let _ = asked.try_send(());
+        let answer = loop {
+            match asking.as_ref() {
+                Some(waiting) if waiting.serial == serial => {
+                    if let Some(answer) = waiting.answer {
+                        break answer;
+                    }
+                }
+                _ => return Err(REPLACED),
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break Err(UNANSWERED);
+            }
+            asking = self.answered.wait_timeout(asking, left).unwrap().0;
+        };
+        *asking = None;
+        drop(asking);
+        let _ = asked.try_send(());
+        answer
+    }
+
     /// Listen on `address` (any address and port the caller chooses; port 0
     /// picks one). Each device that authenticates arrives on
-    /// [`Listener::connections`]; a refused one never does.
+    /// [`Listener::connections`]; a refused one never does. A device asking
+    /// to pair waits on [`Self::decide`], and is refused when the listener
+    /// goes first.
     pub fn listen(self: &Arc<Self>, address: SocketAddr) -> Result<Listener> {
         let listener =
             TcpListener::bind(address).with_context(|| format!("could not listen on {address}"))?;
@@ -228,6 +344,7 @@ impl Host {
         listener.set_nonblocking(true)?;
         let stopped = Arc::new(AtomicBool::new(false));
         let (admitted, connections) = async_channel::unbounded();
+        let (asked, requests) = async_channel::unbounded();
         let slots = Arc::new(Mutex::new(Slots::default()));
         let host = self.clone();
         let stop = stopped.clone();
@@ -244,13 +361,15 @@ impl Host {
                             continue;
                         }
                     };
-                    host.accept(socket, peer, &held, &admitted);
+                    host.accept(socket, peer, &held, &admitted, &asked, &stop);
                 }
                 close_port(&listener);
             })?;
         Ok(Listener {
+            host: self.clone(),
             local_addr,
             connections,
+            requests,
             stopped,
             accepting: Some(accepting),
             #[cfg(test)]
@@ -266,6 +385,8 @@ impl Host {
         peer: SocketAddr,
         slots: &Arc<Mutex<Slots>>,
         admitted: &async_channel::Sender<Connection>,
+        asked: &async_channel::Sender<()>,
+        stopped: &Arc<AtomicBool>,
     ) {
         let start = Instant::now();
         let address = peer.ip().to_canonical();
@@ -278,12 +399,12 @@ impl Host {
             address,
         };
         let host = self.clone();
-        let admitted = admitted.clone();
+        let (admitted, asked, stopped) = (admitted.clone(), asked.clone(), stopped.clone());
         // A thread that can't start drops the closure, and the slot with it.
         let _ = std::thread::Builder::new()
             .name("remote-admit".into())
             .spawn(move || {
-                let result = host.admit(socket, start);
+                let result = host.admit(socket, start, &asked, &stopped);
                 drop(slot);
                 if let Ok(connection) = result
                     && host.track(&connection)
@@ -295,8 +416,14 @@ impl Host {
     }
 
     /// Authenticate the peer on `socket`, accepted at `start`, within the
-    /// authentication deadline.
-    fn admit(&self, socket: TcpStream, start: Instant) -> Result<Connection> {
+    /// authentication deadline; a device pairing also waits for its owner.
+    fn admit(
+        &self,
+        socket: TcpStream,
+        start: Instant,
+        asked: &async_channel::Sender<()>,
+        stopped: &AtomicBool,
+    ) -> Result<Connection> {
         let tls = rustls::ServerConnection::new(self.config.clone())?;
         let deadline = start + self.limits.auth_deadline;
         let mut session = Handshake::complete(tls.into(), socket, deadline)?;
@@ -306,8 +433,26 @@ impl Host {
         // host waited for that line is refused.
         let known = self.devices()?.iter().any(|device| device.key == key);
         if message["type"] == "pair" {
-            if !known && let Err(reason) = self.redeem(&key, &message) {
-                return Err(refuse(&mut session, reason));
+            if !known {
+                let name = match self.redeem(&message) {
+                    Ok(name) => name,
+                    Err(reason) => return Err(refuse(&mut session, reason)),
+                };
+                let code = confirmation_code()?;
+                session.send(&json!({"type": "confirming", "code": code}))?;
+                let request = PairingRequest {
+                    name: name.clone(),
+                    key: key.clone(),
+                    code,
+                };
+                let answer = self.ask(request, asked, stopped);
+                session.extend(Instant::now() + self.limits.auth_deadline);
+                if let Err(reason) = answer.and_then(|()| {
+                    self.add_device(&name, &key, SystemTime::now())
+                        .map_err(|_| "the host could not save this device")
+                }) {
+                    return Err(refuse(&mut session, reason));
+                }
             }
             session.send(&json!({"type": "paired"}))?;
             message = session.receive_line()?;
@@ -340,10 +485,10 @@ impl Host {
         });
     }
 
-    /// Add the device with `key` when `request` carries the pending code,
-    /// and spend the code. Otherwise nothing changes.
-    fn redeem(&self, key: &str, request: &Value) -> Result<(), &'static str> {
-        let name = request["name"].as_str().unwrap_or_default();
+    /// Spend the pending code when `request` carries it and names the
+    /// device; the name. Otherwise nothing changes.
+    fn redeem(&self, request: &Value) -> Result<String, &'static str> {
+        let name = request["name"].as_str().unwrap_or_default().trim();
         let code = request["code"].as_str().unwrap_or_default();
         let mut pending = self.code.lock().unwrap();
         if !pending
@@ -352,13 +497,11 @@ impl Host {
         {
             return Err(BAD_CODE);
         }
-        if name.trim().is_empty() {
+        if name.is_empty() {
             return Err("pairing needs a device name");
         }
-        self.add_device(name, key, SystemTime::now())
-            .map_err(|_| "the host could not save this device")?;
         *pending = None;
-        Ok(())
+        Ok(name.to_string())
     }
 }
 
@@ -429,11 +572,14 @@ fn refuse(session: &mut Handshake, reason: &str) -> anyhow::Error {
 }
 
 /// A listening host. Dropping it stops accepting and frees its port before
-/// it returns; connections already admitted stay open, and none is delivered
-/// after.
+/// it returns; connections already admitted stay open, none is delivered
+/// after, and a device asking to pair is refused.
 pub struct Listener {
+    /// Its host, to refuse the device asking when it goes.
+    host: Arc<Host>,
     local_addr: SocketAddr,
     connections: async_channel::Receiver<Connection>,
+    requests: async_channel::Receiver<()>,
     stopped: Arc<AtomicBool>,
     accepting: Option<JoinHandle<()>>,
     #[cfg(test)]
@@ -449,6 +595,12 @@ impl Listener {
     /// Every connection that authenticated, as it does.
     pub fn connections(&self) -> async_channel::Receiver<Connection> {
         self.connections.clone()
+    }
+
+    /// A signal each time a device asks to pair, and each time that request
+    /// ends: [`Host::request`] says which, if any, waits.
+    pub fn requests(&self) -> async_channel::Receiver<()> {
+        self.requests.clone()
     }
 
     /// How many connections are authenticating now.
@@ -469,5 +621,32 @@ impl Drop for Listener {
         if let Some(accepting) = self.accepting.take() {
             let _ = accepting.join();
         }
+        self.host.withdraw();
+    }
+}
+
+#[cfg(test)]
+mod asking_tests {
+    use super::*;
+
+    #[test]
+    fn a_request_made_after_its_listener_stopped_is_refused_and_never_listed() {
+        let dir = std::env::temp_dir().join(format!("pi-rpc-ask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = Host::open_with(&dir, LIMITS).unwrap();
+        let (asked, heard) = async_channel::unbounded();
+        let request = PairingRequest {
+            name: "phone".into(),
+            key: "key".into(),
+            code: "123 456".into(),
+        };
+        let stopped = AtomicBool::new(true);
+        assert_eq!(host.ask(request, &asked, &stopped), Err(STOPPED));
+        assert!(host.request().is_none());
+        assert!(!host.decide("key", true));
+        assert!(heard.try_recv().is_err());
+        assert!(host.devices().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -270,6 +270,12 @@ impl Handshake {
         }
     }
 
+    /// Give the rest of the exchange until `deadline`: a device waits while
+    /// the host's owner confirms it.
+    pub(super) fn extend(&mut self, deadline: Instant) {
+        self.deadline = deadline;
+    }
+
     /// The socket under the session, for tests that watch the raw stream.
     #[cfg(test)]
     pub(super) fn socket(&self) -> &TcpStream {

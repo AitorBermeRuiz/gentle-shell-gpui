@@ -30,6 +30,8 @@ pub struct Status {
     /// The user who owns this machine; `None` for a tagged one.
     pub owner: Option<i64>,
     pub owner_login: String,
+    /// Its MagicDNS name, without the trailing dot; `None` without MagicDNS.
+    pub name: Option<String>,
 }
 
 /// Who a caller is, as `tailscale whois` says.
@@ -121,10 +123,16 @@ fn parse_status(status: &Value) -> Result<Status> {
         .and_then(|id| status["User"][id.to_string()]["LoginName"].as_str())
         .unwrap_or_default()
         .to_string();
+    let name = me["DNSName"]
+        .as_str()
+        .map(|name| name.trim_end_matches('.'))
+        .filter(|name| !name.is_empty())
+        .map(str::to_string);
     Ok(Status {
         addresses,
         owner,
         owner_login,
+        name,
     })
 }
 
@@ -236,6 +244,19 @@ mod tests {
                 .to_string()
                 .contains("tailscale up")
         );
+    }
+
+    #[test]
+    fn the_status_names_the_machine_by_its_magicdns_name() {
+        let mut named = status(json!(null));
+        assert_eq!(parse_status(&named).unwrap().name, None);
+        named["Self"]["DNSName"] = json!("box.tail1234.ts.net.");
+        assert_eq!(
+            parse_status(&named).unwrap().name.as_deref(),
+            Some("box.tail1234.ts.net")
+        );
+        named["Self"]["DNSName"] = json!("");
+        assert_eq!(parse_status(&named).unwrap().name, None);
     }
 
     #[test]

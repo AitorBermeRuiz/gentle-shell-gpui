@@ -13,9 +13,9 @@
 //! - `{"type":"request","session":"…","id":"…","command":{…}}`: any RPC
 //!   command of an attached session; the host answers `response` with the
 //!   device's `id`. Answers to questions go in `answer`, Desktop channel
-//!   requests in `desktop`, and prompts the window's own channels correlate
-//!   (`/gentle:desktop`; on the app's window also `/gentle-ui:event`) are
-//!   not relayed.
+//!   requests in `desktop`, and a `/gentle:desktop` prompt is refused.
+//!   A `/gentle-ui:event` prompt is tagged per attachment, so its outcome
+//!   reaches only the client that sent it.
 //! - `{"type":"desktop","session":"…","id":"…","payload":"…"}`: one Gentle
 //!   Desktop request (the JSON document a `/gentle:desktop` prompt carries)
 //!   to an attached session. The host tags its `requestId` per attachment
@@ -24,12 +24,11 @@
 //!   `requestId` back as sent. Another client's answers never reach it.
 //! - `{"type":"answer","session":"…","id":"…","confirmed":true}` (or
 //!   `"value":"…"`, or `"cancelled":true`): answers the attached session's
-//!   question `id`. The first answer wins, from the window or any device.
+//!   question `id`. The first answer wins, from any client.
 //! - `{"type":"open","id":"…","cwd":"…"}`: start a session in the host's
-//!   folder `cwd`; the host answers `opened` with the device's `id`. A
-//!   headless server (`gentle-shell-server`) starts an agent; the app's
-//!   window opens an agent tab there, which it lists like its others. To a
-//!   server, a client on its own machine (its local endpoint) may add
+//!   folder `cwd`; the host answers `opened` with the device's `id`. The
+//!   host (`gentle-shell-server`) starts an agent there. A client on its
+//!   own machine (its local endpoint) may add
 //!   `"launch":{"env":[["GENTLE_UI_MODE","full"]],"systemPrompt":"…","extensions":["…"],"path":["…"]}`
 //!   ([`Launch`]: variables from [`LAUNCH_ENV`] only, never others; the
 //!   app's instructions, Pi extensions and toolchain folders, on top of the
@@ -40,15 +39,25 @@
 //!   it again, in `cwd`, under the same id. Attached clients get `detached`
 //!   and attach again for the new agent's snapshot.
 //! - `{"type":"close","session":"…"}`: stop the session's agent; every
-//!   device attached to it gets `detached`. The app's window closes the
-//!   session's tab, asking first while its agent works. To a server whose
-//!   `hello` says `"closeUndo": true` ([`super::plain::closes_with_undo`]),
-//!   with `"undo":<seconds>` (1 to [`MAX_UNDO_SECS`]): its agent keeps running
+//!   device attached to it gets `detached`. To a server whose `hello` says
+//!   `"closeUndo": true` ([`super::plain::closes_with_undo`]), with
+//!   `"undo":<seconds>` (1 to [`MAX_UNDO_SECS`]): its agent keeps running
 //!   that long, listed `closed` and no longer saved, and attaching to it
 //!   meanwhile undoes the close; otherwise it stops when the time ends.
 //! - `{"type":"browse","id":"…","path":"…"}`: list the host's folder `path`
 //!   (`~` or empty is the account's home); the host answers `folder` with
 //!   the device's `id`, so a device can pick where to `open`.
+//! - To a server, from a client on its own machine only, its pairing host
+//!   (paired devices, a phone's way in): `{"type":"host"}` asks how it
+//!   stands and `{"type":"host","enabled":true,"address":"0.0.0.0","port":47470}`
+//!   sets it ([`HostSetting`]), answered `hosting`;
+//!   `{"type":"pair","id":"…","reach":"<host name>"}` mints a one-time code,
+//!   answered `pairing`; `{"type":"devices"}` and
+//!   `{"type":"revoke","key":"…"}` are answered `devices`;
+//!   `{"type":"confirm","key":"…"}` admits the device asking to pair (the
+//!   one `hosting` names, once the owner saw it show the same code) and
+//!   `{"type":"deny","key":"…"}` refuses it; every local client gets the
+//!   `hosting` that follows.
 //!
 //! The host sends:
 //!
@@ -117,14 +126,6 @@ pub const LAUNCH_ENV: [&str; 4] = [
     "GENTLE_SHELL_GPUI_INSTANCE",
 ];
 
-/// The Desktop channel's prompt, which a device may never send: its answers
-/// reach the window by a channel of its own (`desktop` carries it instead).
-/// The app's window also keeps the generative UI's events
-/// ([`UI_EVENT_COMMAND`]), whose outcome it takes by surface id; a server
-/// has no window, so its clients send them, tagged per attachment
-/// ([`tagged_command`], [`ui_outcome_record`]).
-pub const WINDOW_PROMPTS: [&str; 2] = [PROMPT_COMMAND, UI_EVENT_COMMAND];
-
 /// The generative UI's event prompt (`gentle_core::genui::EVENT_COMMAND`,
 /// which this crate can't depend on: the app's tests check the two match).
 pub const UI_EVENT_COMMAND: &str = "/gentle-ui:event";
@@ -133,15 +134,6 @@ pub const UI_EVENT_COMMAND: &str = "/gentle-ui:event";
 /// (`gentle_core::genui::OUTCOME_WIDGET`): `{"id", "version", "ok", …}`,
 /// with the event's `reply` back when it had one.
 pub const UI_OUTCOME_WIDGET: &str = "gentle-ui.outcome";
-
-/// Who reads the messages: what a device may send differs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Host {
-    /// The app's window: every prompt of [`WINDOW_PROMPTS`] is refused.
-    Window,
-    /// `gentle-shell-server`: only the Desktop channel's prompt is.
-    Server,
-}
 
 /// What a local tab adds to the agent the server starts for it: variables
 /// from [`LAUNCH_ENV`], and the app's own launch options
@@ -273,12 +265,74 @@ pub enum DeviceMessage {
         session: String,
         undo: Option<u64>,
     },
+    /// `None` asks how the pairing host stands.
+    Host {
+        setting: Option<HostSetting>,
+    },
+    /// `reach` is the address or host name devices dial.
+    Pair {
+        id: String,
+        reach: String,
+    },
+    Devices,
+    Revoke {
+        key: String,
+    },
+    /// Confirm (`confirmed`) or deny the device with `key` asking to pair.
+    Decide {
+        key: String,
+        confirmed: bool,
+    },
+}
+
+/// Whether a server's pairing host listens, and where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostSetting {
+    pub enabled: bool,
+    pub address: std::net::IpAddr,
+    pub port: u16,
+}
+
+impl HostSetting {
+    pub fn to_json(&self) -> Value {
+        json!({"enabled": self.enabled, "address": self.address.to_string(), "port": self.port})
+    }
+
+    pub fn parse(value: &Value) -> Result<Self, String> {
+        Ok(Self {
+            enabled: value["enabled"]
+                .as_bool()
+                .ok_or("a host setting needs enabled")?,
+            address: value["address"]
+                .as_str()
+                .and_then(|address| address.parse().ok())
+                .ok_or("a host setting needs an IP address")?,
+            port: value["port"]
+                .as_u64()
+                .and_then(|port| u16::try_from(port).ok())
+                .filter(|port| *port != 0)
+                .ok_or("a host setting needs a port of 1 to 65535")?,
+        })
+    }
+}
+
+/// How a server's pairing host stands (`hosting`): its setting, where it
+/// listens while it does, and why not when it should and can't; the device
+/// asking to pair, while one waits for the owner; and, with `--tailnet`,
+/// the address it is reached at there (`tailscale://<name>:<port>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hosting {
+    pub setting: HostSetting,
+    pub listening: Option<std::net::SocketAddr>,
+    pub error: Option<String>,
+    pub request: Option<super::PairingRequest>,
+    pub tailnet: Option<String>,
 }
 
 impl DeviceMessage {
-    /// Validate a message from a device to `host`: every field it needs,
-    /// with its type; why not, otherwise.
-    pub fn parse(message: &Value, host: Host) -> Result<Self, String> {
+    /// Validate a message from a client: every field it needs, with its
+    /// type; why not, otherwise.
+    pub fn parse(message: &Value) -> Result<Self, String> {
         let kind = message["type"].as_str().ok_or("a message needs a type")?;
         Ok(match kind {
             "list" => Self::List,
@@ -291,7 +345,7 @@ impl DeviceMessage {
             "request" => Self::Request {
                 session: id(message, "session")?,
                 id: id(message, "id")?,
-                command: command(&message["command"], host)?,
+                command: command(&message["command"])?,
             },
             "desktop" => Self::Desktop {
                 session: id(message, "session")?,
@@ -337,6 +391,27 @@ impl DeviceMessage {
                             ))?,
                     ),
                 },
+            },
+            "host" if message.get("enabled").is_none() => Self::Host { setting: None },
+            "host" => Self::Host {
+                setting: Some(HostSetting::parse(message)?),
+            },
+            "pair" => Self::Pair {
+                id: id(message, "id")?,
+                reach: match message["reach"].as_str() {
+                    Some(reach) if !reach.trim().is_empty() && reach.len() <= ID_LIMIT => {
+                        reach.trim().to_string()
+                    }
+                    _ => return Err(format!("reach must be text of 1 to {ID_LIMIT} bytes")),
+                },
+            },
+            "devices" => Self::Devices,
+            "revoke" => Self::Revoke {
+                key: id(message, "key")?,
+            },
+            "confirm" | "deny" => Self::Decide {
+                key: id(message, "key")?,
+                confirmed: kind == "confirm",
             },
             other => return Err(format!("unknown message type {other:?}")),
         })
@@ -513,7 +588,7 @@ pub fn ui_outcome_record(mut record: Value, tag: u64) -> Option<Value> {
     Some(record)
 }
 
-fn command(command: &Value, host: Host) -> Result<Value, String> {
+fn command(command: &Value) -> Result<Value, String> {
     let Some(object) = command.as_object() else {
         return Err("a request needs a command object".into());
     };
@@ -527,12 +602,10 @@ fn command(command: &Value, host: Host) -> Result<Value, String> {
     match object.get("message") {
         None => {}
         Some(Value::String(text)) => {
-            let refused = match host {
-                Host::Window => &WINDOW_PROMPTS[..],
-                Host::Server => &WINDOW_PROMPTS[..1],
-            };
-            if refused.iter().any(|prefix| starts_with(text, prefix)) {
-                return Err("prompts for the window's own channels are not relayed".into());
+            // Its answers reach only the attachment that asked when it
+            // comes as `desktop`, which tags it.
+            if starts_with(text, PROMPT_COMMAND) {
+                return Err("Desktop channel requests are sent as desktop messages".into());
             }
         }
         Some(_) => return Err("a command's message must be text".into()),
@@ -594,8 +667,8 @@ impl Activity {
     }
 }
 
-/// One entry of `sessions`. A host that doesn't track activity (the app's
-/// window) leaves `cwd`, `activity`, `since` and `error` out.
+/// One entry of `sessions`. `cwd`, `activity`, `since` and `error` are
+/// optional on the wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionInfo {
     pub id: String,
@@ -714,6 +787,92 @@ pub fn close(session: &str) -> Value {
 /// so attaching to it meanwhile undoes the close.
 pub fn close_undoable(session: &str, secs: u64) -> Value {
     json!({"type": "close", "session": session, "undo": secs})
+}
+
+/// `host`, to a server: set its pairing host, or with `None` ask how it
+/// stands.
+pub fn host(setting: Option<&HostSetting>) -> Value {
+    match setting {
+        Some(setting) => {
+            let mut message = setting.to_json();
+            message["type"] = json!("host");
+            message
+        }
+        None => json!({"type": "host"}),
+    }
+}
+
+/// `pair`, to a server: a one-time code for devices that dial `reach`.
+pub fn pair(id: &str, reach: &str) -> Value {
+    json!({"type": "pair", "id": id, "reach": reach})
+}
+
+/// `revoke`, to a server: forget the paired device with this key.
+pub fn revoke(key: &str) -> Value {
+    json!({"type": "revoke", "key": key})
+}
+
+/// `confirm`, to a server: admit the device with this key asking to pair.
+pub fn confirm(key: &str) -> Value {
+    json!({"type": "confirm", "key": key})
+}
+
+/// `deny`, to a server: refuse the device with this key asking to pair.
+pub fn deny(key: &str) -> Value {
+    json!({"type": "deny", "key": key})
+}
+
+/// `hosting`, from a server.
+pub fn hosting(status: &Hosting) -> Value {
+    let mut message = status.setting.to_json();
+    message["type"] = json!("hosting");
+    message["listening"] = json!(status.listening.map(|address| address.to_string()));
+    message["error"] = json!(status.error);
+    message["request"] = json!(status.request.as_ref().map(|request| json!({
+        "name": request.name, "key": request.key, "code": request.code
+    })));
+    message["tailnet"] = json!(status.tailnet);
+    message
+}
+
+/// A `hosting` message read back; a `request` missing any of its fields
+/// is none.
+pub fn parse_hosting(message: &Value) -> Option<Hosting> {
+    let request = &message["request"];
+    let text = |field: &str| request[field].as_str().map(str::to_string);
+    Some(Hosting {
+        setting: HostSetting::parse(message).ok()?,
+        listening: message["listening"].as_str().and_then(|a| a.parse().ok()),
+        error: message["error"].as_str().map(str::to_string),
+        request: (|| {
+            Some(super::PairingRequest {
+                name: text("name")?,
+                key: text("key")?,
+                code: text("code")?,
+            })
+        })(),
+        tailnet: message["tailnet"].as_str().map(str::to_string),
+    })
+}
+
+/// `pairing`, from a server: the link for `pair` `id`.
+pub fn pairing(id: &str, link: &str) -> Value {
+    json!({"type": "pairing", "id": id, "link": link})
+}
+
+/// `devices`, from a server: its paired devices, oldest first.
+pub fn devices(list: &[super::Device]) -> Value {
+    json!({"type": "devices", "devices": list})
+}
+
+/// A `devices` message read back; entries that can't be read are skipped.
+pub fn parse_devices(message: &Value) -> Vec<super::Device> {
+    message["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|device| serde_json::from_value(device.clone()).ok())
+        .collect()
 }
 
 /// `browse`, from a device: list the host's folder `path` (empty or `~`:
@@ -891,20 +1050,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hosting_carries_the_device_asking_and_the_tailnet_address() {
+        let status = Hosting {
+            setting: HostSetting {
+                enabled: true,
+                address: "0.0.0.0".parse().unwrap(),
+                port: 47470,
+            },
+            listening: Some("0.0.0.0:47470".parse().unwrap()),
+            error: None,
+            request: Some(super::super::PairingRequest {
+                name: "Phone".into(),
+                key: "key".into(),
+                code: "123 456".into(),
+            }),
+            tailnet: Some("tailscale://box.tail1234.ts.net:47471".into()),
+        };
+        let sent = hosting(&status);
+        assert_eq!(
+            sent["request"],
+            json!({"name": "Phone", "key": "key", "code": "123 456"})
+        );
+        assert_eq!(sent["tailnet"], "tailscale://box.tail1234.ts.net:47471");
+        assert_eq!(parse_hosting(&sent), Some(status.clone()));
+
+        let quiet = Hosting {
+            request: None,
+            tailnet: None,
+            ..status
+        };
+        let sent = hosting(&quiet);
+        assert_eq!(
+            (&sent["request"], &sent["tailnet"]),
+            (&json!(null), &json!(null))
+        );
+        assert_eq!(parse_hosting(&sent), Some(quiet));
+    }
+
+    #[test]
+    fn the_owner_confirms_or_denies_a_device_by_its_key() {
+        let Ok(DeviceMessage::Decide { key, confirmed }) = DeviceMessage::parse(&confirm("k"))
+        else {
+            panic!("confirm is a decision");
+        };
+        assert_eq!((key.as_str(), confirmed), ("k", true));
+        let Ok(DeviceMessage::Decide { key, confirmed }) = DeviceMessage::parse(&deny("k")) else {
+            panic!("deny is a decision");
+        };
+        assert_eq!((key.as_str(), confirmed), ("k", false));
+        assert_eq!(confirm("k"), json!({"type": "confirm", "key": "k"}));
+        assert_eq!(deny("k"), json!({"type": "deny", "key": "k"}));
+        for bad in [
+            json!({"type": "confirm"}),
+            json!({"type": "deny", "key": ""}),
+            json!({"type": "confirm", "key": 7}),
+        ] {
+            assert!(DeviceMessage::parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn browse_takes_an_optional_path_and_folder_round_trips() {
         let Ok(DeviceMessage::Browse { id, path }) =
-            DeviceMessage::parse(&json!({"type": "browse", "id": "b"}), Host::Window)
+            DeviceMessage::parse(&json!({"type": "browse", "id": "b"}))
         else {
             panic!("a browse without a path is the home");
         };
         assert_eq!((id.as_str(), path.as_str()), ("b", ""));
-        assert!(
-            DeviceMessage::parse(
-                &json!({"type": "browse", "id": "b", "path": 3}),
-                Host::Window
-            )
-            .is_err()
-        );
+        assert!(DeviceMessage::parse(&json!({"type": "browse", "id": "b", "path": 3})).is_err());
         let entries = [FolderEntry {
             name: "app".into(),
             dir: true,
@@ -920,7 +1133,7 @@ mod tests {
     #[test]
     fn valid_messages_parse_and_commands_lose_their_id() {
         assert!(matches!(
-            DeviceMessage::parse(&json!({"type": "list"}), Host::Window),
+            DeviceMessage::parse(&json!({"type": "list"})),
             Ok(DeviceMessage::List)
         ));
         let request = json!({"type": "request", "session": "7", "id": "a",
@@ -929,7 +1142,7 @@ mod tests {
             session,
             id,
             command,
-        }) = DeviceMessage::parse(&request, Host::Window)
+        }) = DeviceMessage::parse(&request)
         else {
             panic!("refused");
         };
@@ -937,7 +1150,7 @@ mod tests {
         assert_eq!(command, json!({"type": "prompt", "message": "hi"}));
         let answer = json!({"type": "answer", "session": "7", "id": "q", "value": "yes"});
         assert!(matches!(
-            DeviceMessage::parse(&answer, Host::Window),
+            DeviceMessage::parse(&answer),
             Ok(DeviceMessage::Answer { answer: UiAnswer::Value(value), .. }) if value == "yes"
         ));
     }
@@ -965,7 +1178,7 @@ mod tests {
             json!({"type": "answer", "session": "7", "id": "q", "cancelled": false}),
             json!({"type": "answer", "session": "7", "id": "q", "value": "a", "confirmed": true}),
         ] {
-            let refused = DeviceMessage::parse(&message, Host::Window);
+            let refused = DeviceMessage::parse(&message);
             assert!(
                 refused.as_ref().is_err_and(|reason| !reason.is_empty()),
                 "{message}"
@@ -980,7 +1193,8 @@ mod tests {
     #[test]
     fn commands_that_bypass_the_tab_are_refused_however_they_are_spelled() {
         let mut refused = Vec::new();
-        for prefix in ["/gentle:desktop", "/gentle-ui:event"] {
+        {
+            let prefix = PROMPT_COMMAND;
             let spellings = [
                 prefix.to_string(),
                 prefix.to_uppercase(),
@@ -1032,7 +1246,7 @@ mod tests {
                 "command": {"type": "abort"}}));
         }
         for message in refused {
-            let parsed = DeviceMessage::parse(&message, Host::Window);
+            let parsed = DeviceMessage::parse(&message);
             assert!(
                 parsed.as_ref().is_err_and(|reason| !reason.is_empty()),
                 "{message} was not refused"
@@ -1049,7 +1263,7 @@ mod tests {
             request(json!({"type": "abort"})),
         ] {
             assert!(
-                DeviceMessage::parse(&message, Host::Window).is_ok(),
+                DeviceMessage::parse(&message).is_ok(),
                 "{message} was refused"
             );
         }
@@ -1086,27 +1300,24 @@ mod tests {
             "\u{feff}\u{feff} ",
             "\r\n",
         ] {
-            for p in ["/gentle:desktop", "/GENTLE-UI:EVENT", "/gEnTlE-Ui:EvEnT"] {
+            for p in ["/gentle:desktop", "/GENTLE:DESKTOP", "/gEnTlE:DeSkToP"] {
                 for kind in ["prompt", "steer", "follow_up", "anything"] {
                     let m = req(json!({"type": kind, "message": format!("{lead}{p}")}));
-                    assert!(
-                        DeviceMessage::parse(&m, Host::Window).is_err(),
-                        "{m} accepted"
-                    );
+                    assert!(DeviceMessage::parse(&m).is_err(), "{m} accepted");
                 }
             }
         }
         for message in [json!({}), json!([]), json!(1.5), json!(false)] {
             let m = req(json!({"type": "prompt", "message": message}));
             assert_eq!(
-                DeviceMessage::parse(&m, Host::Window).unwrap_err(),
+                DeviceMessage::parse(&m).unwrap_err(),
                 "a command's message must be text"
             );
         }
         let multibyte = req(json!({"type": "prompt", "message": "/gentle:deskto\u{e9}"}));
-        assert!(DeviceMessage::parse(&multibyte, Host::Window).is_ok());
+        assert!(DeviceMessage::parse(&multibyte).is_ok());
         let steer = req(json!({"type": "steer", "message": "/gentle:desktop"}));
-        assert!(DeviceMessage::parse(&steer, Host::Window).is_err());
+        assert!(DeviceMessage::parse(&steer).is_err());
     }
 
     #[test]
@@ -1116,10 +1327,9 @@ mod tests {
                 "command": {"type": "prompt", "message": message}})
         };
         let event = req("/gentle-ui:event {\"surface\":\"s\"}");
-        assert!(DeviceMessage::parse(&event, Host::Window).is_err());
-        assert!(DeviceMessage::parse(&event, Host::Server).is_ok());
+        assert!(DeviceMessage::parse(&event).is_ok());
         let desktop = req("/gentle:desktop {}");
-        assert!(DeviceMessage::parse(&desktop, Host::Server).is_err());
+        assert!(DeviceMessage::parse(&desktop).is_err());
     }
 
     #[test]
@@ -1164,10 +1374,7 @@ mod tests {
             launch: got,
             resume,
             ..
-        }) = DeviceMessage::parse(
-            &open_with("o1", "/home/me/web", &launch, Some("/s.jsonl")),
-            Host::Server,
-        )
+        }) = DeviceMessage::parse(&open_with("o1", "/home/me/web", &launch, Some("/s.jsonl")))
         else {
             panic!("open refused");
         };
@@ -1178,18 +1385,15 @@ mod tests {
             launch: none,
             resume,
             ..
-        }) = DeviceMessage::parse(&restart("ab", "/home/me", None, None), Host::Server)
+        }) = DeviceMessage::parse(&restart("ab", "/home/me", None, None))
         else {
             panic!("restart refused");
         };
         assert_eq!((session.as_str(), none, resume), ("ab", None, None));
 
         let bad = |launch: Value| {
-            DeviceMessage::parse(
-                &json!({"type": "open", "id": "o", "cwd": "/x", "launch": launch}),
-                Host::Server,
-            )
-            .unwrap_err()
+            DeviceMessage::parse(&json!({"type": "open", "id": "o", "cwd": "/x", "launch": launch}))
+                .unwrap_err()
         };
         for (name, value) in [
             ("NODE_OPTIONS", "--require /x.js"),
@@ -1206,11 +1410,8 @@ mod tests {
         assert!(bad(json!({"path": "/x"})).contains("list"));
         // Nothing but the server's own choice.
         assert!(
-            DeviceMessage::parse(
-                &json!({"type": "open", "id": "o", "cwd": "/x", "launch": {}}),
-                Host::Server
-            )
-            .is_ok()
+            DeviceMessage::parse(&json!({"type": "open", "id": "o", "cwd": "/x", "launch": {}}))
+                .is_ok()
         );
     }
 
@@ -1232,7 +1433,7 @@ mod tests {
             if let Some(undo) = undo {
                 message["undo"] = undo;
             }
-            match DeviceMessage::parse(&message, Host::Server) {
+            match DeviceMessage::parse(&message) {
                 Ok(DeviceMessage::Close { session, undo }) if session == "s" => Ok(undo),
                 Ok(other) => panic!("{other:?}"),
                 Err(why) => Err(why),
@@ -1253,9 +1454,7 @@ mod tests {
             "params": {"store": "profiles"}})
         .to_string();
         let message = desktop("7", "d-1", &payload);
-        let Ok(DeviceMessage::Desktop { payload, .. }) =
-            DeviceMessage::parse(&message, Host::Window)
-        else {
+        let Ok(DeviceMessage::Desktop { payload, .. }) = DeviceMessage::parse(&message) else {
             panic!("refused");
         };
         let command = desktop_command(&payload, 4).unwrap();
@@ -1300,13 +1499,10 @@ mod tests {
             json!(3),
         ] {
             let message = json!({"type": "desktop", "session": "7", "id": "1", "payload": payload});
-            assert!(
-                DeviceMessage::parse(&message, Host::Window).is_err(),
-                "{payload}"
-            );
+            assert!(DeviceMessage::parse(&message).is_err(), "{payload}");
         }
         let longest = format!(r#"{{"requestId": "{}"}}"#, "x".repeat(64));
-        assert!(DeviceMessage::parse(&desktop("7", "1", &longest), Host::Window).is_ok());
+        assert!(DeviceMessage::parse(&desktop("7", "1", &longest)).is_ok());
     }
 
     #[test]

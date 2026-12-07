@@ -663,7 +663,7 @@ impl SessionView {
 
     /// The server session this tab's agent runs in, as its machine's key
     /// and the session's id: this machine's, or another machine's server.
-    /// A paired app's tab isn't one: its window owns it.
+    /// A paired machine's tab isn't one: closing it only detaches.
     pub fn on_server(&self, cx: &App) -> Option<(String, String)> {
         match (&self.served, &self.remote) {
             (Some(served), _) => Some((
@@ -721,7 +721,7 @@ impl SessionView {
     }
 
     /// Whether a remote tab waits for its machine to be reachable again.
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn reconnecting(&self) -> bool {
         self.reconnecting
     }
