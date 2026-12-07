@@ -37,6 +37,23 @@ const SCENES: &[(&str, &str)] = &[
         include_str!("../../../themes/scenes/rosefall.js"),
     ),
     (
+        "heavy-rain-forest",
+        include_str!("../../../themes/scenes/heavy-rain-forest.js"),
+    ),
+    (
+        "tube-amp",
+        include_str!("../../../themes/scenes/tube-amp.js"),
+    ),
+    (
+        "context-rain",
+        include_str!("../../../themes/scenes/context-rain.js"),
+    ),
+    (
+        "egdev-pulso",
+        include_str!("../../../themes/scenes/egdev-pulso.js"),
+    ),
+    ("panda", include_str!("../../../themes/scenes/panda.js")),
+    (
         "cloud-drift",
         include_str!("../../../themes/scenes/cloud-drift.js"),
     ),
