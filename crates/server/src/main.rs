@@ -76,7 +76,7 @@ Options (run, start, install):
                               decide who reaches the port
   --web[=PORT]                While this machine is the host, serve phone access
                               on 127.0.0.1 (port 47472 by default), to put
-                              behind `tailscale serve --bg PORT`; only this
+                              behind `tailscale serve` (secret path); only this
                               machine's owner in Tailscale gets in
   --web-local                 Also serve requests that don't come through
                               tailscale serve (testing on this machine)

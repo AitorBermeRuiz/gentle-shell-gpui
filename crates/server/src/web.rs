@@ -1,7 +1,9 @@
 //! Phone access: the host's web client and its API, over plain HTTP/1.1 on
 //! loopback (`127.0.0.1`, and `::1` when the machine has it), for
-//! `tailscale serve --bg <port>` to put HTTPS in front of on the owner's
-//! tailnet. One request per connection; the event streams stay open.
+//! `tailscale serve --bg http://127.0.0.1:<port>/<prefix>` to put HTTPS in
+//! front of on the owner's tailnet. One request per connection; the event
+//! streams stay open. Every path below is served only under `/<prefix>`
+//! ([`prefix`]); anything else is 404.
 //!
 //! - `GET /`, `/app.js`, `/app.css`, `/manifest.webmanifest`, `/sw.js`,
 //!   `/icon.svg`: the client, built into the server (`crates/server/web`).
@@ -22,11 +24,14 @@
 //! loopback. `tailscale serve` adds `Tailscale-User-Login`, which must be
 //! this machine's owner in Tailscale; a request without it is served only
 //! with `--web-local`, for testing on this machine. No CORS: a page of
-//! another origin gets nothing. API answers are never cached.
+//! another origin gets nothing. API answers are never cached. Any process on
+//! this machine can send those headers, so the prefix, which only the owner
+//! and `tailscale serve` know, is what keeps another account out.
 
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -55,7 +60,8 @@ const WRITE_DEADLINE: Duration = Duration::from_secs(30);
 /// How long a listener sleeps with nothing to accept: its stop's wait.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
-/// The client, by path: its type and its bytes.
+/// The client, by path: its type and its bytes, from `crates/server/web/`,
+/// which is committed with the server and built into it (no build step).
 const FILES: [(&str, &str, &[u8]); 6] = [
     (
         "/",
@@ -92,6 +98,8 @@ const FILES: [(&str, &str, &[u8]); 6] = [
 /// Phone access listening.
 pub struct Running {
     pub port: u16,
+    /// The secret first path segment it serves under.
+    pub prefix: String,
     stop: Arc<AtomicBool>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
@@ -107,9 +115,11 @@ impl Running {
     }
 }
 
-/// Listen on loopback `port` for the phone, serving `hub`'s machines;
-/// `local`: without `Tailscale-User-Login` too (`--web-local`).
-pub fn start(port: u16, hub: Arc<Hub>, local: bool) -> Result<Running> {
+/// Listen on loopback `port` for the phone, serving `hub`'s machines under
+/// the prefix kept in `state`; `local`: without `Tailscale-User-Login` too
+/// (`--web-local`).
+pub fn start(port: u16, hub: Arc<Hub>, local: bool, state: &Path) -> Result<Running> {
+    let prefix = prefix(state)?;
     let mut listeners = vec![
         TcpListener::bind((Ipv4Addr::LOCALHOST, port))
             .with_context(|| format!("could not listen on 127.0.0.1 port {port}"))?,
@@ -120,6 +130,7 @@ pub fn start(port: u16, hub: Arc<Hub>, local: bool) -> Result<Running> {
     }
     let auth = Arc::new(Auth {
         local,
+        prefix: prefix.clone(),
         owner: Mutex::default(),
     });
     let stop = Arc::new(AtomicBool::new(false));
@@ -137,6 +148,7 @@ pub fn start(port: u16, hub: Arc<Hub>, local: bool) -> Result<Running> {
     eprintln!("phone access: listening on 127.0.0.1 port {port}");
     Ok(Running {
         port,
+        prefix,
         stop,
         threads,
     })
@@ -162,6 +174,7 @@ fn accept(listener: &TcpListener, hub: &Arc<Hub>, auth: &Arc<Auth>, stop: &Arc<A
 struct Auth {
     /// `--web-local`: requests without `Tailscale-User-Login` too.
     local: bool,
+    prefix: String,
     /// This machine's owner's login in Tailscale, once read.
     owner: Mutex<Option<String>>,
 }
@@ -180,6 +193,30 @@ impl Auth {
         *self.owner.lock().unwrap() = Some(status.owner_login.clone());
         Ok(status.owner_login)
     }
+}
+
+/// The secret path prefix, 64 hex digits, owner-only in `<state>/web-prefix`;
+/// made on first use, and again once that file is deleted.
+fn prefix(state: &Path) -> Result<String> {
+    let file = state.join("web-prefix");
+    if let Ok(saved) = std::fs::read_to_string(&file) {
+        let saved = saved.trim();
+        if saved.len() == 64 && saved.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(saved.to_string());
+        }
+    }
+    let prefix = crate::local::token()?;
+    crate::saved::write_private(&file, &prefix).context("could not save the phone prefix")?;
+    Ok(prefix)
+}
+
+/// `path` within `/<prefix>` (`/` for the prefix itself); none outside it.
+fn under<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    use subtle::ConstantTimeEq as _;
+    let (head, rest) = path.strip_prefix('/')?.split_at_checked(prefix.len())?;
+    let rest = if rest.is_empty() { "/" } else { rest };
+    let secret = bool::from(head.as_bytes().ct_eq(prefix.as_bytes()));
+    (secret && rest.starts_with('/')).then_some(rest)
 }
 
 /// Whether a request from `peer` naming `host`, with the
@@ -360,6 +397,10 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
             return;
         }
     };
+    let Some(path) = under(&request.path, &auth.prefix) else {
+        let _ = reply(&mut stream, 404, &json!({"error": "not found"}));
+        return;
+    };
     let admitted = admit(
         peer.ip(),
         request.header("host"),
@@ -368,14 +409,10 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         || auth.owner(),
     );
     if let Err(why) = admitted {
-        eprintln!(
-            "phone access: refused {} {}: {why}",
-            request.method, request.path
-        );
+        eprintln!("phone access: refused {} {path}: {why}", request.method);
         let _ = reply(&mut stream, 403, &json!({"error": why}));
         return;
     }
-    let path = request.path.as_str();
     let answered = match (request.method.as_str(), path) {
         ("GET", "/api/events") => {
             events(stream, hub, stop);
@@ -689,5 +726,15 @@ mod tests {
         assert_eq!(split_target("/").unwrap().1.len(), 0);
         assert!(split_target("/api/browse?path=%E2%28").is_none());
         assert!(split_target("/api/browse?path=%4").is_none());
+    }
+
+    #[test]
+    fn the_client_is_built_in_and_asks_for_its_files_under_the_prefix() {
+        for (path, _, bytes) in FILES {
+            assert!(!bytes.is_empty(), "{path} is empty");
+        }
+        let index = String::from_utf8(FILES[0].2.to_vec()).unwrap();
+        assert!(index.contains("src=\"app.js\""), "{index}");
+        assert!(index.contains("href=\"app.css\""), "{index}");
     }
 }

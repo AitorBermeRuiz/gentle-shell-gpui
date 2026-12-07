@@ -386,17 +386,19 @@ pub struct TailnetStatus {
 
 /// Phone access, as `hosting`'s `web` says it: switched on or off, on
 /// which loopback port, and why it doesn't serve although it is on (this
-/// machine isn't the host, the port is taken).
+/// machine isn't the host, the port is taken); while it serves, the secret
+/// path `prefix` `tailscale serve` forwards to (told only to local clients).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebStatus {
     pub on: bool,
     pub port: u16,
     pub error: Option<String>,
+    pub prefix: String,
 }
 
 impl WebStatus {
     pub fn to_json(&self) -> Value {
-        json!({"on": self.on, "port": self.port, "error": self.error})
+        json!({"on": self.on, "port": self.port, "error": self.error, "prefix": self.prefix})
     }
 
     /// A `hosting` message's `web`; `None` from a server without it.
@@ -408,6 +410,7 @@ impl WebStatus {
                 .as_u64()
                 .and_then(|port| u16::try_from(port).ok())?,
             error: web["error"].as_str().map(str::to_string),
+            prefix: web["prefix"].as_str().unwrap_or_default().to_string(),
         })
     }
 }
@@ -1423,6 +1426,7 @@ mod tests {
             on: true,
             port: 47472,
             error: Some("this machine isn't the host".into()),
+            prefix: "ab".repeat(32),
         };
         let hosting = json!({"type": "hosting", "web": status.to_json()});
         assert_eq!(WebStatus::parse(&hosting), Some(status));

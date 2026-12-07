@@ -1758,11 +1758,11 @@ fn rpc_to_a_session_that_is_not_there_fails_after_starting_the_server() {
     assert!(String::from_utf8_lossy(&status.stdout).starts_with("running"));
 }
 
-/// A request to phone access on loopback `port`, as `tailscale serve`
+/// A request to phone access on loopback `port` under `prefix`, as `tailscale serve`
 /// forwards one when `login` is given: its status and JSON body (null when
 /// it isn't JSON).
 fn http(
-    port: u16,
+    (port, prefix): (u16, &str),
     method: &str,
     target: &str,
     login: Option<&str>,
@@ -1779,7 +1779,7 @@ fn http(
         .unwrap_or_default();
     write!(
         socket,
-        "{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{login}\
+        "{method} /{prefix}{target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{login}\
          Content-Length: {}\r\n\r\n{body}",
         body.len()
     )
@@ -1799,7 +1799,7 @@ fn http(
 struct Events(std::io::BufReader<std::net::TcpStream>);
 
 impl Events {
-    fn open(port: u16, target: &str) -> Self {
+    fn open((port, prefix): (u16, &str), target: &str) -> Self {
         use std::io::{BufRead as _, Write as _};
         let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         socket
@@ -1807,7 +1807,7 @@ impl Events {
             .unwrap();
         write!(
             socket,
-            "GET {target} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+            "GET /{prefix}{target} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
         )
         .unwrap();
         let mut reader = std::io::BufReader::new(socket);
@@ -1877,6 +1877,7 @@ fn phone_access_streams_machines_and_sessions_and_drives_them() {
     client.send(&relay::make_host(&[])).unwrap();
     let web = web_of(&client);
     assert_eq!((web.on, web.port, web.error), (true, port, None));
+    let port = (port, web.prefix.as_str());
     let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
     let project = project.to_str().unwrap();
     client.send(&relay::open("o1", project)).unwrap();
@@ -2050,19 +2051,25 @@ fn phone_access_lets_in_only_the_owner_through_tailscale_serve() {
     assert!(started.status.success(), "{started:?}");
     let client = scratch.client();
     client.send(&relay::make_host(&[])).unwrap();
-    assert_eq!(web_of(&client).error, None);
+    let web = web_of(&client);
+    assert_eq!(web.error, None);
+    let phone = (port, web.prefix.as_str());
 
+    // The API without the prefix: nothing there, even for the owner.
+    let owner = Some("me@example.com");
+    let (status, _) = http((port, "api"), "GET", "/browse", owner, None);
+    assert_eq!(status, 404);
     let browse = "/api/browse?machine=this";
-    let (status, refused) = http(port, "GET", browse, Some("user8@example.com"), None);
+    let (status, refused) = http(phone, "GET", browse, Some("user8@example.com"), None);
     assert_eq!(status, 403);
     assert_eq!(
         refused["error"],
         "user8@example.com is not this machine's owner in Tailscale"
     );
-    let (status, _) = http(port, "GET", browse, None, None);
+    let (status, _) = http(phone, "GET", browse, None, None);
     assert_eq!(status, 403);
-    assert_eq!(http(port, "GET", "/", None, None).0, 403);
-    let (status, folder) = http(port, "GET", browse, Some("me@example.com"), None);
+    assert_eq!(http(phone, "GET", "/", None, None).0, 403);
+    let (status, folder) = http(phone, "GET", browse, Some("me@example.com"), None);
     assert_eq!((status, &folder["type"]), (200, &json!("folder")));
 
     // A page elsewhere renamed to loopback is not this machine.
@@ -2070,8 +2077,9 @@ fn phone_access_lets_in_only_the_owner_through_tailscale_serve() {
     let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     write!(
         socket,
-        "GET {browse} HTTP/1.1\r\nHost: evil.example:{port}\r\n\
-         Tailscale-User-Login: me@example.com\r\n\r\n"
+        "GET /{}{browse} HTTP/1.1\r\nHost: evil.example:{port}\r\n\
+         Tailscale-User-Login: me@example.com\r\n\r\n",
+        web.prefix
     )
     .unwrap();
     let mut answer = String::new();
@@ -2096,13 +2104,14 @@ fn phone_access_is_off_while_this_machine_is_not_the_host_and_says_why() {
         on: true,
         port,
         error: Some("this machine isn't the host: make it the host to serve phone access".into()),
+        prefix: String::new(),
     };
     assert_eq!(web_of(&client), off);
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
 
     client.send(&relay::make_host(&[])).unwrap();
-    assert_eq!(web_of(&client).error, None);
-    assert_eq!(http(port, "GET", "/", None, None).0, 200);
+    let prefix = web_of(&client).prefix;
+    assert_eq!(http((port, &prefix), "GET", "/", None, None).0, 200);
 
     // Stepped down: off again, saying why.
     client
@@ -2118,7 +2127,8 @@ fn phone_access_is_off_while_this_machine_is_not_the_host_and_says_why() {
         relay::WebStatus {
             on: false,
             port,
-            error: None
+            error: None,
+            prefix: String::new()
         }
     );
     use std::os::unix::fs::PermissionsExt as _;
@@ -2134,8 +2144,8 @@ fn phone_access_is_off_while_this_machine_is_not_the_host_and_says_why() {
     client.send(&relay::make_host(&[])).unwrap();
     assert!(!web_of(&client).on);
     client.send(&relay::web(Some(true))).unwrap();
-    assert_eq!(web_of(&client).error, None);
-    assert_eq!(http(port, "GET", "/", None, None).0, 200);
+    assert_eq!(web_of(&client).prefix, prefix, "kept across a restart");
+    assert_eq!(http((port, &prefix), "GET", "/", None, None).0, 200);
 }
 
 /// The host follows a machine of its list over SSH as the app reaches it,
@@ -2205,7 +2215,9 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
     client
         .send(&relay::make_host(&[entry("box"), entry("self")]))
         .unwrap();
-    assert_eq!(web_of(&client).error, None);
+    let web = web_of(&client);
+    assert_eq!(web.error, None);
+    let port = (port, web.prefix.as_str());
     let mut events = Events::open(port, "/api/events");
     let machines = loop {
         let machines = events.next_of("machines");
@@ -2269,7 +2281,11 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
         }
     }
     drop(events);
-    drop(client);
-    // The host first, so it doesn't start the other again.
-    assert!(host.command("stop").output().unwrap().status.success());
+    // Phone access off: the hub stops, so a machine stopped stays stopped.
+    client.send(&relay::web(Some(false))).unwrap();
+    assert!(!web_of(&client).on);
+    assert!(other.command("stop").output().unwrap().status.success());
+    std::thread::sleep(Duration::from_secs(3));
+    let status = other.command("status").output().unwrap();
+    assert!(String::from_utf8_lossy(&status.stdout).starts_with("not running"));
 }

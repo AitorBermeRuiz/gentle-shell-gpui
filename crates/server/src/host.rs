@@ -216,7 +216,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
     server.restore();
     server.apply_hosting(None);
     // Its own endpoint listens: the hub reaches this machine there.
-    server.apply_role();
+    server.apply_web(None, None);
     match tailnet {
         Some(bound) => {
             let listening = server.run_tailnet(bound);
@@ -948,24 +948,30 @@ impl Server {
             on: web.switch.enabled,
             port: web.switch.port,
             error: web.error.clone(),
+            prefix: web
+                .running
+                .as_ref()
+                .map(|running| running.prefix.clone())
+                .unwrap_or_default(),
         }
         .to_json();
         message
     }
 
-    /// Keep the hub and phone access as the role says: while host, the hub
-    /// follows the machine list and phone access serves when switched on;
-    /// otherwise neither runs.
-    fn apply_role(&self) {
+    /// Keep the hub as the role and phone access (`on`) say: while host with
+    /// phone access on, it follows the machine list; otherwise it doesn't run,
+    /// so no machine is connected (and its server started again) for a phone
+    /// that can't come. The hub, while it runs.
+    fn apply_role(&self, on: bool) -> Option<Arc<Hub>> {
         let list = self.role.lock().unwrap().list().clone();
         let stale = {
             let mut hub = self.hub.lock().unwrap();
             match hub.as_ref() {
-                Some(hub) if list.host => {
+                Some(hub) if list.host && on => {
                     hub.set_machines(&list.machines);
                     None
                 }
-                None if list.host => {
+                None if list.host && on => {
                     let started =
                         Hub::start(self.paths.clone(), self.instance.clone(), &list.machines);
                     *hub = Some(started);
@@ -977,14 +983,13 @@ impl Server {
         if let Some(hub) = stale {
             hub.stop();
         }
-        self.apply_web(None, None);
+        self.hub.lock().unwrap().clone()
     }
 
     /// Serve the phone as `enabled` and `port` switch it (saved), or as it
     /// is switched, while this machine is the host. Every local client is
     /// told how it stands.
     fn apply_web(&self, enabled: Option<bool>, port: Option<u16>) {
-        let hub = self.hub.lock().unwrap().clone();
         let stopped = {
             let mut web = self.web.lock().unwrap();
             let before = web.switch;
@@ -1001,7 +1006,7 @@ impl Server {
             }
             let port = web.switch.port;
             let serving = web.running.as_ref().map(|running| running.port);
-            match hub {
+            match self.apply_role(web.switch.enabled) {
                 Some(hub) if web.switch.enabled => {
                     if serving == Some(port) {
                         None
@@ -1010,7 +1015,7 @@ impl Server {
                         if let Some(stopped) = stopped {
                             stopped.stop();
                         }
-                        match web::start(port, hub, web.local) {
+                        match web::start(port, hub, web.local, &self.paths.dir) {
                             Ok(running) => {
                                 web.running = Some(running);
                                 web.error = None;
@@ -1078,7 +1083,7 @@ impl Server {
             wire::machine_list(role.list())
         };
         self.tell(&list, |via| via != Via::Paired);
-        self.apply_role();
+        self.apply_web(None, None);
         Ok(None)
     }
 

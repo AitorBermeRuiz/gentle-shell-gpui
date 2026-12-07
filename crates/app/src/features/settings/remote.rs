@@ -583,7 +583,8 @@ impl SettingsView {
         let Some(serving) = web.filter(|web| web.on && web.error.is_none()) else {
             return Some(rows);
         };
-        let command = format!("tailscale serve --bg {}", serving.port);
+        let (port, prefix) = (serving.port, &serving.prefix);
+        let command = format!("tailscale serve --bg http://127.0.0.1:{port}/{prefix}");
         let copied = language::text(cx, "session.view.copied");
         Some(
             rows.child(
