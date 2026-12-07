@@ -8,8 +8,10 @@ import {
   groupOf,
   joinPath,
   parentPath,
+  renderItem,
   routeParts,
   testSummary,
+  toolLine,
   toolResult,
   transcriptModel,
 } from '../app.js';
@@ -169,4 +171,100 @@ test('only the lists scroll: the page stays put and the keyboard resizes the lay
     assert.match(rule(list), /overflow-y: auto/, list);
     assert.match(rule(list), /overscroll-behavior: contain/, list);
   }
+});
+
+test('toolLine gives each tool call one short line: name, subject and result', () => {
+  const lines = (n) => Array.from({ length: n }, (_, i) => `line ${i}`).join('\n');
+  assert.deepEqual(
+    toolLine({ kind: 'tool', name: 'write', status: 'done', output: 'ok', args: { path: '/Users/me/work/odd/tasks/path-consent-reads-and-children.md', content: lines(24) } }),
+    { name: 'Write', subject: 'path-consent-reads-and-children.md', result: { text: 'Wrote 24 lines' } },
+  );
+  assert.deepEqual(
+    toolLine({ kind: 'tool', name: 'read', status: 'done', output: 'a\nb', args: { path: 'C:\\src\\main.rs' } }),
+    { name: 'Read', subject: 'main.rs', result: { text: 'Read 2 lines' } },
+  );
+  assert.deepEqual(
+    toolLine({ kind: 'tool', name: 'bash', status: 'failed', output: 'boom\nexited with code 1', args: { command: '  cargo test -p gentle-shell-server\n&& echo done' } }),
+    { name: 'Bash', subject: 'cargo test -p gentle-shell-server', result: { text: 'Exit code 1', tone: 'bad' } },
+  );
+  const prompt = 'Spec: odd/tasks/remote-server-stack-help.md, T39\nRead the document until `## Log`';
+  const started = 'Started gentle-ai-worker in the background as task t_1.\nUse subagent_wait.';
+  assert.deepEqual(
+    toolLine({ kind: 'tool', name: 'subagent_run', status: 'done', output: started, args: { agent: 'gentle-ai-worker', label: 'Phone tool rows', prompt } }),
+    { name: 'Subagent run', subject: 'Phone tool rows', result: { text: 'Started gentle-ai-worker in the background as task t_1.' } },
+  );
+  assert.deepEqual(
+    toolLine({ kind: 'tool', name: 'subagent_run', status: 'running', output: '', args: { agent: 'gentle-ai-worker', prompt } }).subject,
+    'Spec: odd/tasks/remote-server-stack-help.md, T39',
+  );
+  assert.deepEqual(toolLine({ kind: 'tool', name: 'todo', status: 'running', args: { action: 'write' } }).result, { text: 'Running…' });
+});
+
+// Just enough of a DOM for renderItem: elements, text, attributes and clicks.
+class FakeNode {
+  get textContent() { return this.data ?? this.childNodes.map((n) => n.textContent).join(''); }
+}
+class FakeText extends FakeNode {
+  constructor(data) { super(); this.data = data; }
+}
+class FakeElement extends FakeNode {
+  constructor(tag) { super(); Object.assign(this, { tagName: tag.toUpperCase(), attrs: new Map(), childNodes: [], listeners: {}, className: '' }); }
+  setAttribute(name, value) { this.attrs.set(name, String(value)); }
+  getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null; }
+  removeAttribute(name) { this.attrs.delete(name); }
+  hasAttribute(name) { return this.attrs.has(name); }
+  get hidden() { return this.attrs.has('hidden'); }
+  set hidden(on) { if (on) this.attrs.set('hidden', ''); else this.attrs.delete('hidden'); }
+  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+  click() { for (const fn of this.listeners.click || []) fn({ type: 'click', currentTarget: this }); }
+  append(...nodes) { this.childNodes.push(...nodes.map((n) => (n instanceof FakeNode ? n : new FakeText(String(n))))); }
+  replaceChildren(...nodes) { this.childNodes = []; this.append(...nodes); }
+}
+const all = (el) => [el, ...(el.childNodes || []).flatMap(all)];
+const byTag = (el, tag) => all(el).filter((n) => n.tagName === tag);
+const fakeDom = () => {
+  globalThis.Node = FakeNode;
+  globalThis.document = { createElement: (t) => new FakeElement(t), createElementNS: (_, t) => new FakeElement(t) };
+};
+
+test('a tool call renders collapsed as one button, and a tap expands it until tapped again', (t) => {
+  fakeDom();
+  t.after(() => { delete globalThis.document; delete globalThis.Node; });
+  const expanded = new Set();
+  const item = { kind: 'tool', id: 'w1', name: 'write', status: 'running', output: '', args: { path: '/a/b/notes.md', content: 'one\ntwo' } };
+  const row = renderItem(item, expanded);
+  const [button] = byTag(row, 'BUTTON');
+  assert.ok(button, 'the line is a button');
+  assert.equal(button.getAttribute('type'), 'button');
+  assert.equal(button.getAttribute('aria-expanded'), 'false');
+  assert.match(button.textContent, /Write.*notes\.md.*Running…/);
+  const region = all(row).find((n) => n.getAttribute?.('id') === button.getAttribute('aria-controls'));
+  assert.ok(region, 'aria-controls names the detail region');
+  assert.equal(byTag(row, 'PRE').length, 0, 'collapsed: no arguments or output shown');
+
+  button.click();
+  assert.equal(button.getAttribute('aria-expanded'), 'true');
+  assert.ok(expanded.has('w1'));
+  assert.match(byTag(row, 'PRE').map((p) => p.textContent).join('\n'), /\/a\/b\/notes\.md/);
+
+  // A stream update re-renders the call: it stays open and shows the new output.
+  Object.assign(item, { status: 'done', output: 'wrote it\nall' });
+  const again = renderItem(item, expanded);
+  const [button2] = byTag(again, 'BUTTON');
+  assert.equal(button2.getAttribute('aria-expanded'), 'true');
+  assert.match(button2.textContent, /Wrote 2 lines/);
+  assert.match(byTag(again, 'PRE').map((p) => p.textContent).join('\n'), /wrote it\nall/);
+
+  button2.click();
+  assert.equal(button2.getAttribute('aria-expanded'), 'false');
+  assert.equal(expanded.has('w1'), false);
+  assert.equal(byTag(again, 'PRE').length, 0);
+});
+
+test('an expanded tool shows its output in its own contained scroll', () => {
+  assert.match(rule('.tool-detail'), /max-height:/);
+  assert.match(rule('.tool-detail'), /overflow-y: auto/);
+  assert.match(rule('.tool-detail'), /overscroll-behavior: contain/);
+  assert.match(rule('.tool-line'), /font: [^;]*var\(--ui\)/);
+  assert.match(rule('.tool-line'), /text-overflow: ellipsis|overflow: hidden/);
 });

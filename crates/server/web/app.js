@@ -468,7 +468,7 @@ const TOOL_TITLES = { bash: 'Bash', edit: 'Edit', write: 'Write', read: 'Read', 
 const TOOL_VERBS = { bash: 'Running', edit: 'Editing', write: 'Writing', read: 'Reading', grep: 'Searching', find: 'Finding', ls: 'Listing' };
 const DIALOGS = new Set(['confirm', 'select', 'input', 'editor']);
 const AGENT_WAKE = '[System-generated Gentle Agents notification, not written by the user]';
-const DIFF_SHOWN = 12;
+const PATH_TOOLS = new Set(['edit', 'write', 'read', 'ls']);
 const OUTPUT_LINES = 400;
 const GONE_AFTER = 3; // refused session streams before asking whether it still exists
 
@@ -488,6 +488,28 @@ function toolSubject(name, args) {
     case 'todo': return pick('action');
     default: return firstLine(pick('path', 'command', 'query', 'url', 'pattern', 'prompt', 'task'));
   }
+}
+
+// A tool call's one quiet line, like the desktop app's collapsed tool rows:
+// the file name of a path, a command's or prompt's first line, a subagent's
+// label.
+export function toolLine(item) {
+  const result = toolResult(item);
+  if (item.kind === 'shell') return { name: 'Shell', subject: firstLine(item.command), result };
+  const a = item.args || {};
+  const line = (v) => (typeof v === 'string' ? firstLine(v) : '');
+  const subject = PATH_TOOLS.has(item.name) ? basename(toolSubject(item.name, a))
+    : item.name === 'subagent_run' ? line(a.label) || line(a.prompt) || line(a.task) || line(a.agent)
+      : toolSubject(item.name, a);
+  return { name: toolTitle(item.name), subject, result };
+}
+
+function argsText(item) {
+  if (item.kind === 'shell') return item.command;
+  return Object.entries(item.args || {}).map(([k, v]) => {
+    const text = typeof v === 'string' ? v : JSON.stringify(v, null, 2);
+    return text.includes('\n') ? `${k}:\n${text}` : `${k}: ${text}`;
+  }).join('\n');
 }
 
 function textOf(content) {
@@ -574,16 +596,54 @@ function diffList(rows, label) {
     rows.map((r) => h('li', { class: r.kind }, h('span', { class: 'ln' }, r.num), h('span', { class: 'sg' }, r.sign), h('span', {}, r.text))));
 }
 
-function outputDetails(output) {
+function outputBlock(output) {
+  if (!output || !output.trim()) return null;
   let lines = output.replace(/\n+$/, '').split('\n');
-  if (!output.trim()) return null;
   const total = lines.length;
   let note = null;
   if (total > OUTPUT_LINES) {
     lines = lines.slice(-OUTPUT_LINES);
     note = h('p', { class: 'line' }, `Showing the last ${OUTPUT_LINES} of ${total.toLocaleString()} lines`);
   }
-  return h('details', { class: 'out' }, h('summary', {}, `Output · ${plural(total, 'line')}`), note, h('pre', {}, lines.join('\n')));
+  return [note, h('pre', { 'aria-label': 'Output' }, lines.join('\n'))];
+}
+
+// The full arguments and output of an expanded tool call.
+function toolDetail(item) {
+  const diff = item.name === 'edit' && typeof item.details?.diff === 'string' ? diffRows(item.details.diff) : null;
+  const input = argsText(item);
+  return [
+    input ? h('pre', { class: 'in', 'aria-label': 'Arguments' }, input) : null,
+    diff ? diffList(diff, 'Diff') : outputBlock(item.output),
+  ].flat().filter(Boolean);
+}
+
+// Collapsed to one line; a tap shows the arguments and output until tapped
+// again. `expanded` holds the open calls' ids, so re-renders keep them open.
+function toolRow(item, expanded) {
+  const { name, subject, result } = toolLine(item);
+  const key = item.id;
+  const detail = h('div', { class: 'tool-detail', id: `tool-${key}` });
+  const button = h('button', {
+    class: 'tool-line', type: 'button', 'aria-expanded': 'false', 'aria-controls': `tool-${key}`,
+    onclick: () => show(!expanded.has(key)),
+  },
+  h('span', { class: 'b', 'aria-hidden': 'true' }, '●'),
+  h('span', { class: 'name' }, name),
+  subject ? h('span', { class: 'arg' }, subject) : null,
+  h('span', { class: `res ${result.tone || ''}`.trim() }, result.text),
+  h('span', { class: 'sr' }, `, ${item.status}`),
+  icon('chev', 'tw'));
+  function show(open) {
+    if (open) expanded.add(key);
+    else expanded.delete(key);
+    button.setAttribute('aria-expanded', String(open));
+    detail.hidden = !open;
+    detail.replaceChildren(...(open ? toolDetail(item) : []));
+  }
+  const row = h('div', { class: `tool ${item.status}` }, button, detail);
+  show(expanded.has(key));
+  return row;
 }
 
 // Paragraphs, fenced code, `code` and **bold**; everything else as typed.
@@ -615,7 +675,7 @@ function inline(text) {
   return out;
 }
 
-function renderItem(item) {
+export function renderItem(item, expanded = new Set()) {
   switch (item.kind) {
     case 'user':
       return h('div', { class: 'prompt' }, h('span', {}, item.text));
@@ -627,21 +687,8 @@ function renderItem(item) {
         item.error ? h('p', { class: 'fail' }, item.error) : null));
     }
     case 'tool':
-    case 'shell': {
-      const result = toolResult(item);
-      const name = item.kind === 'shell' ? 'Shell' : toolTitle(item.name);
-      const subject = item.kind === 'shell' ? firstLine(item.command) : toolSubject(item.name, item.args);
-      const diff = item.name === 'edit' && typeof item.details?.diff === 'string' ? diffRows(item.details.diff) : null;
-      return h('div', { class: `tool ${item.status}` },
-        h('span', { class: 'b', 'aria-hidden': 'true' }, '●'),
-        h('span', { class: 'head' }, h('span', { class: 'name' }, name), subject ? h('span', { class: 'arg' }, `(${subject})`) : null, h('span', { class: 'sr' }, `, ${item.status}`)),
-        h('span', { class: 'res' }, result.tone ? h('span', { class: result.tone }, result.text) : result.text),
-        diff ? diffList(diff.slice(0, DIFF_SHOWN), 'Diff') : null,
-        diff && diff.length > DIFF_SHOWN
-          ? h('details', { class: 'out' }, h('summary', {}, `${plural(diff.length - DIFF_SHOWN, 'more line')}`), diffList(diff.slice(DIFF_SHOWN), 'Rest of the diff'))
-          : null,
-        !diff && item.status !== 'running' && item.output && item.output.trim().includes('\n') ? outputDetails(item.output) : null);
-    }
+    case 'shell':
+      return toolRow(item, expanded);
     case 'custom':
       return h('div', { class: 'say aside' }, h('div', {}, richText(item.text)));
     case 'notice':
@@ -764,7 +811,8 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
           break;
         }
         case 'bashExecution':
-          push({ kind: 'shell', command: m.command || '', output: m.output || '', exitCode: m.exitCode ?? null, status: m.exitCode ? 'failed' : 'done' });
+          // Its place in the history names it, the same in every snapshot.
+          push({ kind: 'shell', id: `shell-${c.items.length}`, command: m.command || '', output: m.output || '', exitCode: m.exitCode ?? null, status: m.exitCode ? 'failed' : 'done' });
           break;
         case 'custom':
           if (m.display !== false && textOf(m.content).trim()) push({ kind: 'custom', text: textOf(m.content) });
@@ -946,6 +994,7 @@ function conversation(machineId, sessionId) {
     asked: null, // the questions as last drawn
     stick: true, // the transcript follows its end until the reader scrolls up
   });
+  const expanded = new Set(); // the tool calls the reader opened, by id
 
   const title = h('h1', { tabindex: '-1' });
   const where = h('p', { class: 'where' });
@@ -1008,17 +1057,14 @@ function conversation(machineId, sessionId) {
     if (c.reset) {
       c.stick = true;
       tx.replaceChildren();
-      for (const item of c.items) tx.append((item.el = renderItem(item)));
+      for (const item of c.items) tx.append((item.el = renderItem(item, expanded)));
       if (c.loaded && !c.items.length) tx.append(h('p', { class: 'line first' }, 'No messages yet. Write the first one below.'));
       c.reset = false;
     } else {
       tx.querySelector(':scope > .line.first')?.remove();
       for (const item of c.dirty) {
-        const node = renderItem(item);
+        const node = renderItem(item, expanded);
         if (item.el?.isConnected) {
-          // Keep an expanded output open across a re-render.
-          const open = item.el.querySelector('details[open]');
-          if (open) node.querySelector('details')?.setAttribute('open', '');
           item.el.replaceWith(node);
         } else {
           tx.append(node);

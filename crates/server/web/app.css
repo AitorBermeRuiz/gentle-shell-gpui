@@ -211,22 +211,27 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .say > div { display: grid; gap: var(--gap); min-width: 0 }
 .say p { white-space: pre-wrap; overflow-wrap: anywhere }
 .say code { background: var(--well); border-radius: var(--small-radius); padding: 0 4px; font-size: .9em; overflow-wrap: anywhere }
-.say pre, .out pre { margin: 0; padding: var(--gap); border-radius: var(--small-radius); background: var(--well); font: var(--meta-size)/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere }
+.say pre { margin: 0; padding: var(--gap); border-radius: var(--small-radius); background: var(--well); font: var(--meta-size)/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere }
 .say .fail { color: var(--error); font-size: var(--tab-size) }
-.tool { display: grid; grid-template-columns: 1em minmax(0, 1fr); column-gap: var(--gap); font: var(--tab-size)/1.55 var(--mono) }
-.tool .b { color: var(--success) }
+/* A tool call: one quiet line; a tap opens its arguments and output. */
+.tool { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0 }
+.tool-line { display: flex; align-items: center; gap: var(--gap); width: 100%; min-width: 0; min-height: 36px; padding: 0 var(--gutter) 0 0; border-radius: var(--row-radius); font: var(--tab-size)/1.4 var(--ui); color: var(--muted); white-space: nowrap; overflow: hidden }
+.tool-line:hover { background: var(--hover) }
+.tool-line .b { width: 1em; flex: none; text-align: center; font-size: .7em; color: var(--success) }
 .tool.running .b { color: var(--petal); animation: breathe 1.8s ease-in-out infinite }
 .tool.failed .b { color: var(--error) }
-.tool .head { min-width: 0; overflow-wrap: anywhere }
-.tool .name { font-weight: 700 }
-.tool .arg { color: var(--muted) }
-.tool .res { grid-column: 2; color: var(--muted); overflow-wrap: anywhere }
-.tool .res::before { content: "⎿ "; color: var(--muted) }
-.tool .res .ok { color: var(--success) }
-.tool .res .bad { color: var(--error) }
-.tool > details, .tool > .diff { grid-column: 2 }
-.out summary { cursor: pointer; color: var(--muted); font-size: var(--meta-size); min-height: 32px; display: flex; align-items: center; list-style-position: inside }
-.out summary:hover { color: var(--fg) }
+.tool-line .name { flex: none; color: var(--fg); font-weight: 600 }
+.tool-line .arg, .tool-line .res { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.tool-line .arg { flex: 0 1 auto }
+.tool-line .res { flex: none; margin-left: auto; max-width: 40%; font-size: var(--meta-size) }
+.tool-line .res.ok { color: var(--success) }
+.tool-line .res.bad { color: var(--error) }
+.tool.running .res { font-style: italic }
+.tool-line .tw { flex: none; width: .8rem; height: .8rem; transition: transform .15s ease-out }
+.tool-line[aria-expanded=true] .tw { transform: rotate(90deg) }
+.tool-detail { display: grid; gap: var(--gutter); margin: var(--gutter) 0 0 calc(1em + var(--gap)); max-height: 50dvh; overflow-y: auto; overscroll-behavior: contain; border-radius: var(--small-radius) }
+.tool-detail pre { margin: 0; padding: var(--gap); border-radius: var(--small-radius); background: var(--well); font: var(--meta-size)/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere }
+.tool-detail pre.in { color: var(--muted) }
 .diff { margin: 4px 0 0; padding: 4px 0; border-radius: var(--small-radius); background: var(--well); font: var(--meta-size)/1.6 var(--mono) }
 .diff li { display: grid; grid-template-columns: 2.6em 1.2em minmax(0, 1fr); padding-right: var(--gap); white-space: pre-wrap; overflow-wrap: anywhere }
 .diff .ln { color: var(--muted); text-align: right; padding-right: 6px; font-variant-numeric: tabular-nums }
