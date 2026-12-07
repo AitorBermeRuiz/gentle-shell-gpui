@@ -17,7 +17,7 @@ use gentle_core::git::commit::{CommitButton, Submit};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -135,6 +135,8 @@ enum Line {
         /// Under a folder row in the by-folder view.
         nested: bool,
     },
+    /// The quiet line under an empty Staged group.
+    Hint,
 }
 
 pub struct ChangesView {
@@ -433,6 +435,11 @@ impl ChangesView {
                     folded,
                 });
                 if folded {
+                    continue;
+                }
+                // An empty Staged keeps its place and says how to fill it.
+                if entries.is_empty() {
+                    lines.push(Line::Hint);
                     continue;
                 }
                 if !self.tree_mode {
@@ -901,84 +908,74 @@ impl ChangesView {
 
     // ── Rendering ───────────────────────────────────────────────────────────
 
-    /// The list's quiet toolbar: where the changes are (another worktree, or
-    /// the repository the root is nested in), then the list / by-folder
-    /// switch and Stash. `None` when there is nothing to say or act on.
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let has_changes = self.change_count() > 0;
-        let location = self.location(cx);
-        if !has_changes && location.is_none() {
-            return None;
-        }
+    /// Where the changes are, over the list: another worktree the focused
+    /// tab works in, or the repository the root is nested in.
+    fn render_location(&self, cx: &App) -> Option<Stateful<Div>> {
+        let line = self.location(cx)?;
+        // The tail (the repository's or worktree's own name) is what a
+        // narrow sidebar cuts, so the tooltip carries the whole line.
+        let tip = line.clone();
+        Some(
+            div()
+                .id("changes-repository")
+                .flex_none()
+                .px_3()
+                .pb_1()
+                .truncate()
+                .text_size(rems(11. / 16.))
+                .text_color(ui::muted())
+                .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
+                .child(line),
+        )
+    }
+
+    /// The list's own tools, on the first header's line: the list /
+    /// by-folder switch and Stash.
+    fn render_list_tools(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let tree = self.tree_mode;
         let (view_icon, view_tip) = if tree {
             (IconName::List, "files.changes.view_list")
         } else {
             (IconName::ListTree, "files.changes.group_by_folder")
         };
-        Some(
-            h_flex()
-                .flex_none()
-                .h(rems(28. / 16.))
-                .pl_3()
-                .pr(rems(10. / 16.))
-                .gap_0p5()
-                .child(match location {
-                    // The tail (the repository's or worktree's own name) is
-                    // what a narrow sidebar cuts, so the tooltip carries the
-                    // whole line.
-                    Some(line) => {
-                        let tip = line.clone();
-                        div()
-                            .id("changes-repository")
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(rems(11. / 16.))
-                            .text_color(ui::muted())
-                            .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
-                            .child(line)
-                            .into_any_element()
-                    }
-                    None => div().flex_1().into_any_element(),
-                })
-                .when(has_changes, |d| {
-                    d.child(
-                        ActionButton::new("changes-view-mode")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(view_icon))
-                            .tooltip(language::text(cx, view_tip))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.tree_mode = !tree;
-                                if let Some(path) = themes::store_path()
-                                    && let Err(err) = write_group_by_folder(&path, !tree)
-                                {
-                                    eprintln!(
-                                        "gentle-shell-gpui: could not save the Changes view: {err}"
-                                    );
-                                }
-                                this.relayout();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        ActionButton::new("changes-stash")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Archive))
-                            .tooltip(language::text(cx, "files.changes.stash_title"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_stash(window, cx)),
-                            ),
-                    )
-                }),
-        )
+        h_flex()
+            .id("changes-list-tools")
+            .flex_none()
+            .gap(px(2.))
+            // A tool must not also fold the group.
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                ActionButton::new("changes-view-mode")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(view_icon))
+                    .tooltip(language::text(cx, view_tip))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tree_mode = !tree;
+                        if let Some(path) = themes::store_path()
+                            && let Err(err) = write_group_by_folder(&path, !tree)
+                        {
+                            eprintln!("gentle-shell-gpui: could not save the Changes view: {err}");
+                        }
+                        this.relayout();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                ActionButton::new("changes-stash")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Archive))
+                    .tooltip(language::text(cx, "files.changes.stash_title"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_stash(window, cx))),
+            )
     }
 
     /// A group's header, like the Branches tab's: the chevron, name and
     /// count fold it; Stage all or Unstage all shows on hover, lined up
-    /// with the rows' own stage buttons.
+    /// with the rows' own stage buttons. Staged always comes first and
+    /// carries the list's tools at its end, so its hover action sits just
+    /// left of them; empty, it stays quiet with nothing to act on.
     fn render_section_header(
         &self,
         group: ChangeGroup,
@@ -1006,6 +1003,8 @@ impl ChangesView {
                 IconName::Plus,
             ),
         };
+        let empty = count == 0;
+        let tools = group == ChangeGroup::Staged;
         h_flex()
             .id(SharedString::from(format!("{id}-fold")))
             .group(HEADER_GROUP)
@@ -1030,7 +1029,7 @@ impl ChangesView {
                     .flex_none()
                     .text_size(rems(12.5 / 16.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ui::muted())
+                    .text_color(if empty { ui::faint() } else { ui::muted() })
                     .child(language::text(cx, label)),
             )
             .child(
@@ -1041,26 +1040,34 @@ impl ChangesView {
                     .text_color(ui::faint())
                     .child(count.to_string()),
             )
-            .child(
-                div()
-                    .id(SharedString::from(format!("{id}-wrap")))
-                    .flex_none()
-                    .opacity(0.)
-                    .group_hover(HEADER_GROUP, |s| s.opacity(1.))
-                    // Staging must not also fold the group.
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        ActionButton::new(id)
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(icon))
-                            .tooltip(language::text(cx, action))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.stage_group(group, cx)),
-                            ),
-                    ),
-            )
-            .child(div().flex_none().w(rems(STATUS_COLUMN / 16.)))
+            .when(!empty, |d| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("{id}-wrap")))
+                        .flex_none()
+                        .opacity(0.)
+                        .group_hover(HEADER_GROUP, |s| s.opacity(1.))
+                        // Staging must not also fold the group.
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            ActionButton::new(id)
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(icon))
+                                .tooltip(language::text(cx, action))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.stage_group(group, cx)),
+                                ),
+                        ),
+                )
+            })
+            .map(|d| {
+                if tools {
+                    d.child(self.render_list_tools(cx))
+                } else {
+                    d.child(div().flex_none().w(rems(STATUS_COLUMN / 16.)))
+                }
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(group, cx)))
             .into_any_element()
     }
@@ -1115,6 +1122,17 @@ impl ChangesView {
                 }
                 None => div().h(rems(ROW_HEIGHT / 16.)).into_any_element(),
             },
+            // Lined up with the files' names.
+            Line::Hint => div()
+                .h(rems(ROW_HEIGHT / 16.))
+                .pl(rems(28. / 16.))
+                .flex()
+                .items_center()
+                .truncate()
+                .text_size(rems(11.5 / 16.))
+                .text_color(ui::faint())
+                .child(language::text(cx, "files.changes.nothing_staged_why"))
+                .into_any_element(),
         };
         div().w_full().px_1p5().child(row).into_any_element()
     }
@@ -1437,24 +1455,39 @@ impl ChangesView {
             Some(Some(repo)) => repo,
         };
         if repo.tree.entries.is_empty() {
-            let clean = empty_state(
+            // Nothing to commit: the commit box steps aside, and Amend (once
+            // there is a commit to amend) brings it back with the last
+            // message.
+            let amend = (!self.amend && repo.tree.branch.oid.is_some()).then(|| {
+                ActionButton::new("changes-amend-last")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::GitCommitHorizontal))
+                    .label(language::text(cx, "files.changes.amend_last"))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_amend(window, cx)))
+            });
+            let stashes = (self.offers_stashes && repo.stashes > 0).then(|| {
+                ActionButton::new("changes-show-stashes")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Archive))
+                    .label(language::text(cx, "files.changes.show_stashes"))
+                    .tooltip(language::text(cx, "files.changes.show_stashes_why"))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesEvent::ShowStashes)))
+            });
+            return empty_state(
                 IconName::CircleCheck,
                 language::text(cx, "files.changes.clean"),
-            );
-            if !self.offers_stashes || repo.stashes == 0 {
-                return clean.into_any_element();
-            }
-            return clean
-                .child(
-                    ActionButton::new("changes-show-stashes")
-                        .outline()
-                        .small()
-                        .icon(Icon::new(IconName::Archive))
-                        .label(language::text(cx, "files.changes.show_stashes"))
-                        .tooltip(language::text(cx, "files.changes.show_stashes_why"))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesEvent::ShowStashes))),
-                )
-                .into_any_element();
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap_1()
+                    .children(stashes)
+                    .children(amend),
+            )
+            .into_any_element();
         }
         div()
             .relative()
@@ -1480,16 +1513,43 @@ impl ChangesView {
             .into_any_element()
     }
 
-    /// The commit box, merged into the panel: one field holding the summary
-    /// (with the sparkles that write it) and the optional description, then
-    /// the commit button. The button always commits; when it can't, its
-    /// label says why. Its menu keeps push, amend and writing the message.
+    /// The commit box shows while there is something to commit, while
+    /// amending (which may only rewrite the message) and while a commit runs.
+    fn shows_commit(&self) -> bool {
+        matches!(self.repo, Some(Some(_)))
+            && (self.change_count() > 0 || self.amend || self.busy.is_some())
+    }
+
+    /// Git's last complaint, under the commit box (or alone, when the box
+    /// is put away).
+    fn render_error(&self) -> Option<Stateful<Div>> {
+        let error = self.error.clone()?;
+        Some(
+            div()
+                .id("changes-error")
+                .flex_none()
+                .max_h(rems(96. / 16.))
+                .overflow_y_scroll()
+                .mx_2()
+                .mb_1p5()
+                .px_1()
+                .text_size(rems(11.5 / 16.))
+                .text_color(ui::danger())
+                .child(error),
+        )
+    }
+
+    /// The commit box, on top: one field, like the app's search wells (the
+    /// summary, with the sparkles that write it, over a description that
+    /// starts as one line and grows), then the commit button at the same
+    /// width and radius. The button always commits; when it can't, it is a
+    /// plain label saying why. Its menu keeps push, amend and writing the
+    /// message.
     fn render_commit(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let ready = matches!(self.repo, Some(Some(_)));
         let (_, staged) = self.counts();
         let button = self.commit_button(cx);
         let working = self.busy.is_some() || self.generating;
-        let acts = ready && !working && button.enabled();
+        let acts = !working && button.enabled();
         let focused = self.summary.read(cx).focus_handle(cx).is_focused(window)
             || self
                 .description
@@ -1533,11 +1593,92 @@ impl ChangesView {
             CommitButton::NothingStaged => language::text(cx, "files.changes.nothing_staged_why"),
             CommitButton::NothingToCommit => language::text(cx, "files.changes.clean"),
         };
-        // A commit that can't happen yet stands back on the panel's own
-        // surface instead of the accent; it reads, but it doesn't call.
-        let filled = acts || working;
         let weak = cx.entity().downgrade();
         let amend = self.amend;
+        let menu = move |menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
+            let on = |action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                let weak = weak.clone();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    let _ = weak.update(cx, |this, cx| action(this, window, cx));
+                }
+            };
+            menu.item(
+                PopupMenuItem::new(language::text(cx, "files.changes.commit"))
+                    .icon(Icon::new(IconName::GitCommitHorizontal))
+                    .disabled(!button.enabled())
+                    .on_click(on(|this, window, cx| this.commit(false, window, cx))),
+            )
+            .item(
+                PopupMenuItem::new(language::text(cx, "files.changes.commit_push"))
+                    .icon(Icon::new(IconName::Upload))
+                    .disabled(!button.enabled())
+                    .on_click(on(|this, window, cx| this.commit(true, window, cx))),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new(language::text(cx, "files.changes.amend_last"))
+                    .checked(amend)
+                    .on_click(on(Self::toggle_amend)),
+            )
+            .item(
+                PopupMenuItem::new(language::text(cx, "files.changes.generate_message"))
+                    .icon(Icon::new(IconName::Sparkles))
+                    .disabled(staged == 0)
+                    .on_click(on(Self::generate)),
+            )
+        };
+        let caret = ActionButton::new("changes-commit")
+            .small()
+            .disabled(working)
+            .icon(Icon::new(IconName::ChevronDown))
+            .tooltip(language::text(cx, "files.changes.more_commit"));
+        let commit = if acts || working {
+            // The accent split button: the commit, and its menu.
+            h_flex()
+                .w_full()
+                .gap(px(1.))
+                .child(
+                    ActionButton::new("changes-commit-main")
+                        .primary()
+                        .small()
+                        .flex_1()
+                        .min_w_0()
+                        .rounded_r_none()
+                        .label(label)
+                        .loading(working)
+                        .disabled(!acts)
+                        .tooltip(tip)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.commit(false, window, cx)),
+                        ),
+                )
+                .child(caret.primary().rounded_l_none().dropdown_menu(menu))
+        } else {
+            // Waiting: one quiet surface with the reason, the menu's caret
+            // inside it.
+            h_flex()
+                .w_full()
+                .h(rems(28. / 16.))
+                .pr(px(3.))
+                .rounded_lg()
+                .bg(ui::surface())
+                .child(
+                    div()
+                        .id("changes-commit-main")
+                        .flex_1()
+                        .min_w_0()
+                        .pl(rems(25. / 16.))
+                        .flex()
+                        .justify_center()
+                        .truncate()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ui::faint())
+                        .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
+                        .child(label),
+                )
+                .child(caret.ghost().xsmall().dropdown_menu(menu))
+        };
         v_flex()
             .flex_none()
             .mx_2()
@@ -1547,16 +1688,18 @@ impl ChangesView {
             .child(
                 v_flex()
                     .w_full()
-                    .pl_2p5()
-                    .pr_1()
+                    .pl_1()
+                    .pr(px(3.))
                     .py_1()
                     .rounded_lg()
                     .bg(ui::well())
+                    // No frame at rest, as the search wells; the accent
+                    // only while typing in it.
                     .border_1()
                     .border_color(if focused {
-                        ui::petal().opacity(0.45)
+                        ui::accent().opacity(0.5)
                     } else {
-                        ui::input()
+                        gpui_kit::transparent_black()
                     })
                     .child(
                         h_flex()
@@ -1574,7 +1717,7 @@ impl ChangesView {
                                     .xsmall()
                                     .icon(Icon::new(IconName::Sparkles))
                                     .loading(self.generating)
-                                    .disabled(!ready || working || staged == 0)
+                                    .disabled(working || staged == 0)
                                     .tooltip(language::text(cx, "files.changes.write_message_why"))
                                     .on_click(
                                         cx.listener(|this, _, window, cx| {
@@ -1585,101 +1728,12 @@ impl ChangesView {
                     )
                     .child(
                         div()
-                            .pr_1p5()
                             .text_size(rems(12.5 / 16.))
                             .text_color(ui::muted())
-                            .child(Textarea::new(&self.description).appearance(false)),
+                            .child(Textarea::new(&self.description).appearance(false).small()),
                     ),
             )
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap(px(1.))
-                    .child(
-                        ActionButton::new("changes-commit-main")
-                            .map(|b| if filled { b.primary() } else { b.secondary() })
-                            .small()
-                            .flex_1()
-                            .min_w_0()
-                            .rounded_r_none()
-                            .label(label)
-                            .loading(working)
-                            .disabled(!acts)
-                            // Readable while it waits: the surface already
-                            // tells it apart from the accent.
-                            .when(!filled, |b| b.opacity(0.85).text_color(ui::muted()))
-                            .tooltip(tip)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.commit(false, window, cx)),
-                            ),
-                    )
-                    .child(
-                        ActionButton::new("changes-commit")
-                            .map(|b| if filled { b.primary() } else { b.secondary() })
-                            .small()
-                            .rounded_l_none()
-                            .disabled(!ready || working)
-                            .icon(Icon::new(IconName::ChevronDown))
-                            .tooltip(language::text(cx, "files.changes.more_commit"))
-                            .dropdown_menu(move |menu, _, cx| {
-                                let on =
-                                    |action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-                                        let weak = weak.clone();
-                                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                                            let _ = weak
-                                                .update(cx, |this, cx| action(this, window, cx));
-                                        }
-                                    };
-                                menu.item(
-                                    PopupMenuItem::new(language::text(cx, "files.changes.commit"))
-                                        .icon(Icon::new(IconName::GitCommitHorizontal))
-                                        .disabled(!button.enabled())
-                                        .on_click(on(|this, window, cx| {
-                                            this.commit(false, window, cx)
-                                        })),
-                                )
-                                .item(
-                                    PopupMenuItem::new(language::text(
-                                        cx,
-                                        "files.changes.commit_push",
-                                    ))
-                                    .icon(Icon::new(IconName::Upload))
-                                    .disabled(!button.enabled())
-                                    .on_click(on(|this, window, cx| this.commit(true, window, cx))),
-                                )
-                                .separator()
-                                .item(
-                                    PopupMenuItem::new(language::text(
-                                        cx,
-                                        "files.changes.amend_last",
-                                    ))
-                                    .checked(amend)
-                                    .on_click(on(Self::toggle_amend)),
-                                )
-                                .item(
-                                    PopupMenuItem::new(language::text(
-                                        cx,
-                                        "files.changes.generate_message",
-                                    ))
-                                    .icon(Icon::new(IconName::Sparkles))
-                                    .disabled(staged == 0)
-                                    .on_click(on(Self::generate)),
-                                )
-                            }),
-                    ),
-            )
-            .when_some(self.error.clone(), |d, error| {
-                d.child(
-                    div()
-                        .id("changes-error")
-                        .max_h(rems(96. / 16.))
-                        .overflow_y_scroll()
-                        .px_1()
-                        .text_size(rems(11.5 / 16.))
-                        .text_color(ui::danger())
-                        .child(error),
-                )
-            })
+            .child(commit)
     }
 }
 
@@ -1704,10 +1758,11 @@ impl Render for ChangesView {
             .on_action(cx.listener(Self::toggle_selected))
             .on_action(cx.listener(Self::stage_selected))
             .on_action(cx.listener(Self::unstage_selected))
-            .when(matches!(self.repo, Some(Some(_))), |d| {
+            .when(self.shows_commit(), |d| {
                 d.child(self.render_commit(window, cx))
             })
-            .children(self.render_toolbar(cx))
+            .children(self.render_error())
+            .children(self.render_location(cx))
             .child(self.render_list(cx))
     }
 }
@@ -1848,6 +1903,7 @@ mod tests {
                     format!("{group:?} {}", tree.entries[*entry].path)
                 }
                 Line::Dir { group, dir, .. } => format!("{group:?} dir {dir}"),
+                Line::Hint => "Staged hint".to_string(),
             })
             .collect()
     }
@@ -1877,6 +1933,8 @@ mod tests {
                 assert_eq!(
                     rows(view),
                     [
+                        "Staged folded=false",
+                        "Staged hint",
                         "Unstaged folded=false",
                         "Unstaged a.rs",
                         "Untracked folded=true"
@@ -1886,6 +1944,8 @@ mod tests {
                 assert_eq!(
                     rows(view),
                     [
+                        "Staged folded=false",
+                        "Staged hint",
                         "Unstaged folded=false",
                         "Unstaged a.rs",
                         "Untracked folded=true"
@@ -1895,6 +1955,8 @@ mod tests {
                 assert_eq!(
                     rows(view),
                     [
+                        "Staged folded=false",
+                        "Staged hint",
                         "Unstaged folded=false",
                         "Unstaged a.rs",
                         "Untracked folded=false",
@@ -1922,7 +1984,7 @@ mod tests {
         let files = |view: &ChangesView| -> Vec<String> {
             rows(view)
                 .into_iter()
-                .filter(|row| !row.contains("folded"))
+                .filter(|row| !row.contains("folded") && row != "Staged hint")
                 .collect()
         };
         cx.update(|_, cx| {
