@@ -42,8 +42,9 @@ function icon(name, cls = '', label) {
   return svg;
 }
 
-const screen = document.getElementById('screen');
-const banner = document.getElementById('banner');
+// Absent when the unit tests import the pure helpers below.
+const screen = globalThis.document?.getElementById('screen');
+const banner = globalThis.document?.getElementById('banner');
 
 // ---------------------------------------------------------------------------
 // Formatting
@@ -67,7 +68,14 @@ function plural(n, one, many = `${one}s`) {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
 }
 
-function ago(ms) {
+// A unix-ms time a Date can hold; anything else reads as an unknown time.
+export function validTime(ms) {
+  return typeof ms === 'number' && Number.isFinite(ms) && Math.abs(ms) <= 8.64e15;
+}
+const UNKNOWN_TIME = 'unknown time';
+
+export function ago(ms) {
+  if (!validTime(ms)) return UNKNOWN_TIME;
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
   if (s < 10) return 'now';
   if (s < 60) return `${s}s`;
@@ -79,6 +87,7 @@ function ago(ms) {
 }
 
 function clock(ms) {
+  if (!validTime(ms)) return UNKNOWN_TIME;
   const at = new Date(ms);
   const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   if (at.toDateString() === new Date().toDateString()) return time;
@@ -139,10 +148,12 @@ function findSession(machineId, sessionId) {
 // own after a dropped connection; when it gives up (an HTTP error), retry
 // with backoff, and right away when the phone comes back online or to the
 // foreground.
+// `onLink(up, refusals)` counts the refusals since the stream last opened.
 function stream(url, handlers, onLink) {
   let source = null;
   let timer = 0;
   let retry = 0;
+  let refusals = 0;
   let stopped = false;
   const open = () => {
     clearTimeout(timer);
@@ -151,11 +162,14 @@ function stream(url, handlers, onLink) {
     source = new EventSource(url);
     source.addEventListener('open', () => {
       retry = 0;
-      onLink(true);
+      refusals = 0;
+      onLink(true, 0);
     });
     source.addEventListener('error', () => {
-      onLink(false);
-      if (source.readyState === EventSource.CLOSED) {
+      const refused = source.readyState === EventSource.CLOSED;
+      if (refused) refusals++;
+      onLink(false, refusals);
+      if (refused && !stopped) {
         timer = setTimeout(open, Math.min(15000, 1000 * 2 ** retry++));
       }
     });
@@ -185,31 +199,44 @@ function stream(url, handlers, onLink) {
   };
 }
 
-const events = stream(
-  'api/events',
-  {
-    machines(list) {
-      if (!Array.isArray(list)) return;
-      state.machines = list;
-      state.linked = true;
+// An inbox card's latest action holds only while its session keeps the state
+// and since it was seen under.
+function forgetStaleLatest(before, after) {
+  const sessions = (list) => new Map((list || []).flatMap((m) => (m?.sessions || []).map((s) => [key(m.id, s.id), s])));
+  const was = sessions(before);
+  const now = sessions(after);
+  for (const k of [...state.latest.keys()]) {
+    const prev = was.get(k);
+    const next = now.get(k);
+    if (prev && (!next || next.state !== prev.state || next.since !== prev.since)) state.latest.delete(k);
+  }
+}
+
+let events = null; // the host's machines stream, opened by boot()
+function openEvents() {
+  return stream(
+    'api/events',
+    {
+      machines(list) {
+        if (!Array.isArray(list)) return;
+        forgetStaleLatest(state.machines, list);
+        state.machines = list;
+        state.linked = true;
+        state.tried = true;
+        showBanner();
+        view?.machines?.();
+      },
+    },
+    (up) => {
+      state.linked = up;
       state.tried = true;
       showBanner();
-      view?.machines?.();
     },
-  },
-  (up) => {
-    state.linked = up;
-    state.tried = true;
-    showBanner();
-  },
-);
+  );
+}
 
-for (const name of ['online', 'focus']) window.addEventListener(name, reviveAll);
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') reviveAll();
-});
 function reviveAll() {
-  events.revive();
+  events?.revive();
   view?.revive?.();
 }
 
@@ -256,10 +283,19 @@ async function request(url, body) {
 let view = null; // the current screen: {machines?, revive?, streamDown?, leave?}
 let firstRoute = true;
 
+// The hash's path segments; a malformed escape leads to the inbox.
+export function routeParts(hash) {
+  try {
+    return String(hash).replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+  } catch {
+    return [];
+  }
+}
+
 function route() {
   view?.leave?.();
   view = null;
-  const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+  const parts = routeParts(location.hash);
   if (parts[0] === 's' && parts.length === 3) view = conversation(parts[1], parts[2]);
   else if (parts[0] === 'machines') view = machinesScreen();
   else if (parts[0] === 'settings') view = settingsScreen();
@@ -268,7 +304,6 @@ function route() {
   if (!firstRoute) screen.querySelector('h1')?.focus();
   firstRoute = false;
 }
-window.addEventListener('hashchange', route);
 
 function backLink() {
   return h('a', { class: 'back', href: '#/', 'aria-label': 'Back to Inbox' }, icon('back'), 'Inbox');
@@ -302,6 +337,13 @@ const GROUPS = [
   { id: 'working', label: 'Working', states: ['working'] },
   { id: 'done', label: 'Done', states: ['idle'], collapsible: true },
 ];
+
+// The inbox group of a session state; an unknown state counts as done.
+export function groupOf(sessionState) {
+  return GROUPS.find((g) => g.states.includes(sessionState))?.id || 'done';
+}
+
+const sinceOf = (session) => (validTime(session.since) ? session.since : 0);
 
 const STATE_WORDS = {
   waiting: 'Waiting for you',
@@ -358,8 +400,8 @@ function inbox() {
     }
     for (const group of GROUPS) {
       const items = all
-        .filter((x) => group.states.includes(x.session.state) || (group.id === 'done' && !GROUPS.some((g) => g.states.includes(x.session.state))))
-        .sort((a, b) => (b.session.since || 0) - (a.session.since || 0));
+        .filter((x) => groupOf(x.session.state) === group.id)
+        .sort((a, b) => sinceOf(b.session) - sinceOf(a.session));
       if (!items.length) continue;
       const id = `group-${group.id}`;
       const label = h('span', { class: `eyebrow ${group.id}` }, group.label);
@@ -387,7 +429,7 @@ function inbox() {
 
 function card({ machine, session }) {
   const off = machine.status === 'unreachable';
-  const group = { waiting: 'need', error: 'error', working: 'working' }[session.state] || 'done';
+  const group = groupOf(session.state);
   const title = session.title?.trim() || basename(session.cwd) || 'Untitled session';
   return h('a', { class: `card ${group}${off ? ' off' : ''}`, href: sessionHref(machine.id, session.id), 'data-key': key(machine.id, session.id) },
     h('span', { class: 'ct' }, title),
@@ -398,7 +440,9 @@ function card({ machine, session }) {
       h('span', { class: 'chip' }, icon(osIcon(machine.os)), machine.name),
       off
         ? h('span', { class: 'time' }, lastSeen(machine))
-        : session.since ? h('time', { class: 'time', datetime: new Date(session.since).toISOString() }, ago(session.since)) : null));
+        : !session.since ? null
+          : validTime(session.since) ? h('time', { class: 'time', datetime: new Date(session.since).toISOString() }, ago(session.since))
+            : h('span', { class: 'time' }, UNKNOWN_TIME)));
 }
 
 function stateMark(group, off) {
@@ -426,6 +470,7 @@ const DIALOGS = new Set(['confirm', 'select', 'input', 'editor']);
 const AGENT_WAKE = '[System-generated Gentle Agents notification, not written by the user]';
 const DIFF_SHOWN = 12;
 const OUTPUT_LINES = 400;
+const GONE_AFTER = 3; // refused session streams before asking whether it still exists
 
 function toolTitle(name) {
   if (TOOL_TITLES[name]) return TOOL_TITLES[name];
@@ -468,7 +513,7 @@ function diffCounts(diff) {
 
 // `cargo test` (summed over crates), `node --test`, or a line like
 // `Tests: 1 failed, 40 passed` / `=== 20 passed in 1.2s ===`.
-function testSummary(output) {
+export function testSummary(output) {
   const cargo = [...output.matchAll(/test result: \w+\. (\d+) passed; (\d+) failed/g)];
   if (cargo.length) {
     const sum = (i) => cargo.reduce((n, m) => n + Number(m[i]), 0);
@@ -485,7 +530,7 @@ function testSummary(output) {
   };
 }
 
-function toolResult(tool) {
+export function toolResult(tool) {
   if (tool.status === 'running') return { text: 'Running…' };
   const output = tool.output || '';
   const lines = output.split('\n').map((l) => l.trimEnd()).filter(Boolean);
@@ -515,7 +560,7 @@ function toolResult(tool) {
 }
 
 // Pi's edit diff: `+12 text`, `-3 text`, ` 4 context`, and `   ...` gaps.
-function diffRows(diff) {
+export function diffRows(diff) {
   return diff.split('\n').filter((l) => l.length).map((line) => {
     const m = /^([+\- ])\s*(\d+)?\s?(.*)$/.exec(line);
     if (!m) return { kind: 'ctx', sign: ' ', num: '', text: line };
@@ -586,11 +631,10 @@ function renderItem(item) {
       const result = toolResult(item);
       const name = item.kind === 'shell' ? 'Shell' : toolTitle(item.name);
       const subject = item.kind === 'shell' ? firstLine(item.command) : toolSubject(item.name, item.args);
-      const status = { running: 'running', failed: 'failed', done: 'done' }[item.status];
       const diff = item.name === 'edit' && typeof item.details?.diff === 'string' ? diffRows(item.details.diff) : null;
       return h('div', { class: `tool ${item.status}` },
         h('span', { class: 'b', 'aria-hidden': 'true' }, '●'),
-        h('span', { class: 'head' }, h('span', { class: 'name' }, name), subject ? h('span', { class: 'arg' }, `(${subject})`) : null, h('span', { class: 'sr' }, `, ${status}`)),
+        h('span', { class: 'head' }, h('span', { class: 'name' }, name), subject ? h('span', { class: 'arg' }, `(${subject})`) : null, h('span', { class: 'sr' }, `, ${item.status}`)),
         h('span', { class: 'res' }, result.tone ? h('span', { class: result.tone }, result.text) : result.text),
         diff ? diffList(diff.slice(0, DIFF_SHOWN), 'Diff') : null,
         diff && diff.length > DIFF_SHOWN
@@ -609,74 +653,25 @@ function renderItem(item) {
   }
 }
 
-function conversation(machineId, sessionId) {
+// A session transcript, built from its snapshot and live records. The
+// conversation screen renders `items` (re-rendering those in `dirty`, or all
+// of them after `reset`); `session()` is its inbox entry and `onLatest(latest)`
+// gets the latest action for the inbox card.
+export function transcriptModel({ session = () => null, onLatest = () => {} } = {}) {
   const c = {
     items: [],
     tools: new Map(),
     streamIx: null,
-    questions: new Map(), // id -> {req, busy, error, done}
+    questions: new Map(), // id -> {req, busy, error, done, draft}
     working: false,
     startedAt: null,
     loaded: false,
     ended: null,
     model: null,
     queue: [],
-    linked: true,
-    sending: false,
     dirty: new Set(),
     reset: true,
-    stick: true, // the transcript follows its end until the reader scrolls up
   };
-
-  const title = h('h1', { tabindex: '-1' });
-  const where = h('p', { class: 'where' });
-  const tx = h('div', { class: 'tx', role: 'log', 'aria-label': 'Transcript' });
-  const ended = h('p', { class: 'ended', role: 'status', hidden: true });
-  const asks = h('section', { class: 'asks', 'aria-label': 'Questions from the agent' });
-  const elapsedText = h('span', { class: 'el' });
-  const thinkingLabel = h('span', {});
-  const stopButton = h('button', { class: 'stop', type: 'button', 'aria-label': 'Stop the agent', onclick: stop }, icon('stop', 'fill'), 'Stop');
-  const thinking = h('div', { class: 'thinking', role: 'status', hidden: true },
-    h('span', { class: 'flower', 'aria-hidden': 'true' }, '✻'), thinkingLabel, elapsedText, stopButton);
-  const stopError = h('p', { class: 'err', role: 'alert' });
-  const queued = h('ul', { class: 'queued', 'aria-label': 'Queued messages' });
-  const input = h('textarea', { id: 'composer', rows: '1', placeholder: 'Message the agent…', autocomplete: 'off', oninput: grow, onkeydown: (e) => {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault();
-      send();
-    }
-  } });
-  const sendButton = h('button', { class: 'round send', type: 'submit', 'aria-label': 'Send' }, icon('send'));
-  const sendError = h('p', { class: 'err', role: 'alert' });
-  const form = h('form', { class: 'composer', onsubmit: (e) => {
-    e.preventDefault();
-    send();
-  } }, h('div', { class: 'box' }, h('label', { class: 'sr', for: 'composer' }, 'Message to the agent'), input, sendButton), sendError);
-
-  screen.replaceChildren(
-    h('header', { class: 'convhead' }, backLink(), h('div', { class: 'tw' }, title, where)),
-    h('main', {}, tx, ended, asks, h('div', { class: 'thinkwrap' }, thinking, stopError), queued, form),
-  );
-  tx.append(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading the conversation…'));
-  const follow = () => {
-    if (c.stick) tx.scrollTop = tx.scrollHeight;
-  };
-  tx.addEventListener('scroll', () => {
-    c.stick = tx.scrollHeight - tx.scrollTop - tx.clientHeight < 80;
-  });
-  // A question card, the keyboard or a new line resizing the transcript.
-  const resized = new ResizeObserver(follow);
-  resized.observe(tx);
-
-  function grow() {
-    input.style.height = 'auto';
-    input.style.height = `${input.scrollHeight}px`;
-  }
-
-  // -- model
-
-  const meta = () => findSession(machineId, sessionId);
-  const isWorking = () => (c.loaded ? c.working : meta().session?.state === 'working');
 
   function push(item) {
     c.items.push(item);
@@ -706,7 +701,7 @@ function conversation(machineId, sessionId) {
   }
 
   function remember(latest) {
-    if (latest) state.latest.set(key(machineId, sessionId), latest);
+    if (latest) onLatest(latest);
   }
 
   function toolLatest(name, args) {
@@ -726,9 +721,13 @@ function conversation(machineId, sessionId) {
     return null;
   }
 
-  function addQuestion(req) {
-    if (!req?.id || !DIALOGS.has(req.method)) return;
-    if (!c.questions.has(req.id)) c.questions.set(req.id, { req, busy: false, error: '', done: false });
+  // `kept` holds the questions from before a new snapshot: one still asked
+  // keeps its sending/answered state and draft.
+  function addQuestion(req, kept) {
+    if (!req?.id || !DIALOGS.has(req.method) || c.questions.has(req.id)) return;
+    const q = kept?.get(req.id);
+    if (q) q.req = req;
+    c.questions.set(req.id, q || { req, busy: false, error: '', done: false });
   }
 
   function loadSnapshot(snap) {
@@ -738,6 +737,8 @@ function conversation(machineId, sessionId) {
     c.reset = true;
     c.dirty.clear();
     const messages = Array.isArray(snap?.messages) ? snap.messages : [];
+    // A call with no result yet is still running while the agent streams.
+    const streaming = Boolean(snap?.state?.isStreaming);
     const results = new Map();
     for (const m of messages) if (m?.role === 'toolResult') results.set(m.toolCallId, m);
     for (const m of messages) {
@@ -754,7 +755,7 @@ function conversation(machineId, sessionId) {
             const result = results.get(block.id);
             const tool = push({
               kind: 'tool', id: block.id, name: block.name, args: block.arguments || {},
-              status: !result || result.isError ? 'failed' : 'done',
+              status: result ? (result.isError ? 'failed' : 'done') : streaming ? 'running' : 'failed',
               output: result ? textOf(result.content) : '',
               details: result?.details || null,
             });
@@ -772,13 +773,13 @@ function conversation(machineId, sessionId) {
           break;
       }
     }
-    c.working = Boolean(snap?.state?.isStreaming);
-    const { session } = meta();
-    c.startedAt = c.working ? (session?.state === 'working' && session.since) || Date.now() : null;
+    c.working = streaming;
+    const entry = session();
+    c.startedAt = c.working ? (entry?.state === 'working' && validTime(entry.since) && entry.since) || Date.now() : null;
     c.model = snap?.state?.model?.id || null;
-    c.questions.clear();
-    c.asked = null;
-    for (const q of Array.isArray(snap?.questions) ? snap.questions : []) addQuestion(q);
+    const kept = c.questions;
+    c.questions = new Map();
+    for (const q of Array.isArray(snap?.questions) ? snap.questions : []) addQuestion(q, kept);
     c.loaded = true;
     c.ended = null;
     // The latest action, for the inbox card.
@@ -837,7 +838,8 @@ function conversation(machineId, sessionId) {
         }
         const item = c.items[c.streamIx];
         const at = Number(update.contentIndex) || 0;
-        while (item.blocks.length <= at) item.blocks.push({ type: 'toolCall', text: '' });
+        // Blocks before this one that the stream hasn't described yet.
+        while (item.blocks.length <= at) item.blocks.push({ type: 'pending', text: '' });
         const block = item.blocks[at];
         switch (update.type) {
           case 'text_start': item.blocks[at] = { type: 'text', text: '' }; break;
@@ -869,8 +871,14 @@ function conversation(machineId, sessionId) {
         break;
       }
       case 'tool_execution_start': {
-        const tool = push({ kind: 'tool', id: r.toolCallId, name: r.toolName, args: r.args || {}, status: 'running', output: '', details: null });
-        c.tools.set(r.toolCallId, tool);
+        // The snapshot may already hold this call, still running.
+        const known = c.tools.get(r.toolCallId);
+        if (known) {
+          known.status = 'running';
+          touch(known);
+        } else {
+          c.tools.set(r.toolCallId, push({ kind: 'tool', id: r.toolCallId, name: r.toolName, args: r.args || {}, status: 'running', output: '', details: null }));
+        }
         remember(toolLatest(r.toolName, r.args));
         break;
       }
@@ -921,6 +929,73 @@ function conversation(machineId, sessionId) {
     }
   }
 
+  return { c, loadSnapshot, applyRecord };
+}
+
+function conversation(machineId, sessionId) {
+  const meta = () => findSession(machineId, sessionId);
+  const { c, loadSnapshot, applyRecord } = transcriptModel({
+    session: () => meta().session,
+    onLatest: (latest) => state.latest.set(key(machineId, sessionId), latest),
+  });
+  Object.assign(c, {
+    linked: true,
+    sending: false,
+    refusals: 0, // the host refused the stream this many times in a row
+    gone: false, // and lists no such session
+    asked: null, // the questions as last drawn
+    stick: true, // the transcript follows its end until the reader scrolls up
+  });
+
+  const title = h('h1', { tabindex: '-1' });
+  const where = h('p', { class: 'where' });
+  const tx = h('div', { class: 'tx', role: 'log', 'aria-label': 'Transcript' });
+  const ended = h('p', { class: 'ended', role: 'status', hidden: true });
+  const asks = h('section', { class: 'asks', 'aria-label': 'Questions from the agent' });
+  const elapsedText = h('span', { class: 'el' });
+  const thinkingLabel = h('span', {});
+  const stopButton = h('button', { class: 'stop', type: 'button', 'aria-label': 'Stop the agent', onclick: stop }, icon('stop', 'fill'), 'Stop');
+  const thinking = h('div', { class: 'thinking', role: 'status', hidden: true },
+    h('span', { class: 'flower', 'aria-hidden': 'true' }, '✻'), thinkingLabel, elapsedText, stopButton);
+  const stopError = h('p', { class: 'err', role: 'alert' });
+  const queued = h('ul', { class: 'queued', 'aria-label': 'Queued messages' });
+  const input = h('textarea', { id: 'composer', rows: '1', placeholder: 'Message the agent…', autocomplete: 'off', oninput: grow, onkeydown: (e) => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      send();
+    }
+  } });
+  const sendButton = h('button', { class: 'round send', type: 'submit', 'aria-label': 'Send' }, icon('up'));
+  const sendError = h('p', { class: 'err', role: 'alert' });
+  const form = h('form', { class: 'composer', onsubmit: (e) => {
+    e.preventDefault();
+    send();
+  } }, h('div', { class: 'box' }, h('label', { class: 'sr', for: 'composer' }, 'Message to the agent'), input, sendButton), sendError);
+
+  screen.replaceChildren(
+    h('header', { class: 'convhead' }, backLink(), h('div', { class: 'tw' }, title, where)),
+    h('main', {}, tx, ended, asks, h('div', { class: 'thinkwrap' }, thinking, stopError), queued, form),
+  );
+  tx.append(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading the conversation…'));
+  const follow = () => {
+    if (c.stick) tx.scrollTop = tx.scrollHeight;
+  };
+  tx.addEventListener('scroll', () => {
+    c.stick = tx.scrollHeight - tx.scrollTop - tx.clientHeight < 80;
+  });
+  // A question card, the keyboard or a new line resizing the transcript.
+  const resized = new ResizeObserver(follow);
+  resized.observe(tx);
+
+  function grow() {
+    input.style.height = 'auto';
+    input.style.height = `${input.scrollHeight}px`;
+  }
+
+  // -- model
+
+  const isWorking = () => (c.loaded ? c.working : meta().session?.state === 'working');
+
   // -- view
 
   let frame = 0;
@@ -968,7 +1043,7 @@ function conversation(machineId, sessionId) {
     drawHeader();
     const { machine } = meta();
     const off = machine?.status === 'unreachable';
-    const working = isWorking() && !c.ended;
+    const working = isWorking() && !c.ended && !c.gone;
     const waits = [...c.questions.values()].some((q) => !q.done);
     thinking.hidden = !working;
     thinking.classList.toggle('waits', waits);
@@ -990,7 +1065,7 @@ function conversation(machineId, sessionId) {
     }
     refill(queued, c.queue.map((text) => h('li', {}, `Queued · ${firstLine(text, 120)}`)));
 
-    const blocked = Boolean(c.ended) || off;
+    const blocked = Boolean(c.ended) || c.gone || off;
     input.disabled = blocked;
     sendButton.disabled = blocked || c.sending;
     input.placeholder = working ? 'Steer the agent…' : 'Message the agent…';
@@ -1120,16 +1195,42 @@ function conversation(machineId, sessionId) {
         drawChrome();
       },
     },
-    (up) => {
+    (up, refusals) => {
       c.linked = up;
+      c.refusals = refusals;
       showBanner();
+      checkGone();
     },
   );
+
+  // The host keeps refusing this session's stream and its machine, connected,
+  // doesn't list it: say so instead of loading forever.
+  function checkGone() {
+    if (c.gone || c.ended || c.refusals < GONE_AFTER || !state.linked || !state.machines) return;
+    const { machine, session } = meta();
+    if (session || (machine && machine.status !== 'connected')) return;
+    live.close();
+    c.linked = true;
+    showBanner();
+    if (c.loaded) {
+      c.ended = true;
+    } else {
+      c.gone = true;
+      tx.replaceChildren(h('div', { class: 'empty' },
+        h('h2', {}, 'This session isn’t there'),
+        h('p', {}, `It ended, or it was closed on ${machine?.name || 'its machine'}.`),
+        h('a', { class: 'btn sec', href: '#/' }, icon('back'), 'Back to Inbox')));
+    }
+    drawChrome();
+  }
 
   drawChrome();
   const stopTick = every(1000, tick);
   return {
-    machines: drawChrome,
+    machines() {
+      drawChrome();
+      checkGone();
+    },
     revive: () => live.revive(),
     streamDown: () => !c.linked,
     leave() {
@@ -1144,6 +1245,26 @@ function conversation(machineId, sessionId) {
 
 // ---------------------------------------------------------------------------
 // 4 · Machines and a new session
+
+// The folder above `path` (POSIX or Windows), or null at a root.
+export function parentPath(path) {
+  const trimmed = String(path || '').replace(/[\\/]+$/, '');
+  if (!trimmed || /^[A-Za-z]:$/.test(trimmed)) return null;
+  const at = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  if (at < 0) return null;
+  const parent = trimmed.slice(0, at);
+  const sep = trimmed[at];
+  if (!parent) return sep; // `/a` -> `/`
+  return /^[A-Za-z]:$/.test(parent) ? parent + sep : parent; // `C:\a` -> `C:\`
+}
+
+// `name` inside `path`, with the separator `path` already uses.
+export function joinPath(path, name) {
+  const base = String(path || '');
+  if (/[\\/]$/.test(base)) return base + name;
+  const sep = base.match(/[\\/]/g)?.at(-1) || '/';
+  return `${base}${sep}${name}`;
+}
 
 function machineStatus(machine) {
   if (machine.status === 'connected') return { text: 'Online', tone: 'on', icon: 'check' };
@@ -1164,6 +1285,7 @@ function sessionCounts(machine) {
 
 function machinesScreen() {
   const pick = { machine: null, path: null, entries: null, loading: false, error: '', opening: false, openError: '', seq: 0 };
+  let left = false; // the screen was left: ignore what still comes back
   const machineList = h('div', {});
   const folders = h('div', {});
   const startButton = h('button', { class: 'btn primary', type: 'button', onclick: start });
@@ -1178,6 +1300,8 @@ function machinesScreen() {
   function choose(machine) {
     if (machine.status !== 'connected' || machine.id === pick.machine) return;
     pick.machine = machine.id;
+    pick.path = null;
+    pick.entries = null;
     browse('');
     draw();
   }
@@ -1187,6 +1311,7 @@ function machinesScreen() {
     pick.loading = true;
     pick.error = '';
     drawFolders();
+    drawFoot();
     try {
       const data = await request(`api/browse?machine=${encodeURIComponent(pick.machine)}&path=${encodeURIComponent(path)}`);
       if (seq !== pick.seq) return;
@@ -1203,16 +1328,18 @@ function machinesScreen() {
 
   async function start() {
     const machine = selected();
-    if (!machine || !pick.path || pick.opening) return;
+    if (!machine || !pick.path || pick.loading || pick.opening) return;
     pick.opening = true;
     openError.textContent = '';
     drawFoot();
     try {
       const data = await request('api/open', { machine: machine.id, cwd: pick.path });
+      if (left) return;
       if (!data?.session) throw new Error(`${machine.name} didn't say which session it started.`);
       location.hash = sessionHref(machine.id, data.session);
       return;
     } catch (error) {
+      if (left) return;
       openError.textContent = `Couldn't start a session: ${error.message}`;
     }
     pick.opening = false;
@@ -1278,8 +1405,7 @@ function machinesScreen() {
       refill(folders, []);
       return;
     }
-    let parent = pick.path && !/^([A-Za-z]:)?\/?$/.test(pick.path) ? pick.path.replace(/\/[^/]*\/?$/, '') || '/' : null;
-    if (parent && /^[A-Za-z]:$/.test(parent)) parent += '/';
+    const parent = parentPath(pick.path);
     const recent = [...new Set((machine.sessions || []).map((s) => s.cwd).filter(Boolean))].slice(0, 5);
     const children = [
       h('h2', { class: 'label eyebrow', id: 'folder-on' }, `Folder on ${machine.name}`),
@@ -1301,10 +1427,9 @@ function machinesScreen() {
       const dirs = pick.entries
         .filter((e) => e?.dir && e.name && !e.name.startsWith('.'))
         .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
-      const base = pick.path?.endsWith('/') ? pick.path : `${pick.path}/`;
       children.push(dirs.length
         ? h('ul', { class: 'opts', 'aria-label': `Folders in ${basename(pick.path)}` }, dirs.map((entry) => h('li', {}, h('button', {
-          class: 'opt compact', type: 'button', 'data-key': `f-${entry.name}`, onclick: () => browse(base + entry.name),
+          class: 'opt compact', type: 'button', 'data-key': `f-${entry.name}`, onclick: () => browse(joinPath(pick.path, entry.name)),
         }, h('span', { class: 'oi' }, icon('folder')), h('span', { class: 'ol' }, h('b', {}, entry.name, entry.repo ? h('span', { class: 'tag' }, 'Repo') : null)), icon('chev', 'go')))))
         : h('p', { class: 'hint' }, 'No folders inside this one.'));
     }
@@ -1326,7 +1451,13 @@ function machinesScreen() {
     drawFoot();
   }
   draw();
-  return { machines: draw };
+  return {
+    machines: draw,
+    leave() {
+      left = true;
+      pick.seq++;
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1369,7 +1500,17 @@ function settingsScreen() {
 
 // ---------------------------------------------------------------------------
 
-route();
-if ('serviceWorker' in navigator && window.isSecureContext) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+function boot() {
+  events = openEvents();
+  for (const name of ['online', 'focus']) window.addEventListener(name, reviveAll);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') reviveAll();
+  });
+  window.addEventListener('hashchange', route);
+  route();
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
 }
+
+if (globalThis.document) boot();
