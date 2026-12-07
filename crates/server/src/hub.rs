@@ -531,6 +531,36 @@ impl Hub {
         reply
     }
 
+    /// The id of the yes/no question `session` on `machine` waits on, if
+    /// any: read from a snapshot of its own.
+    pub fn confirm_question(&self, machine: &str, session: &str) -> Option<String> {
+        let watching = self.view(machine, session).ok()?;
+        watching.snapshot["questions"]
+            .as_array()?
+            .iter()
+            .find(|question| question["method"] == "confirm")?["id"]
+            .as_str()
+            .map(str::to_string)
+    }
+
+    /// Approve or deny the yes/no question `id` of `session` on `machine`,
+    /// while it is the one the session waits on: what a notification's
+    /// Approve and Deny do, never a later question the owner hasn't seen.
+    pub fn approve(
+        &self,
+        machine: &str,
+        session: &str,
+        id: &str,
+        confirmed: bool,
+    ) -> Result<(), Failure> {
+        if self.confirm_question(machine, session).as_deref() != Some(id) {
+            return Err(Failure::Refused(
+                "that question was answered or replaced; open the session".into(),
+            ));
+        }
+        self.answer(machine, session, id, &json!({"confirmed": confirmed}))
+    }
+
     /// Close `session` on `machine`: its agent stops, whoever else follows
     /// it (a close with undo would only let go of this client while a tab
     /// on a computer follows it).

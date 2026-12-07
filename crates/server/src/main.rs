@@ -33,6 +33,7 @@ mod hub;
 mod local;
 mod pairing;
 mod paths;
+mod push;
 mod role;
 mod rpc;
 mod saved;
