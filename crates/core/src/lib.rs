@@ -12,6 +12,7 @@ pub mod canvas;
 pub mod chat_width;
 pub mod command_key;
 pub mod commands;
+pub mod composer_rows;
 pub mod contrast;
 pub mod credits;
 pub mod design_board;
