@@ -391,6 +391,7 @@ impl Workspace {
             can_up: index > 0 && tabs[index - 1].pinned == tab.pinned,
             can_down: index + 1 < tabs.len() && tabs[index + 1].pinned == tab.pinned,
             compact: false,
+            on_server: self.tab_runs_on_server(&tabs[index], cx),
         };
         // The menu works on any tab, built or not, in any workspace: it only
         // reorders, pins or closes. Dragging reorders within the shown one.

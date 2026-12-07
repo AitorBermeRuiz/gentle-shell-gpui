@@ -439,9 +439,12 @@ impl Workspace {
         self.remember_folder(space.root.clone());
         self.forget_closed_in(index);
         for tab in space.tabs {
+            if let Some(saved) = tab.state.unbuilt() {
+                super::panes::close_unbuilt_agents(saved, cx);
+            }
             for pane in tab.leaves() {
                 // Dropping a session drops its PiProcess, which shuts the backend down.
-                self.drop_pane(pane);
+                self.drop_pane(pane, cx);
             }
         }
         if self.current > index {

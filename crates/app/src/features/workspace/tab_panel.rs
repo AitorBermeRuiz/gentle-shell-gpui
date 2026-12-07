@@ -233,9 +233,16 @@ impl Workspace {
             can_up,
             can_down,
             compact,
+            on_server,
         } = tab;
-        let (pin, rename, up, down, close) =
-            (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak);
+        let (pin, rename, up, down, leave, close) = (
+            weak.clone(),
+            weak.clone(),
+            weak.clone(),
+            weak.clone(),
+            weak.clone(),
+            weak,
+        );
         let mut menu = menu
             .item(
                 PopupMenuItem::new(if pinned {
@@ -289,7 +296,19 @@ impl Workspace {
                         }),
                 );
         }
-        menu.separator().item(
+        menu = menu.separator();
+        if on_server {
+            menu = menu.item(
+                PopupMenuItem::new(language::text(cx, "workspace.tabs.leave_running"))
+                    .icon(Icon::new(IconName::Unlink))
+                    .on_click(move |_, window, cx| {
+                        let _ = leave.update(cx, |this, cx| {
+                            this.leave_tab_running(space, id, window, cx);
+                        });
+                    }),
+            );
+        }
+        menu.item(
             PopupMenuItem::new(language::text(cx, "workspace.tabs.close"))
                 .icon(Icon::new(IconName::X))
                 .on_click(move |_, window, cx| {
@@ -563,8 +582,10 @@ impl Workspace {
             let tab = self.spaces[space].tabs.remove(idx);
             if tab.is_built() {
                 for pane in tab.leaves() {
-                    self.drop_pane(pane);
+                    self.drop_pane(pane, cx);
                 }
+            } else if let Some(saved) = tab.state.unbuilt() {
+                super::panes::close_unbuilt_agents(saved, cx);
             }
         }
 
@@ -686,6 +707,8 @@ pub(super) struct TabMenu {
     pub can_down: bool,
     /// Horizontal tabs omit Move up / Move down.
     pub compact: bool,
+    /// It has an agent a server runs: Leave running in background.
+    pub on_server: bool,
 }
 
 /// Apply `change` to the space's tabs; the active tab stays the same tab.

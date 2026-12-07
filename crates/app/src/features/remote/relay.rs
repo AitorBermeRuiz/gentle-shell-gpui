@@ -445,7 +445,8 @@ fn act(number: u64, message: DeviceMessage, cx: &mut App) -> Result<Option<Value
                 .detach();
             Ok(None)
         }
-        DeviceMessage::Close { session } => {
+        // The window's own close: reopening its tab there undoes it.
+        DeviceMessage::Close { session, .. } => {
             let (window, view) = relay
                 .sessions
                 .iter()

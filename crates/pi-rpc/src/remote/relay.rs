@@ -41,7 +41,11 @@
 //!   and attach again for the new agent's snapshot.
 //! - `{"type":"close","session":"…"}`: stop the session's agent; every
 //!   device attached to it gets `detached`. The app's window closes the
-//!   session's tab, asking first while its agent works.
+//!   session's tab, asking first while its agent works. To a server whose
+//!   `hello` says `"closeUndo": true` ([`super::plain::closes_with_undo`]),
+//!   with `"undo":<seconds>` (1 to [`MAX_UNDO_SECS`]): its agent keeps running
+//!   that long, listed `closed` and no longer saved, and attaching to it
+//!   meanwhile undoes the close; otherwise it stops when the time ends.
 //! - `{"type":"browse","id":"…","path":"…"}`: list the host's folder `path`
 //!   (`~` or empty is the account's home); the host answers `folder` with
 //!   the device's `id`, so a device can pick where to `open`.
@@ -50,8 +54,9 @@
 //!
 //! - `{"type":"sessions","sessions":[{"id":"…","title":"…"}]}`: on `list`,
 //!   changes. A server's entries also carry `cwd`, `state` ([`Activity`]),
-//!   `since` (Unix milliseconds the state began), for `error`, `error`, and
-//!   `restored` while a session it brought back after a restart hasn't run.
+//!   `since` (Unix milliseconds the state began), for `error`, `error`,
+//!   `restored` while a session it brought back after a restart hasn't run,
+//!   and `closed` while one closed with `undo` waits to stop.
 //! - `{"type":"opened","id":"…","session":"…"}`: the session `open` `id`
 //!   started, listed before this.
 //! - `{"type":"folder","id":"…","path":"…","entries":[{"name":"…","dir":true,"repo":false}]}`:
@@ -91,6 +96,14 @@ pub const FOLDER_LIMIT: usize = 5_000;
 
 /// The longest list of variables, extensions or folders a launch carries.
 const LAUNCH_LIMIT: usize = 64;
+
+/// The longest a server keeps a closed session's agent running so the
+/// close can be undone (`close` with `undo`).
+pub const MAX_UNDO_SECS: u64 = 600;
+
+/// How long a closed tab's session keeps running hidden in its server, so
+/// reopening the tab brings it back as it was.
+pub const UNDO_CLOSE_SECS: u64 = 300;
 
 /// The variables a local tab's agent may be given (`launch.env`), as the
 /// app sets them per tab: its Agent UI mode, where design pages open, the
@@ -255,8 +268,10 @@ pub enum DeviceMessage {
         id: String,
         path: String,
     },
+    /// `undo`: seconds the agent keeps running, hidden, before it stops.
     Close {
         session: String,
+        undo: Option<u64>,
     },
 }
 
@@ -312,6 +327,16 @@ impl DeviceMessage {
             },
             "close" => Self::Close {
                 session: id(message, "session")?,
+                undo: match message.get("undo").filter(|undo| !undo.is_null()) {
+                    None => None,
+                    Some(undo) => Some(
+                        undo.as_u64()
+                            .filter(|secs| (1..=MAX_UNDO_SECS).contains(secs))
+                            .ok_or(format!(
+                                "undo must be a whole number of seconds from 1 to {MAX_UNDO_SECS}"
+                            ))?,
+                    ),
+                },
             },
             other => return Err(format!("unknown message type {other:?}")),
         })
@@ -584,6 +609,9 @@ pub struct SessionInfo {
     /// The server brought it back after a restart and it hasn't run since:
     /// its conversation is there, what was running then was interrupted.
     pub restored: bool,
+    /// A client closed it with `undo`: its agent still runs, out of every
+    /// list a person sees, until attaching undoes the close or it stops.
+    pub closed: bool,
 }
 
 impl SessionInfo {
@@ -597,6 +625,7 @@ impl SessionInfo {
             since: None,
             error: None,
             restored: false,
+            closed: false,
         }
     }
 
@@ -616,6 +645,9 @@ impl SessionInfo {
         }
         if self.restored {
             entry["restored"] = json!(true);
+        }
+        if self.closed {
+            entry["closed"] = json!(true);
         }
         entry
     }
@@ -644,6 +676,7 @@ pub fn parse_sessions(message: &Value) -> Vec<SessionInfo> {
                 since: entry["since"].as_u64(),
                 error: text(entry, "error"),
                 restored: entry["restored"] == true,
+                closed: entry["closed"] == true,
             })
         })
         .collect()
@@ -675,6 +708,12 @@ pub fn restart(session: &str, cwd: &str, launch: Option<&Launch>, resume: Option
 /// `close`, from a device: stop the session's agent.
 pub fn close(session: &str) -> Value {
     json!({"type": "close", "session": session})
+}
+
+/// `close` to a server that keeps the agent running, hidden, for `secs`,
+/// so attaching to it meanwhile undoes the close.
+pub fn close_undoable(session: &str, secs: u64) -> Value {
+    json!({"type": "close", "session": session, "undo": secs})
 }
 
 /// `browse`, from a device: list the host's folder `path` (empty or `~`:
@@ -1187,6 +1226,28 @@ mod tests {
     }
 
     #[test]
+    fn a_close_s_undo_is_a_whole_number_of_seconds_from_1_to_600_or_none() {
+        let undo = |undo: Option<Value>| {
+            let mut message = json!({"type": "close", "session": "s"});
+            if let Some(undo) = undo {
+                message["undo"] = undo;
+            }
+            match DeviceMessage::parse(&message, Host::Server) {
+                Ok(DeviceMessage::Close { session, undo }) if session == "s" => Ok(undo),
+                Ok(other) => panic!("{other:?}"),
+                Err(why) => Err(why),
+            }
+        };
+        let refused = Err("undo must be a whole number of seconds from 1 to 600".to_string());
+        for bad in [json!(0), json!("x"), json!(601)] {
+            assert_eq!(undo(Some(bad.clone())), refused, "{bad}");
+        }
+        assert_eq!(undo(Some(Value::Null)), Ok(None));
+        assert_eq!(undo(None), Ok(None));
+        assert_eq!(undo(Some(json!(600))), Ok(Some(600)));
+    }
+
+    #[test]
     fn a_desktop_answer_reaches_only_the_attachment_that_asked_with_its_own_id() {
         let payload = json!({"schema": "s", "requestId": "desktop-3", "method": "get_config",
             "params": {"store": "profiles"}})
@@ -1260,6 +1321,7 @@ mod tests {
                 since: Some(1_700_000_000_000),
                 error: Some("the agent exited with code 1".into()),
                 restored: true,
+                closed: true,
             },
         ];
         assert_eq!(parse_sessions(&sessions(&list)), list);

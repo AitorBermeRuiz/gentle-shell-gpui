@@ -1,7 +1,8 @@
 //! The opening of a plain connection to a headless server, however it was
 //! reached (its local socket, SSH, the tailnet): each end sends `hello` in
-//! [`PROTOCOL_VERSION`] first; the server's adds its version, or the
-//! server answers `refused` with why it won't serve this caller.
+//! [`PROTOCOL_VERSION`] first; the server's adds its version and
+//! `"closeUndo": true` ([`closes_with_undo`]), or the server answers
+//! `refused` with why it won't serve this caller.
 
 use super::{Connection, PROTOCOL_VERSION};
 use anyhow::{Result, bail};
@@ -39,6 +40,13 @@ pub fn check_hello(message: &Value) -> Result<()> {
         ),
         _ => bail!("the server sent an unexpected reply"),
     }
+}
+
+/// Whether the server whose `hello` this is keeps a session closed with
+/// `undo` running for that long (`"closeUndo": true`). One that doesn't
+/// say so stops the agent at once, whatever the `close` asks.
+pub fn closes_with_undo(hello: &Value) -> bool {
+    hello["closeUndo"] == true
 }
 
 /// Send `hello` on `connection` and wait up to `deadline` for the server's.
