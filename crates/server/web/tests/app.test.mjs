@@ -1,6 +1,7 @@
 // Unit tests for the phone client's pure helpers: `node --test crates/server/web/tests`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   ago,
   diffRows,
@@ -148,4 +149,24 @@ test('a malformed hash routes to the inbox and an invalid time reads as unknown'
 
 test('groupOf maps states to inbox groups, unknown ones to done', () => {
   assert.deepEqual(['waiting', 'error', 'working', 'idle', 'odd'].map(groupOf), ['need', 'error', 'working', 'done', 'done']);
+});
+
+// The declarations of the stylesheet's rule for exactly `selector`.
+const css = readFileSync(new URL('../app.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const rule = (selector) => {
+  const found = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(([, sel]) => sel.split(',').map((s) => s.trim()).includes(selector));
+  return found ? found[2].replace(/\s+/g, ' ') : '';
+};
+
+test('only the lists scroll: the page stays put and the keyboard resizes the layout', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /name="viewport" content="[^"]*interactive-widget=resizes-content/);
+  for (const page of ['html', 'body']) {
+    assert.match(rule(page), /overflow: hidden/, page);
+    assert.match(rule(page), /overscroll-behavior: none/, page);
+  }
+  for (const list of ['.scroll', '.tx', '.asks']) {
+    assert.match(rule(list), /overflow-y: auto/, list);
+    assert.match(rule(list), /overscroll-behavior: contain/, list);
+  }
 });
