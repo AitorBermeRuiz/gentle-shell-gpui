@@ -1933,6 +1933,8 @@
   "workspace.machines.new_session": "New session on this machine",
   "workspace.machines.terminal_home": "A shell in this machine’s home folder",
   "workspace.machines.terminal_unavailable": "Terminal sessions are not available on this connection",
+  "workspace.machines.terminal_silent": "The machine didn't answer the terminal request in time.",
+  "workspace.machines.terminal_list_failed": "Couldn't list its terminals: {}",
   "workspace.machines.agent_folder": "Choose a folder for the agent",
   "workspace.machines.new_session_on": "New session on {}…",
   "workspace.machines.not_connected": "{} isn't connected right now.",
@@ -3577,6 +3579,8 @@
   "files.tree.tab.branches": "Branches",
   "files.tree.tab.history": "History",
   "remote.git_only": "This tab's agent runs on {}. Its Git (Changes, Branches, history) runs there; Files, Memory and Browser show this computer, so they aren't available for it.",
-  "remote.opens_later": "Opening files and terminals on {} comes in a later version; for now this computer can't open what is there.",
+  "remote.opens_later": "This opens on this computer, which can't open {}'s files yet; opening them here comes in a later version.",
+  "remote.terminal_unoffered": "{}'s server doesn't offer terminals, so this tab can't open one there.",
+  "remote.terminal_offline": "{} isn't connected, so this tab can't open a terminal there until it is.",
   "remote.here_only": "This tab's agent runs on {}. This reads this computer, so it isn't available for it; its conversation is, and its Git is in the sidebar (Changes, Branches, history)."
 }

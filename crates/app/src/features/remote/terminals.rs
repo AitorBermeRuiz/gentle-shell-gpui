@@ -1,6 +1,8 @@
 //! A relay terminal owns a connection separate from the machine's agent follower.
 
 use std::cell::Cell;
+use std::future::Future;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -10,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::SavedMachine;
 use super::machines::{on_own_thread, reach};
+use crate::shared::language;
 
 #[cfg(test)]
 #[derive(Default)]
@@ -22,6 +25,11 @@ const MAX_ID: usize = 256;
 const MAX_CWD: usize = 4096;
 const MAX_OUTPUT: usize = 4096;
 const MAX_INPUT: usize = 16 * 1024;
+/// How long a request (open, attach, list, close) waits for the relay's
+/// answer before it fails with why: a relay that stays silent never leaves
+/// a pane waiting for good ("Ending terminal…"). Ending a shell takes the
+/// relay about a second.
+const REPLY: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct TerminalInfo {
@@ -197,10 +205,13 @@ pub(super) async fn list_terminals(
     cx: &mut gpui_kit::AsyncApp,
 ) -> Result<Vec<TerminalInfo>> {
     let connection = connect_for_request(target, unavailable, cx).await?;
+    let (deadline, silent) = reply_deadline(cx);
     let reply = request(
         &connection,
         json!({"type": "terminal_list", "id": "list"}),
         "terminals",
+        deadline,
+        &silent,
     )
     .await?;
     let terminals: Vec<TerminalInfo> = serde_json::from_value(reply["terminals"].clone())?;
@@ -221,10 +232,13 @@ pub(super) async fn close_terminal(
 ) -> Result<()> {
     ensure!(valid_id(id), "invalid terminal id");
     let connection = connect_for_request(target, unavailable, cx).await?;
+    let (deadline, silent) = reply_deadline(cx);
     let reply = request(
         &connection,
         json!({"type": "terminal_close", "id": "close", "terminal": id}),
         "terminal_closed",
+        deadline,
+        &silent,
     )
     .await?;
     ensure!(
@@ -240,10 +254,17 @@ pub(crate) async fn start_terminal(
     unavailable: String,
     cx: &mut gpui_kit::AsyncApp,
 ) -> Result<RelayTerminal> {
-    start_on(connect_for_request(target, unavailable, cx).await?, start).await
+    let connection = connect_for_request(target, unavailable, cx).await?;
+    let (deadline, silent) = reply_deadline(cx);
+    start_on(connection, start, deadline, &silent).await
 }
 
-async fn start_on(connection: Connection, start: StartTerminal) -> Result<RelayTerminal> {
+async fn start_on(
+    connection: Connection,
+    start: StartTerminal,
+    deadline: impl Future<Output = ()>,
+    silent: &str,
+) -> Result<RelayTerminal> {
     let (message, answer, size) = match &start {
         StartTerminal::Open { cwd, rows, cols } => (
             json!({"type": "terminal_open", "id": "open", "cwd": cwd, "rows": rows, "cols": cols}),
@@ -259,7 +280,7 @@ async fn start_on(connection: Connection, start: StartTerminal) -> Result<RelayT
             )
         }
     };
-    let reply = request(&connection, message, answer).await?;
+    let reply = request(&connection, message, answer, deadline, silent).await?;
     let id = reply["terminal"]
         .as_str()
         .filter(|id| valid_id(id))
@@ -276,22 +297,47 @@ async fn start_on(connection: Connection, start: StartTerminal) -> Result<RelayT
     })
 }
 
+/// [`REPLY`] from now on the app's clock, and what a request says when it
+/// passes.
+fn reply_deadline(cx: &mut gpui_kit::AsyncApp) -> (gpui_kit::Task<()>, String) {
+    let silent = cx.update(|cx| language::text(cx, "workspace.machines.terminal_silent"));
+    (cx.background_executor().timer(REPLY), silent)
+}
+
 /// Read through the correlated reply, leaving all subsequent output in the
-/// same queue for the terminal's reader. Unrelated machine records are ignored.
-async fn request(connection: &Connection, message: Value, answer: &str) -> Result<Value> {
+/// same queue for the terminal's reader. Unrelated machine records are
+/// ignored. Once `deadline` passes without it, fails with `silent`.
+async fn request(
+    connection: &Connection,
+    message: Value,
+    answer: &str,
+    deadline: impl Future<Output = ()>,
+    silent: &str,
+) -> Result<Value> {
     let incoming = connection.incoming();
     connection.send(&message)?;
-    while let Ok(reply) = incoming.recv().await {
-        if reply["id"] != message["id"] {
-            continue;
+    let correlated = async {
+        while let Ok(reply) = incoming.recv().await {
+            if reply["id"] == message["id"] {
+                return Some(reply);
+            }
         }
-        if reply["type"] == "error" {
-            bail!("{}", error(&reply)?);
-        }
-        ensure!(reply["type"] == answer, "unexpected terminal response");
-        return Ok(reply);
+        None
+    };
+    let reply = smol::future::or(async { Ok(correlated.await) }, async {
+        deadline.await;
+        Err(())
+    })
+    .await;
+    let Ok(reply) = reply else { bail!("{silent}") };
+    let Some(reply) = reply else {
+        bail!("the terminal connection ended before the relay replied")
+    };
+    if reply["type"] == "error" {
+        bail!("{}", error(&reply)?);
     }
-    bail!("the terminal connection ended before the relay replied")
+    ensure!(reply["type"] == answer, "unexpected terminal response");
+    Ok(reply)
 }
 
 fn valid_id(id: &str) -> bool {
@@ -378,6 +424,8 @@ mod tests {
                     rows: 24,
                     cols: 80,
                 },
+                std::future::pending(),
+                "silent",
             ),
             async {
                 assert_eq!(
@@ -448,12 +496,55 @@ mod tests {
         ));
     }
 
+    /// A relay that never answers a request fails it, with why, once its
+    /// deadline passes; one that answers first is unaffected.
+    #[test]
+    fn a_request_the_relay_never_answers_fails_at_its_deadline() {
+        let (desktop, relay) = pair();
+        let list = json!({"type":"terminal_list", "id":"list"});
+        let silent = run(request(
+            &desktop,
+            list.clone(),
+            "terminals",
+            async {
+                smol::Timer::after(Duration::from_millis(50)).await;
+            },
+            "no answer in time",
+        ));
+        assert_eq!(silent.unwrap_err().to_string(), "no answer in time");
+        assert_eq!(run(relay.incoming().recv()).unwrap(), list);
+
+        let answered = run(smol::future::zip(
+            request(
+                &desktop,
+                list.clone(),
+                "terminals",
+                async {
+                    smol::Timer::after(Duration::from_secs(2)).await;
+                },
+                "no answer in time",
+            ),
+            async {
+                assert_eq!(relay.incoming().recv().await.unwrap(), list);
+                relay
+                    .send(&json!({"type":"terminals", "id":"list", "terminals":[]}))
+                    .unwrap();
+            },
+        ));
+        assert_eq!(answered.0.unwrap()["type"], "terminals");
+    }
+
     #[test]
     fn relay_terminal_attach_and_drop_only_detaches() {
         let (desktop, relay) = pair();
         let incoming = relay.incoming();
         let (terminal, ()) = run(smol::future::zip(
-            start_on(desktop, StartTerminal::Attach("existing".into())),
+            start_on(
+                desktop,
+                StartTerminal::Attach("existing".into()),
+                std::future::pending(),
+                "silent",
+            ),
             async {
                 assert_eq!(
                     incoming.recv().await.unwrap(),

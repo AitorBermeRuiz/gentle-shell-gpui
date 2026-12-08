@@ -100,6 +100,8 @@ pub struct Machine {
     terminal_sessions: bool,
     /// Live shells reported by the relay since the machine attached.
     pub(crate) terminals: Option<Vec<TerminalInfo>>,
+    /// Why its terminals couldn't be listed the last time, until a listing works.
+    pub(crate) terminals_error: Option<String>,
     /// Orders inventory requests made on the same follower connection.
     terminal_refresh: u64,
     /// The system its server runs on, as its `hello` said.
@@ -371,6 +373,7 @@ impl Machine {
             close_undo: false,
             terminal_sessions: false,
             terminals: None,
+            terminals_error: None,
             terminal_refresh: 0,
             os: None,
             exec: false,
@@ -437,29 +440,44 @@ pub(crate) fn terminal_target(fingerprint: &str, cx: &App) -> Option<(Saved, Opt
         .map(|machine| (machine.saved.clone(), machines.identity.clone()))
 }
 
-/// The folder a terminal for a tab following `at` opens in: its session's
-/// folder there, when its machine's server has terminals and listed the
-/// folder; `None` otherwise, and the tab keeps its reason.
-pub fn terminal_folder(at: &SessionRef, cx: &App) -> Option<String> {
-    cx.try_global::<Remote>()?
-        .machines
-        .list
-        .iter()
-        .find(|machine| machine.saved.fingerprint == at.machine && machine.supports_terminals())?
-        .sessions
-        .iter()
-        .find(|session| session.id == at.session)?
-        .cwd
-        .clone()
+/// The machine whose key is `fingerprint`, when its server opens
+/// terminals for this computer; else why a terminal can't open there, by
+/// its name (`name` once it isn't listed): it isn't connected, or its
+/// server doesn't offer terminals.
+pub(crate) fn terminal_machine<'a>(
+    fingerprint: &str,
+    name: &str,
+    cx: &'a App,
+) -> Result<&'a Machine, String> {
+    let machine = cx.try_global::<Remote>().and_then(|remote| {
+        remote
+            .machines
+            .list
+            .iter()
+            .find(|machine| machine.saved.fingerprint == fingerprint)
+    });
+    let why = match machine {
+        Some(machine) if machine.supports_terminals() => return Ok(machine),
+        Some(machine) if machine.state == State::Connected && machine.connection.is_some() => {
+            "remote.terminal_unoffered"
+        }
+        _ => "remote.terminal_offline",
+    };
+    let name = machine.map_or(name, |machine| machine.saved.name.as_str());
+    Err(language::text(cx, why).replace("{}", name))
 }
 
 pub(crate) fn set_terminal_list(fingerprint: &str, terminals: Vec<TerminalInfo>, cx: &mut App) {
     if let Some(machine) = machine(fingerprint, cx) {
         machine.terminals = Some(terminals);
+        machine.terminals_error = None;
         cx.refresh_windows();
     }
 }
 
+/// Ask the machine whose key is `fingerprint` for its terminals, once: a
+/// listing that fails is logged and shown under the machine (kept until
+/// one works), never asked again by itself.
 pub(crate) fn refresh_terminals(fingerprint: &str, cx: &mut App) {
     let Some(current) = machine(fingerprint, cx).filter(|m| m.supports_terminals()) else {
         return;
@@ -474,18 +492,26 @@ pub(crate) fn refresh_terminals(fingerprint: &str, cx: &mut App) {
     };
     let unavailable = language::text(cx, "workspace.machines.terminal_unavailable");
     cx.spawn(async move |cx| {
-        let fingerprint = target.0.fingerprint.clone();
-        let Ok(terminals) = super::terminals::list_terminals(target, unavailable, cx).await else {
-            return;
-        };
+        let (fingerprint, name) = (target.0.fingerprint.clone(), target.0.name.clone());
+        let listed = super::terminals::list_terminals(target, unavailable, cx).await;
+        if let Err(why) = &listed {
+            eprintln!("gentle-shell-gpui: could not list the terminals of {name}: {why}");
+        }
         cx.update(|cx| {
-            if machine(&fingerprint, cx).is_some_and(|m| {
+            let Some(current) = machine(&fingerprint, cx).filter(|m| {
                 m.terminal_refresh == revision
                     && m.connection
                         .as_ref()
                         .is_some_and(|current| connection.ptr_eq(&Arc::downgrade(current)))
-            }) {
-                set_terminal_list(&fingerprint, terminals, cx);
+            }) else {
+                return;
+            };
+            match listed {
+                Ok(terminals) => set_terminal_list(&fingerprint, terminals, cx),
+                Err(why) => {
+                    current.terminals_error = Some(why.to_string());
+                    cx.refresh_windows();
+                }
             }
         });
     })
@@ -1179,6 +1205,7 @@ fn lost(fingerprint: &str, cx: &mut App) {
     machine.runner.connect(None);
     machine.terminal_sessions = false;
     machine.terminals = None;
+    machine.terminals_error = None;
     machine.listed = false;
     // Its sessions stay, as last seen: from the first loss, not each retry.
     if machine.last_seen.is_none() && !machine.sessions.is_empty() {
@@ -1250,6 +1277,7 @@ fn unreached(saved: Saved, state: State) -> Machine {
         close_undo: false,
         terminal_sessions: false,
         terminals: None,
+        terminals_error: None,
         terminal_refresh: 0,
         os: None,
         exec: false,

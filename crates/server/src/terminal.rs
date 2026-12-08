@@ -483,23 +483,32 @@ fn tell_exit(connection: &Connection, terminal: &str) {
     let _ = connection.send(&json!({"type":"terminal_exit", "terminal":terminal}));
 }
 
+/// The flags the PTY master opens with. Other relay threads can spawn
+/// programs, which must not keep it: Linux's `posix_openpt` takes
+/// `O_CLOEXEC`, so no child can inherit it between open and `fcntl`;
+/// macOS documents only `O_RDWR | O_NOCTTY`, so [`open_pty`] sets
+/// close-on-exec right after.
+#[cfg(target_os = "linux")]
+const OPENPT_FLAGS: libc::c_int = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+#[cfg(not(target_os = "linux"))]
+const OPENPT_FLAGS: libc::c_int = libc::O_RDWR | libc::O_NOCTTY;
+
 /// A PTY's two ends, by POSIX calls Linux and macOS share: the master from
-/// `posix_openpt` (with the only flags both document, `O_RDWR | O_NOCTTY`;
-/// close-on-exec and non-blocking set right after), the slave opened by the
-/// name [`pty_name`] gives.
+/// `posix_openpt` ([`OPENPT_FLAGS`]; non-blocking set right after), the
+/// slave opened by the name [`pty_name`] gives. Both are close-on-exec.
 fn open_pty() -> io::Result<(File, File)> {
     // SAFETY: newly opened descriptors are transferred to exactly one File
     // each; fcntl only changes flags of the master this owns.
     unsafe {
-        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        let master = libc::posix_openpt(OPENPT_FLAGS);
         if master == -1 {
             return Err(io::Error::last_os_error());
         }
         let master = File::from_raw_fd(master);
         let fd = master.as_raw_fd();
-        // Other relay threads can spawn programs: they must not keep it.
         let flags = libc::fcntl(fd, libc::F_GETFL);
-        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == -1
+        if (cfg!(not(target_os = "linux"))
+            && libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == -1)
             || flags == -1
             || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == -1
             || libc::grantpt(fd) == -1
@@ -643,6 +652,21 @@ mod tests {
             }
             output.extend(STANDARD.decode(record["data"].as_str().unwrap()).unwrap());
         }
+    }
+
+    /// Neither end of a new PTY reaches a program another relay thread
+    /// spawns, and reading the master never blocks the pump.
+    #[test]
+    fn a_new_pty_is_close_on_exec_and_its_master_non_blocking() {
+        let (master, slave) = open_pty().unwrap();
+        for end in [&master, &slave] {
+            // SAFETY: reads the flags of a descriptor this test owns.
+            let fd_flags = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFD) };
+            assert_ne!(fd_flags & libc::FD_CLOEXEC, 0);
+        }
+        // SAFETY: as above.
+        let status = unsafe { libc::fcntl(master.as_raw_fd(), libc::F_GETFL) };
+        assert_ne!(status & libc::O_NONBLOCK, 0);
     }
 
     /// The output an exited shell left is sent to its end before

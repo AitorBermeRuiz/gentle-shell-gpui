@@ -47,10 +47,10 @@ pub(crate) use machines::set_terminal_list;
 pub use machines::{
     Machine, State as MachineState, add as add_machine, browse, close as close_session, follow,
     is_server, make_host, open_session, opening as opening_session, remove as remove_machine,
-    rename as rename_machine, serves, session_folder, start_here, terminal_folder, this_machine,
+    rename as rename_machine, serves, session_folder, start_here, this_machine,
 };
 pub(crate) use machines::{
-    close_detached_terminal, refresh_terminals, terminal_ended, terminal_target,
+    close_detached_terminal, refresh_terminals, terminal_ended, terminal_machine, terminal_target,
 };
 #[cfg(test)]
 pub(crate) use machines::{reconnect, serve_machine};
@@ -97,25 +97,26 @@ pub fn status_color(tone: gentle_core::remote_machines::Tone) -> gpui_kit::Hsla 
     }
 }
 
-/// Why a remote tab's Files, Git, Terminal and Browser show nothing: they
-/// read this computer, and its agent runs on `machine`.
+/// Why a remote tab's Files, Git and Browser show nothing: they read this
+/// computer, and its agent runs on `machine` (a new terminal opens there,
+/// or says why not: [`terminal_machine`]).
 pub fn conversation_only(machine: &str) -> String {
     format!(
-        "This tab's agent runs on {machine}. Files, Git, Terminal and Browser show this \
+        "This tab's agent runs on {machine}. Files, Git and Browser show this \
          computer, so they aren't available for it; its conversation is."
     )
 }
 
 /// Why a remote tab's Files, Memory and Browser show nothing while its Git
-/// runs on `machine`, whose server runs it (a new terminal says its own
-/// reason when that machine has none).
+/// runs on `machine`, whose server runs it (a new terminal opens there, or
+/// says why not: [`terminal_machine`]).
 pub fn git_only(machine: &str, cx: &App) -> String {
     crate::shared::language::text(cx, "remote.git_only").replace("{}", machine)
 }
 
 /// Why something of a remote tab's Git can't open on this computer (a
-/// file, a diff, a terminal, an editor, an agent here): opening files and
-/// terminals on `machine` comes in a later version.
+/// file, a diff, a terminal, an editor, an agent here): it would open here,
+/// and opening `machine`'s files here comes in a later version.
 pub fn opens_later(machine: &str, cx: &App) -> String {
     crate::shared::language::text(cx, "remote.opens_later").replace("{}", machine)
 }

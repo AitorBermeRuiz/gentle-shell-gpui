@@ -1933,6 +1933,8 @@
   "workspace.machines.new_session": "Nueva sesión en esta máquina",
   "workspace.machines.terminal_home": "Un shell en la carpeta de inicio de esta máquina",
   "workspace.machines.terminal_unavailable": "Esta conexión no admite sesiones de terminal",
+  "workspace.machines.terminal_silent": "La máquina no respondió a tiempo a la solicitud de terminal.",
+  "workspace.machines.terminal_list_failed": "No se pudieron listar sus terminales: {}",
   "workspace.machines.agent_folder": "Elige una carpeta para el agente",
   "workspace.machines.new_session_on": "Nueva sesión en {}…",
   "workspace.machines.not_connected": "{} no está conectada ahora mismo.",
@@ -3577,6 +3579,8 @@
   "files.tree.tab.branches": "Ramas",
   "files.tree.tab.history": "Historial",
   "remote.git_only": "El agente de esta pestaña se ejecuta en {}. Su Git (cambios, ramas, historial) se ejecuta allí; Archivos, Memoria y Navegador muestran esta computadora, así que no están disponibles para ella.",
-  "remote.opens_later": "Abrir archivos y terminales de {} llegará en una versión posterior; por ahora esta computadora no puede abrir lo que hay allí.",
+  "remote.opens_later": "Esto se abre en esta computadora, que aún no puede abrir los archivos de {}; abrirlos aquí llegará en una versión posterior.",
+  "remote.terminal_unoffered": "El servidor de {} no ofrece terminales, así que esta pestaña no puede abrir una allí.",
+  "remote.terminal_offline": "No hay conexión con {}, así que esta pestaña no puede abrir una terminal allí hasta que la haya.",
   "remote.here_only": "El agente de esta pestaña se ejecuta en {}. Esto lee esta computadora, así que no está disponible para ella; su conversación sí, y su Git está en la barra lateral (cambios, ramas, historial)."
 }
