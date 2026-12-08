@@ -5,7 +5,7 @@
 //! by another request, so the intent queues exactly as it does behind a
 //! permission dialog, and the pump's request is taken by hand.
 
-use super::{SessionView, composer_text, response, rooted_tab, type_text, widget};
+use super::{SessionView, composer_text, drawn, response, rooted_tab, type_text, widget};
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use pi_rpc::desktop_rpc::{DesktopMethod, PROMPT_COMMAND, SCHEMA, WIDGET_KEY};
 use serde_json::{Value, json};
@@ -305,4 +305,52 @@ fn an_error_event_notifies_and_preserves_the_draft(cx: &mut TestAppContext) {
         );
     });
     assert_eq!(composer_text(&view, cx), "draft text");
+}
+
+#[gpui::test]
+fn the_live_line_shows_partials_and_leaves_when_recording_ends(cx: &mut TestAppContext) {
+    let (view, cx) = voice_tab(true, cx);
+    type_text(&view, cx, "draft text");
+    occupy(&view, cx);
+    view.update(cx, |view, cx| view.toggle_voice(cx));
+    let (id, _) = pump(&view, cx);
+    answer(&view, cx, &id, json!({"ok": true}));
+
+    // The mic opens: the button pulses before any text is recognized.
+    feed(&view, cx, &event(2, status(true, true, false)));
+    assert!(drawn(cx, "voice-recording-pulse"));
+    assert!(!drawn(cx, "voice-live-line"));
+
+    // The first partial shows as the quiet line; the draft is untouched.
+    let mut speaking = status(true, true, false);
+    speaking["partial"] = json!("hola");
+    feed(&view, cx, &event(3, speaking));
+    assert!(drawn(cx, "voice-live-line"));
+    assert_eq!(composer_text(&view, cx), "draft text");
+    // The next partial replaces it.
+    let mut more = status(true, true, false);
+    more["partial"] = json!("hola mundo");
+    feed(&view, cx, &event(4, more));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.desktop.voice().machine().partial(), Some("hola mundo"));
+    });
+    assert!(drawn(cx, "voice-live-line"));
+
+    // Stop: the line and the pulse leave; the final text still inserts
+    // through the paste path, at the cursor, with the draft preserved.
+    occupy(&view, cx);
+    view.update(cx, |view, cx| view.toggle_voice(cx));
+    let (id, _) = pump(&view, cx);
+    answer(&view, cx, &id, json!({"ok": true}));
+    assert!(!drawn(cx, "voice-live-line"));
+    assert!(!drawn(cx, "voice-recording-pulse"));
+    let mut idle = status(true, false, false);
+    idle["transcript"] = json!({"text": "hola mundo", "truncated": false});
+    feed(&view, cx, &event(5, idle));
+    // Inserted at the cursor, whole: the draft survives beside the text.
+    let text = composer_text(&view, cx);
+    assert!(text.contains("draft text"), "{text}");
+    assert!(text.contains("hola mundo"), "{text}");
+    assert_eq!(text.len(), "draft text".len() + "hola mundo".len());
+    assert!(!drawn(cx, "voice-live-line"));
 }

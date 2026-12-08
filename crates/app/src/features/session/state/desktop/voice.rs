@@ -353,7 +353,7 @@ impl Voice {
             Ok(status) => {
                 self.seeded = true;
                 self.unavailable = false;
-                self.apply_snapshot(status, None)
+                self.apply_snapshot(status, None, None)
             }
             // A seed that cannot be read hides the mic; never retried.
             Err(_) => {
@@ -387,12 +387,14 @@ impl Voice {
     }
 
     /// A status snapshot (response or event) into the machine, with the
-    /// one-shot transcript when the event carries one. A code outside the
-    /// documented set is a server change: refused, never misread.
+    /// one-shot transcript when the event carries one and the live partial
+    /// while the mic is open. A code outside the documented set is a server
+    /// change: refused, never misread.
     fn apply_snapshot(
         &mut self,
         status: VoiceStatus,
         transcript: Option<pi_rpc::desktop_rpc::VoiceTranscript>,
+        partial: Option<String>,
     ) -> Applied {
         let error = match status.error {
             None => None,
@@ -427,6 +429,11 @@ impl Voice {
                 truncated: transcript.truncated,
             }),
         );
+        // The live text only applies while recording; the machine ignores
+        // it in any other phase and clears it on every exit.
+        if let Some(partial) = partial {
+            self.machine.apply_partial(partial);
+        }
         Applied {
             transcript: self.machine.take_transcript(),
             error: self.machine.error().filter(|code| Some(*code) != before),
@@ -444,7 +451,7 @@ impl Voice {
             Ok(update) => {
                 self.seeded = true;
                 self.unavailable = false;
-                self.apply_snapshot(update.status, update.transcript)
+                self.apply_snapshot(update.status, update.transcript, update.partial)
             }
             Err(error) => report(Report::Failure(error)),
         }
@@ -867,5 +874,64 @@ mod tests {
         assert!(applied.report.is_none());
         assert_eq!(voice.machine().phase(), VoicePhase::Idle);
         assert!(voice.pump(&mut session).sends.is_empty());
+    }
+
+    #[test]
+    fn live_partials_apply_while_recording_and_clear_on_every_exit() {
+        let (mut voice, mut session) = seeded();
+        assert!(voice.toggle());
+        let (id, _) = sent(&voice.pump(&mut session));
+        let _ = voice.apply(&mut session, &ok(&id, json!({"ok": true})));
+
+        let mut speaking = status(true, true, false);
+        speaking["partial"] = json!("hola");
+        let _ = voice.apply(&mut session, &event(1, VOICE_UPDATE, speaking));
+        assert_eq!(voice.machine().partial(), Some("hola"));
+        // Each partial replaces the previous one.
+        let mut more = status(true, true, false);
+        more["partial"] = json!("hola mundo");
+        let _ = voice.apply(&mut session, &event(2, VOICE_UPDATE, more));
+        assert_eq!(voice.machine().partial(), Some("hola mundo"));
+        // A recording event without a partial keeps the live text.
+        let _ = voice.apply(
+            &mut session,
+            &event(3, VOICE_UPDATE, status(true, true, false)),
+        );
+        assert_eq!(voice.machine().partial(), Some("hola mundo"));
+
+        // A manual stop clears it; the final transcript still delivers.
+        assert!(voice.toggle());
+        let (id, _) = sent(&voice.pump(&mut session));
+        let _ = voice.apply(&mut session, &ok(&id, json!({"ok": true})));
+        assert_eq!(voice.machine().partial(), None);
+        let mut idle = status(true, false, false);
+        idle["transcript"] = json!({"text": "hola mundo", "truncated": false});
+        let applied = voice.apply(&mut session, &event(4, VOICE_UPDATE, idle));
+        assert!(applied.transcript.is_some());
+        assert_eq!(voice.machine().partial(), None);
+    }
+
+    #[test]
+    fn a_partial_outside_recording_never_shows_and_cancel_clears() {
+        let (mut voice, mut session) = seeded();
+        assert!(voice.toggle());
+        let (id, _) = sent(&voice.pump(&mut session));
+        let _ = voice.apply(&mut session, &ok(&id, json!({"ok": true})));
+        // The mic has not opened yet: an early partial is ignored.
+        let mut early = status(true, false, false);
+        early["partial"] = json!("too soon");
+        let _ = voice.apply(&mut session, &event(1, VOICE_UPDATE, early));
+        assert_eq!(voice.machine().partial(), None);
+
+        let mut speaking = status(true, true, false);
+        speaking["partial"] = json!("hola");
+        let _ = voice.apply(&mut session, &event(2, VOICE_UPDATE, speaking));
+        assert_eq!(voice.machine().partial(), Some("hola"));
+        // Esc's cancel discards the audio and the live text with it.
+        assert!(voice.cancel());
+        let (id, method) = sent(&voice.pump(&mut session));
+        assert_eq!(method, "voice_cancel");
+        let _ = voice.apply(&mut session, &ok(&id, json!({"ok": true})));
+        assert_eq!(voice.machine().partial(), None);
     }
 }

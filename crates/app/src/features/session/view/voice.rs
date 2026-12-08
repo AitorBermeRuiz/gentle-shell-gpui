@@ -6,6 +6,7 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
@@ -48,7 +49,11 @@ impl SessionView {
                 VoicePhase::Starting | VoicePhase::Recording => (
                     IconName::CircleStop,
                     ui::danger(),
-                    language::text(cx, "session.voice.stop_tooltip"),
+                    format!(
+                        "{} · {}",
+                        language::text(cx, "session.voice.listening"),
+                        language::text(cx, "session.voice.stop_tooltip")
+                    ),
                     true,
                 ),
                 VoicePhase::Idle => {
@@ -62,18 +67,65 @@ impl SessionView {
             }
         };
         let weak = cx.entity().downgrade();
+        let button = ActionButton::new("voice")
+            .ghost()
+            .xsmall()
+            .text_color(color)
+            .icon(Icon::new(icon))
+            .tooltip(tip)
+            .disabled(!active)
+            .debug_selector(|| "voice-button".into())
+            .on_click(move |_, _, cx| {
+                let _ = weak.update(cx, |this, cx| this.toggle_voice(cx));
+            })
+            .into_any_element();
+        // While the mic is opening or open the button breathes, so listening
+        // is visible even before the first partial (the live-indicator pulse
+        // every other live surface uses).
         Some(
-            ActionButton::new("voice")
-                .ghost()
-                .xsmall()
-                .text_color(color)
-                .icon(Icon::new(icon))
-                .tooltip(tip)
-                .disabled(!active)
-                .debug_selector(|| "voice-button".into())
-                .on_click(move |_, _, cx| {
-                    let _ = weak.update(cx, |this, cx| this.toggle_voice(cx));
-                })
+            if matches!(
+                machine.phase(),
+                VoicePhase::Starting | VoicePhase::Recording
+            ) {
+                ui::pulse(
+                    div()
+                        .debug_selector(|| "voice-recording-pulse".into())
+                        .child(button),
+                )
+                .into_any_element()
+            } else {
+                button
+            },
+        )
+    }
+
+    /// The quiet line above the input: the live recognized text while the
+    /// mic is open, replaced by each partial and gone when recording ends.
+    /// The draft itself is never touched by it.
+    pub(super) fn render_voice_live(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let partial = self.desktop.voice().machine().partial()?;
+        if partial.is_empty() {
+            return None;
+        }
+        let listening = language::text(cx, "session.voice.listening");
+        Some(
+            h_flex()
+                .id("voice-live-line")
+                .gap_1p5()
+                .items_center()
+                .px_1()
+                .debug_selector(|| "voice-live-line".into())
+                .tooltip(move |window, cx| Tooltip::new(listening.clone()).build(window, cx))
+                .child(Icon::new(IconName::Mic).xsmall().text_color(ui::danger()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(rems(12.5 / 16.))
+                        .text_color(ui::muted())
+                        .whitespace_normal()
+                        .child(partial.to_string()),
+                )
                 .into_any_element(),
         )
     }

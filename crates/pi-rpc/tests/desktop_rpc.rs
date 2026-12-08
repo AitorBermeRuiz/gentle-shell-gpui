@@ -2162,6 +2162,7 @@ fn voice_update_verifies_the_exact_event_name_and_carries_the_one_shot_transcrip
                 text: "hola mundo".into(),
                 truncated: false,
             }),
+            partial: None,
         }
     );
 
@@ -2173,6 +2174,32 @@ fn voice_update_verifies_the_exact_event_name_and_carries_the_one_shot_transcrip
             .unwrap(),
     );
     assert_eq!(progress.voice_update().unwrap().transcript, None);
+    assert_eq!(progress.voice_update().unwrap().partial, None);
+
+    // A live partial rides with the recording state: the full recognized
+    // text so far, one per event, never a transcript.
+    let mut speaking = voice_status_data();
+    speaking["recording"] = json!(true);
+    speaking["partial"] = json!("hola");
+    let partial = record_event(
+        decode_widget(&widget(&event_line(5, "voice_update", speaking)))
+            .unwrap()
+            .unwrap(),
+    );
+    let decoded = partial.voice_update().unwrap();
+    assert_eq!(decoded.partial.as_deref(), Some("hola"));
+    assert!(decoded.status.recording);
+    assert_eq!(decoded.transcript, None);
+
+    // An explicit null is absence, like the transcript's optional fields.
+    let mut null_partial = voice_status_data();
+    null_partial["partial"] = json!(null);
+    let null = record_event(
+        decode_widget(&widget(&event_line(6, "voice_update", null_partial)))
+            .unwrap()
+            .unwrap(),
+    );
+    assert_eq!(null.voice_update().unwrap().partial, None);
 
     // The exact event name is checked first: a foreign event that happens
     // to fit the shape is refused, not misread.
@@ -2268,6 +2295,21 @@ fn malformed_voice_payloads_are_rejected() {
         assert!(
             event.voice_update().is_err(),
             "{transcript} should not decode as a transcript"
+        );
+    }
+
+    // A live partial is a non-empty string; anything else is refused.
+    for partial in [json!(""), json!(7), json!({ "text": "x" })] {
+        let mut data = voice_status_data();
+        data["partial"] = partial.clone();
+        let event = record_event(
+            decode_widget(&widget(&event_line(1, "voice_update", data)))
+                .unwrap()
+                .unwrap(),
+        );
+        assert!(
+            event.voice_update().is_err(),
+            "{partial} should not decode as a partial"
         );
     }
 

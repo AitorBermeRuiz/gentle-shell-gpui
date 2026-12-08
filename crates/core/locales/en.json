@@ -1038,6 +1038,7 @@
   "session.voice.tooltip": "Voice dictation",
   "session.voice.stop_tooltip": "Stop and transcribe",
   "session.voice.transcribing": "Transcribing…",
+  "session.voice.listening": "Listening…",
   "session.voice.installing": "Installing the voice model",
   "session.voice.install_title": "Install the voice model?",
   "session.voice.install_message": "Dictation runs entirely on this computer. The local Parakeet model is a one-time download of about 670 MB; your audio never leaves this machine.",

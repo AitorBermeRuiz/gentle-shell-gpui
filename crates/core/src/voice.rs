@@ -133,6 +133,9 @@ pub struct VoiceMachine {
     download: Option<VoiceDownload>,
     error: Option<VoiceError>,
     transcript: Option<VoiceTranscript>,
+    /// The live recognized text while the mic is open: replaced by each
+    /// partial, cleared on every exit from recording. Never the draft.
+    partial: Option<String>,
 }
 
 impl VoiceMachine {
@@ -182,6 +185,7 @@ impl VoiceMachine {
         }
         self.phase = VoicePhase::Transcribing;
         self.error = None;
+        self.partial = None;
         true
     }
 
@@ -190,6 +194,7 @@ impl VoiceMachine {
     pub fn cancel_accepted(&mut self) -> bool {
         self.phase = VoicePhase::Idle;
         self.error = None;
+        self.partial = None;
         true
     }
 
@@ -237,12 +242,32 @@ impl VoiceMachine {
         if transcript.is_some() {
             self.transcript = transcript;
         }
+        // The live text only lives while the mic is open: every exit from
+        // recording (stop, cancel, finish, failure) clears it.
+        if self.phase != VoicePhase::Recording {
+            self.partial = None;
+        }
     }
 
     /// Take the delivered transcript, once: the composer inserts it and the
     /// machine forgets it, so a later snapshot never re-inserts it.
     pub fn take_transcript(&mut self) -> Option<VoiceTranscript> {
         self.transcript.take()
+    }
+
+    /// The live recognized text so far, while recording: the composer's
+    /// quiet line above the input shows it, replaced by each partial.
+    pub fn partial(&self) -> Option<&str> {
+        self.partial.as_deref()
+    }
+
+    /// A live partial from the worker: the full recognized text so far,
+    /// replacing the previous one. Only while recording; any other phase
+    /// ignores it, and every exit from recording clears it.
+    pub fn apply_partial(&mut self, text: String) {
+        if self.phase == VoicePhase::Recording {
+            self.partial = Some(text);
+        }
     }
 }
 
@@ -500,5 +525,75 @@ mod tests {
         assert!(machine.start_accepted());
         assert_eq!(machine.error(), None);
         assert_eq!(machine.phase(), VoicePhase::Starting);
+    }
+
+    /// A machine recording with live text already recognized.
+    fn recording_with_partial() -> VoiceMachine {
+        let mut machine = VoiceMachine::default();
+        assert!(machine.start_accepted());
+        machine.apply_status(recording(), None);
+        machine.apply_partial("live text".into());
+        machine
+    }
+
+    #[test]
+    fn a_partial_replaces_the_previous_one_while_recording() {
+        let mut machine = VoiceMachine::default();
+        assert!(machine.start_accepted());
+        machine.apply_status(recording(), None);
+        machine.apply_partial("hola".into());
+        assert_eq!(machine.partial(), Some("hola"));
+        machine.apply_partial("hola mundo".into());
+        assert_eq!(machine.partial(), Some("hola mundo"));
+        // A recording snapshot keeps the live text.
+        machine.apply_status(recording(), None);
+        assert_eq!(machine.partial(), Some("hola mundo"));
+    }
+
+    #[test]
+    fn partials_are_ignored_outside_recording() {
+        let mut machine = VoiceMachine::default();
+        machine.apply_partial("idle".into());
+        assert_eq!(machine.partial(), None);
+        assert!(machine.start_accepted());
+        machine.apply_partial("starting".into());
+        assert_eq!(machine.partial(), None, "the mic is not open yet");
+        machine.apply_status(recording(), None);
+        machine.apply_partial("live".into());
+        assert!(machine.stop_accepted());
+        machine.apply_partial("transcribing".into());
+        assert_eq!(machine.partial(), None);
+    }
+
+    #[test]
+    fn every_exit_path_clears_the_live_partial() {
+        // A manual stop.
+        let mut machine = recording_with_partial();
+        assert!(machine.stop_accepted());
+        assert_eq!(machine.partial(), None);
+        // A cancel.
+        let mut machine = recording_with_partial();
+        assert!(machine.cancel_accepted());
+        assert_eq!(machine.partial(), None);
+        // The finished decode: idle with the final transcript.
+        let mut machine = recording_with_partial();
+        machine.apply_status(idle(), Some(transcript("final text")));
+        assert_eq!(machine.partial(), None);
+        assert_eq!(machine.take_transcript(), Some(transcript("final text")));
+        // The recording-limit auto-stop.
+        let mut machine = recording_with_partial();
+        machine.apply_status(transcribing(), None);
+        assert_eq!(machine.partial(), None);
+        // A failure.
+        let mut machine = recording_with_partial();
+        machine.apply_status(
+            VoiceSnapshot {
+                installed: true,
+                error: Some(VoiceError::CaptureFailed),
+                ..VoiceSnapshot::default()
+            },
+            None,
+        );
+        assert_eq!(machine.partial(), None);
     }
 }
