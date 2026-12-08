@@ -1194,8 +1194,9 @@ impl Workspace {
 
     /// The Memory screen for the agent's project, or on `target`'s project and
     /// memory (a session's Engram status). For an agent following another
-    /// machine's session, that machine's Engram, when its server reads it;
-    /// otherwise it says why not.
+    /// machine's session, or with a diff or file of another machine focused,
+    /// that machine's Engram, when its server reads it; otherwise it says
+    /// why not.
     pub(super) fn open_memory(
         &mut self,
         source: Option<&Entity<SessionView>>,
@@ -1203,17 +1204,29 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let folder = match self.remote_at(source, cx) {
-            Some(at) => match crate::features::remote::engram_folder(&at, cx) {
+        let focused = source.is_none().then(|| self.focused_remote_memory(cx));
+        let folder = match (focused.flatten(), self.remote_at(source, cx)) {
+            (Some(folder), _) => folder,
+            (None, Some(at)) => match crate::features::remote::engram_folder(&at, cx) {
                 Some(folder) => folder,
                 None => {
                     self.refuse_for_remote(source, window, cx);
                     return;
                 }
             },
-            None => crate::features::git::Folder::here(
-                source.map_or_else(|| self.active_cwd(cx), |s| s.read(cx).cwd().clone()),
-            ),
+            (None, None) => match source.is_none().then(|| self.focused_remote_git(cx)) {
+                // A diff or file of a machine whose server doesn't read its
+                // Engram: this computer's isn't that machine's.
+                Some(Some(Ok(folder))) => {
+                    let machine = folder.machine().map_or("", |machine| machine.name());
+                    let reason = crate::features::remote::here_only(machine, cx);
+                    window.push_notification(Notification::info(reason), cx);
+                    return;
+                }
+                _ => crate::features::git::Folder::here(
+                    source.map_or_else(|| self.active_cwd(cx), |s| s.read(cx).cwd().clone()),
+                ),
+            },
         };
         let view = cx.new(|cx| MemoryView::new(folder, target, window, cx));
         let subscription = cx.subscribe_in(

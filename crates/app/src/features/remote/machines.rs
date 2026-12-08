@@ -1337,12 +1337,24 @@ pub fn files_folder(at: &SessionRef, cx: &App) -> Option<crate::features::backen
 /// files: `None` once it was removed, so nothing keeps asking a runner no
 /// connection serves any more.
 pub fn offers_files(runner: &Runner, cx: &App) -> Option<bool> {
+    offers(runner, |machine| machine.files, cx)
+}
+
+/// Whether the machine `runner` reaches is still in the list, as
+/// [`offers_files`] says it, and its server reads its Engram.
+pub fn offers_engram(runner: &Runner, cx: &App) -> Option<bool> {
+    offers(runner, |machine| machine.engram, cx)
+}
+
+/// What `can` says of the machine `runner` reaches while it is still in
+/// the list, that same machine; `None` once it was removed.
+fn offers(runner: &Runner, can: impl Fn(&Machine) -> bool, cx: &App) -> Option<bool> {
     cx.try_global::<Remote>()?
         .machines
         .list
         .iter()
         .find(|machine| machine.runner.is(runner))
-        .map(|machine| machine.files)
+        .map(can)
 }
 
 /// The machine whose key is `fingerprint` runs what its tabs ask over

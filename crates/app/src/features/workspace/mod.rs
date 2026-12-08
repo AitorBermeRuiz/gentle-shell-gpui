@@ -1073,9 +1073,7 @@ impl Workspace {
             Some(Ok(folder)) if files.is_some() => (None, Some(folder)),
             Some(Ok(folder)) => {
                 let machine = folder.machine().map_or("", |machine| machine.name());
-                let memory = self
-                    .remote_at(None, cx)
-                    .is_some_and(|at| crate::features::remote::engram_folder(&at, cx).is_some());
+                let memory = self.focused_remote_memory(cx).is_some();
                 let reason = crate::features::remote::git_only(machine, memory, cx);
                 (Some(reason), Some(folder))
             }

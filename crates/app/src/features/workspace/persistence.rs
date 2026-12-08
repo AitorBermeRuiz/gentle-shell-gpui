@@ -60,6 +60,32 @@ impl Workspace {
         crate::features::remote::files_folder(at, cx)
     }
 
+    /// Where the focused pane's Memory reads Engram on another machine: its
+    /// session's folder there, or for a diff or file of a machine's pane,
+    /// its tab's session's folder on that machine (else the folder it was
+    /// opened from), as its Files do ([`Self::focused_remote_files`]), while
+    /// that machine is in the list and its server reads its Engram; `None`
+    /// otherwise.
+    pub(super) fn focused_remote_memory(&self, cx: &App) -> Option<crate::features::git::Folder> {
+        let pane = self.panes.get(&self.focused_pane()?)?;
+        if let Some(folder) = pane.machine_folder(cx) {
+            let machine = folder.machine()?;
+            if crate::features::remote::offers_engram(machine, cx) != Some(true) {
+                return None;
+            }
+            let tabs = self
+                .shown_session()
+                .and_then(|session| {
+                    let at = session.read(cx).remote_session()?;
+                    crate::features::remote::engram_folder(at, cx)
+                })
+                .filter(|tabs| tabs.machine().is_some_and(|there| there.is(machine)));
+            return Some(tabs.unwrap_or(folder));
+        }
+        let at = pane.session.as_ref()?.read(cx).remote_session()?;
+        crate::features::remote::engram_folder(at, cx)
+    }
+
     /// The repository the docked Git history reads: the focused remote
     /// tab's, on its machine, when that machine runs git; else the
     /// workspace's root here.

@@ -46,9 +46,9 @@ pub use gentle_core::remote_machines::Machine as SavedMachine;
 pub(crate) use machines::set_terminal_list;
 pub use machines::{
     Machine, State as MachineState, add as add_machine, browse, close as close_session,
-    engram_folder, files_folder, follow, is_server, make_host, offers_files, open_session,
-    opening as opening_session, remove as remove_machine, rename as rename_machine, serves,
-    session_folder, start_here, this_machine,
+    engram_folder, files_folder, follow, is_server, make_host, offers_engram, offers_files,
+    open_session, opening as opening_session, remove as remove_machine, rename as rename_machine,
+    serves, session_folder, start_here, this_machine,
 };
 pub(crate) use machines::{
     close_detached_terminal, refresh_terminals, terminal_ended, terminal_machine, terminal_target,
@@ -132,20 +132,23 @@ pub fn status_color(tone: gentle_core::remote_machines::Tone) -> gpui_kit::Hsla 
     }
 }
 
-/// Why a remote tab's Files, Git and Browser show nothing: they read this
-/// computer, and its agent runs on `machine` (a new terminal opens there,
-/// or says why not: [`terminal_machine`]).
+/// Why something of a remote tab that would read this computer shows
+/// nothing or is refused (its Files, Git and Memory with a server that
+/// doesn't run them on `machine`, Browser, an export, a link to a file
+/// here): its agent runs on `machine` (a new terminal opens there, or says
+/// why not: [`terminal_machine`]).
 pub fn conversation_only(machine: &str) -> String {
     format!(
-        "This tab's agent runs on {machine}. Files, Git and Browser show this \
-         computer, so they aren't available for it; its conversation is."
+        "This tab's agent runs on {machine}. This reads this computer, so it \
+         isn't available for it; its conversation is."
     )
 }
 
 /// Why a remote tab's Files, Memory and Browser show nothing while its Git
-/// runs on `machine`, whose server runs it (a new terminal opens there, or
-/// says why not: [`terminal_machine`]); with `memory`, its Memory reads
-/// there too ([`engram_folder`]), so only Files and Browser don't.
+/// runs on `machine`, whose server runs it but doesn't read its files or
+/// its Engram (a new terminal opens there, or says why not:
+/// [`terminal_machine`]); with `memory`, its Memory reads there too
+/// ([`engram_folder`]), so only Files and Browser don't.
 pub fn git_only(machine: &str, memory: bool, cx: &App) -> String {
     let key = if memory {
         "remote.git_and_memory"
