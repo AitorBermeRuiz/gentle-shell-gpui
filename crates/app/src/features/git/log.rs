@@ -2,15 +2,12 @@
 //! are in all, the local branches to pick from, and the repository's state
 //! around HEAD: changes, upstream, remotes and a command stopped midway.
 
-use std::path::Path;
-
 use gentle_core::git::avatar::github_repo;
 use gentle_core::git::log::{Commit, LOG_ARGS, parse_log};
 use gentle_core::git::ops::InProgress;
 use gentle_core::git::refs::parse_left_right;
 
-use super::git;
-use crate::features::backend;
+use super::{Folder, git, printed_path};
 
 /// Which commits the pane lists.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -63,12 +60,12 @@ impl History {
 
 /// The newest `limit` commits `scope` reaches. `None` outside a repository;
 /// a repository without commits reads as an empty history.
-pub fn history(toplevel: &Path, scope: &Scope, limit: usize) -> Option<History> {
+pub fn history(toplevel: &Folder, scope: &Scope, limit: usize) -> Option<History> {
     history_mode(toplevel, scope, limit, false)
 }
 
 pub fn history_mode(
-    toplevel: &Path,
+    toplevel: &Folder,
     scope: &Scope,
     limit: usize,
     first_parent: bool,
@@ -180,7 +177,7 @@ pub fn history_mode(
 /// ref) or it no longer starts at `tip` (a new or amended commit, a deleted
 /// branch): the page would not continue that read.
 pub fn earlier(
-    toplevel: &Path,
+    toplevel: &Folder,
     scope: &Scope,
     tip: &str,
     skip: usize,
@@ -209,27 +206,38 @@ pub fn earlier(
     git(toplevel, &args).map(|raw| parse_log(&raw))
 }
 
-/// The command git stopped in, from what its directory holds.
-pub fn in_progress(toplevel: &Path) -> Option<InProgress> {
+/// The command git stopped in, from what its directory holds: on another
+/// machine, as its `ls -A` lists it.
+pub fn in_progress(toplevel: &Folder) -> Option<InProgress> {
     let dir = git(toplevel, &["rev-parse", "--absolute-git-dir"])?;
-    let dir = backend::host_path(toplevel, dir.trim());
+    let dir = printed_path(toplevel, dir.trim());
+    if let Some(machine) = dir.machine() {
+        let listed = machine
+            .run(&pi_rpc::remote::relay::Exec {
+                cwd: dir.to_string_lossy().into_owned(),
+                argv: vec!["ls".into(), "-A".into()],
+                ..Default::default()
+            })
+            .ok()
+            .filter(|out| out.code == Some(0) && !out.truncated)?
+            .stdout;
+        return InProgress::detect(|name| listed.lines().any(|entry| entry == name));
+    }
     InProgress::detect(|name| dir.join(name).exists())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use gentle_core::git::log::{append_page, layout};
 
     use super::*;
 
     /// A temporary folder, removed when dropped (also when an assertion fails).
-    struct TempRepo(PathBuf);
+    struct TempRepo(Folder);
 
     impl Drop for TempRepo {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = std::fs::remove_dir_all(self.0.path());
         }
     }
 
@@ -239,16 +247,16 @@ mod tests {
     /// with two commits of its own. `None` without git.
     fn branched_repo(test: &str) -> Option<TempRepo> {
         pi_rpc::command("git").arg("--version").output().ok()?;
-        let repo = TempRepo(std::env::temp_dir().join(format!(
+        let repo = TempRepo(Folder::here(std::env::temp_dir().join(format!(
             "gs-git-{test}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        )));
+        ))));
         let dir = &repo.0;
-        std::fs::create_dir_all(dir).unwrap();
+        std::fs::create_dir_all(dir.path()).unwrap();
         let sh = |args: &[&str]| super::super::run(dir, args).unwrap();
         let commit = |file: &str, subject: &str| {
             std::fs::write(dir.join(file), format!("{subject}\n")).unwrap();
@@ -388,7 +396,7 @@ mod tests {
         let history = history(&dir, &Scope::Head, 10).unwrap();
 
         let unchanged = std::fs::read(dir.join(".git/index")).unwrap() == index;
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(dir.path());
         assert!(history.dirty);
         assert_eq!(history.current.as_deref(), Some("main"));
         assert_eq!((history.commits.len(), history.total), (1, 1));

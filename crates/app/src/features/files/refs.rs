@@ -18,7 +18,7 @@ use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::features::git::{self, RefEntry, RefsSnapshot, StashAction, Worktree};
+use crate::features::git::{self, Folder, RefEntry, RefsSnapshot, StashAction, Worktree};
 use crate::features::workspace::Workspace;
 use crate::shared::{language, ui};
 
@@ -63,7 +63,7 @@ impl Section {
 
 #[derive(Clone, PartialEq)]
 struct Repo {
-    toplevel: PathBuf,
+    toplevel: Folder,
     refs: RefsSnapshot,
 }
 
@@ -98,7 +98,7 @@ pub struct RefsView {
     /// The work tree shown once the sidebar picked it from the focused tab
     /// ([`Self::show_worktree`]); until then the root's, found by the first
     /// read.
-    worktree: Option<PathBuf>,
+    worktree: Option<Folder>,
     filter: Entity<InputState>,
     collapsed: HashSet<Section>,
     /// The list's rows, rebuilt when the refs, filter or collapsed sections change.
@@ -198,7 +198,7 @@ impl RefsView {
 
     /// Show the work tree at `toplevel`: the root's, or another worktree of
     /// its repository the focused tab works in.
-    pub fn show_worktree(&mut self, toplevel: PathBuf, cx: &mut Context<Self>) {
+    pub fn show_worktree(&mut self, toplevel: Folder, cx: &mut Context<Self>) {
         if self.worktree.as_ref() == Some(&toplevel) {
             return;
         }
@@ -225,7 +225,7 @@ impl RefsView {
             .clone()
             .or_else(|| self.snapshot().map(|repo| repo.toplevel.clone()));
         async move {
-            let toplevel = known.or_else(|| git::toplevel(&root))?;
+            let toplevel = known.or_else(|| git::toplevel(&Folder::here(&root)))?;
             let refs = git::refs_snapshot(&toplevel)?;
             Some(Repo { toplevel, refs })
         }
@@ -351,7 +351,7 @@ impl RefsView {
     /// Run a git operation in the background, then re-read the refs.
     fn git_op(
         &mut self,
-        job: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
+        job: impl FnOnce(&Folder) -> Result<(), String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         self.git_op_then_open(move |top| job(top).map(|()| None), cx);
@@ -361,7 +361,7 @@ impl RefsView {
     /// worktree) to open an agent tab in once it succeeds.
     fn git_op_then_open(
         &mut self,
-        job: impl FnOnce(&Path) -> Result<Option<PathBuf>, String> + Send + 'static,
+        job: impl FnOnce(&Folder) -> Result<Option<PathBuf>, String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         let Some(toplevel) = self.snapshot().map(|repo| repo.toplevel.clone()) else {
@@ -462,7 +462,7 @@ impl RefsView {
             let folder = path.clone();
             let contents = cx
                 .background_executor()
-                .spawn(async move { git::folder_contents(&folder) })
+                .spawn(async move { git::folder_contents(&Folder::here(&folder)) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
@@ -906,7 +906,7 @@ impl RefsView {
                     let _ = weak.update(cx, |this, cx| this.open_worktree(&tree, cx));
                 }
             };
-            let path_op = |op: fn(&Path, &Path) -> Result<(), String>| {
+            let path_op = |op: fn(&Folder, &Path) -> Result<(), String>| {
                 let (weak, path) = (weak.clone(), tree.path.clone());
                 move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                     let path = path.clone();
@@ -1251,7 +1251,7 @@ impl RefsView {
                                 .icon(Icon::new(IconName::GitGraph))
                                 .tooltip(open_history)
                                 .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(RefsEvent::OpenHistory(toplevel.clone()))
+                                    cx.emit(RefsEvent::OpenHistory(toplevel.to_path_buf()))
                                 })),
                         ),
                 )

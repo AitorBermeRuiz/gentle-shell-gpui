@@ -23,7 +23,7 @@ use gentle_core::git::ops::{CommitFile, PullMode};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
-use crate::features::git::{self, Commit, Graph, History, Scope};
+use crate::features::git::{self, Commit, Folder, Graph, History, Scope};
 use crate::platform::ides;
 use crate::shared::language;
 
@@ -98,7 +98,7 @@ pub(crate) enum GitSection {
 pub(crate) struct ChooseGitFolder;
 
 pub struct HistoryView {
-    toplevel: PathBuf,
+    toplevel: Folder,
     scope: Scope,
     mode: GraphMode,
     docked: bool,
@@ -174,11 +174,11 @@ impl Focusable for HistoryView {
 impl HistoryView {
     /// `cwd` is any folder inside the repository.
     pub fn new(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_mode(cwd, false, window, cx)
+        Self::with_mode(Folder::here(cwd), false, window, cx)
     }
 
     pub fn new_docked(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_mode(cwd, true, window, cx)
+        Self::with_mode(Folder::here(cwd), true, window, cx)
     }
 
     pub(crate) fn set_integrated_git(&mut self, integrated: bool, cx: &mut Context<Self>) {
@@ -188,7 +188,7 @@ impl HistoryView {
         }
     }
 
-    fn with_mode(cwd: PathBuf, docked: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn with_mode(cwd: Folder, docked: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(language::text(cx, "history.filter.placeholder"))
@@ -401,7 +401,7 @@ impl HistoryView {
         cx.notify();
     }
 
-    fn apply(&mut self, read: Option<(PathBuf, History)>, cx: &mut Context<Self>) {
+    fn apply(&mut self, read: Option<(Folder, History)>, cx: &mut Context<Self>) {
         self.now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);

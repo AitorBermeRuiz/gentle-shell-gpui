@@ -36,6 +36,7 @@ use serde_json::Value;
 use crate::shared::{data_dir, qr::Qr, themes};
 
 mod machines;
+mod runner;
 #[cfg(test)]
 mod tests;
 
@@ -47,6 +48,7 @@ pub use machines::{
 };
 #[cfg(all(test, unix))]
 pub(crate) use machines::{serve_machine, serve_this_machine, set_this_machine};
+pub use runner::Runner;
 
 /// One of a machine's sessions, as a tab follows it.
 #[derive(Clone, Debug, PartialEq, Eq)]

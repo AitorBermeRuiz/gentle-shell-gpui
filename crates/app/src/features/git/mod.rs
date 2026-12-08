@@ -6,9 +6,19 @@
 //! rail's change list, `changes` reads and acts on the work tree for the
 //! Changes tab, `refs` lists and acts on the Branches tab's refs, `log`
 //! reads the commits for the Git pane, and `ops` runs the Git pane's actions.
+//!
+//! Each takes the repository as a [`Folder`]: one on this computer runs
+//! `git` where its agents run ([`crate::features::backend::git`]); one on
+//! another machine (a remote tab's) runs the same `git` there through that
+//! machine's server (`exec`), with the same arguments and variables, so
+//! the parsers read the same output. Paths git prints for it stay that
+//! machine's paths.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
+
+pub use crate::features::backend::Folder;
+use pi_rpc::remote::relay::{EXEC_MAX_TIMEOUT_MS, Exec, ExecOutput};
 
 mod changes;
 mod log;
@@ -32,7 +42,13 @@ pub use refs::{
 };
 pub use snapshot::snapshot;
 
-fn git(cwd: &Path, args: &[&str]) -> Option<String> {
+/// A read: git's output when it succeeded. On another machine, not when
+/// its output was cut: the parsers would take part of it for all of it.
+fn git(cwd: &Folder, args: &[&str]) -> Option<String> {
+    if cwd.is_remote() {
+        let out = on_machine(cwd, &[], args, None).ok()?;
+        return (out.code == Some(0) && !out.truncated).then_some(out.stdout);
+    }
     let mut command = crate::features::backend::git(cwd, &[]);
     command
         .args(args)
@@ -44,16 +60,62 @@ fn git(cwd: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// `args` for `git` in `cwd`, on the other machine it is on, with `env`
+/// set, for at most `timeout_ms` (the exec default when `None`).
+fn on_machine(
+    cwd: &Folder,
+    env: &[(&str, &str)],
+    args: &[&str],
+    timeout_ms: Option<u64>,
+) -> Result<ExecOutput, String> {
+    let machine = cwd.machine().ok_or("not on another machine")?;
+    let exec = Exec {
+        cwd: cwd.to_string_lossy().into_owned(),
+        argv: std::iter::once("git")
+            .chain(args.iter().copied())
+            .map(str::to_string)
+            .collect(),
+        env: env
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect(),
+        timeout_ms,
+    };
+    machine.run(&exec)
+}
+
+/// A path `git` printed for the repository at `cwd`, as this app reads it:
+/// on this computer, as [`crate::features::backend::host_path`] maps it;
+/// on another machine, as printed, a path there.
+fn printed_path(cwd: &Folder, printed: &str) -> Folder {
+    if cwd.is_remote() {
+        cwd.at(printed)
+    } else {
+        Folder::here(crate::features::backend::host_path(cwd, printed))
+    }
+}
+
+/// `path` as git reads it for the repository at `cwd` (for `git worktree
+/// add <folder>`): through [`crate::features::backend::there`] on this
+/// computer, as it is on another machine.
+fn there(cwd: &Folder, path: &Path) -> String {
+    if cwd.is_remote() {
+        path.to_string_lossy().into_owned()
+    } else {
+        crate::features::backend::there(cwd, path)
+    }
+}
+
 /// The repository's top level for any path inside it.
-pub fn toplevel(cwd: &Path) -> Option<PathBuf> {
+pub fn toplevel(cwd: &Folder) -> Option<Folder> {
     let top = git(cwd, &["rev-parse", "--show-toplevel"])?;
     let top = top.trim();
-    (!top.is_empty()).then(|| crate::features::backend::host_path(cwd, top))
+    (!top.is_empty()).then(|| printed_path(cwd, top))
 }
 
 /// The last year's commit times (Unix seconds) on every ref, merges aside,
 /// for the Git pane's activity strip.
-pub fn activity(toplevel: &Path) -> Vec<i64> {
+pub fn activity(toplevel: &Folder) -> Vec<i64> {
     use gentle_core::git::activity::{LOG_ARGS, WEEKS, parse_times};
     // A week of slack: the grid starts on a Sunday up to a week before.
     let since = format!("--since={} days ago", WEEKS * 7 + 7);
@@ -65,16 +127,20 @@ pub fn activity(toplevel: &Path) -> Vec<i64> {
 }
 
 /// A git setting as the repository sees it (`user.email`, `github.user`).
-pub fn config(toplevel: &Path, key: &str) -> Option<String> {
+pub fn config(toplevel: &Folder, key: &str) -> Option<String> {
     git(toplevel, &["config", key])
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
 }
 
 /// The shortened path of the repository when `root` is a folder inside a
-/// larger one (its top level is above it); `None` when `root` is the top level.
-pub fn repository_path(root: &Path, toplevel: &Path) -> Option<String> {
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+/// larger one (its top level is above it); `None` when `root` is the top
+/// level, or on another machine.
+pub fn repository_path(root: &Folder, toplevel: &Folder) -> Option<String> {
+    if root.is_remote() || toplevel.is_remote() {
+        return None;
+    }
+    let root = std::fs::canonicalize(root.path()).unwrap_or_else(|_| root.to_path_buf());
     let home = dirs::home_dir();
     gentle_core::git::repo::nested_repository(
         &root.to_string_lossy(),
@@ -95,28 +161,51 @@ pub fn short_path(path: &Path) -> String {
 }
 
 /// Run `git` for its effect. The error is git's own message; credentials
-/// are never prompted for (there is no terminal to answer).
-pub fn run(cwd: &Path, args: &[&str]) -> Result<String, String> {
+/// are never prompted for (there is no terminal to answer). On another
+/// machine it may take up to the longest an exec may run (a push, a
+/// fetch); when it can't say how it ended, the error says why, and it is
+/// never run again by itself: it may have run there.
+pub fn run(cwd: &Folder, args: &[&str]) -> Result<String, String> {
+    if cwd.is_remote() {
+        let out = on_machine(
+            cwd,
+            &[("GIT_TERMINAL_PROMPT", "0")],
+            args,
+            Some(EXEC_MAX_TIMEOUT_MS),
+        )?;
+        return if out.code == Some(0) {
+            Ok(out.stdout)
+        } else {
+            Err(failure(&out.stdout, &out.stderr))
+        };
+    }
     let mut command = crate::features::backend::git(cwd, &[("GIT_TERMINAL_PROMPT", "0")]);
     command.args(args).stdin(Stdio::null());
     let out = command.output().map_err(|e| format!("git: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let message = if stderr.trim().is_empty() {
-            stdout
-        } else {
-            stderr
-        };
-        Err(message.trim().to_string())
+        Err(failure(
+            &String::from_utf8_lossy(&out.stdout),
+            &String::from_utf8_lossy(&out.stderr),
+        ))
     }
+}
+
+/// Why a git run failed: what it said on stderr, else on stdout.
+fn failure(stdout: &str, stderr: &str) -> String {
+    let message = if stderr.trim().is_empty() {
+        stdout
+    } else {
+        stderr
+    };
+    message.trim().to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     /// A fresh repository under the temp folder, named after `test`, with one
     /// commit and three changes: `same.txt` rewritten with the same content
@@ -124,17 +213,17 @@ mod tests {
     /// that refreshes the index rewrites `.git/index`), `edit.txt` edited
     /// (one line added, one replaced: 2 added, 1 removed) and `new.txt`
     /// untracked (one line). `None` without git.
-    pub(super) fn stat_dirty_repo(test: &str) -> Option<PathBuf> {
+    pub(super) fn stat_dirty_repo(test: &str) -> Option<Folder> {
         pi_rpc::command("git").arg("--version").output().ok()?;
-        let dir = std::env::temp_dir().join(format!(
+        let dir = Folder::here(std::env::temp_dir().join(format!(
             "gs-git-{test}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        )));
+        std::fs::create_dir_all(dir.path()).unwrap();
         let sh = |args: &[&str]| run(&dir, args).unwrap();
         sh(&["init", "-q", "-b", "main"]);
         sh(&["config", "user.email", "t@example.com"]);
@@ -157,21 +246,183 @@ mod tests {
         Some(dir)
     }
 
+    /// What another machine's server was asked to run: each exec's folder,
+    /// argv, variables and time.
+    type Heard = std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>;
+
+    /// Another machine, played over 127.0.0.1: its server runs each exec
+    /// it is sent as `gentle-shell-server` would (the program directly, in
+    /// the folder, with the variables) and answers how it ended; what it
+    /// was asked comes in `Heard`. `up: false` drops its end at once.
+    fn played_machine(up: bool) -> (crate::features::remote::Runner, Heard) {
+        use pi_rpc::remote::relay::{self as wire, ExecOutput};
+        use pi_rpc::remote::{Connection, Stream};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (theirs, _) = listener.accept().unwrap();
+        let ours = Connection::plain(Stream::Tcp(ours), "studio".into()).unwrap();
+        let theirs = Connection::plain(Stream::Tcp(theirs), "app".into()).unwrap();
+        let heard = Heard::default();
+        if up {
+            let heard = heard.clone();
+            std::thread::spawn(move || {
+                let incoming = theirs.incoming();
+                while let Ok(exec) = incoming.recv_blocking() {
+                    heard.lock().unwrap().push(exec.clone());
+                    let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+                    let argv: Vec<String> =
+                        exec["argv"].as_array().unwrap().iter().map(text).collect();
+                    let mut command = std::process::Command::new(&argv[0]);
+                    command
+                        .args(&argv[1..])
+                        .current_dir(text(&exec["cwd"]))
+                        .stdin(Stdio::null());
+                    if let Some(env) = exec["env"].as_object() {
+                        command.envs(env.iter().map(|(k, v)| (k, text(v))));
+                    }
+                    let id = text(&exec["id"]);
+                    let answer = match command.output() {
+                        Ok(out) => wire::exec_result(
+                            &id,
+                            &ExecOutput {
+                                code: out.status.code(),
+                                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                                truncated: false,
+                            },
+                        ),
+                        Err(error) => wire::exec_error(&id, &error.to_string()),
+                    };
+                    theirs.send(&answer).unwrap();
+                }
+            });
+        }
+        let runner = crate::features::remote::Runner::over("studio", ours);
+        (runner, heard)
+    }
+
+    /// A remote tab's repository: the same git runs on its machine, in its
+    /// folder there, so the parsers read what they read here; its actions
+    /// go there too, never prompting and with the longest exec time, and
+    /// nothing of it is read from this computer's disk.
+    #[test]
+    fn a_repository_on_another_machine_runs_the_same_git_there() {
+        let Some(dir) = stat_dirty_repo("remote") else {
+            return;
+        };
+        let (machine, heard) = played_machine(true);
+        let there = Folder::on(machine, dir.path());
+
+        assert_eq!(work_tree(&there), work_tree(&dir));
+        assert_eq!(refs_snapshot(&there), refs_snapshot(&dir));
+        let top = toplevel(&there).unwrap();
+        assert_eq!(top.machine(), there.machine(), "a path there stays there");
+        assert_eq!(top.path(), toplevel(&dir).unwrap().path());
+        // An untracked file's lines are counted from this computer's disk
+        // only for a repository here.
+        let untracked = |folder: &Folder| {
+            let snapshot = snapshot(folder).unwrap();
+            let new = snapshot.files.iter().find(|f| f.path == "new.txt").unwrap();
+            (new.status, new.added)
+        };
+        assert_eq!(untracked(&dir), ('?', Some(1)));
+        assert_eq!(untracked(&there), ('?', None));
+
+        heard.lock().unwrap().clear();
+        stage(&there, &["new.txt".into()]).unwrap();
+        let staged = work_tree(&dir).unwrap();
+        let new = staged.entries.iter().find(|e| e.path == "new.txt").unwrap();
+        assert_eq!(new.staged(), Some('A'), "staged on the machine");
+        let cwd = dir.to_string_lossy().into_owned();
+        let asked = |heard: &Heard| {
+            let mut exec = heard.lock().unwrap()[0].clone();
+            exec.as_object_mut().unwrap().remove("id");
+            exec
+        };
+        assert_eq!(
+            asked(&heard),
+            serde_json::json!({"type": "exec", "cwd": cwd,
+                "argv": ["git", "--literal-pathspecs", "add", "-A", "--", "new.txt"],
+                "env": {"GIT_TERMINAL_PROMPT": "0"}, "timeoutMs": 600_000})
+        );
+        // A read asks with nothing added and the exec's own time.
+        heard.lock().unwrap().clear();
+        stash_count(&there);
+        assert_eq!(
+            asked(&heard),
+            serde_json::json!({"type": "exec", "cwd": cwd,
+                "argv": ["git", "--no-optional-locks", "stash", "list", "--format=%gd"]})
+        );
+        // git's own refusal, as it says it here.
+        assert_eq!(
+            run(&there, &["switch", "no-such-branch"]),
+            run(&dir, &["switch", "no-such-branch"])
+        );
+        let _ = std::fs::remove_dir_all(dir.path());
+    }
+
+    /// A machine whose connection is gone runs nothing, and nothing runs
+    /// here in its stead: the action fails saying why, a read finds nothing.
+    #[test]
+    fn git_for_a_machine_that_is_gone_runs_nowhere() {
+        let here = std::env::temp_dir().join(format!("gs-git-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&here);
+        let (machine, _) = played_machine(false);
+        let there = Folder::on(machine, &here);
+        let started = std::time::Instant::now();
+        let refused = run(&there, &["init", "-q"]).unwrap_err();
+        assert!(
+            refused.starts_with("studio: the connection to the machine was lost")
+                || refused.starts_with("studio: could not send the command"),
+            "{refused}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(toplevel(&there), None);
+        assert!(!here.exists(), "git ran on this computer");
+    }
+
+    /// A repository here: git runs on this computer as it always did, with
+    /// nothing of another machine's in it, and untracked lines read from
+    /// disk.
+    #[test]
+    fn a_repository_here_runs_git_on_this_computer() {
+        let Some(dir) = stat_dirty_repo("here") else {
+            return;
+        };
+        let top = toplevel(&dir).unwrap();
+        assert!(!top.is_remote());
+        assert_eq!(
+            top.path(),
+            crate::features::backend::host_path(
+                &dir,
+                run(&dir, &["rev-parse", "--show-toplevel"]).unwrap().trim()
+            )
+        );
+        stage(&dir, &["new.txt".into()]).unwrap();
+        let new = work_tree(&dir)
+            .unwrap()
+            .entries
+            .into_iter()
+            .find(|e| e.path == "new.txt");
+        assert_eq!(new.unwrap().staged(), Some('A'));
+        let _ = std::fs::remove_dir_all(dir.path());
+    }
+
     /// The real git commands against a throwaway repository.
     #[test]
     fn smoke_against_temp_repo() {
         if pi_rpc::command("git").arg("--version").output().is_err() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!(
+        let dir = Folder::here(std::env::temp_dir().join(format!(
             "gentle-git-smoke-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        )));
+        std::fs::create_dir_all(dir.path()).unwrap();
         let sh = |args: &[&str]| run(&dir, args).unwrap();
         sh(&["init", "-q", "-b", "main"]);
         sh(&["config", "user.email", "t@example.com"]);
@@ -267,7 +518,7 @@ mod tests {
             top.file_name().unwrap().to_string_lossy()
         ));
         assert_eq!(feature, siblings.join("feature-x"));
-        let fix = add_worktree(&feature, "fix", true).unwrap();
+        let fix = add_worktree(&top.at(&feature), "fix", true).unwrap();
         assert_eq!(fix, siblings.join("fix"));
         let refs = refs_snapshot(&top).unwrap();
         let listed = |refs: &RefsSnapshot| -> Vec<PathBuf> {
@@ -280,14 +531,14 @@ mod tests {
         assert!(refs.branches.iter().any(|b| b.name == "fix"));
         // From a linked worktree: the main one and the other linked one,
         // not itself; the main one's branch is checked out elsewhere.
-        let linked = toplevel(&feature).unwrap();
-        assert_eq!(linked, feature);
+        let linked = toplevel(&top.at(&feature)).unwrap();
+        assert_eq!(linked.path(), feature.as_path());
         let from_linked = refs_snapshot(&linked).unwrap();
-        assert_eq!(listed(&from_linked), vec![top.clone(), fix.clone()]);
+        assert_eq!(listed(&from_linked), vec![top.to_path_buf(), fix.clone()]);
         let main = from_linked.worktrees.iter().find(|w| w.main).unwrap();
         assert_eq!(
             (main.path.as_path(), main.branch.as_deref()),
-            (top.as_path(), Some("main"))
+            (top.path(), Some("main"))
         );
         // A tab working in a worktree, or below it, other than the shown
         // one's; its own worktree and folders outside the repository are not.
@@ -297,7 +548,7 @@ mod tests {
         );
         assert_eq!(other_worktree_at(&top, &dir), None);
         assert_eq!(other_worktree_at(&top, &siblings), None);
-        assert_eq!(other_worktree_at(&linked, &top), Some(top.clone()));
+        assert_eq!(other_worktree_at(&linked, &top), Some(top.to_path_buf()));
         assert_eq!(other_worktree_at(&linked, &feature), None);
         // Gentle Shell's review candidate views stay out, from either side.
         let view = gentle_core::git::refs::candidate_views(&top.join(".git")).join("0b1c");
@@ -313,7 +564,7 @@ mod tests {
         std::fs::write(top.join(".git/info/exclude"), "*.log\n").unwrap();
         std::fs::write(fix.join("wip.txt"), "x\n").unwrap();
         std::fs::write(fix.join("debug.log"), "x\n").unwrap();
-        let contents = folder_contents(&fix).unwrap();
+        let contents = folder_contents(&top.at(&fix)).unwrap();
         assert_eq!(
             (
                 contents.modified,
@@ -324,7 +575,7 @@ mod tests {
         );
         assert_eq!(remove_worktree(&top, &fix).unwrap_err(), contents.refusal());
         std::fs::remove_file(fix.join("wip.txt")).unwrap();
-        assert!(!folder_contents(&fix).unwrap().blocks_removal());
+        assert!(!folder_contents(&top.at(&fix)).unwrap().blocks_removal());
         remove_worktree(&top, &fix).unwrap();
         assert!(!fix.exists());
         assert!(
@@ -370,6 +621,6 @@ mod tests {
         assert!(refs_snapshot(&top).unwrap().worktrees.is_empty());
 
         let _ = std::fs::remove_dir_all(&siblings);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(dir.path());
     }
 }

@@ -370,7 +370,10 @@ impl HistoryView {
                         .icon(Icon::new(IconName::Maximize2))
                         .tooltip(language::text(cx, "history.open_full"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            cx.emit(OpenFullHistory(this.toplevel.clone(), this.scope.clone()));
+                            cx.emit(OpenFullHistory(
+                                this.toplevel.to_path_buf(),
+                                this.scope.clone(),
+                            ));
                         })),
                 )
             })
@@ -597,7 +600,7 @@ impl HistoryView {
             let weak = weak.clone();
             let lfs = self.lfs;
             let ides = self.ides.clone();
-            let root = self.toplevel.clone();
+            let root = self.toplevel.to_path_buf();
             ActionButton::new("git-more")
                 .ghost()
                 .xsmall()

@@ -663,7 +663,7 @@ impl SessionView {
         }
         self.git.seq += 1;
         self.git.at = Some(Instant::now());
-        let cwd = self.cwd.clone();
+        let cwd = git::Folder::here(&self.cwd);
         cx.spawn(async move |this, cx| {
             let (snapshot, repository) = cx
                 .background_executor()

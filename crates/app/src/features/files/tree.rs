@@ -23,7 +23,7 @@ use super::listing::{Entry, list_dir};
 use super::ops::{self, ClipMode};
 use super::refs::{RefsEvent, RefsView};
 use super::{FileDrag, file_icon, status_color};
-use crate::features::git::{self, GitSnapshot};
+use crate::features::git::{self, Folder, GitSnapshot};
 use crate::platform::{ides, trash};
 use crate::shared::{language, themes, ui};
 
@@ -190,7 +190,7 @@ struct Editing {
 #[derive(Clone, PartialEq)]
 struct GitState {
     /// `git status` paths are relative to this, not to the tree root.
-    toplevel: PathBuf,
+    toplevel: Folder,
     snapshot: GitSnapshot,
     /// The state of the other worktree a focused tab works in
     /// ([`FileTreeView::followed`]): the branch and count the footer shows.
@@ -239,7 +239,7 @@ pub struct FileTreeView {
     _follow: Task<()>,
     /// The other worktree of the root's repository the focused tab works
     /// in; `None` while it works in the root's.
-    followed: Option<PathBuf>,
+    followed: Option<Folder>,
     /// Why Files and Git don't apply to the focused tab (it follows another
     /// machine's session); shown instead of them.
     unavailable: Option<String>,
@@ -391,12 +391,12 @@ impl FileTreeView {
             let shown = cx
                 .background_executor()
                 .spawn(async move {
-                    let toplevel = known.or_else(|| git::toplevel(&root))?;
+                    let toplevel = known.or_else(|| git::toplevel(&Folder::here(&root)))?;
                     let other = (cwd != root)
                         .then(|| git::other_worktree_at(&toplevel, &cwd))
                         .flatten();
                     Some(match other {
-                        Some(tree) => (tree, true),
+                        Some(tree) => (toplevel.at(tree), true),
                         None => (toplevel, false),
                     })
                 })
@@ -613,7 +613,7 @@ impl FileTreeView {
         let followed = self.followed.clone();
         async move {
             let toplevel = toplevel.or_else(|| show_toplevel(&root))?;
-            let snapshot = crate::features::git::snapshot(&root)?;
+            let snapshot = crate::features::git::snapshot(&Folder::here(&root))?;
             let followed = followed.and_then(|tree| crate::features::git::snapshot(&tree));
             Some(GitState {
                 toplevel,
@@ -1839,11 +1839,10 @@ impl Render for FileTreeView {
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        let repo = this
-                            .git
-                            .as_ref()
-                            .and_then(|git| git.as_ref())
-                            .map_or_else(|| this.root.clone(), |state| state.toplevel.clone());
+                        let repo = this.git.as_ref().and_then(|git| git.as_ref()).map_or_else(
+                            || this.root.clone(),
+                            |state| state.toplevel.to_path_buf(),
+                        );
                         cx.emit(FileTreeEvent::OpenHistory(repo));
                     })),
                 )
@@ -2036,8 +2035,8 @@ fn paths(state: &GitState) -> Vec<&str> {
         .collect()
 }
 
-fn show_toplevel(root: &Path) -> Option<PathBuf> {
-    crate::features::git::toplevel(root)
+fn show_toplevel(root: &Path) -> Option<Folder> {
+    crate::features::git::toplevel(&Folder::here(root))
 }
 
 /// What a click on a tree row does, by click count.
