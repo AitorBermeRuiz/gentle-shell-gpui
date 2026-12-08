@@ -1111,7 +1111,10 @@ fn video_media(
 }
 
 /// Paint `media` (`natural` pixels) in `bounds` where `placement` puts it:
-/// once, or tiled; never outside `bounds`.
+/// once, or tiled; never outside `bounds`. Center and Tile show the media
+/// at its own pixels (one image pixel per device pixel, so it stays sharp
+/// on high-density screens), and every edge lands on a device pixel, so
+/// tiles meet without a seam.
 fn paint_media(
     media: &Media,
     natural: (f32, f32),
@@ -1119,6 +1122,11 @@ fn paint_media(
     bounds: Bounds<Pixels>,
     window: &mut Window,
 ) {
+    let scale = window.scale_factor().max(1.);
+    let natural = match placement.fit {
+        Fit::Center | Fit::Tile => (natural.0 / scale, natural.1 / scale),
+        Fit::Cover | Fit::Contain => natural,
+    };
     let area = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     let rects = media_rect(
         area,
@@ -1128,10 +1136,14 @@ fn paint_media(
         placement.parallax,
         placement.drift,
     );
+    let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+    let snap = |v: f32| (v * scale).round() / scale;
     for [x, y, w, h] in rects {
+        let (x0, y0) = (snap(ox + x), snap(oy + y));
+        let (x1, y1) = (snap(ox + x + w), snap(oy + y + h));
         let at = Bounds::new(
-            point(bounds.origin.x + px(x), bounds.origin.y + px(y)),
-            gpui_kit::size(px(w), px(h)),
+            point(px(x0), px(y0)),
+            gpui_kit::size(px(x1 - x0), px(y1 - y0)),
         );
         match media {
             Media::Image(image, index) => {
