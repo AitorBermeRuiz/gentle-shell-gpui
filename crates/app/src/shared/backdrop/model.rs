@@ -711,10 +711,14 @@ mod tests {
             .and_then(|h| u32::from_str_radix(h, 16).ok())
     }
 
+    /// A fresh folder per call: tests run in parallel, and two calls in the
+    /// same nanosecond must not share (and delete) one folder.
     fn temp() -> std::path::PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "gsg-backdrop-{}-{}",
+            "gsg-backdrop-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
