@@ -13,7 +13,7 @@ use gpui_kit::*;
 use super::SettingsView;
 use super::layout::{section, setting, stacked};
 use super::miniatures;
-use super::previews::{Choice, Group, with_summary};
+use super::previews::{Choice, Group, widen_note, with_summary};
 use crate::features::session::{chat_width, input_style};
 use crate::shared::{language, ui};
 
@@ -60,6 +60,7 @@ impl SettingsView {
                     .map(|(style, label)| Choice {
                         label: label.into(),
                         thumb: miniatures::input(*style).into_any_element(),
+                        trailing: None,
                     })
                     .collect();
                 stacked(
@@ -70,7 +71,7 @@ impl SettingsView {
                             Group::Input,
                             columns,
                             choices,
-                            selected,
+                            Some(selected),
                             |index, _, cx| input_style::set_style(InputStyle::ALL[index], cx),
                             cx,
                         ),
@@ -104,15 +105,7 @@ impl SettingsView {
         // Every row of a settings card has the card's width: this one
         // measures it for the page's miniatures.
         .child(row.relative().child(self.measure_previews(cx)))
-        .when(columns.is_none(), |d| {
-            d.child(
-                div()
-                    .pb_2()
-                    .text_xs()
-                    .text_color(ui::faint())
-                    .child(language::text(cx, "settings.appearance.preview.widen")),
-            )
-        })
+        .when(columns.is_none(), |d| d.child(widen_note(cx)))
         .child(self.chat_width_row(cx))
     }
 
@@ -142,6 +135,7 @@ impl SettingsView {
                         label: label.into(),
                         thumb: miniatures::width(input, *width == ChatWidth::Reading)
                             .into_any_element(),
+                        trailing: None,
                     })
                     .collect();
                 stacked(
@@ -152,7 +146,7 @@ impl SettingsView {
                             Group::Width,
                             columns,
                             choices,
-                            selected,
+                            Some(selected),
                             |index, _, cx| chat_width::set_width(ChatWidth::ALL[index], cx),
                             cx,
                         ),

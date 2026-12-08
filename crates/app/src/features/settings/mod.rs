@@ -340,7 +340,7 @@ impl SettingsView {
             runs_on: runs_on::RunsOn::new(window, cx),
             remote: remote::RemoteUi::new(window, cx),
             telemetry: telemetry::TelemetryUi::default(),
-            previews: previews::Previews::new(cx),
+            previews: previews::Previews::default(),
         };
         #[cfg(test)]
         if cx.has_global::<InertSettingsProbes>() {

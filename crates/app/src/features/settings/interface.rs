@@ -10,7 +10,7 @@ use gpui_kit::*;
 use gentle_core::appearance_preview::Grid;
 
 use super::layout::{control, section_described, setting, stacked, switch};
-use super::previews::{Choice, Group};
+use super::previews::{Choice, Group, widen_note};
 use super::{SettingsEvent, SettingsView};
 use crate::features::workspaces::{
     LayoutPreset, LayoutProfile, LayoutProfiles, LayoutTool, TabLayout, ToolPlacement,
@@ -105,6 +105,108 @@ fn preview_rail(profile: &LayoutProfile, placement: ToolPlacement) -> Div {
                 .rail_tools(placement, true)
                 .map(|tool| preview_icon(tool.icon())),
         )
+}
+
+/// A tool destination's miniature: the window with that place lit, holding
+/// the tools placed there (Commands only: a palette over the window).
+fn placement_preview(placement: ToolPlacement, tools: &[LayoutTool]) -> Div {
+    // A row holds three icons; a rail two, so the count after them shows.
+    let icons = |list: Div, shown: usize| {
+        list.gap_0p5()
+            .items_center()
+            .children(
+                tools
+                    .iter()
+                    .take(shown)
+                    .map(|tool| preview_icon(tool.icon())),
+            )
+            .when(tools.len() > shown, |d| {
+                d.child(
+                    div()
+                        .text_size(rems(8. / 16.))
+                        .text_color(ui::faint())
+                        .child(format!("+{}", tools.len() - shown)),
+                )
+            })
+    };
+    let lit = |place: ToolPlacement| {
+        if place == placement {
+            ui::accent().opacity(0.16)
+        } else {
+            ui::surface()
+        }
+    };
+    let rail = |place: ToolPlacement| {
+        v_flex()
+            .w(rems(18. / 16.))
+            .flex_none()
+            .py_0p5()
+            .rounded_sm()
+            .bg(lit(place))
+            .when(place == placement, |d| d.child(icons(v_flex(), 2)))
+    };
+    v_flex()
+        .relative()
+        .w_full()
+        .h(rems(64. / 16.))
+        .gap_0p5()
+        .p_0p5()
+        .rounded_md()
+        .overflow_hidden()
+        .bg(ui::panel())
+        .child(
+            h_flex()
+                .h(rems(14. / 16.))
+                .flex_none()
+                .px_1()
+                .justify_end()
+                .rounded_sm()
+                .bg(lit(ToolPlacement::Title))
+                .when(placement == ToolPlacement::Title, |d| {
+                    d.child(icons(h_flex(), 3))
+                }),
+        )
+        .child(
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_stretch()
+                .gap_0p5()
+                .child(rail(ToolPlacement::Left))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .p_1()
+                        .rounded_sm()
+                        .bg(ui::well())
+                        .child(preview_line(0.7))
+                        .child(preview_line(0.45)),
+                )
+                .child(rail(ToolPlacement::Right)),
+        )
+        .when(placement == ToolPlacement::Hidden, |d| {
+            d.child(
+                h_flex()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .justify_center()
+                    .items_center()
+                    .child(
+                        icons(h_flex(), 3)
+                            .px_1()
+                            .py_0p5()
+                            .rounded_md()
+                            .bg(ui::popover_bg())
+                            .border_1()
+                            .border_color(ui::accent().opacity(0.45))
+                            .child(preview_icon(IconName::Command)),
+                    ),
+            )
+        })
 }
 
 /// The preset cards' miniature height (px at 100 %).
@@ -547,10 +649,11 @@ impl SettingsView {
                                 label: label.into(),
                                 thumb: layout_preview(&preview, CHOICE_PREVIEW, cx)
                                     .into_any_element(),
+                                trailing: None,
                             }
                         })
                         .collect(),
-                    tab_index,
+                    Some(tab_index),
                     |index, this, cx| {
                         this.edit_presentation(
                             |p| choose_tabs(p.current_mut(), TAB_LAYOUTS[index]),
@@ -596,10 +699,11 @@ impl SettingsView {
                                     label: label.into(),
                                     thumb: layout_preview(&preview, CHOICE_PREVIEW, cx)
                                         .into_any_element(),
+                                    trailing: None,
                                 }
                             })
                             .collect(),
-                        selected,
+                        Some(selected),
                         |index, this, cx| {
                             this.edit_presentation(
                                 |p| p.current_mut().workspace_visible = index == 0,
@@ -666,16 +770,23 @@ impl SettingsView {
 
         // The four destinations are also drop targets. This makes it possible
         // to move a tool into an entirely empty rail without leaving settings.
-        settings = settings.child(div().grid().grid_cols(4).gap_1().children(
-            ToolPlacement::ALL.into_iter().map(|placement| {
-                let count = profile
+        // Where they fit, each is a miniature of the window with its place lit.
+        let columns = Grid::QUAD.columns(self.preview_fit());
+        let destinations = div()
+            .grid()
+            .grid_cols(columns.unwrap_or(4) as u16)
+            .gap_1()
+            .children(ToolPlacement::ALL.into_iter().map(|placement| {
+                let tools: Vec<LayoutTool> = profile
                     .shortcuts
                     .iter()
                     .filter(|s| {
                         s.placement == placement
                             && !(active == LayoutPreset::Expanded && s.tool == LayoutTool::History)
                     })
-                    .count();
+                    .map(|s| s.tool)
+                    .collect();
+                let count = tools.len();
                 v_flex()
                     .id(("layout-destination", placement as usize))
                     .min_w_0()
@@ -690,11 +801,13 @@ impl SettingsView {
                     .on_drop(cx.listener(move |this, drag: &LayoutDrag, _, cx| {
                         this.edit_presentation(|p| p.current_mut().place(drag.0, placement), cx);
                     }))
-                    .child(
-                        Icon::new(placement_icon(placement))
+                    .child(match columns {
+                        Some(_) => placement_preview(placement, &tools).into_any_element(),
+                        None => Icon::new(placement_icon(placement))
                             .small()
-                            .text_color(ui::accent()),
-                    )
+                            .text_color(ui::accent())
+                            .into_any_element(),
+                    })
                     .child(
                         div()
                             .w_full()
@@ -709,8 +822,17 @@ impl SettingsView {
                             .text_color(ui::muted())
                             .child(format!("{count}")),
                     )
-            }),
-        ));
+            }));
+        settings = settings
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(destinations)
+                    // Full card width: measures it for the page's miniatures.
+                    .child(self.measure_previews(cx)),
+            )
+            .when(columns.is_none(), |d| d.child(widen_note(cx)));
 
         let mut rows = v_flex().gap_0p5();
         for shortcut in &profile.shortcuts {

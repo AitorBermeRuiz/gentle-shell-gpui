@@ -66,6 +66,7 @@ impl SettingsView {
                     .map(|(style, label)| Choice {
                         label: label.into(),
                         thumb: miniatures::task_list(input, *style, reading).into_any_element(),
+                        trailing: None,
                     })
                     .collect();
                 stacked(
@@ -76,7 +77,7 @@ impl SettingsView {
                             Group::TaskList,
                             columns,
                             choices,
-                            selected,
+                            Some(selected),
                             |index, _, cx| todo_style::set_style(TodoStyle::ALL[index], cx),
                             cx,
                         ),

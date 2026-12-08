@@ -1,7 +1,8 @@
-//! The miniatures Configuration › Appearance › Workspace draws on each
-//! choice: an agent pane (conversation, composer, task list) at a few px per
-//! em, in the active theme's tokens. Schematic on purpose: text is drawn as
-//! lines, so nothing here needs translating.
+//! The miniatures Configuration › Appearance draws on each choice: an agent
+//! pane (conversation, composer, task list) at a few px per em, in the
+//! active theme's tokens (a theme's own, for the theme library); a
+//! background's fit; two panels with their edge. Schematic on purpose: text
+//! is drawn as lines, so nothing here needs translating.
 
 use gentle_core::input_style::InputStyle;
 use gentle_core::todo_view::TodoStyle;
@@ -10,16 +11,30 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::shared::ui;
+use crate::shared::backdrop::model::Fit;
+use crate::shared::themes;
+use crate::shared::ui::{self, Palette};
 
-/// The miniature's em, in px at 100 %: every length below is a multiple of
-/// it, so a miniature is the same drawing at any size.
+/// The miniature's em, in px at 100 %, and the palette it draws in: every
+/// length below is a multiple of the em, so a miniature is the same drawing
+/// at any size.
 #[derive(Clone, Copy)]
-struct Em(f32);
+struct Em {
+    px: f32,
+    p: Palette,
+}
 
 impl Em {
+    /// `px` per em in the active theme's palette.
+    fn active(px: f32) -> Self {
+        Self {
+            px,
+            p: themes::palette(|p| *p),
+        }
+    }
+
     fn r(self, n: f32) -> Rems {
-        rems(self.0 * n / 16.)
+        rems(self.px * n / 16.)
     }
 }
 
@@ -40,7 +55,7 @@ pub(super) fn input(style: InputStyle) -> Div {
             todo: None,
             reading: false,
         },
-        Em(7.),
+        Em::active(7.),
         rems(5.6),
     )
 }
@@ -53,7 +68,7 @@ pub(super) fn width(input: InputStyle, reading: bool) -> Div {
             todo: None,
             reading,
         },
-        Em(6.),
+        Em::active(6.),
         rems(5.4),
     )
 }
@@ -66,7 +81,7 @@ pub(super) fn task_list(input: InputStyle, todo: TodoStyle, reading: bool) -> Di
             todo: Some(todo),
             reading,
         },
-        Em(6.),
+        Em::active(6.),
         rems(7.4),
     )
 }
@@ -90,12 +105,12 @@ fn text_line(em: Em, share: f32, color: Hsla) -> Div {
         .bg(color)
 }
 
-fn ink() -> Hsla {
-    ui::fg().opacity(0.55)
+fn ink(em: Em) -> Hsla {
+    em.p.fg.opacity(0.55)
 }
 
-fn quiet() -> Hsla {
-    ui::muted().opacity(0.55)
+fn quiet(em: Em) -> Hsla {
+    em.p.muted.opacity(0.55)
 }
 
 fn icon(em: Em, name: IconName, color: Hsla) -> Icon {
@@ -104,7 +119,7 @@ fn icon(em: Em, name: IconName, color: Hsla) -> Icon {
 
 /// The task list's progress ring.
 fn ring(em: Em) -> impl IntoElement {
-    ui::progress_ring(0.4, ui::accent(), false, em.r(1.))
+    ui::progress_ring(0.4, em.p.accent, false, em.r(1.))
 }
 
 fn pane(look: Look, em: Em, height: Rems) -> Div {
@@ -119,7 +134,7 @@ fn pane(look: Look, em: Em, height: Rems) -> Div {
         .items_stretch()
         .overflow_hidden()
         .rounded_lg()
-        .bg(ui::panel())
+        .bg(em.p.panel)
         .child(
             v_flex()
                 .flex_1()
@@ -159,16 +174,16 @@ fn conversation(em: Em, task_card: bool) -> Div {
                     .px(em.r(0.7))
                     .py(em.r(0.55))
                     .rounded(em.r(0.7))
-                    .bg(ui::raised())
-                    .child(text_line(em, 1., ink()))
-                    .child(text_line(em, 0.6, ink())),
+                    .bg(em.p.raised)
+                    .child(text_line(em, 1., ink(em)))
+                    .child(text_line(em, 0.6, ink(em))),
             ),
         )
         .child(
             h_flex()
                 .gap(em.r(0.4))
-                .child(icon(em, IconName::Check, ui::success()))
-                .child(bar(em, 9., quiet())),
+                .child(icon(em, IconName::Check, em.p.success))
+                .child(bar(em, 9., quiet(em))),
         )
         .child(
             v_flex()
@@ -176,27 +191,27 @@ fn conversation(em: Em, task_card: bool) -> Div {
                 .px(em.r(0.7))
                 .py(em.r(0.55))
                 .rounded(em.r(0.5))
-                .bg(ui::well())
+                .bg(em.p.well)
                 .child(
                     h_flex()
                         .gap(em.r(0.4))
-                        .child(bar(em, 1.6, ui::accent().opacity(0.8)))
-                        .child(bar(em, 5., ink())),
+                        .child(bar(em, 1.6, em.p.accent.opacity(0.8)))
+                        .child(bar(em, 5., ink(em))),
                 )
                 .child(
                     h_flex()
                         .pl(em.r(1.6))
                         .gap(em.r(0.4))
-                        .child(bar(em, 1.6, ui::accent().opacity(0.8)))
-                        .child(bar(em, 6., ui::info().opacity(0.7))),
+                        .child(bar(em, 1.6, em.p.accent.opacity(0.8)))
+                        .child(bar(em, 6., em.p.info.opacity(0.7))),
                 )
-                .child(bar(em, 0.6, ink())),
+                .child(bar(em, 0.6, ink(em))),
         )
         .child(
             v_flex()
                 .gap(em.r(0.35))
-                .child(text_line(em, 0.92, ink()))
-                .child(text_line(em, 0.55, ink())),
+                .child(text_line(em, 0.92, ink(em)))
+                .child(text_line(em, 0.55, ink(em))),
         )
         .when(task_card, |d| d.child(task_card_view(em)))
 }
@@ -228,8 +243,8 @@ fn send(em: Em) -> Div {
         .items_center()
         .justify_center()
         .rounded_full()
-        .bg(ui::accent())
-        .child(icon(em, IconName::ArrowUp, ui::popover_bg()))
+        .bg(em.p.accent)
+        .child(icon(em, IconName::ArrowUp, em.p.popover))
 }
 
 fn round(em: Em, name: IconName, filled: bool) -> Div {
@@ -240,8 +255,8 @@ fn round(em: Em, name: IconName, filled: bool) -> Div {
         .items_center()
         .justify_center()
         .rounded_full()
-        .when(filled, |d| d.bg(ui::well()))
-        .child(icon(em, name, ui::muted()))
+        .when(filled, |d| d.bg(em.p.well))
+        .child(icon(em, name, em.p.muted))
 }
 
 /// A model or effort chip: a short line on a pill (bare in Bar).
@@ -251,8 +266,8 @@ fn chip(em: Em, width: f32, filled: bool) -> Div {
         .px(em.r(0.5))
         .py(em.r(0.3))
         .rounded_full()
-        .when(filled, |d| d.bg(ui::well()))
-        .child(bar(em, width, quiet()))
+        .when(filled, |d| d.bg(em.p.well))
+        .child(bar(em, width, quiet(em)))
 }
 
 /// The task list's chip beside the model: its ring and count.
@@ -263,9 +278,9 @@ fn task_chip(em: Em) -> Div {
         .px(em.r(0.5))
         .py(em.r(0.2))
         .rounded_full()
-        .bg(ui::well())
+        .bg(em.p.well)
         .child(ring(em))
-        .child(bar(em, 1.2, quiet()))
+        .child(bar(em, 1.2, quiet(em)))
 }
 
 fn composer(style: InputStyle, em: Em, task: bool) -> Div {
@@ -287,10 +302,10 @@ fn composer(style: InputStyle, em: Em, task: bool) -> Div {
                     .pt(em.r(0.7))
                     .pb(em.r(0.6))
                     .rounded(em.r(0.85))
-                    .bg(ui::surface())
+                    .bg(em.p.surface)
                     .border_1()
-                    .border_color(ui::border())
-                    .child(text_line(em, 0.7, ink()))
+                    .border_color(em.p.border)
+                    .child(text_line(em, 0.7, ink(em)))
                     .child(
                         row()
                             .child(round(em, IconName::Plus, false))
@@ -305,7 +320,7 @@ fn composer(style: InputStyle, em: Em, task: bool) -> Div {
                 div()
                     .mt(em.r(0.45))
                     .pl(em.r(0.3))
-                    .child(bar(em, 8., quiet())),
+                    .child(bar(em, 8., quiet(em))),
             ),
         InputStyle::Bar => v_flex()
             .w_full()
@@ -313,8 +328,8 @@ fn composer(style: InputStyle, em: Em, task: bool) -> Div {
             .pt(em.r(0.7))
             .pb(em.r(0.55))
             .border_t_1()
-            .border_color(ui::border())
-            .child(text_line(em, 0.7, ink()))
+            .border_color(em.p.border)
+            .child(text_line(em, 0.7, ink(em)))
             .child(
                 row()
                     .child(round(em, IconName::Plus, false))
@@ -329,10 +344,10 @@ fn composer(style: InputStyle, em: Em, task: bool) -> Div {
                             .px(em.r(0.45))
                             .py(em.r(0.1))
                             .rounded(em.r(0.3))
-                            .bg(ui::well())
+                            .bg(em.p.well)
                             .font_family(ui::mono())
                             .text_size(em.r(0.8))
-                            .text_color(ui::muted())
+                            .text_color(em.p.muted)
                             .child("↵"),
                     ),
             ),
@@ -347,16 +362,16 @@ fn composer(style: InputStyle, em: Em, task: bool) -> Div {
                     .py(em.r(0.5))
                     .rounded(em.r(0.45))
                     .border_1()
-                    .border_color(ui::border())
+                    .border_color(em.p.border)
                     .child(
                         div()
                             .flex_none()
                             .font_family(ui::mono())
                             .text_size(em.r(0.95))
-                            .text_color(ui::accent())
+                            .text_color(em.p.accent)
                             .child("❯"),
                     )
-                    .child(div().flex_1().min_w_0().child(text_line(em, 0.8, ink()))),
+                    .child(div().flex_1().min_w_0().child(text_line(em, 0.8, ink(em)))),
             )
             .child(
                 h_flex()
@@ -365,13 +380,13 @@ fn composer(style: InputStyle, em: Em, task: bool) -> Div {
                     .px(em.r(1.4))
                     .py(em.r(0.45))
                     .overflow_hidden()
-                    .bg(ui::well())
-                    .child(bar(em, 5., quiet()))
-                    .child(bar(em, 1.8, quiet()))
-                    .child(bar(em, 3.6, quiet()))
-                    .when(task, |d| d.child(bar(em, 2., ui::accent().opacity(0.7))))
+                    .bg(em.p.well)
+                    .child(bar(em, 5., quiet(em)))
+                    .child(bar(em, 1.8, quiet(em)))
+                    .child(bar(em, 3.6, quiet(em)))
+                    .when(task, |d| d.child(bar(em, 2., em.p.accent.opacity(0.7))))
                     .child(div().flex_1())
-                    .child(bar(em, 2., quiet())),
+                    .child(bar(em, 2., quiet(em))),
             ),
         InputStyle::Pill => h_flex()
             .w_full()
@@ -380,11 +395,11 @@ fn composer(style: InputStyle, em: Em, task: bool) -> Div {
             .pr(em.r(0.35))
             .py(em.r(0.3))
             .rounded_full()
-            .bg(ui::surface())
+            .bg(em.p.surface)
             .border_1()
-            .border_color(ui::border())
+            .border_color(em.p.border)
             .child(round(em, IconName::Plus, false))
-            .child(div().flex_1().min_w_0().child(text_line(em, 0.85, ink())))
+            .child(div().flex_1().min_w_0().child(text_line(em, 0.85, ink(em))))
             .when(task, |d| d.child(task_chip(em)))
             .child(send(em)),
         InputStyle::Soft => v_flex()
@@ -393,8 +408,8 @@ fn composer(style: InputStyle, em: Em, task: bool) -> Div {
             .pt(em.r(0.8))
             .pb(em.r(0.6))
             .rounded(em.r(1.25))
-            .bg(ui::surface())
-            .child(text_line(em, 0.7, ink()))
+            .bg(em.p.surface)
+            .child(text_line(em, 0.7, ink(em)))
             .child(
                 row()
                     .child(round(em, IconName::Plus, true))
@@ -411,13 +426,13 @@ fn composer(style: InputStyle, em: Em, task: bool) -> Div {
 fn task(em: Em, index: usize) -> Div {
     const WIDTHS: [f32; 5] = [6., 7.5, 7., 4.5, 5.];
     let (dot, fill, text) = match index {
-        0 | 1 => (ui::success(), Some(ui::success()), quiet()),
+        0 | 1 => (em.p.success, Some(em.p.success), quiet(em)),
         2 => (
-            ui::accent(),
-            Some(ui::accent().opacity(0.5)),
-            ui::fg().opacity(0.8),
+            em.p.accent,
+            Some(em.p.accent.opacity(0.5)),
+            em.p.fg.opacity(0.8),
         ),
-        _ => (ui::muted(), None, ink()),
+        _ => (em.p.muted, None, ink(em)),
     };
     h_flex()
         .gap(em.r(0.45))
@@ -443,15 +458,15 @@ fn header(em: Em) -> Div {
         .gap(em.r(0.4))
         .pb(em.r(0.15))
         .child(ring(em))
-        .child(bar(em, 3., ink()))
+        .child(bar(em, 3., ink(em)))
 }
 
 /// A floating card's look: `surface` on a hairline.
 fn floating(em: Em, radius: f32) -> Div {
     div()
-        .bg(ui::surface())
+        .bg(em.p.surface)
         .border_1()
-        .border_color(ui::border())
+        .border_color(em.p.border)
         .rounded(em.r(radius))
 }
 
@@ -470,7 +485,7 @@ fn island(em: Em) -> Div {
                 .px(em.r(0.8))
                 .py(em.r(0.3))
                 .child(ring(em))
-                .child(bar(em, 8., ink())),
+                .child(bar(em, 8., ink(em))),
         )
 }
 
@@ -482,8 +497,8 @@ fn line(em: Em) -> Div {
             div()
                 .w_full()
                 .h(em.r(0.25))
-                .bg(ui::well())
-                .child(div().w(relative(0.4)).h_full().bg(ui::accent())),
+                .bg(em.p.well)
+                .child(div().w(relative(0.4)).h_full().bg(em.p.accent)),
         )
         .child(
             h_flex()
@@ -491,8 +506,8 @@ fn line(em: Em) -> Div {
                 .px(em.r(1.25))
                 .py(em.r(0.45))
                 .child(ring(em))
-                .child(bar(em, 8., ink()))
-                .child(bar(em, 1.4, quiet())),
+                .child(bar(em, 8., ink(em)))
+                .child(bar(em, 1.4, quiet(em))),
         )
 }
 
@@ -507,7 +522,7 @@ fn corner(em: Em) -> Div {
         .px(em.r(0.55))
         .py(em.r(0.3))
         .child(ring(em))
-        .child(bar(em, 1.4, quiet()))
+        .child(bar(em, 1.4, quiet(em)))
 }
 
 fn task_card_view(em: Em) -> Div {
@@ -536,11 +551,9 @@ fn board(em: Em) -> Div {
                 .child(header(em))
                 .children(tasks(em, 4)),
         )
-        .child(
-            v_flex().flex_1().min_w_0().gap(em.r(0.35)).children(
-                (0..3).flat_map(move |_| [bar(em, 2.5, ui::faint()), bar(em, 4.5, quiet())]),
-            ),
-        )
+        .child(v_flex().flex_1().min_w_0().gap(em.r(0.35)).children(
+            (0..3).flat_map(move |_| [bar(em, 2.5, em.p.faint), bar(em, 4.5, quiet(em))]),
+        ))
 }
 
 fn drawer(em: Em) -> Div {
@@ -564,13 +577,146 @@ fn panel(em: Em) -> Div {
         .px(em.r(0.75))
         .py(em.r(0.9))
         .overflow_hidden()
-        .bg(ui::well())
+        .bg(em.p.well)
         .child(header(em))
         .children(tasks(em, 5))
         .children((0..2).flat_map(move |_| {
             [
-                div().pt(em.r(0.4)).child(bar(em, 2.5, ui::faint())),
-                bar(em, 5., quiet()),
+                div().pt(em.r(0.4)).child(bar(em, 2.5, em.p.faint)),
+                bar(em, 5., quiet(em)),
             ]
         }))
+}
+
+/// A theme library tile: the theme's window ground (its sky, for an
+/// animated theme) round a pane drawn in its palette with the composer in
+/// use, over its terminal colors.
+pub(super) fn theme(
+    p: Palette,
+    input: InputStyle,
+    sky: Option<(Hsla, Hsla)>,
+    swatches: impl IntoIterator<Item = Hsla>,
+) -> Div {
+    let em = Em { px: 5., p };
+    v_flex()
+        .w_full()
+        .gap(em.r(0.7))
+        .p(em.r(0.8))
+        .bg(p.window_bg)
+        .when_some(sky, |d, (top, bottom)| {
+            d.bg(linear_gradient(
+                180.,
+                linear_color_stop(top, 0.),
+                linear_color_stop(bottom, 1.),
+            ))
+        })
+        .child(
+            pane(
+                Look {
+                    input,
+                    todo: None,
+                    reading: false,
+                },
+                em,
+                rems(4.4),
+            )
+            .rounded(em.r(1.)),
+        )
+        .child(
+            h_flex().gap(em.r(0.6)).px(em.r(0.4)).children(
+                swatches
+                    .into_iter()
+                    .map(move |c| div().size(em.r(1.1)).rounded_full().bg(c)),
+            ),
+        )
+}
+
+/// A background's fit: a picture (a gradient with its icon) in the window's
+/// ground, covering it, contained, at its own size or tiled.
+pub(super) fn background_fit(fit: Fit) -> Div {
+    let em = Em::active(6.);
+    let picture = move || {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .bg(linear_gradient(
+                160.,
+                linear_color_stop(em.p.accent.opacity(0.75), 0.),
+                linear_color_stop(em.p.info.opacity(0.75), 1.),
+            ))
+            .child(icon(em, IconName::Image, em.p.fg.opacity(0.8)))
+    };
+    let frame = h_flex()
+        .relative()
+        .w_full()
+        .h(rems(4.6))
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .bg(em.p.well);
+    match fit {
+        // Larger than the frame both ways: it fills it and is cut.
+        Fit::Cover => frame.child(
+            picture()
+                .absolute()
+                .left(relative(-0.1))
+                .top(relative(-0.3))
+                .w(relative(1.2))
+                .h(relative(1.6)),
+        ),
+        Fit::Contain => frame.child(picture().h_full().w(relative(0.4))),
+        Fit::Center => frame.child(
+            picture()
+                .w(relative(0.2))
+                .h(relative(0.5))
+                .rounded(em.r(0.3)),
+        ),
+        Fit::Tile => frame
+            .flex_wrap()
+            .items_start()
+            .justify_start()
+            .children((0..10).map(move |_| picture().w(relative(0.2)).h(relative(0.5)))),
+    }
+}
+
+/// Panel borders: a navigator and an agent pane on the window's ground,
+/// each with the 1 px `edge` the choice draws (clear for Off).
+pub(super) fn panel_borders(edge: Hsla) -> Div {
+    let em = Em::active(6.);
+    let panel = move || {
+        v_flex()
+            .h_full()
+            .gap(em.r(0.55))
+            .p(em.r(0.8))
+            .rounded(em.r(0.9))
+            .bg(em.p.panel)
+            .border_1()
+            .border_color(edge)
+    };
+    h_flex()
+        .w_full()
+        .h(rems(4.6))
+        .items_stretch()
+        .gap(em.r(0.6))
+        .p(em.r(0.6))
+        .bg(em.p.window_bg)
+        .child(
+            panel()
+                .w(relative(0.32))
+                .flex_none()
+                .child(bar(em, 2.5, em.p.faint))
+                .children([4., 3.5, 4.5].map(|width| bar(em, width, quiet(em)))),
+        )
+        .child(
+            panel()
+                .flex_1()
+                .min_w_0()
+                .child(text_line(em, 0.8, ink(em)))
+                .child(text_line(em, 0.55, ink(em)))
+                .child(div().flex_1())
+                .child(div().w_full().h(em.r(1.6)).rounded_full().bg(em.p.surface)),
+        )
 }
