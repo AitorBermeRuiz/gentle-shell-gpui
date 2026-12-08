@@ -928,7 +928,15 @@ pub(in crate::features::session) mod desktop {
                     | Some(DesktopMethod::GetAuthStatus)
                     | Some(DesktopMethod::ReloadCredentials)
                     | Some(DesktopMethod::GetTelemetry)
-                    | Some(DesktopMethod::SetTelemetry) => Applied::default(),
+                    | Some(DesktopMethod::SetTelemetry)
+                    // The voice slice lands with the composer feature (T3);
+                    // until then no voice request is issued, and the channel
+                    // only probes and sequences.
+                    | Some(DesktopMethod::VoiceStatus)
+                    | Some(DesktopMethod::VoiceInstall)
+                    | Some(DesktopMethod::VoiceStart)
+                    | Some(DesktopMethod::VoiceStop)
+                    | Some(DesktopMethod::VoiceCancel) => Applied::default(),
                     None => Applied::default(),
                 },
                 Ok(Some(DesktopRecord::Event(event))) => {
