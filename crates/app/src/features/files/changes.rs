@@ -32,8 +32,7 @@ const ROW_HEIGHT: f32 = 26.;
 /// The status letter's column at the end of each row; section headers keep
 /// it empty so their action lines up with the rows'.
 const STATUS_COLUMN: f32 = 12.;
-/// Group names for the hover that shows a row's actions.
-const ROW_GROUP: &str = "changes-row";
+/// Group name for the hover that shows a header's action.
 const HEADER_GROUP: &str = "changes-header";
 
 /// The most diff handed to the model for a commit message.
@@ -158,6 +157,9 @@ pub struct ChangesView {
     /// Folders folded in the by-folder view, per group.
     collapsed: HashSet<(ChangeGroup, String)>,
     selected: Option<(ChangeGroup, String)>,
+    /// Kept in view state rather than `group_hover` `Display::None`/`Flex`,
+    /// which skips `prepaint` when a shifted row lands under a stationary cursor.
+    hovered: Option<(ChangeGroup, String)>,
     /// The list's rows, rebuilt when the tree, mode or folded groups or folders change.
     lines: Rc<Vec<Line>>,
     scroll: UniformListScrollHandle,
@@ -232,6 +234,7 @@ impl ChangesView {
             folded: HashSet::new(),
             collapsed: HashSet::new(),
             selected: None,
+            hovered: None,
             lines: Rc::new(Vec::new()),
             scroll: UniformListScrollHandle::new(),
             summary,
@@ -499,6 +502,17 @@ impl ChangesView {
             };
             let group = visible(Some(group)).or_else(|| visible(None))?;
             Some((group, path))
+        });
+        self.hovered = self.hovered.take().filter(|(group, path)| {
+            let Some(tree) = self.tree() else {
+                return false;
+            };
+            lines.iter().any(|line| match line {
+                Line::Entry {
+                    group: g, entry, ..
+                } => *g == *group && tree.entries.get(*entry).is_some_and(|e| e.path == *path),
+                _ => false,
+            })
         });
         self.lines = Rc::new(lines);
     }
@@ -1210,6 +1224,11 @@ impl ChangesView {
             .selected
             .as_ref()
             .is_some_and(|(g, path)| *g == group && *path == entry.path);
+        let hovered = self
+            .hovered
+            .as_ref()
+            .is_some_and(|(g, path)| *g == group && *path == entry.path);
+        let show_actions = selected || hovered;
         // The name first, always whole; its folder after it, quieter, giving
         // way from its start so the part nearest the file stays readable.
         let (dir, name) = match entry.path.rsplit_once('/') {
@@ -1236,7 +1255,7 @@ impl ChangesView {
         // Discard and stage take the line counts' place while the row is
         // hovered or holds the keyboard cursor; at rest they take no room,
         // so the folder keeps it.
-        let actions = {
+        let actions = show_actions.then(|| {
             let toggle = {
                 let (weak, entry) = (weak.clone(), entry.clone());
                 move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -1252,13 +1271,12 @@ impl ChangesView {
                     });
                 }
             };
+            let actions_id = format!("{id}-actions");
             h_flex()
-                .id(SharedString::from(format!("{id}-actions")))
+                .id(SharedString::from(actions_id.clone()))
+                .debug_selector(move || actions_id)
                 .flex_none()
                 .gap(px(2.))
-                .when(!selected, |d| {
-                    d.hidden().group_hover(ROW_GROUP, |s| s.flex())
-                })
                 // A row action must not also open the diff.
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(
@@ -1289,12 +1307,13 @@ impl ChangesView {
                         ))
                         .on_click(toggle),
                 )
-        };
+        });
         let path = entry.path.clone();
+        let hover_path = entry.path.clone();
         let menu_entry = entry.clone();
         h_flex()
-            .id(SharedString::from(id))
-            .group(ROW_GROUP)
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id)
             .w_full()
             .h(rems(ROW_HEIGHT / 16.))
             .pl(rems((6. + indent) / 16.))
@@ -1349,15 +1368,13 @@ impl ChangesView {
                         )
                     }),
             )
-            .when_some(lines, |d, (added, removed)| {
+            .when_some(lines.filter(|_| !show_actions), |d, (added, removed)| {
                 d.child(
                     h_flex()
                         .flex_none()
                         .gap_1()
                         .font_family(ui::mono())
                         .text_size(ui::code_rems(11.))
-                        .when(selected, |d| d.hidden())
-                        .when(!selected, |d| d.group_hover(ROW_GROUP, |s| s.hidden()))
                         .when(added > 0, |d| {
                             d.child(div().text_color(ui::success()).child(format!("+{added}")))
                         })
@@ -1370,9 +1387,21 @@ impl ChangesView {
                         }),
                 )
             })
-            .child(actions)
+            .children(actions)
             .child(status_letter(badge))
             .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
+            .on_hover(cx.listener(move |this, &entered, _, cx| {
+                let key = (group, hover_path.clone());
+                if entered {
+                    if this.hovered.as_ref() != Some(&key) {
+                        this.hovered = Some(key);
+                        cx.notify();
+                    }
+                } else if this.hovered.as_ref() == Some(&key) {
+                    this.hovered = None;
+                    cx.notify();
+                }
+            }))
             .on_click(cx.listener(move |this, _, _, cx| this.click_entry(&path, group, cx)))
             .context_menu(move |menu, _, cx| {
                 let entry = menu_entry.clone();
@@ -2120,5 +2149,76 @@ mod tests {
             Some(("fix: handle detached HEAD".into(), String::new()))
         );
         assert_eq!(parse_commit_message("\n```\n```\n"), None);
+    }
+
+    #[gpui::test]
+    fn staging_a_hovered_row_does_not_panic_when_another_row_takes_its_place(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir();
+        let (view, cx) =
+            cx.add_window_view(|window, cx| ChangesView::new(root.clone(), window, cx));
+        let repo = |raw: &str| Repo {
+            toplevel: root.clone(),
+            tree: parse_status_v2(raw),
+            repository: None,
+            stashes: 0,
+        };
+        let before = repo(
+            "1 .M N... 100644 100644 100644 aaaa bbbb a.rs\0\
+             1 .M N... 100644 100644 100644 aaaa bbbb b.rs\0",
+        );
+        let after = repo(
+            "1 M. N... 100644 100644 100644 aaaa bbbb a.rs\0\
+             1 .M N... 100644 100644 100644 aaaa bbbb b.rs\0",
+        );
+        let all_staged = repo(
+            "1 M. N... 100644 100644 100644 aaaa bbbb a.rs\0\
+             1 M. N... 100644 100644 100644 aaaa bbbb b.rs\0",
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.visible = false;
+                view.tree_mode = false;
+                view.apply(Some(before), cx);
+            });
+            _ = window.draw(cx);
+        });
+        assert!(cx.debug_bounds("change-Unstaged-a.rs-actions").is_none());
+        let row_bounds = cx
+            .debug_bounds("change-Unstaged-a.rs")
+            .expect("unstaged a.rs row bounds");
+        cx.simulate_mouse_move(row_bounds.center(), None, gpui_kit::Modifiers::none());
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        assert!(cx.debug_bounds("change-Unstaged-a.rs-actions").is_some());
+        assert!(cx.debug_bounds("change-Unstaged-b.rs-actions").is_none());
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.apply(Some(after), cx);
+            });
+            _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        assert!(cx.debug_bounds("change-Unstaged-a.rs-actions").is_none());
+        assert!(cx.debug_bounds("change-Unstaged-b.rs-actions").is_some());
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.apply(Some(all_staged), cx);
+            });
+            _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        assert!(view.read_with(cx, |view, _| view.hovered.is_none()));
     }
 }
