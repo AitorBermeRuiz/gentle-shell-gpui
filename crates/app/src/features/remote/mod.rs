@@ -97,6 +97,19 @@ pub struct OpenTerminal {
     pub cwd: String,
 }
 
+/// Show a file's changes in `root`, a repository on another machine (a
+/// remote tab's), read there by its git: against HEAD (`commit: None`), or
+/// what a commit changed against its first parent (`None` for a root
+/// commit). `path` is relative to `root`. The pane is read-only and is no
+/// file of this computer's.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = remote, no_json)]
+pub struct OpenDiff {
+    pub root: crate::features::backend::Folder,
+    pub path: String,
+    pub commit: Option<(String, Option<String>)>,
+}
+
 /// The color a session status of `tone` is drawn in.
 pub fn status_color(tone: gentle_core::remote_machines::Tone) -> gpui_kit::Hsla {
     use crate::shared::ui;
@@ -133,7 +146,7 @@ pub fn git_only(machine: &str, memory: bool, cx: &App) -> String {
 }
 
 /// Why something of a remote tab's Git can't open on this computer (a
-/// file, a diff, an editor, an agent here): it would open here,
+/// file, an editor, an agent here): it would open here,
 /// and opening `machine`'s files here comes in a later version.
 pub fn opens_later(machine: &str, cx: &App) -> String {
     crate::shared::language::text(cx, "remote.opens_later").replace("{}", machine)

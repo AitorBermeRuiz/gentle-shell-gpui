@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -31,6 +30,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{content_language, file_icon, human_size, mermaid};
+use crate::features::git::{self, Folder};
 use crate::shared::language;
 use crate::shared::pane::{CloseViewer, ShowInPane};
 use crate::shared::ui;
@@ -106,7 +106,8 @@ pub struct FileView {
 /// What a diff pane runs git for.
 #[derive(Clone)]
 struct PatchSource {
-    root: PathBuf,
+    /// The repository: here, or on another machine, where git reads it.
+    root: Folder,
     /// The path relative to `root`, with `/` separators.
     rel: String,
     /// A commit and its first parent; `None` for the work tree.
@@ -390,7 +391,7 @@ impl FileView {
     /// (`path` may be absolute or relative to `root`). Untracked files show
     /// whole as added.
     pub fn diff(root: PathBuf, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::patch_view(root, path, None, window, cx)
+        Self::patch_view(Folder::here(root), path, None, window, cx)
     }
 
     /// Show what `commit` changed in a file, against `parent` (its first
@@ -403,11 +404,35 @@ impl FileView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::patch_view(root, path, Some((commit, parent)), window, cx)
+        Self::patch_view(Folder::here(root), path, Some((commit, parent)), window, cx)
+    }
+
+    /// A file's diff in `root`, a repository on another machine: its
+    /// changes against HEAD (`commit: None`) or what a commit changed
+    /// against its first parent, read there by its git. `path` is relative
+    /// to `root`. Read-only like every diff, and nothing of it is read from
+    /// or opened on this computer: its path there isn't one here.
+    pub fn machine_diff(
+        root: Folder,
+        path: String,
+        commit: Option<(String, Option<String>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::patch_view(root, PathBuf::from(path), commit, window, cx)
+    }
+
+    /// The repository on another machine a diff reads; `None` for a file or
+    /// a diff of this computer's.
+    pub fn machine_folder(&self) -> Option<&Folder> {
+        self.patch
+            .as_ref()
+            .map(|patch| &patch.root)
+            .filter(|root| root.is_remote())
     }
 
     fn patch_view(
-        root: PathBuf,
+        root: Folder,
         path: PathBuf,
         commit: Option<(String, Option<String>)>,
         window: &mut Window,
@@ -418,7 +443,7 @@ impl FileView {
         } else {
             root.join(path)
         };
-        let rel = abs.strip_prefix(&root).unwrap_or(&abs).to_path_buf();
+        let rel = abs.strip_prefix(root.path()).unwrap_or(&abs).to_path_buf();
         let rel_text = rel.to_string_lossy().replace('\\', "/");
         let crumbs = match rel_text.rsplit_once('/') {
             Some((dir, leaf)) => (format!("{dir}/"), leaf.to_string()),
@@ -430,7 +455,10 @@ impl FileView {
         let mut this = Self {
             meta: Meta {
                 language: content_language(&abs).1,
-                size: std::fs::metadata(&abs).ok().map(|m| m.len()),
+                // Another machine's file isn't on this disk.
+                size: (!root.is_remote())
+                    .then(|| std::fs::metadata(&abs).ok().map(|m| m.len()))
+                    .flatten(),
                 ..Meta::default()
             },
             path: abs,
@@ -469,7 +497,7 @@ impl FileView {
                     let PatchSource { root, rel, commit } = source;
                     let patch = match commit {
                         Some((hash, parent)) => {
-                            load_commit_patch(&root, &abs, &hash, parent.as_deref(), asked)
+                            load_commit_patch(&root, &abs, &rel, &hash, parent.as_deref(), asked)
                         }
                         None => load_patch(&root, &abs, &rel, asked),
                     }?;
@@ -1216,14 +1244,17 @@ impl FileView {
                         .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
                 )
             })
-            .child(
-                ActionButton::new("file-view-reveal")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::ExternalLink))
-                    .tooltip(language::text(cx, "files.viewer.open_default"))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&path))),
-            )
+            // Another machine's file isn't one here to open.
+            .when(self.machine_folder().is_none(), |d| {
+                d.child(
+                    ActionButton::new("file-view-reveal")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::ExternalLink))
+                        .tooltip(language::text(cx, "files.viewer.open_default"))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&path))),
+                )
+            })
             .child({
                 let view = cx.entity_id();
                 ActionButton::new("file-view-close")
@@ -1957,19 +1988,20 @@ fn patch_fits(size: u64, asked: bool) -> Result<(), Notice> {
 /// What `commit` changed in one file, against `parent` (the empty tree for a
 /// root commit); `asked` loads it past the soft size limit.
 fn load_commit_patch(
-    root: &Path,
+    root: &Folder,
     abs: &Path,
+    rel: &str,
     commit: &str,
     parent: Option<&str>,
     asked: bool,
 ) -> Result<String, Notice> {
-    let target = crate::features::backend::there(root, abs);
+    let target = pathspec(root, abs, rel);
     let mut args = match parent {
         Some(parent) => vec!["diff", "--no-color", "--no-ext-diff", parent, commit],
         None => vec!["show", "--format=", "--no-color", "--no-ext-diff", commit],
     };
     args.extend(["--", target.as_ref()]);
-    let Some(patch) = git(root, &args) else {
+    let Some(patch) = read(root, &args)? else {
         return Err(Notice::new(
             IconName::GitBranch,
             "files.viewer.notice.commit_missing",
@@ -1983,21 +2015,22 @@ fn load_commit_patch(
 /// The unified diff for one file: staged and unstaged changes against HEAD,
 /// or the whole file as added when it is untracked; `asked` loads it past
 /// the soft size limit.
-fn load_patch(root: &Path, abs: &Path, rel: &str, asked: bool) -> Result<String, Notice> {
-    // The path as git reads it where the repository's agents run.
-    let target = crate::features::backend::there(root, abs);
+fn load_patch(root: &Folder, abs: &Path, rel: &str, asked: bool) -> Result<String, Notice> {
+    let target = pathspec(root, abs, rel);
     let diff = |extra: &[&str]| {
         let mut args = vec!["diff", "--no-color", "--no-ext-diff"];
         args.extend_from_slice(extra);
         args.extend(["--", target.as_ref()]);
-        git(root, &args)
+        read(root, &args)
     };
     // A repository without commits has no HEAD: staged, else unstaged.
-    let tracked = diff(&["HEAD"]).or_else(|| {
-        diff(&["--cached"])
-            .filter(|p| !p.trim().is_empty())
-            .or_else(|| diff(&[]))
-    });
+    let tracked = match diff(&["HEAD"])? {
+        Some(patch) => Some(patch),
+        None => match diff(&["--cached"])?.filter(|p| !p.trim().is_empty()) {
+            Some(patch) => Some(patch),
+            None => diff(&[])?,
+        },
+    };
     let Some(patch) = tracked else {
         return Err(Notice::new(
             IconName::GitBranch,
@@ -2009,7 +2042,7 @@ fn load_patch(root: &Path, abs: &Path, rel: &str, asked: bool) -> Result<String,
         patch_fits(patch.len() as u64, asked)?;
         return Ok(patch);
     }
-    let untracked = git(
+    let untracked = read(
         root,
         &[
             "status",
@@ -2019,7 +2052,7 @@ fn load_patch(root: &Path, abs: &Path, rel: &str, asked: bool) -> Result<String,
             "--",
             target.as_ref(),
         ],
-    )
+    )?
     .is_some_and(|s| s.starts_with("??"));
     if !untracked {
         return Err(Notice::new(
@@ -2028,10 +2061,55 @@ fn load_patch(root: &Path, abs: &Path, rel: &str, asked: bool) -> Result<String,
             Detail::Key("files.viewer.notice.matches_head"),
         ));
     }
+    if root.is_remote() {
+        // Its content is that machine's: git there prints it as new.
+        let Some(patch) = git::new_file_patch(root, rel).map_err(unread)? else {
+            return Err(Notice::new(
+                IconName::CircleAlert,
+                "files.viewer.notice.unreadable",
+                Detail::Text(rel.to_string()),
+            ));
+        };
+        patch_fits(patch.len() as u64, asked)?;
+        return Ok(patch);
+    }
     // Its patch is the file plus a byte a line: the file's size decides.
     patch_fits(fs::metadata(abs).map_or(0, |m| m.len()), asked)?;
     let (text, _) = read_text(abs, true)?;
     Ok(untracked_patch(rel, &text))
+}
+
+/// The file as git reads it for the repository at `root`: where the
+/// repository's agents run (`backend::there`) on this computer; relative to
+/// `root` on another machine, whose paths aren't this computer's.
+fn pathspec(root: &Folder, abs: &Path, rel: &str) -> String {
+    if root.is_remote() {
+        rel.to_string()
+    } else {
+        crate::features::backend::there(root, abs)
+    }
+}
+
+/// git's output for `args` in `root`, `None` when git failed; on another
+/// machine, the notice for why it couldn't be read there.
+fn read(root: &Folder, args: &[&str]) -> Result<Option<String>, Notice> {
+    git::read(root, args).map_err(unread)
+}
+
+/// Why a read on another machine shows nothing, as the pane says it.
+fn unread(why: git::Unread) -> Notice {
+    match why {
+        git::Unread::Cut => Notice::new(
+            IconName::TriangleAlert,
+            "files.viewer.notice.too_large_diff",
+            Detail::Key("files.viewer.notice.cut_on_machine"),
+        ),
+        git::Unread::Machine(why) => Notice::new(
+            IconName::CircleAlert,
+            "files.viewer.notice.diff_unreadable",
+            Detail::Text(why),
+        ),
+    }
 }
 
 /// A git-style patch adding `text` as the new file `path`.
@@ -2115,18 +2193,6 @@ fn status_tint(status: DiffFileStatus) -> Hsla {
         DiffFileStatus::Renamed | DiffFileStatus::Copied => ui::info(),
         _ => ui::warning(),
     }
-}
-
-fn git(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = crate::features::backend::git(cwd, &[])
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 #[cfg(test)]
@@ -2422,5 +2488,120 @@ Binary files a/logo.png and b/logo.png differ
         // Past the last line, and documents that fit.
         assert_eq!(scroll_share(90., 100, 40), 1.);
         assert_eq!(scroll_share(0., 10, 40), 0.);
+    }
+
+    /// What a diff pane shows once loaded: its status and line counts, or
+    /// the notice's title in its place.
+    fn shown(
+        view: &gpui_kit::Entity<super::FileView>,
+        cx: &mut gpui_kit::VisualTestContext,
+    ) -> Result<(super::DiffFileStatus, usize, usize), String> {
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| match &view.body {
+            super::Body::Diff(_) => Ok(view.meta.change.unwrap()),
+            super::Body::Notice { title, .. } => Err(title.to_string()),
+            _ => Err("not loaded".into()),
+        })
+    }
+
+    /// A remote tab's change, tracked or untracked, and a commit's file show
+    /// the diff git prints on that machine, every read sent there as an
+    /// exec in its folder (the untracked file's content too, through `git
+    /// diff --no-index`): its folder isn't one on this computer, so nothing
+    /// of it was read here. The pane names that repository, so it is never
+    /// taken for a file here.
+    #[gpui::test]
+    fn another_machines_diffs_come_through_its_execs(cx: &mut gpui_kit::TestAppContext) {
+        use super::DiffFileStatus::{Added, Modified};
+        use crate::features::git::{self, Folder};
+
+        let Some(dir) = git::tests::stat_dirty_repo("viewer-there") else {
+            return;
+        };
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let there = PathBuf::from(format!("/gs-viewer-nowhere-{}/app", std::process::id()));
+        assert!(!there.exists());
+        let first = git::run(&dir, &["rev-parse", "HEAD"]).unwrap();
+        let first = first.trim().to_string();
+        let (machine, heard) = git::tests::machine_at(&there, dir.path());
+        let root = Folder::on(machine, &there);
+        let open = |path: &str,
+                    commit: Option<(String, Option<String>)>,
+                    cx: &mut gpui_kit::TestAppContext| {
+            let root = root.clone();
+            let path = path.to_string();
+            let (view, cx) = cx.add_window_view(move |window, cx| {
+                super::FileView::machine_diff(root, path, commit, window, cx)
+            });
+            let shown = shown(&view, cx);
+            let (title, folder) =
+                view.read_with(cx, |view, _| (view.title(), view.machine_folder().cloned()));
+            (shown, title.to_string(), folder)
+        };
+
+        let edited = open("edit.txt", None, cx);
+        assert_eq!(
+            edited,
+            (
+                Ok((Modified, 2, 1)),
+                "edit.txt · diff".into(),
+                Some(root.clone())
+            )
+        );
+        heard.lock().unwrap().clear();
+        assert_eq!(open("new.txt", None, cx).0, Ok((Added, 1, 0)));
+        let untracked = heard.lock().unwrap().clone();
+        assert!(
+            untracked.iter().any(|exec| exec["argv"]
+                == serde_json::json!([
+                    "git",
+                    "diff",
+                    "--no-index",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--",
+                    "/dev/null",
+                    "new.txt"
+                ])),
+            "{untracked:?}"
+        );
+        let committed = open("edit.txt", Some((first.clone(), None)), cx);
+        assert_eq!(committed.0, Ok((Added, 2, 0)));
+        assert_eq!(committed.1, format!("edit.txt · {}", &first[..7]));
+
+        let heard = heard.lock().unwrap();
+        assert!(!heard.is_empty());
+        for exec in heard.iter() {
+            assert_eq!(exec["argv"][0], "git", "{exec}");
+            assert_eq!(exec["cwd"], there.to_string_lossy().as_ref(), "{exec}");
+        }
+        let _ = fs::remove_dir_all(dir.path());
+    }
+
+    /// A diff of a repository here reads it as before, with git on this
+    /// computer and the untracked file from its disk: no machine is behind
+    /// it, so nothing goes through a runner.
+    #[gpui::test]
+    fn a_diff_here_never_goes_through_a_machine(cx: &mut gpui_kit::TestAppContext) {
+        use super::DiffFileStatus::{Added, Modified};
+        use crate::features::git;
+
+        let Some(dir) = git::tests::stat_dirty_repo("viewer-here") else {
+            return;
+        };
+        cx.update(gpui_kit::init);
+        for (path, change) in [("edit.txt", (Modified, 2, 1)), ("new.txt", (Added, 1, 0))] {
+            let root = dir.to_path_buf();
+            let (view, cx) = cx.add_window_view(move |window, cx| {
+                super::FileView::diff(root.clone(), root.join(path), window, cx)
+            });
+            assert_eq!(shown(&view, cx), Ok(change), "{path}");
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.machine_folder(), None);
+                assert!(!view.patch.as_ref().unwrap().root.is_remote());
+            });
+        }
+        let _ = fs::remove_dir_all(dir.path());
     }
 }

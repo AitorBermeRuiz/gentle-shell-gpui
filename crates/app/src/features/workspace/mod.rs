@@ -204,7 +204,8 @@ struct Pane {
     session: Option<Entity<SessionView>>,
     /// Folder of a terminal; parent folder of a file.
     cwd: PathBuf,
-    /// The file a file pane shows.
+    /// The file of this computer's a file pane shows; `None` for another
+    /// machine's diff ([`Pane::machine_diff`]), whose path isn't one here.
     path: Option<PathBuf>,
     /// Last conversation file seen, to save when it changes.
     session_file: Option<PathBuf>,
@@ -229,6 +230,21 @@ impl Pane {
         (self.item.kind == PaneKind::Terminal)
             .then(|| self.item.view.clone().downcast().ok())
             .flatten()
+    }
+
+    /// The repository on another machine a diff pane reads
+    /// ([`Workspace::on_open_machine_diff`]); `None` for every other pane.
+    fn machine_diff(&self, cx: &App) -> Option<crate::features::git::Folder> {
+        let view = (self.item.kind == PaneKind::File)
+            .then(|| {
+                self.item
+                    .view
+                    .clone()
+                    .downcast::<crate::features::files::FileView>()
+                    .ok()
+            })
+            .flatten()?;
+        view.read(cx).machine_folder().cloned()
     }
 
     /// Re-read the title and activity; whether any changed.

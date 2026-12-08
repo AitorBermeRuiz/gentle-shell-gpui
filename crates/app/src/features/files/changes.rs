@@ -561,7 +561,8 @@ impl ChangesView {
         }
     }
 
-    /// A click or Enter on a change: its diff, or why it can't open here.
+    /// A click or Enter on a change: its diff; another machine's is read
+    /// there ([`crate::features::remote::OpenDiff`]).
     fn open_entry(
         &mut self,
         path: &str,
@@ -570,7 +571,14 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) {
         self.click_entry(path, group, cx);
-        self.say_why_not_here(window, cx);
+        if let Some(root) = self.toplevel().filter(|top| top.is_remote()) {
+            let open = crate::features::remote::OpenDiff {
+                root,
+                path: path.to_string(),
+                commit: None,
+            };
+            window.dispatch_action(Box::new(open), cx);
+        }
     }
 
     /// The context menu's Open file: the change's file in the editor, or why
@@ -603,8 +611,8 @@ impl ChangesView {
             return;
         };
         self.selected = Some((group, path.to_string()));
-        // Another machine's files don't open here: a path there isn't one
-        // on this computer.
+        // A path on another machine isn't one on this computer: its diff
+        // opens from `open_entry`, read there.
         if !toplevel.is_remote() {
             cx.emit(ChangesEvent::OpenDiff(toplevel.join(path)));
         }
@@ -2065,12 +2073,20 @@ mod tests {
         });
     }
 
-    /// A remote tab's change can't open here: the click says why, in a
-    /// notification, and nothing opens on this computer.
+    /// A remote tab's change opens its diff read on its machine: a click
+    /// (a tracked or an untracked file) asks for it there, says nothing and
+    /// opens nothing of this computer's; its Open file still says why it
+    /// doesn't open here.
     #[gpui::test]
-    fn a_remote_change_says_why_it_does_not_open_here(cx: &mut gpui_kit::TestAppContext) {
+    fn a_remote_change_opens_its_diff_on_its_machine(cx: &mut gpui_kit::TestAppContext) {
+        use crate::features::remote::OpenDiff;
         use gpui_kit::component::WindowExt as _;
         cx.update(gpui_kit::init);
+        let asked: std::rc::Rc<std::cell::RefCell<Vec<OpenDiff>>> = Default::default();
+        let seen = asked.clone();
+        cx.update(|cx| {
+            cx.on_action(move |action: &OpenDiff, _| seen.borrow_mut().push(action.clone()));
+        });
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (_theirs, _) = listener.accept().unwrap();
@@ -2105,8 +2121,8 @@ mod tests {
                 view.visible = false;
                 view.apply(
                     Some(Repo {
-                        toplevel: there,
-                        tree: parse_status_v2("? a.rs\0"),
+                        toplevel: there.clone(),
+                        tree: parse_status_v2("1 .M N... 100644 100644 100644 0 0 b.rs\0? a.rs\0"),
                         repository: None,
                         stashes: 0,
                     }),
@@ -2114,13 +2130,21 @@ mod tests {
                 );
                 let before = window.notifications(cx).len();
                 view.open_entry("a.rs", ChangeGroup::Untracked, window, cx);
-                assert_eq!(window.notifications(cx).len(), before + 1);
-                // The context menu's Open file says why too.
+                view.open_entry("b.rs", ChangeGroup::Unstaged, window, cx);
+                assert_eq!(window.notifications(cx).len(), before);
+                // The context menu's Open file says why it doesn't.
                 view.open_file("a.rs", window, cx);
-                assert_eq!(window.notifications(cx).len(), before + 2);
+                assert_eq!(window.notifications(cx).len(), before + 1);
             });
         });
+        cx.run_until_parked();
         assert_eq!(opened.get(), 0);
+        let diff = |path: &str| OpenDiff {
+            root: there.clone(),
+            path: path.into(),
+            commit: None,
+        };
+        assert_eq!(*asked.borrow(), [diff("a.rs"), diff("b.rs")]);
     }
 
     /// The context menu's Open file opens a change of a repository here.

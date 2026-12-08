@@ -1176,10 +1176,12 @@ impl Workspace {
             Some(what) => what,
             None => {
                 let pane = &self.panes[&focused];
-                // The relay terminal's workspace folder is only for tab placement.
+                // The relay terminal's workspace folder is only for tab
+                // placement; another machine's diff has no file here.
                 if pane
                     .terminal_view()
                     .is_some_and(|view| view.read(cx).is_remote())
+                    || pane.machine_diff(cx).is_some()
                 {
                     return;
                 }
