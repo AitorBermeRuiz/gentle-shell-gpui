@@ -132,8 +132,8 @@ pub fn opens_later(machine: &str, cx: &App) -> String {
     crate::shared::language::text(cx, "remote.opens_later").replace("{}", machine)
 }
 
-/// Why a screen that reads this computer (a terminal, a file, the review of
-/// changes, Memory, sessions, Tower) is refused for a remote tab whose Git
+/// Why a screen that reads this computer (a file, the review of changes,
+/// Memory, sessions, Tower) is refused for a remote tab whose Git
 /// runs on `machine`: its conversation and that Git are what it has.
 pub fn here_only(machine: &str, cx: &App) -> String {
     crate::shared::language::text(cx, "remote.here_only").replace("{}", machine)

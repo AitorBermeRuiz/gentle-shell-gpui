@@ -565,3 +565,50 @@ fn without_the_token_the_port_serves_nothing() {
         "{answer}"
     );
 }
+
+/// Closing a terminal signals only its own session: a process in a
+/// session of its own keeps running, whichever shell the terminal runs.
+#[cfg(unix)]
+#[test]
+fn closing_a_terminal_leaves_other_sessions_alone() {
+    use std::os::unix::process::CommandExt as _;
+    for shell in ["/bin/sh", "/bin/bash"] {
+        if !std::path::Path::new(shell).exists() {
+            continue;
+        }
+        let mut other = Command::new("sleep");
+        other.arg("300");
+        // SAFETY: setsid only, between fork and exec.
+        unsafe {
+            other.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        let mut other = other.spawn().unwrap();
+        let name = format!("term-other-{}", shell.rsplit('/').next().unwrap());
+        let (_state, client, terminal) = shell_terminal(&name, shell);
+        let job = background_job(&client, &terminal, "sleep 300");
+        client
+            .send(&json!({"type":"terminal_close","id":"c","terminal":terminal}))
+            .unwrap();
+        loop {
+            let r = receive(&client);
+            if r["type"] != "terminal_output" {
+                assert_eq!(r["type"], "terminal_closed");
+                break;
+            }
+        }
+        assert!(
+            !outlives(job, Duration::from_secs(5)),
+            "{shell}: job {job} outlived close"
+        );
+        let unrelated = alive(other.id());
+        let _ = other.kill();
+        let _ = other.wait();
+        assert!(
+            unrelated,
+            "{shell}: a process in another session was signalled"
+        );
+    }
+}

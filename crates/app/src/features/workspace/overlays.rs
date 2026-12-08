@@ -517,7 +517,7 @@ impl Workspace {
                     }
                     this.show_relay_terminal(machine, title, connection, beside, window, cx);
                 }
-                Err(why) => window.push_notification(Notification::warning(why.to_string()), cx),
+                Err(why) => window.push_notification(Notification::warning(format!("{why:#}")), cx),
             });
         })
         .detach();
