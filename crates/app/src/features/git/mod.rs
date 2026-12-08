@@ -164,7 +164,8 @@ pub fn short_path(path: &Path) -> String {
 /// are never prompted for (there is no terminal to answer). On another
 /// machine it may take up to the longest an exec may run (a push, a
 /// fetch); when it can't say how it ended, the error says why, and it is
-/// never run again by itself: it may have run there.
+/// never run again by itself: it may have run there. There, output cut on
+/// the way is an error too: a caller would take part of it for all of it.
 pub fn run(cwd: &Folder, args: &[&str]) -> Result<String, String> {
     if cwd.is_remote() {
         let out = on_machine(
@@ -173,10 +174,15 @@ pub fn run(cwd: &Folder, args: &[&str]) -> Result<String, String> {
             args,
             Some(EXEC_MAX_TIMEOUT_MS),
         )?;
-        return if out.code == Some(0) {
-            Ok(out.stdout)
-        } else {
-            Err(failure(&out.stdout, &out.stderr))
+        return match out.code {
+            Some(0) if out.truncated => Err(CUT.to_string()),
+            Some(0) => Ok(out.stdout),
+            Some(_) => Err(failure(&out.stdout, &out.stderr)),
+            // Out of time, or a signal: no exit code to tell.
+            None => Err(match failure(&out.stdout, &out.stderr) {
+                said if said.is_empty() => UNFINISHED.to_string(),
+                said => format!("{UNFINISHED}: {said}"),
+            }),
         };
     }
     let mut command = crate::features::backend::git(cwd, &[("GIT_TERMINAL_PROMPT", "0")]);
@@ -191,6 +197,12 @@ pub fn run(cwd: &Folder, args: &[&str]) -> Result<String, String> {
         ))
     }
 }
+
+/// Why an action on another machine failed when its output came cut.
+const CUT: &str = "git's output from the machine was cut short, so it wasn't used";
+
+/// Why an action on another machine failed when it ended with no exit code.
+const UNFINISHED: &str = "git didn't finish on the machine (it ran out of time or was stopped)";
 
 /// Why a git run failed: what it said on stderr, else on stdout.
 fn failure(stdout: &str, stderr: &str) -> String {
@@ -432,6 +444,71 @@ mod tests {
             "{programs:?}"
         );
         let _ = std::fs::remove_dir_all(dir.path());
+    }
+
+    /// Another machine whose server answers every exec with `output`.
+    fn answering(output: ExecOutput) -> crate::features::remote::Runner {
+        use pi_rpc::remote::relay as wire;
+        use pi_rpc::remote::{Connection, Stream};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (theirs, _) = listener.accept().unwrap();
+        let ours = Connection::plain(Stream::Tcp(ours), "studio".into()).unwrap();
+        let theirs = Connection::plain(Stream::Tcp(theirs), "app".into()).unwrap();
+        std::thread::spawn(move || {
+            let incoming = theirs.incoming();
+            while let Ok(exec) = incoming.recv_blocking() {
+                let id = exec["id"].as_str().unwrap();
+                theirs.send(&wire::exec_result(id, &output)).unwrap();
+            }
+        });
+        crate::features::remote::Runner::over("studio", ours)
+    }
+
+    /// An action on another machine succeeds only with all git printed:
+    /// output cut on the way is an error saying so, never taken for all of
+    /// it, and a run that ended with no exit code (out of time, or stopped)
+    /// says so in plain words, with what git said when it said anything.
+    #[test]
+    fn an_action_on_another_machine_fails_with_cut_output_or_no_exit_code() {
+        let cut = answering(ExecOutput {
+            code: Some(0),
+            stdout: "diff --git a/a.txt b/a.txt\n+one\n".into(),
+            stderr: String::new(),
+            truncated: true,
+        });
+        let there = Folder::on(cut, "/work");
+        let said = "git's output from the machine was cut short, so it wasn't used";
+        assert_eq!(staged_diff(&there, 10_000), Err(said.to_string()));
+        assert_eq!(run(&there, &["status"]), Err(said.to_string()));
+
+        let stopped = |stderr: &str| {
+            let machine = answering(ExecOutput {
+                code: None,
+                stdout: String::new(),
+                stderr: stderr.into(),
+                truncated: false,
+            });
+            run(&Folder::on(machine, "/work"), &["push"])
+        };
+        let unfinished = "git didn't finish on the machine (it ran out of time or was stopped)";
+        assert_eq!(stopped(""), Err(unfinished.to_string()));
+        assert_eq!(
+            stopped("Counting objects: 3\n"),
+            Err(format!("{unfinished}: Counting objects: 3"))
+        );
+
+        // All of it, with its exit code: as before.
+        let whole = answering(ExecOutput {
+            code: Some(0),
+            stdout: "ok\n".into(),
+            stderr: String::new(),
+            truncated: false,
+        });
+        assert_eq!(
+            run(&Folder::on(whole, "/work"), &["status"]),
+            Ok("ok\n".into())
+        );
     }
 
     /// A machine whose connection is gone runs nothing, and nothing runs

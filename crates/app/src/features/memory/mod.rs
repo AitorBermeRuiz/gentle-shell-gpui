@@ -118,6 +118,19 @@ impl MemoryView {
         }
     }
 
+    /// Why it shows no memories, while it doesn't.
+    #[cfg(test)]
+    pub fn unavailable(&self) -> Option<&str> {
+        self.unavailable.as_deref()
+    }
+
+    /// Drop the load it started, before it asks Engram.
+    #[cfg(test)]
+    pub(crate) fn without_engram(&mut self) {
+        self._load = Task::ready(());
+        self.loading = false;
+    }
+
     /// A language chosen later: the search keeps the prompt it was made with
     /// until it is given the new one.
     fn refresh_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {

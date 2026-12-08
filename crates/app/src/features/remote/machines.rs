@@ -341,29 +341,11 @@ impl Machine {
                 };
                 let state = match connected {
                     Ok((connection, hello)) => {
-                        let incoming = connection.incoming();
                         let connection = Arc::new(connection);
-                        let execs = Arc::new(Execs::default());
-                        cx.update(|cx| {
-                            attached(&target.fingerprint, connection, execs.clone(), &hello, cx)
-                        });
-                        let mut refused = None;
-                        while let Ok(message) = incoming.recv().await {
-                            // An exec's answer goes to the run waiting for it.
-                            if execs.deliver(&message) {
-                                continue;
-                            }
-                            // After `hello`: the host can't serve it now.
-                            if message["type"] == "refused" {
-                                let reason = message["reason"].as_str().unwrap_or("no reason");
-                                refused = Some(refused_by_host(reason));
-                            } else {
-                                cx.update(|cx| route(&target.fingerprint, &message, cx));
-                            }
-                        }
-                        execs.lost();
-                        cx.update(|cx| lost(&target.fingerprint, cx));
-                        refused.unwrap_or(State::Connecting)
+                        let incoming = connection.incoming();
+                        let execs =
+                            cx.update(|cx| attached(&target.fingerprint, connection, &hello, cx));
+                        serve(&target.fingerprint, incoming, &execs, cx).await
                     }
                     Err(error) => failure(&error, &target, false),
                 };
@@ -451,17 +433,47 @@ fn set_state(fingerprint: &str, state: State, cx: &mut App) {
     }
 }
 
+/// Read the machine's connection until it ends: each message from
+/// `incoming` goes to the exec waiting for it through `execs`, else to whom
+/// it is for; then its execs still waiting fail at once and its tabs show
+/// they reconnect. What the machine shows next: refused, or connecting.
+async fn serve(
+    fingerprint: &str,
+    incoming: async_channel::Receiver<Value>,
+    execs: &Execs,
+    cx: &mut AsyncApp,
+) -> State {
+    let mut refused = None;
+    while let Ok(message) = incoming.recv().await {
+        // An exec's answer goes to the run waiting for it.
+        if execs.deliver(&message) {
+            continue;
+        }
+        // After `hello`: the host can't serve it now.
+        if message["type"] == "refused" {
+            let reason = message["reason"].as_str().unwrap_or("no reason");
+            refused = Some(refused_by_host(reason));
+        } else {
+            cx.update(|cx| route(fingerprint, &message, cx));
+        }
+    }
+    execs.lost();
+    cx.update(|cx| lost(fingerprint, cx));
+    refused.unwrap_or(State::Connecting)
+}
+
 /// `connection` to the machine is up, its server's `hello` saying how it
-/// closes, whether it runs exec (its answers coming through `execs`), what
-/// it runs on and whether it is the host: it is asked for its sessions, the
-/// host for the machine list, and the tabs following them attach again.
+/// closes, whether it runs exec, what it runs on and whether it is the
+/// host: it is asked for its sessions, the host for the machine list, and
+/// the tabs following them attach again. The execs its runner sends over
+/// it, whose answers whoever reads it gives them ([`serve`]).
 fn attached(
     fingerprint: &str,
     connection: Arc<Connection>,
-    execs: Arc<Execs>,
     hello: &Value,
     cx: &mut App,
-) {
+) -> Arc<Execs> {
+    let execs = Arc::new(Execs::default());
     let _ = connection.send(&json!({"type": "list"}));
     if fingerprint == remote_machines::THIS_MACHINE {
         super::this_machine_connected(&connection, cx);
@@ -477,12 +489,14 @@ fn attached(
         }
     }
     let Some(machine) = self::machine(fingerprint, cx) else {
-        return;
+        return execs;
     };
     let close_undo = plain::closes_with_undo(hello);
     machine.os = plain::server_os(hello).map(str::to_string);
     machine.exec = plain::runs_exec(hello);
-    machine.runner.connect(Some((connection.clone(), execs)));
+    machine
+        .runner
+        .connect(Some((connection.clone(), execs.clone())));
     for follower in machine.followers() {
         follower.attach(connection.clone());
     }
@@ -491,6 +505,7 @@ fn attached(
     machine.state = State::Connected;
     machine.last_seen = None;
     cx.refresh_windows();
+    execs
 }
 
 /// Give `message` from the machine to whom it is for: its session list to
@@ -1207,7 +1222,8 @@ pub(crate) fn serve_machine(
 }
 
 /// The machine whose key is `fingerprint` loses its connection, and with
-/// `connection` has it back after its server's `hello`.
+/// `connection` has it back after its server's `hello`, read as the
+/// machine's own loop reads it until it ends.
 #[cfg(all(test, unix))]
 pub(crate) fn reconnect(
     fingerprint: &str,
@@ -1217,8 +1233,16 @@ pub(crate) fn reconnect(
 ) {
     lost(fingerprint, cx);
     if let Some(connection) = connection {
-        let execs = Arc::new(Execs::default());
-        attached(fingerprint, Arc::new(connection), execs, hello, cx);
+        let connection = Arc::new(connection);
+        let incoming = connection.incoming();
+        let execs = attached(fingerprint, connection, hello, cx);
+        let target = fingerprint.to_string();
+        let reading = cx.spawn(async move |cx| {
+            serve(&target, incoming, &execs, cx).await;
+        });
+        if let Some(machine) = machine(fingerprint, cx) {
+            machine._follow = reading;
+        }
     }
 }
 

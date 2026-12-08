@@ -1136,4 +1136,152 @@ mod tests {
         assert_eq!(reason, Some(remote::conversation_only(&name)));
         assert_eq!(refused, reason);
     }
+
+    /// What the sidebar's Git and the docked screens read: whether Files say
+    /// why not, the folder on another machine its Git follows, the work
+    /// trees Changes and Branches show, the docked history's folder and why
+    /// Memory shows nothing.
+    type Shown = (
+        Option<String>,
+        Option<crate::features::git::Folder>,
+        (
+            Option<crate::features::git::Folder>,
+            Option<crate::features::git::Folder>,
+        ),
+        Option<crate::features::git::Folder>,
+        Option<String>,
+    );
+
+    /// A tab here after a remote tab whose machine runs git: Changes,
+    /// Branches and the docked history read this computer's repository again
+    /// (`toplevel`, the root's; the root itself when it is in none), and
+    /// Memory reads this computer's Engram, never staying on that machine.
+    fn back_on_a_local_tab(cx: &mut TestAppContext, repository: bool) {
+        use crate::features::git::Folder;
+        if repository && pi_rpc::command("git").arg("--version").output().is_err() {
+            return;
+        }
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-back-here-{repository}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let root = scratch.0.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        if repository {
+            crate::features::git::run(&Folder::here(&root), &["init", "-q"]).unwrap();
+        }
+        let here = match crate::features::git::toplevel(&Folder::here(&root)) {
+            Some(toplevel) => toplevel,
+            None => Folder::here(&root),
+        };
+        // A tab here, its agent not started.
+        let mut space = Space::new("app".into(), root.clone());
+        space.tabs.push(Tab {
+            id: 1,
+            pinned: false,
+            state: TabState::Unbuilt(SavedTab {
+                layout: PaneTree::Leaf(SavedPane {
+                    kind: PaneKind::Agent,
+                    cwd: root.clone(),
+                    path: None,
+                    session: None,
+                    title: Some("here".into()),
+                    served: None,
+                }),
+                pinned: false,
+                focused: 0,
+                stamps: Default::default(),
+            }),
+        });
+        cx.update(|cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ))
+        });
+        let (workspace, mut cx) = drawn_workspace(cx, space, 1280., 1.);
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        let saved = SavedMachine::over_ssh(&SshAddress::parse("me@far").unwrap());
+        let at = SessionRef {
+            machine: saved.fingerprint.clone(),
+            machine_name: saved.name.clone(),
+            session: "far".into(),
+            title: "far".into(),
+        };
+        let (connection, _) = recorded();
+        let sessions = vec![listed("far", std::path::Path::new("/home/me/app"))];
+        let hello = serde_json::json!({"type": "hello", "version": 1, "exec": true});
+        cx.update(|window, cx| {
+            crate::features::files::init(cx);
+            remote::load(Some(store), Some(dir), false, cx);
+            remote::serve_machine(saved, connection, &hello, sessions, cx);
+            let tree = gpui_kit::AppContext::new(cx, |cx| {
+                crate::features::files::FileTreeView::new(root.clone(), window, cx)
+            });
+            workspace.update(cx, |ws, cx| {
+                ws.set_sidebar(tree, window, cx);
+                ws.activate(0, window, cx);
+                ws.ensure_sidebar_memory(window, cx);
+                let memory = ws.sidebar_memory.as_ref().unwrap().0.clone();
+                memory.update(cx, |memory, _| memory.without_engram());
+                ws.show_git_history(Folder::here(&root), window, cx);
+            });
+        });
+        let shown = |cx: &mut gpui_kit::VisualTestContext| -> Shown {
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let ws = workspace.read(cx);
+                let tree = ws.sidebar.clone().unwrap();
+                let tree = tree.read(cx);
+                let memory = ws.sidebar_memory.as_ref().unwrap().0.read(cx);
+                (
+                    tree.unavailable().map(str::to_string),
+                    tree.remote_git().cloned(),
+                    tree.git_worktrees(cx),
+                    ws.sidebar_history
+                        .as_ref()
+                        .map(|(folder, _)| folder.clone()),
+                    memory.unavailable().map(str::to_string),
+                )
+            })
+        };
+        let local = shown(&mut cx);
+        assert_eq!(local.1, None);
+
+        // The remote tab: its machine's repository.
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.on_open_remote_session(&remote::OpenSession(at), window, cx)
+            })
+        });
+        let (files, git, (changes, branches), history, memory) = shown(&mut cx);
+        let there = git.expect("its machine's Git");
+        assert_eq!(there.path(), std::path::Path::new("/home/me/app"));
+        assert!(there.is_remote() && files.is_some() && memory.is_some());
+        assert_eq!(changes.as_ref(), Some(&there));
+        assert_eq!(branches.as_ref(), Some(&there));
+        assert_eq!(history.as_ref(), Some(&there));
+
+        // Back on the tab here: this computer's.
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.activate(0, window, cx)));
+        let (files, git, worktrees, history, memory) = shown(&mut cx);
+        assert_eq!((files, git, memory), (None, None, None));
+        assert_eq!(worktrees, (Some(here.clone()), Some(here)));
+        assert_eq!(history, Some(Folder::here(&root)));
+    }
+
+    #[gpui_kit::test]
+    fn back_on_a_local_tab_its_git_reads_this_computers_repository(cx: &mut TestAppContext) {
+        back_on_a_local_tab(cx, true);
+    }
+
+    #[gpui_kit::test]
+    fn back_on_a_local_tab_outside_any_repository_its_git_leaves_the_remote_one(
+        cx: &mut TestAppContext,
+    ) {
+        back_on_a_local_tab(cx, false);
+    }
 }

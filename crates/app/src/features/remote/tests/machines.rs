@@ -938,3 +938,93 @@ fn a_remote_tabs_git_runs_on_its_machine_only_when_its_server_runs_exec(cx: &mut
         );
     });
 }
+
+/// A remote tab's git after its machine reconnects goes over the new
+/// connection and gets its answer; when that connection drops too, a git
+/// still waiting fails at once saying so, never waiting out its time.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_remote_tabs_git_after_a_reconnect_is_answered_and_fails_at_once_when_it_drops(
+    cx: &mut TestAppContext,
+) {
+    use super::super::machines::reconnect;
+    use super::super::{SessionRef, serve_machine, session_folder};
+    use pi_rpc::remote::Stream;
+    use pi_rpc::remote::relay::{self as wire, ExecOutput, SessionInfo};
+    use std::os::unix::net::UnixStream;
+
+    let scratch = Scratch::new("machines-exec-reconnect");
+    start(&scratch, cx);
+    let saved = Saved::over_ssh(&remote_machines::SshAddress::parse("me@studio").unwrap());
+    let mut app = SessionInfo::named("s1", "app");
+    app.cwd = Some("/home/me/app".into());
+    let hello = json!({"type": "hello", "version": 1, "exec": true});
+    let (ours, _theirs) = UnixStream::pair().unwrap();
+    let first = Connection::plain(Stream::Unix(ours), "here".into()).unwrap();
+    cx.update(|cx| serve_machine(saved.clone(), first, &hello, vec![app], cx));
+
+    // Its connection drops, and it is back over another one.
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let again = Connection::plain(Stream::Unix(ours), "studio".into()).unwrap();
+    let far = Connection::plain(Stream::Unix(theirs), "app".into()).unwrap();
+    cx.update(|cx| reconnect(&saved.fingerprint, Some(again), &hello, cx));
+    let at = SessionRef {
+        machine: saved.fingerprint.clone(),
+        machine_name: saved.name.clone(),
+        session: "s1".into(),
+        title: "app".into(),
+    };
+    let there = cx
+        .update(|cx| session_folder(&at, cx))
+        .expect("its machine runs git");
+    let git = |there: &crate::features::backend::Folder| {
+        let there = there.clone();
+        std::thread::spawn(move || crate::features::git::run(&there, &["status"]))
+    };
+    let incoming = far.incoming();
+    let exec_sent = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(message) = incoming.try_recv()
+                && message["type"] == "exec"
+            {
+                return message["id"].as_str().unwrap().to_string();
+            }
+            assert!(Instant::now() < deadline, "no exec reached the machine");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let ended = |running: std::thread::JoinHandle<Result<String, String>>,
+                 cx: &mut TestAppContext| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !running.is_finished() {
+            assert!(Instant::now() < deadline, "git got no answer in 5 s");
+            tick(cx);
+        }
+        running.join().unwrap()
+    };
+
+    let running = git(&there);
+    let id = exec_sent();
+    let clean = ExecOutput {
+        code: Some(0),
+        stdout: "clean\n".into(),
+        stderr: String::new(),
+        truncated: false,
+    };
+    far.send(&wire::exec_result(&id, &clean)).unwrap();
+    assert_eq!(ended(running, cx), Ok("clean\n".to_string()));
+
+    // The exec reached the machine; then this connection drops too.
+    let running = git(&there);
+    exec_sent();
+    drop(incoming);
+    drop(far);
+    assert_eq!(
+        ended(running, cx),
+        Err(format!(
+            "{}: the connection to the machine was lost",
+            saved.name
+        ))
+    );
+}

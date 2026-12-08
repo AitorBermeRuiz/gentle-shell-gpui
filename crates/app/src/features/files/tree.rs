@@ -463,8 +463,9 @@ impl FileTreeView {
 
     /// Point Changes and Branches at the work tree of `cwd`, the focused
     /// tab's folder: another worktree of the root's repository when the tab
-    /// works in one, else the root's. A newer folder replaces one still
-    /// resolving.
+    /// works in one, else the root's; the root itself when it is in no
+    /// repository, so they never stay on another machine's repository shown
+    /// before. A newer folder replaces one still resolving.
     pub fn follow_cwd(&mut self, cwd: PathBuf, cx: &mut Context<Self>) {
         let root = self.root.clone();
         let known = self
@@ -473,22 +474,22 @@ impl FileTreeView {
             .and_then(|g| g.as_ref())
             .map(|g| g.toplevel.clone());
         self._follow = cx.spawn(async move |this, cx| {
-            let shown = cx
+            let (toplevel, other) = cx
                 .background_executor()
                 .spawn(async move {
-                    let toplevel = known.or_else(|| git::toplevel(&Folder::here(&root)))?;
+                    let Some(toplevel) = known.or_else(|| git::toplevel(&Folder::here(&root)))
+                    else {
+                        return (Folder::here(root), false);
+                    };
                     let other = (cwd != root)
                         .then(|| git::other_worktree_at(&toplevel, &cwd))
                         .flatten();
-                    Some(match other {
+                    match other {
                         Some(tree) => (toplevel.at(tree), true),
                         None => (toplevel, false),
-                    })
+                    }
                 })
                 .await;
-            let Some((toplevel, other)) = shown else {
-                return;
-            };
             let _ = this.update(cx, |this, cx| {
                 let followed = other.then(|| toplevel.clone());
                 if this.followed != followed {
@@ -562,6 +563,15 @@ impl FileTreeView {
     #[cfg(test)]
     pub fn remote_git(&self) -> Option<&Folder> {
         self.remote.as_ref()
+    }
+
+    /// The work trees Changes and Branches show, in that order.
+    #[cfg(test)]
+    pub fn git_worktrees(&self, cx: &App) -> (Option<Folder>, Option<Folder>) {
+        (
+            self.changes.read(cx).shown_worktree().cloned(),
+            self.refs.read(cx).shown_worktree().cloned(),
+        )
     }
 
     /// Show `reason` instead of Files and Git, or them again with `None`.

@@ -355,6 +355,12 @@ impl ChangesView {
         cx.notify();
     }
 
+    /// The work tree shown, once one was ([`Self::show_worktree`]).
+    #[cfg(test)]
+    pub fn shown_worktree(&self) -> Option<&Folder> {
+        self.worktree.as_ref()
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let job = self.status_job();
         cx.spawn(async move |this, cx| {
