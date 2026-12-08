@@ -293,6 +293,43 @@ mod tests {
         assert!(reader.join().unwrap().is_empty());
     }
 
+    /// A malformed `exec_result` or `exec_error` naming a run in flight
+    /// ends that run at once, saying so (an `exec_error` without its
+    /// `error`, that no reason was given), rather than leaving it to wait
+    /// out its time.
+    #[test]
+    fn a_malformed_answer_fails_its_run_at_once() {
+        let (client, server) = pair();
+        let execs = Arc::new(Execs::default());
+        let _reader = read(&client, &execs);
+        let host = std::thread::spawn(move || {
+            let incoming = server.incoming();
+            for malformed in [
+                json!({"type": "exec_result", "code": "zero"}),
+                json!({"type": "exec_error"}),
+            ] {
+                let sent = incoming.recv_blocking().unwrap();
+                let mut answer = malformed;
+                answer["id"] = sent["id"].clone();
+                server.send(&answer).unwrap();
+            }
+            server
+        });
+        for why in [
+            "the server's answer was malformed",
+            "the server gave no reason",
+        ] {
+            let started = std::time::Instant::now();
+            assert_eq!(
+                execs.run_within(&client, &ls(), Duration::from_secs(30)),
+                Err(why.to_string())
+            );
+            assert!(started.elapsed() < Duration::from_secs(5));
+        }
+        drop(host.join().unwrap());
+        assert!(execs.pending.lock().unwrap().waiting.is_empty());
+    }
+
     #[test]
     fn a_run_with_no_answer_in_time_says_so_and_forgets_it() {
         let (client, server) = pair();

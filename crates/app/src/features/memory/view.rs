@@ -643,6 +643,74 @@ mod tests {
         );
     }
 
+    /// Opened on a memory of another machine's project that the page
+    /// doesn't hold, Memory reads it there by id; a search there reads that
+    /// machine's matches, its text sent as it was typed.
+    #[gpui_kit::test]
+    fn another_machines_observation_and_search_read_there(cx: &mut TestAppContext) {
+        init(cx);
+        let (studio, reads) = machine(|read| {
+            Ok(match read["kind"].as_str() {
+                Some("observation") => serde_json::json!({"status": 200,
+                    "body": {"id": 9, "title": "nine", "type": "decision"}}),
+                Some("search") => serde_json::json!({"status": 200,
+                    "body": [{"id": 3, "title": "three", "type": "bugfix"}]}),
+                _ => serde_json::json!({"status": 200,
+                    "body": [{"id": 1, "title": "one", "type": "decision"}]}),
+            })
+        });
+        let folder = crate::features::backend::Folder::on(studio, "/home/me/app");
+        let target = MemoryTarget {
+            project: Some("shop".into()),
+            observation: Some(9),
+        };
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let memory = cx.new(|cx| MemoryView::new(folder, target, window, cx));
+            Host(memory, px(1000.))
+        });
+        let memory = host.read_with(cx, |host, _| host.0.clone());
+        let settle = |cx: &mut VisualTestContext| {
+            for _ in 0..500 {
+                draw(cx);
+                if !memory.read_with(cx, |view, _| view.loading) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        settle(cx);
+        memory.read_with(cx, |view, _| {
+            assert_eq!(view.error, None);
+            let ids: Vec<_> = view.items.iter().map(|o| o.id).collect();
+            assert_eq!(ids, [9, 1]);
+            assert_eq!(view.selected, Some(9));
+        });
+
+        cx.update(|window, cx| {
+            memory.update(cx, |view, cx| {
+                view.query
+                    .update(cx, |query, cx| query.set_value("a&b=c", window, cx));
+                view.reload(cx);
+            })
+        });
+        settle(cx);
+        memory.read_with(cx, |view, _| {
+            assert_eq!(view.error, None);
+            let ids: Vec<_> = view.items.iter().map(|o| o.id).collect();
+            assert_eq!(ids, [3]);
+        });
+        let reads: Vec<_> = reads.try_iter().collect();
+        assert_eq!(
+            reads,
+            [
+                serde_json::json!({"kind": "recent", "project": "shop", "limit": 61}),
+                serde_json::json!({"kind": "observation", "id": 9}),
+                serde_json::json!({"kind": "search", "q": "a&b=c", "project": "shop",
+                    "limit": 40}),
+            ]
+        );
+    }
+
     /// What goes wrong on the other machine shows in the panel, naming it.
     #[gpui_kit::test]
     fn another_machines_engram_failing_shows_naming_the_machine(cx: &mut TestAppContext) {

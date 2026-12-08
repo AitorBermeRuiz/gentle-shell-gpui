@@ -540,9 +540,11 @@ impl EngramRead {
                 "{field} must be text of 1 to {limit} bytes without NUL characters"
             )),
         };
+        // Engram names a project after its folder or repository, so one
+        // may be as long as a folder.
         let project = || match read.get("project").filter(|p| !p.is_null()) {
             None => Ok(None),
-            Some(_) => text("project", ID_LIMIT).map(Some),
+            Some(_) => text("project", PATH_LIMIT).map(Some),
         };
         let limit = || {
             read["limit"]
@@ -3011,6 +3013,66 @@ mod tests {
         assert_eq!(
             EngramRead::Project { cwd }.path(),
             "/project/current?cwd=%2FUsers%2Fa%20b%2Fc%26d"
+        );
+    }
+
+    /// The path the app (for its own Engram) and the server (for its
+    /// machine's) both ask: a value holding `&`, `=`, `?`, `#`, `+`, `%`,
+    /// `/` or non-ASCII stays one value of its own parameter, so a search
+    /// adds no parameter and no read changes its path.
+    #[test]
+    fn engram_read_values_stay_values_of_their_own_path() {
+        let tricky = "a&limit=1&all_projects=true?#+%/ñ";
+        let encoded = "a%26limit%3D1%26all_projects%3Dtrue%3F%23%2B%25%2F%C3%B1";
+        let cases = [
+            (
+                EngramRead::Search {
+                    query: tricky.into(),
+                    project: Some(tricky.into()),
+                    limit: 40,
+                },
+                format!("/search?q={encoded}&project={encoded}&limit=40"),
+            ),
+            (
+                EngramRead::Recent {
+                    project: Some(tricky.into()),
+                    limit: 61,
+                },
+                format!("/observations/recent?project={encoded}&limit=61"),
+            ),
+            (
+                EngramRead::Project { cwd: tricky.into() },
+                format!("/project/current?cwd={encoded}"),
+            ),
+        ];
+        for (read, path) in cases {
+            assert_eq!(read.path(), path);
+            // As the server gets it, the same path.
+            let Ok(DeviceMessage::Engram { read: parsed, .. }) =
+                DeviceMessage::parse(&engram("m1", &read))
+            else {
+                panic!("{read:?} refused");
+            };
+            assert_eq!(parsed.path(), path);
+        }
+    }
+
+    /// An Engram project may be as long as a folder (4096 bytes), no longer.
+    #[test]
+    fn an_engram_project_may_be_as_long_as_a_folder() {
+        let read = |project: String| {
+            DeviceMessage::parse(&json!({"type": "engram", "id": "m1",
+                "read": {"kind": "recent", "project": project, "limit": 5}}))
+        };
+        let longest = "p".repeat(PATH_LIMIT);
+        assert!(matches!(
+            read(longest.clone()),
+            Ok(DeviceMessage::Engram { read: EngramRead::Recent { project: Some(p), .. }, .. })
+                if p == longest
+        ));
+        assert_eq!(
+            read("p".repeat(PATH_LIMIT + 1)).err().as_deref(),
+            Some("project must be text of 1 to 4096 bytes without NUL characters")
         );
     }
 }

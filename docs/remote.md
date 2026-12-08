@@ -257,7 +257,7 @@ flowchart LR
 
 ## Sessions
 
-A session is one agent: a `gentle-shell --mode rpc` the server started. A tab on this computer *follows* it: closing the tab ends its agent after a 5-minute undo window (⇧⌘T brings it back); **Leave running in background** only detaches. A paired machine's tab closes the same way: its pairing host answers `hello` with what the server does (`"closeUndo": true`, `"exec": true`), as SSH and tailnet clients hear it; a pairing host from before that says neither, and its tab only detaches.
+A session is one agent: a `gentle-shell --mode rpc` the server started. A tab on this computer *follows* it: closing the tab ends its agent after a 5-minute undo window (⇧⌘T brings it back); **Leave running in background** only detaches. A paired machine's tab closes the same way: its pairing host answers `hello` with what the server does (`"closeUndo": true`, `"exec": true`, `"engram": true`…), as SSH and tailnet clients hear it; a pairing host from before says none of it, and its tab only detaches.
 
 ```mermaid
 sequenceDiagram
@@ -392,7 +392,7 @@ sequenceDiagram
 
 - **Who may.** The same clients `exec` is for (the machine's owner: its programs and SSH, a paired device, the owner over the tailnet). Anyone else gets `{"type":"error","id":"m1","message":"only this machine's owner may read its memory"}`. Phone access has no way to it.
 - **What it reads.** Only `project` (`cwd`: the project Engram assigns that folder), `recent` (`limit`, `project` or every project when left out), `search` (`q`, `limit`, `project`) and `observation` (`id`): each one `GET` on Engram's HTTP API. Nothing else, no writes, no other path; any other `read` gets `error`.
-- **Where.** The server's own Engram, from the server's environment: `ENGRAM_URL`, else `http://127.0.0.1:${ENGRAM_PORT:-7437}`, with `ENGRAM_HTTP_TOKEN` as a bearer token, 8 s, no redirects. `engram_result` carries Engram's status and JSON body (no `body` when it isn't JSON); Engram not answering is `error` "Engram is not running on this machine".
+- **Where.** The server's own Engram, from the server's environment: `ENGRAM_URL` (trimmed), else `http://127.0.0.1:${ENGRAM_PORT:-7437}`, with `ENGRAM_HTTP_TOKEN` as a bearer token, straight there (`HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` are ignored, so the token goes nowhere else), the system's root certificates for `https`, 8 s, no redirects. `engram_result` carries Engram's status and JSON body (no `body` when it isn't JSON), up to 8 MiB (one exec stream's); a larger answer is `error` "Engram's answer is larger than 8 MiB". When Engram can't be asked, `error` says why: "Engram is not running on this machine" (nothing listens), "Engram didn't answer in 8 s", "ENGRAM_URL on this machine is not an address Engram can be reached at", "could not make a secure (TLS) connection to Engram on this machine", else "could not reach Engram on this machine"; the server's log keeps the cause (`engram read failed: …`).
 - **Older servers.** The server's `hello` says `"engram": true`; with one that doesn't, the remote tab's Memory keeps saying it reads this computer.
 
 ## Where to find it in the app
