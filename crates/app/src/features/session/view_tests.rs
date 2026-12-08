@@ -6500,6 +6500,15 @@ fn task_panel_tooltip_only_for_clipped_title(cx: &mut TestAppContext) {
             cx.executor()
                 .advance_clock(std::time::Duration::from_secs(2));
             assert_eq!(drawn(cx, tooltip), clipped, "{title:?} at {rem}");
+            if title.contains('\n') {
+                let text = cx
+                    .debug_bounds("todo-tooltip-text")
+                    .expect("tooltip text drawn");
+                assert!(
+                    text.size.height > before.size.height * 1.5,
+                    "explicit newline must produce two lines: {text:?} at {rem}"
+                );
+            }
             assert_eq!(cx.debug_bounds("todo-panel-task-title"), Some(before));
         }
     }
