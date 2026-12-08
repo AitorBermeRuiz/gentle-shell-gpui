@@ -6,7 +6,7 @@
 //! "customBackground": {
 //!   "path": "/abs/file.(png|jpg|gif|webp|mp4|mov|m4v|webm)",
 //!   "fit": "cover", "position": [0.5, 0.5], "dim": 0.2, "parallax": 0,
-//!   "videoSpeed": 1, "loop": true, "pauseOnBattery": true, "keepScene": true
+//!   "videoSpeed": 1, "loop": true, "pauseOnBattery": false, "keepScene": true
 //! }
 //! ```
 //!
@@ -46,7 +46,8 @@ pub struct CustomBackground {
     pub video_speed: f32,
     /// A video starts again at its end; otherwise it holds the last frame.
     pub looping: bool,
-    /// A video rests while the machine runs on battery.
+    /// A video rests while the machine runs on battery. Off by default: a
+    /// chosen video is expected to play.
     pub pause_on_battery: bool,
     /// The theme's scene keeps drawing over it.
     pub keep_scene: bool,
@@ -62,7 +63,7 @@ impl Default for CustomBackground {
             parallax: 0.,
             video_speed: 1.,
             looping: true,
-            pause_on_battery: true,
+            pause_on_battery: false,
             keep_scene: true,
         }
     }
