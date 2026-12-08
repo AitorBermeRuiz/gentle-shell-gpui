@@ -4,6 +4,7 @@ use crate::shared::button::ActionButton;
 use gentle_core::engram::{SectionKind, parse_sections};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::TextView;
@@ -11,7 +12,7 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{MemoryEvent, MemoryView};
+use super::{MemoryEvent, MemoryScope, MemoryView};
 use crate::shared::language;
 use crate::shared::ui;
 
@@ -34,6 +35,57 @@ fn section_color(kind: SectionKind) -> Hsla {
         SectionKind::Why => ui::purple(),
         SectionKind::Where => ui::teal(),
         SectionKind::Learned => ui::success(),
+    }
+}
+
+impl MemoryView {
+    /// The menu of the machine's Engram projects, each with its memory
+    /// count; choosing one shows its memories.
+    fn project_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let weak = cx.entity().downgrade();
+        let projects = self.projects.clone();
+        let picked = match &self.scope {
+            MemoryScope::Project(name) => Some(name.clone()),
+            _ => None,
+        };
+        ActionButton::new("memory-projects")
+            .debug_selector(|| "memory-projects".into())
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::Folder))
+            .tooltip(language::text(cx, "memory.projects"))
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, window, _| {
+                projects.iter().fold(
+                    menu.max_h(rems(380. / 16.).to_pixels(window.rem_size()))
+                        .scrollable(true),
+                    |menu, project| {
+                        let weak = weak.clone();
+                        let (name, memories) = (project.name.clone(), project.memories);
+                        let label = name.clone();
+                        menu.item(
+                            PopupMenuItem::element(move |_, _| {
+                                h_flex()
+                                    .w_full()
+                                    .gap_3()
+                                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .text_color(ui::faint())
+                                            .child(memories.to_string()),
+                                    )
+                            })
+                            .checked(picked.as_deref() == Some(name.as_str()))
+                            .on_click(move |_, _, cx| {
+                                let scope = MemoryScope::Project(name.clone());
+                                let _ = weak.update(cx, |this, cx| this.choose(scope, cx));
+                            }),
+                        )
+                    },
+                )
+            })
     }
 }
 
@@ -109,7 +161,7 @@ impl Render for MemoryView {
                                     .replace('T', " "),
                                 o.project
                                     .as_ref()
-                                    .filter(|_| self.all_projects)
+                                    .filter(|_| self.scope == MemoryScope::AllProjects)
                                     .map(|p| format!(" · {p}"))
                                     .unwrap_or_default()
                             )),
@@ -325,7 +377,6 @@ impl Render for MemoryView {
                 .into_any_element()
         };
 
-        let all = self.all_projects;
         let (backdrop, panel) = ui::workspace_screen(None);
         let panel = if self.docked {
             v_flex().size_full().min_h_0()
@@ -351,17 +402,19 @@ impl Render for MemoryView {
                             .truncate()
                             .text_xs()
                             .text_color(ui::muted())
-                            .child(match (&self.project, all) {
-                                (_, true) => language::text(cx, "memory.header.all_projects"),
-                                (Some(p), false) => format!("Engram · {p}"),
-                                (None, false) => "Engram".to_string(),
-                            }),
+                            .child(self.header(cx)),
                     )
+                    // Here rather than on the scope's row, which has no
+                    // room for it docked: the header's text yields instead.
+                    .when(!self.projects.is_empty(), |d| {
+                        d.child(self.project_picker(cx))
+                    })
                     .when(self.loading, |d| {
                         d.child(Spinner::new().small().color(ui::accent()))
                     })
                     .child(
                         ActionButton::new("memory-close")
+                            .debug_selector(|| "memory-close".into())
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
@@ -396,16 +449,25 @@ impl Render for MemoryView {
                                     language::text(cx, "memory.scope.this_project"),
                                     language::text(cx, "memory.scope.all_projects"),
                                 ];
+                                // A project picked in the menu is neither.
+                                let selected = match self.scope {
+                                    MemoryScope::ThisProject => Some(0),
+                                    MemoryScope::AllProjects => Some(1),
+                                    MemoryScope::Project(_) => None,
+                                };
                                 ui::segmented(
                                     "memory-scope",
                                     &scope,
-                                    Some(usize::from(all)),
+                                    selected,
                                     cx.listener(|this, index: &usize, _, cx| {
-                                        let all = *index == 1;
-                                        if this.all_projects != all {
-                                            this.all_projects = all;
-                                            this.reload(cx);
-                                        }
+                                        this.choose(
+                                            if *index == 1 {
+                                                MemoryScope::AllProjects
+                                            } else {
+                                                MemoryScope::ThisProject
+                                            },
+                                            cx,
+                                        )
                                     }),
                                 )
                                 .debug_selector(|| "memory-scope".into())
@@ -440,8 +502,8 @@ mod tests {
     use gpui_kit::component::scroll::ScrollbarMode;
     use gpui_kit::{
         AppContext as _, Bounds, Context, Entity, IntoElement, Modifiers, MouseButton,
-        ParentElement as _, Pixels, Point, Render, Styled as _, Task, TestAppContext,
-        VisualTestContext, Window, div, point, px,
+        ParentElement as _, Pixels, Point, Render, Styled as _, TestAppContext, VisualTestContext,
+        Window, div, point, px,
     };
 
     use super::MemoryView;
@@ -486,8 +548,7 @@ mod tests {
                 } else {
                     MemoryView::new(cwd, MemoryTarget::default(), window, cx)
                 };
-                view._load = Task::ready(());
-                view.loading = false;
+                view.without_engram();
                 view.items = (1..=40).map(observation).collect();
                 view.selected = Some(1);
                 view
@@ -633,7 +694,10 @@ mod tests {
             let ids: Vec<_> = view.items.iter().map(|o| o.id).collect();
             assert_eq!(ids, [1, 2]);
         });
-        let reads: Vec<_> = reads.try_iter().collect();
+        let reads: Vec<_> = reads
+            .try_iter()
+            .filter(|r| r["kind"] != "projects")
+            .collect();
         assert_eq!(
             reads,
             [
@@ -699,7 +763,10 @@ mod tests {
             let ids: Vec<_> = view.items.iter().map(|o| o.id).collect();
             assert_eq!(ids, [3]);
         });
-        let reads: Vec<_> = reads.try_iter().collect();
+        let reads: Vec<_> = reads
+            .try_iter()
+            .filter(|r| r["kind"] != "projects")
+            .collect();
         assert_eq!(
             reads,
             [
@@ -725,6 +792,177 @@ mod tests {
             );
             assert!(view.items.is_empty());
         });
+    }
+
+    /// Draw until `done` holds of the screen, or about five seconds pass.
+    fn until(
+        cx: &mut VisualTestContext,
+        memory: &Entity<MemoryView>,
+        done: impl Fn(&MemoryView) -> bool,
+    ) {
+        for _ in 0..500 {
+            draw(cx);
+            if memory.read_with(cx, |view, _| !view.loading && done(view)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// What another machine's Engram answers in the project tests: `shop`
+    /// for the folder, two projects, and each project's own memories.
+    fn projects_machine(read: &serde_json::Value) -> Result<serde_json::Value, &'static str> {
+        Ok(match (read["kind"].as_str(), read["project"].as_str()) {
+            (Some("project"), _) => {
+                serde_json::json!({"status": 200, "body": {"project": "shop"}})
+            }
+            (Some("projects"), _) => serde_json::json!({"status": 200, "body": {"count": 2,
+                "projects": [{"name": "shop", "observation_count": 3},
+                             {"name": "api", "observation_count": 9}]}}),
+            (_, Some("api")) => serde_json::json!({"status": 200,
+                "body": [{"id": 5, "title": "five", "type": "decision"}]}),
+            _ => serde_json::json!({"status": 200,
+                "body": [{"id": 1, "title": "one", "type": "decision"}]}),
+        })
+    }
+
+    /// The project picker lists the machine's Engram projects, most
+    /// memories first; choosing one shows that project's memories, and the
+    /// header names it.
+    #[gpui_kit::test]
+    fn choosing_a_project_shows_its_memories(cx: &mut TestAppContext) {
+        init(cx);
+        let (studio, reads) = machine(projects_machine);
+        let folder = crate::features::backend::Folder::on(studio, "/home/me/app");
+        let (memory, cx) = loaded(cx, folder);
+        until(cx, &memory, |view| !view.projects.is_empty());
+        memory.read_with(cx, |view, _| {
+            let names: Vec<_> = view.projects.iter().map(|p| p.name.as_str()).collect();
+            assert_eq!(names, ["api", "shop"]);
+            let ids: Vec<_> = view.items.iter().map(|o| o.id).collect();
+            assert_eq!(ids, [1]);
+        });
+        assert!(cx.debug_bounds("memory-projects").is_some());
+        let _: Vec<_> = reads.try_iter().collect();
+
+        memory.update(cx, |view, cx| {
+            view.choose(super::super::MemoryScope::Project("api".into()), cx)
+        });
+        until(cx, &memory, |view| {
+            view.items.first().map(|o| o.id) == Some(5)
+        });
+        memory.read_with(cx, |view, cx| {
+            assert_eq!(view.error, None);
+            let ids: Vec<_> = view.items.iter().map(|o| o.id).collect();
+            assert_eq!(ids, [5]);
+            assert_eq!(view.header(cx), "Engram · api");
+        });
+        let reads: Vec<_> = reads.try_iter().collect();
+        assert_eq!(
+            reads,
+            [serde_json::json!({"kind": "recent", "project": "api", "limit": 61})]
+        );
+    }
+
+    /// A server or Engram that doesn't list projects hides the picker, and
+    /// the memories still show.
+    #[gpui_kit::test]
+    fn the_project_picker_hides_when_projects_cant_be_listed(cx: &mut TestAppContext) {
+        init(cx);
+        static REFUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let (studio, _) = machine(|read| {
+            if read["kind"] == "projects" && REFUSE.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("read must be one of project, recent, search or observation");
+            }
+            projects_machine(read)
+        });
+        let folder = crate::features::backend::Folder::on(studio, "/home/me/app");
+        let (memory, cx) = loaded(cx, folder);
+        until(cx, &memory, |view| !view.projects.is_empty());
+        assert!(cx.debug_bounds("memory-projects").is_some());
+
+        REFUSE.store(true, std::sync::atomic::Ordering::SeqCst);
+        memory.update(cx, |view, cx| view.refresh(cx));
+        until(cx, &memory, |view| view.projects.is_empty());
+        memory.read_with(cx, |view, _| {
+            assert!(view.projects.is_empty());
+            assert_eq!(view.error, None);
+            let ids: Vec<_> = view.items.iter().map(|o| o.id).collect();
+            assert_eq!(ids, [1]);
+        });
+        assert!(cx.debug_bounds("memory-projects").is_none());
+    }
+
+    /// "All projects" lists every project's memories even when Engram can't
+    /// say which project the folder is (`/project/current` failing);
+    /// "This project" still shows why.
+    #[gpui_kit::test]
+    fn all_projects_loads_when_the_folders_project_fails(cx: &mut TestAppContext) {
+        init(cx);
+        let (studio, reads) = machine(|read| {
+            Ok(match read["kind"].as_str() {
+                Some("project") => serde_json::json!({"status": 409, "body": {
+                    "code": "project_transition_conflict", "error": "project in transition"}}),
+                _ => serde_json::json!({"status": 200,
+                    "body": [{"id": 1, "title": "one", "type": "decision"}]}),
+            })
+        });
+        let folder = crate::features::backend::Folder::on(studio, "/home/me/app");
+        let (memory, cx) = loaded(cx, folder);
+        memory.read_with(cx, |view, _| {
+            assert_eq!(view.error.as_deref(), Some("studio: project in transition"));
+        });
+        let _: Vec<_> = reads.try_iter().collect();
+
+        memory.update(cx, |view, cx| {
+            view.choose(super::super::MemoryScope::AllProjects, cx)
+        });
+        until(cx, &memory, |view| view.error.is_none());
+        memory.read_with(cx, |view, cx| {
+            assert_eq!(view.error, None);
+            let ids: Vec<_> = view.items.iter().map(|o| o.id).collect();
+            assert_eq!(ids, [1]);
+            assert_eq!(view.header(cx), "Engram · all projects");
+        });
+        let reads: Vec<_> = reads.try_iter().collect();
+        assert_eq!(reads, [serde_json::json!({"kind": "recent", "limit": 61})]);
+    }
+
+    /// The project picker sits in the header, before Close, both in view
+    /// docked at its narrowest and in the screen; the scope's row keeps
+    /// Reload in view.
+    #[gpui_kit::test]
+    fn the_project_picker_fits_the_header(cx: &mut TestAppContext) {
+        init(cx);
+        for (docked, width) in [(true, 320.), (false, 1000.)] {
+            let (memory, cx) = open(cx, docked, width);
+            memory.update(cx, |view, cx| {
+                view.project = Some("a-project-with-a-rather-long-name".into());
+                view.projects = vec![gentle_core::engram::ProjectSummary {
+                    name: "shop".into(),
+                    memories: 3,
+                }];
+                cx.notify();
+            });
+            draw(cx);
+            let scope = bounds(cx, "memory-scope");
+            let picker = bounds(cx, "memory-projects");
+            let close = bounds(cx, "memory-close");
+            let refresh = bounds(cx, "memory-refresh");
+            assert!(
+                picker.bottom() <= scope.top(),
+                "docked: {docked}: {picker:?}"
+            );
+            assert!(
+                close.left() >= picker.right(),
+                "docked: {docked}: {close:?}"
+            );
+            assert!(close.right() <= px(width), "docked: {docked}: {close:?}");
+            assert!(
+                refresh.right() <= px(width),
+                "docked: {docked}: {refresh:?}"
+            );
+        }
     }
 
     /// S11: Reload sits on the scope's row, after it, both docked (under

@@ -6,7 +6,9 @@
 
 use std::time::Duration;
 
-use gentle_core::engram::{Observation, parse_observations, recent_page};
+use gentle_core::engram::{
+    Observation, ProjectSummary, parse_observations, parse_projects, recent_page,
+};
 use pi_rpc::remote::relay::EngramRead;
 use serde_json::Value;
 
@@ -129,6 +131,12 @@ pub(super) fn load(
         Err(error) if project.is_some() && error.contains("not found") => Ok((Vec::new(), false)),
         Err(error) => Err(error),
     }
+}
+
+/// Every project Engram holds memories of (`GET /projects`), most memories
+/// first, for the project picker.
+pub(super) fn projects(folder: &Folder, words: &Words) -> Result<Vec<ProjectSummary>, String> {
+    get(folder, &EngramRead::Projects, words).map(parse_projects)
 }
 
 /// One observation (`GET /observations/{id}`), for a memory the session

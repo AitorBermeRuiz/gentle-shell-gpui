@@ -385,7 +385,7 @@ sequenceDiagram
 
 ## Reading its memory (`engram`)
 
-A remote tab's Memory (docked and the screen) shows that machine's Engram, read-only: the client asks the server for one of the four reads the app's Memory makes, and the server asks its own Engram and answers what it said.
+A remote tab's Memory (docked and the screen) shows that machine's Engram, read-only: the client asks the server for one of the five reads the app's Memory makes, and the server asks its own Engram and answers what it said.
 
 ```mermaid
 sequenceDiagram
@@ -399,7 +399,7 @@ sequenceDiagram
 ```
 
 - **Who may.** The same clients `exec` is for (the machine's owner: its programs and SSH, a paired device, the owner over the tailnet). Anyone else gets `{"type":"error","id":"m1","message":"only this machine's owner may read its memory"}`. Phone access has no way to it.
-- **What it reads.** Only `project` (`cwd`: the project Engram assigns that folder), `recent` (`limit`, `project` or every project when left out), `search` (`q`, `limit`, `project`) and `observation` (`id`): each one `GET` on Engram's HTTP API. Nothing else, no writes, no other path; any other `read` gets `error`.
+- **What it reads.** Only `project` (`cwd`: the project Engram assigns that folder), `recent` (`limit`, `project` or every project when left out), `search` (`q`, `limit`, `project`), `observation` (`id`) and `projects` (every project with its memory count, `GET /projects`, for Memory's project picker): each one `GET` on Engram's HTTP API. Nothing else, no writes, no other path; any other `read` gets `error`.
 - **Where.** The server's own Engram, from the server's environment: `ENGRAM_URL` (trimmed), else `http://127.0.0.1:${ENGRAM_PORT:-7437}`, with `ENGRAM_HTTP_TOKEN` as a bearer token, straight there (`HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` are ignored, so the token goes nowhere else), the system's root certificates for `https`, 8 s, no redirects. `engram_result` carries Engram's status and JSON body (no `body` when it isn't JSON), up to 8 MiB (one exec stream's); a larger answer is `error` "Engram's answer is larger than 8 MiB". When Engram can't be asked, `error` says why: "Engram is not running on this machine" (nothing listens), "Engram didn't answer in 8 s", "ENGRAM_URL on this machine is not an address Engram can be reached at", "could not make a secure (TLS) connection to Engram on this machine", else "could not reach Engram on this machine"; the server's log keeps the cause (`engram read failed: …`).
 - **Older servers.** The server's `hello` says `"engram": true`; with one that doesn't, the remote tab's docked Memory says that its server doesn't read that machine's Engram (or, without `exec` either, that Memory reads this computer) and the Memory screen is refused.
 

@@ -2459,6 +2459,7 @@
   "memory.error.without_json": "sin JSON",
   "memory.header.all_projects": "Engram · todos los proyectos",
   "memory.load_more": "Cargar memorias más viejas",
+  "memory.projects": "Proyectos de Engram",
   "memory.reload": "Recargar",
   "memory.revisions": "revisiones",
   "memory.scope.all_projects": "Todos los proyectos",

@@ -741,6 +741,10 @@ fn engram_says(target: &str) -> (u16, &'static str) {
         t if t.starts_with("/observations/recent") => (200, r#"[{"id":1,"title":"one"}]"#),
         t if t.starts_with("/search") => (200, r#"[{"id":2,"title":"two"}]"#),
         "/observations/7" => (404, r#"{"error":"observation not found"}"#),
+        "/projects" => (
+            200,
+            r#"{"count":1,"projects":[{"name":"shop","observation_count":3}]}"#,
+        ),
         _ => (200, "not json"),
     }
 }
@@ -756,7 +760,7 @@ fn engram_answer(connection: &Connection) -> Value {
     }
 }
 
-/// Each of the four reads Memory makes reaches this machine's own Engram
+/// Each of the five reads Memory makes reaches this machine's own Engram
 /// as the app would ask it (`ENGRAM_URL`, `ENGRAM_HTTP_TOKEN`), answered
 /// with Engram's status and JSON body; anything else is refused and never
 /// reaches Engram.
@@ -807,6 +811,12 @@ fn engram_reads_reach_this_machines_engram_and_nothing_else_does() {
             "/observations/7",
             json!({"status": 404, "body": {"error": "observation not found"}}),
         ),
+        (
+            json!({"kind": "projects"}),
+            "/projects",
+            json!({"status": 200, "body": {"count": 1,
+                "projects": [{"name": "shop", "observation_count": 3}]}}),
+        ),
         // An answer that isn't JSON comes without a body.
         (
             json!({"kind": "observation", "id": 8}),
@@ -829,7 +839,7 @@ fn engram_reads_reach_this_machines_engram_and_nothing_else_does() {
         );
     }
 
-    // Not one of the four: refused, and Engram never asked.
+    // Not one of the five: refused, and Engram never asked.
     for read in [
         json!({"kind": "save", "title": "x"}),
         json!({"kind": "delete", "id": 7}),

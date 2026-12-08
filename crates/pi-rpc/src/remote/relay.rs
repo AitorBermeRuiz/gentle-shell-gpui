@@ -74,10 +74,10 @@
 //! - To a server whose `hello` says `"engram": true`
 //!   ([`super::plain::runs_engram`]), from the same clients `exec` is for,
 //!   refused alike: `{"type":"engram","id":"…","read":{"kind":"recent","project":"shop","limit":61}}`
-//!   reads the machine's own Engram ([`EngramRead`]: one of the four reads
+//!   reads the machine's own Engram ([`EngramRead`]: one of the five reads
 //!   the app's Memory makes, `project` (with `cwd`), `recent`, `search`
-//!   (with `q`) or `observation` (with `id`); `project` absent reads every
-//!   project). Nothing else: no writes, no other path. The server asks its
+//!   (with `q`), `observation` (with `id`) or `projects` (the list of
+//!   projects); `project` absent reads every project). Nothing else: no writes, no other path. The server asks its
 //!   Engram over HTTP (`ENGRAM_URL`, else loopback on `ENGRAM_PORT` or
 //!   7437, with `ENGRAM_HTTP_TOKEN`) and answers `engram_result`, or
 //!   `error` when it couldn't ask.
@@ -659,6 +659,8 @@ pub enum EngramRead {
     },
     /// One observation.
     Observation { id: i64 },
+    /// Every project, with its memory count.
+    Projects,
 }
 
 impl EngramRead {
@@ -683,6 +685,7 @@ impl EngramRead {
                 scope(project)
             ),
             Self::Observation { id } => format!("/observations/{id}"),
+            Self::Projects => "/projects".into(),
         }
     }
 
@@ -695,6 +698,7 @@ impl EngramRead {
                 json!({"kind": "search", "q": query, "limit": limit})
             }
             Self::Observation { id } => json!({"kind": "observation", "id": id}),
+            Self::Projects => json!({"kind": "projects"}),
         };
         if let Self::Recent {
             project: Some(project),
@@ -710,7 +714,7 @@ impl EngramRead {
         read
     }
 
-    /// `read`, checked: why not, when it isn't one of the four.
+    /// `read`, checked: why not, when it isn't one of the five.
     fn parse(read: &Value) -> Result<Self, String> {
         let text = |field: &str, limit: usize| match read[field].as_str() {
             Some(text) if !text.is_empty() && text.len() <= limit && !text.contains('\0') => {
@@ -754,8 +758,9 @@ impl EngramRead {
                     .filter(|id| *id > 0)
                     .ok_or("id must be a whole number above 0")?,
             }),
+            Some("projects") => Ok(Self::Projects),
             _ => Err(
-                "read must be one of project, recent, search or observation, as an object with its kind"
+                "read must be one of project, recent, search, observation or projects, as an object with its kind"
                     .into(),
             ),
         }
@@ -3193,6 +3198,7 @@ mod tests {
                 limit: 40,
             },
             EngramRead::Observation { id: 7 },
+            EngramRead::Projects,
         ] {
             assert!(matches!(
                 DeviceMessage::parse(&engram("m1", &read)),
@@ -3213,6 +3219,8 @@ mod tests {
             EngramRead::Project { cwd }.path(),
             "/project/current?cwd=%2FUsers%2Fa%20b%2Fc%26d"
         );
+        assert_eq!(EngramRead::Projects.path(), "/projects");
+        assert_eq!(EngramRead::Projects.to_json(), json!({"kind": "projects"}));
     }
 
     /// The two file reads go as sent and come back the same; a path that

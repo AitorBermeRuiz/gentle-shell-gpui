@@ -11,7 +11,7 @@
 mod client;
 mod view;
 
-use gentle_core::engram::{MemoryTarget, Observation, RECENT_PAGE};
+use gentle_core::engram::{MemoryTarget, Observation, ProjectSummary, RECENT_PAGE};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
@@ -22,12 +22,26 @@ pub enum MemoryEvent {
     Close,
 }
 
+/// Whose memories the list shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MemoryScope {
+    /// The folder's project ("This project").
+    ThisProject,
+    /// Every project's ("All projects").
+    AllProjects,
+    /// The project chosen in the project picker.
+    Project(String),
+}
+
 pub struct MemoryView {
     /// The folder whose project it reads, and so whose machine's Engram.
     folder: Folder,
     docked: bool,
     project: Option<String>,
-    all_projects: bool,
+    scope: MemoryScope,
+    /// The Engram projects the picker lists; none (the picker hidden) until
+    /// they are read, or when Engram or its server doesn't list them.
+    projects: Vec<ProjectSummary>,
     query: Entity<InputState>,
     items: Vec<Observation>,
     /// The search the list shows (empty: the newest), and how many of the
@@ -51,6 +65,7 @@ pub struct MemoryView {
     unavailable: Option<String>,
     loading: bool,
     _load: Task<()>,
+    _projects: Task<()>,
     _subscription: Subscription,
     /// Re-set the search's prompt when the interface language changes: the
     /// docked copy of this view is made once and kept.
@@ -83,7 +98,8 @@ impl MemoryView {
             folder,
             docked: false,
             project: target.project,
-            all_projects: false,
+            scope: MemoryScope::ThisProject,
+            projects: Vec::new(),
             query,
             items: Vec::new(),
             listed: String::new(),
@@ -98,10 +114,11 @@ impl MemoryView {
             unavailable: None,
             loading: false,
             _load: Task::ready(()),
+            _projects: Task::ready(()),
             _subscription: subscription,
             _language: language_subscription,
         };
-        this.reload(cx);
+        this.refresh(cx);
         this
     }
 
@@ -118,17 +135,22 @@ impl MemoryView {
     }
 
     /// Read for `folder` from now on (docked, the focused tab's), from the
-    /// start: its project is found again.
+    /// start: its project is found again, and its machine's projects listed
+    /// again (a project picked there is let go).
     pub fn read_for(&mut self, folder: Folder, cx: &mut Context<Self>) {
         if self.folder == folder {
             return;
         }
         self.folder = folder;
         self.project = None;
+        if let MemoryScope::Project(_) = self.scope {
+            self.scope = MemoryScope::ThisProject;
+        }
+        self.projects.clear();
         self.selected = None;
         self.extra = None;
         self.items.clear();
-        self.reload(cx);
+        self.refresh(cx);
     }
 
     /// The error it shows, while it does.
@@ -151,11 +173,64 @@ impl MemoryView {
         self.unavailable.as_deref()
     }
 
-    /// Drop the load it started, before it asks Engram.
+    /// Drop the loads it started, before they ask Engram.
     #[cfg(test)]
     pub(crate) fn without_engram(&mut self) {
         self._load = Task::ready(());
+        self._projects = Task::ready(());
         self.loading = false;
+    }
+
+    /// Show `scope`'s memories, from the start.
+    fn choose(&mut self, scope: MemoryScope, cx: &mut Context<Self>) {
+        if self.scope != scope {
+            self.scope = scope;
+            self.reload(cx);
+        }
+    }
+
+    /// What the header says it shows.
+    fn header(&self, cx: &App) -> String {
+        match (&self.scope, &self.project) {
+            (MemoryScope::AllProjects, _) => language::text(cx, "memory.header.all_projects"),
+            (MemoryScope::Project(p), _) | (MemoryScope::ThisProject, Some(p)) => {
+                format!("Engram · {p}")
+            }
+            (MemoryScope::ThisProject, None) => "Engram".to_string(),
+        }
+    }
+
+    /// The words a read's errors are made of. The reads run off the UI
+    /// thread, where the interface language can't be read.
+    fn words(cx: &App) -> client::Words {
+        client::Words {
+            not_running: language::text(cx, "memory.error.not_running"),
+            answered: language::text(cx, "memory.error.answered_prefix"),
+            without_json: language::text(cx, "memory.error.without_json"),
+        }
+    }
+
+    /// The project list and the memories, both read again.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.load_projects(cx);
+        self.reload(cx);
+    }
+
+    /// Read the Engram projects for the picker; one that can't be read
+    /// (Engram or its server doesn't list them) hides it.
+    fn load_projects(&mut self, cx: &mut Context<Self>) {
+        let folder = self.folder.clone();
+        let words = Self::words(cx);
+        self._projects = cx.spawn(async move |this, cx| {
+            let projects = cx
+                .background_executor()
+                .spawn(async move { client::projects(&folder, &words) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.projects = projects.unwrap_or_default();
+                cx.notify();
+            });
+        });
     }
 
     /// A language chosen later: the search keeps the prompt it was made with
@@ -191,42 +266,57 @@ impl MemoryView {
     fn load(&mut self, kept: Option<Observation>, cx: &mut Context<Self>) {
         let folder = self.folder.clone();
         let known = self.project.clone();
-        let all = self.all_projects;
+        let scope = self.scope.clone();
         let query = self.listed.clone();
         let shown = self.shown;
         let focus = self.focus.take();
-        // The request runs off the UI thread: its errors carry these words.
-        let words = client::Words {
-            not_running: language::text(cx, "memory.error.not_running"),
-            answered: language::text(cx, "memory.error.answered_prefix"),
-            without_json: language::text(cx, "memory.error.without_json"),
-        };
+        let words = Self::words(cx);
         self.loading = true;
         self._load = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let project = match known {
-                        Some(known) => Ok(Some(known)),
-                        None => client::current_project(&folder, &words),
-                    };
-                    // This computer's Engram not answering leaves "This
-                    // project" empty, as ever; another machine's says why,
-                    // naming it.
-                    let (project, failed) = match project {
-                        Err(error) if folder.is_remote() => (None, Some(error)),
-                        project => (project.ok().flatten(), None),
-                    };
-                    let page = match (failed, all, project.as_deref()) {
-                        (Some(error), ..) => Err(error),
-                        (None, true, _) => client::load(&folder, None, &query, shown, &words),
-                        (None, false, Some(project)) => {
-                            client::load(&folder, Some(project), &query, shown, &words)
+                    // Only "This project" needs the folder's project, so
+                    // only it fails when Engram can't say which it is.
+                    let (project, page) = match scope {
+                        MemoryScope::AllProjects => {
+                            (known, client::load(&folder, None, &query, shown, &words))
                         }
-                        // Engram has no project for this folder, so it has
-                        // no memories of its own: "This project" stays empty
-                        // rather than falling back to every project's.
-                        (None, false, None) => Ok((Vec::new(), false)),
+                        MemoryScope::Project(picked) => {
+                            let page = client::load(&folder, Some(&picked), &query, shown, &words);
+                            (known, page)
+                        }
+                        MemoryScope::ThisProject => {
+                            let project = match known {
+                                Some(known) => Ok(Some(known)),
+                                None => client::current_project(&folder, &words),
+                            };
+                            // This computer's Engram not answering leaves
+                            // "This project" empty, as ever; another
+                            // machine's says why, naming it.
+                            match project {
+                                Err(error) if folder.is_remote() => (None, Err(error)),
+                                project => {
+                                    let project = project.ok().flatten();
+                                    let page = match project.as_deref() {
+                                        Some(project) => client::load(
+                                            &folder,
+                                            Some(project),
+                                            &query,
+                                            shown,
+                                            &words,
+                                        ),
+                                        // Engram has no project for this
+                                        // folder, so it has no memories of
+                                        // its own: "This project" stays
+                                        // empty rather than falling back to
+                                        // every project's.
+                                        None => Ok((Vec::new(), false)),
+                                    };
+                                    (project, page)
+                                }
+                            }
+                        }
                     };
                     // The memory the screen opened on shows even when the
                     // pages loaded don't hold it.
