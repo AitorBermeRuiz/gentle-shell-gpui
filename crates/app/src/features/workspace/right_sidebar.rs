@@ -51,7 +51,7 @@ impl Workspace {
         if self.sidebar_memory.is_some() {
             return;
         }
-        let root = self.root();
+        let root = crate::features::git::Folder::here(self.root());
         let view = cx.new(|cx| MemoryView::new_docked(root, window, cx));
         let subscription =
             cx.subscribe_in(&view, window, |this, _, _: &MemoryEvent, window, cx| {
@@ -195,19 +195,32 @@ impl Workspace {
     /// history reads another machine's repository while that tab follows
     /// one of its sessions and its server runs git (the root here again
     /// once a tab here is focused), and says why not when that server
-    /// can't; Memory reads this computer's Engram, so it says why it shows
-    /// nothing for such a tab.
+    /// can't; Memory reads that machine's Engram for the session's folder
+    /// there when its server reads it (this computer's again once a tab
+    /// here is focused), and otherwise says why it shows nothing.
     pub(super) fn sync_docked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let remote = self.focused_remote_git(cx);
         if let Some((memory, _)) = &self.sidebar_memory {
-            let reason = match &remote {
-                Some(Ok(folder)) => folder
+            let there = self
+                .remote_at(None, cx)
+                .and_then(|at| crate::features::remote::engram_folder(&at, cx));
+            let reason = match (&there, &remote) {
+                (Some(_), _) | (None, None) => None,
+                (None, Some(Ok(folder))) => folder
                     .machine()
-                    .map(|machine| crate::features::remote::git_only(machine.name(), cx)),
-                Some(Err(reason)) => Some(reason.clone()),
-                None => None,
+                    .map(|machine| crate::features::remote::git_only(machine.name(), false, cx)),
+                (None, Some(Err(reason))) => Some(reason.clone()),
             };
-            memory.update(cx, |memory, cx| memory.set_unavailable(reason, cx));
+            let folder = there.or_else(|| {
+                let shown = memory.read(cx).folder().is_remote();
+                (shown && remote.is_none()).then(|| crate::features::git::Folder::here(self.root()))
+            });
+            memory.update(cx, |memory, cx| {
+                memory.set_unavailable(reason, cx);
+                if let Some(folder) = folder {
+                    memory.read_for(folder, cx);
+                }
+            });
         }
         let Some((shown, history)) = self.sidebar_history.clone() else {
             return;

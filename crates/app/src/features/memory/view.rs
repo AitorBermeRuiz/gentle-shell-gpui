@@ -480,7 +480,7 @@ mod tests {
     ) -> (Entity<MemoryView>, &mut VisualTestContext) {
         let (host, cx) = cx.add_window_view(|window, cx| {
             let memory = cx.new(|cx| {
-                let cwd = std::env::temp_dir();
+                let cwd = crate::features::backend::Folder::here(std::env::temp_dir());
                 let mut view = if docked {
                     MemoryView::new_docked(cwd, window, cx)
                 } else {
@@ -554,6 +554,109 @@ mod tests {
                 "docked: {docked}: {detail_offset:?}"
             );
         }
+    }
+
+    /// A machine whose relay answers each Engram read with what `answer`
+    /// gives for it (an `engram_result`'s status and body, or an `error`'s
+    /// message), and the reads it got.
+    fn machine(
+        answer: fn(&serde_json::Value) -> Result<serde_json::Value, &'static str>,
+    ) -> (
+        crate::features::remote::Runner,
+        std::sync::mpsc::Receiver<serde_json::Value>,
+    ) {
+        use pi_rpc::remote::{Connection, Stream};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (theirs, _) = listener.accept().unwrap();
+        let ours = Connection::plain(Stream::Tcp(ours), "studio".into()).unwrap();
+        let theirs = Connection::plain(Stream::Tcp(theirs), "app".into()).unwrap();
+        let (heard, reads) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let incoming = theirs.incoming();
+            while let Ok(message) = incoming.recv_blocking() {
+                let id = message["id"].clone();
+                let reply = match answer(&message["read"]) {
+                    Ok(mut answered) => {
+                        answered["type"] = "engram_result".into();
+                        answered["id"] = id;
+                        answered
+                    }
+                    Err(why) => serde_json::json!({"type": "error", "id": id, "message": why}),
+                };
+                let _ = heard.send(message["read"].clone());
+                theirs.send(&reply).unwrap();
+            }
+        });
+        (crate::features::remote::Runner::over("studio", ours), reads)
+    }
+
+    /// The screen reading `folder`, once its first load ended.
+    fn loaded(
+        cx: &mut TestAppContext,
+        folder: crate::features::backend::Folder,
+    ) -> (Entity<MemoryView>, &mut VisualTestContext) {
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let memory = cx.new(|cx| MemoryView::new(folder, MemoryTarget::default(), window, cx));
+            Host(memory, px(1000.))
+        });
+        let memory = host.read_with(cx, |host, _| host.0.clone());
+        for _ in 0..500 {
+            draw(cx);
+            if !memory.read_with(cx, |view, _| view.loading) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        (memory, cx)
+    }
+
+    /// Another machine's folder: Memory reads that machine's Engram through
+    /// its relay, for the folder there, with the same reads as here.
+    #[gpui_kit::test]
+    fn a_folder_on_another_machine_reads_that_machines_engram(cx: &mut TestAppContext) {
+        init(cx);
+        let (studio, reads) = machine(|read| {
+            Ok(match read["kind"].as_str() {
+                Some("project") => serde_json::json!({"status": 200, "body": {"project": "shop"}}),
+                _ => serde_json::json!({"status": 200, "body": [
+                    {"id": 1, "title": "one", "type": "decision"},
+                    {"id": 2, "title": "two", "type": "bugfix"},
+                ]}),
+            })
+        });
+        let folder = crate::features::backend::Folder::on(studio, "/home/me/app");
+        let (memory, cx) = loaded(cx, folder);
+        memory.read_with(cx, |view, _| {
+            assert_eq!(view.error, None);
+            assert_eq!(view.project.as_deref(), Some("shop"));
+            let ids: Vec<_> = view.items.iter().map(|o| o.id).collect();
+            assert_eq!(ids, [1, 2]);
+        });
+        let reads: Vec<_> = reads.try_iter().collect();
+        assert_eq!(
+            reads,
+            [
+                serde_json::json!({"kind": "project", "cwd": "/home/me/app"}),
+                serde_json::json!({"kind": "recent", "project": "shop", "limit": 61}),
+            ]
+        );
+    }
+
+    /// What goes wrong on the other machine shows in the panel, naming it.
+    #[gpui_kit::test]
+    fn another_machines_engram_failing_shows_naming_the_machine(cx: &mut TestAppContext) {
+        init(cx);
+        let (studio, _) = machine(|_| Err("Engram is not running on this machine"));
+        let folder = crate::features::backend::Folder::on(studio, "/home/me/app");
+        let (memory, cx) = loaded(cx, folder);
+        memory.read_with(cx, |view, _| {
+            assert_eq!(
+                view.error.as_deref(),
+                Some("studio: Engram is not running on this machine")
+            );
+            assert!(view.items.is_empty());
+        });
     }
 
     /// S11: Reload sits on the scope's row, after it, both docked (under

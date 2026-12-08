@@ -1363,6 +1363,21 @@ impl Workspace {
         source: Option<&Entity<SessionView>>,
         cx: &App,
     ) -> Option<String> {
+        let at = self.remote_at(source, cx)?;
+        // Its machine may run its Git, which none of these screens is.
+        Some(match crate::features::remote::session_folder(&at, cx) {
+            Some(_) => crate::features::remote::here_only(&at.machine_name, cx),
+            None => crate::features::remote::conversation_only(&at.machine_name),
+        })
+    }
+
+    /// The other machine's session `source` (else the focused pane's agent)
+    /// follows; `None` for an agent of this computer.
+    pub(super) fn remote_at(
+        &self,
+        source: Option<&Entity<SessionView>>,
+        cx: &App,
+    ) -> Option<crate::features::remote::SessionRef> {
         let session = match source {
             Some(session) => Some(session.clone()),
             None => self
@@ -1370,12 +1385,7 @@ impl Workspace {
                 .and_then(|id| self.panes.get(&id))
                 .and_then(|pane| pane.session.clone()),
         };
-        let at = session.and_then(|session| session.read(cx).remote_session().cloned())?;
-        // Its machine may run its Git, which none of these screens is.
-        Some(match crate::features::remote::session_folder(&at, cx) {
-            Some(_) => crate::features::remote::here_only(&at.machine_name, cx),
-            None => crate::features::remote::conversation_only(&at.machine_name),
-        })
+        session.and_then(|session| session.read(cx).remote_session().cloned())
     }
 
     /// Drop `moving` on `target` at `zone`: beside it on that side, or swap

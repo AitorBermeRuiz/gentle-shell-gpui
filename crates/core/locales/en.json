@@ -3579,6 +3579,7 @@
   "files.tree.tab.branches": "Branches",
   "files.tree.tab.history": "History",
   "remote.git_only": "This tab's agent runs on {}. Its Git (Changes, Branches, history) runs there; Files, Memory and Browser show this computer, so they aren't available for it.",
+  "remote.git_and_memory": "This tab's agent runs on {}. Its Git (Changes, Branches, history) runs there and its Memory reads there; Files and Browser show this computer, so they aren't available for it.",
   "remote.opens_later": "This opens on this computer, which can't open {}'s files yet; opening them here comes in a later version.",
   "remote.terminal_unoffered": "{}'s server doesn't offer terminals, so this tab can't open one there.",
   "remote.terminal_offline": "{} isn't connected, so this tab can't open a terminal there until it is.",

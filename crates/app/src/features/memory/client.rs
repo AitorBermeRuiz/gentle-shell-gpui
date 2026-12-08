@@ -1,9 +1,16 @@
-//! Engram's local HTTP API: where it listens, blocking GETs and the two
-//! queries the browser needs. Runs on the background executor.
+//! Engram's HTTP API: the reads the browser makes, of this computer's
+//! Engram (where it listens, blocking GETs) or, for a folder on another
+//! machine, of that machine's, through its server (`engram`,
+//! [`crate::features::remote::Runner::engram`]). Runs on the background
+//! executor.
 
 use std::time::Duration;
 
-use gentle_core::engram::{Observation, encode, parse_observations, recent_page};
+use gentle_core::engram::{Observation, parse_observations, recent_page};
+use pi_rpc::remote::relay::EngramRead;
+use serde_json::Value;
+
+use crate::features::backend::Folder;
 
 /// The text an error the screen shows is made of. These requests run on the
 /// background executor, where there is no `&App` to read the interface
@@ -28,14 +35,28 @@ fn base_url() -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-fn get(path: &str, words: &Words) -> Result<serde_json::Value, String> {
+/// What `folder`'s Engram answers `read`: its JSON, or why not. Another
+/// machine's says which machine it was.
+fn get(folder: &Folder, read: &EngramRead, words: &Words) -> Result<Value, String> {
+    let Some(machine) = folder.machine() else {
+        let (status, body) = here(read, words)?;
+        return answer(status, body, words);
+    };
+    let answered = machine.engram(read)?;
+    answer(answered.status, answered.body, words)
+        .map_err(|error| format!("{}: {error}", machine.name()))
+}
+
+/// This computer's Engram's status and JSON body for `read` (`None` when
+/// the body isn't JSON).
+fn here(read: &EngramRead, words: &Words) -> Result<(u16, Option<Value>), String> {
     let agent: ureq::Agent = crate::shared::http::config()
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(8)))
         .build()
         .into();
-    let mut request = agent.get(format!("{}{path}", base_url()));
+    let mut request = agent.get(format!("{}{}", base_url(), read.path()));
     if let Ok(token) = std::env::var("ENGRAM_HTTP_TOKEN")
         && !token.is_empty()
     {
@@ -47,8 +68,13 @@ fn get(path: &str, words: &Words) -> Result<serde_json::Value, String> {
         .body_mut()
         .read_to_string()
         .map_err(|e| e.to_string())?;
-    let json: serde_json::Value = serde_json::from_str(&body)
-        .map_err(|_| format!("{} {status} {}", words.answered, words.without_json))?;
+    Ok((status, serde_json::from_str(&body).ok()))
+}
+
+/// Engram's answer as the screen takes it: the JSON of a success, else its
+/// `error`, or why there is none.
+fn answer(status: u16, body: Option<Value>, words: &Words) -> Result<Value, String> {
+    let json = body.ok_or_else(|| format!("{} {status} {}", words.answered, words.without_json))?;
     if !(200..300).contains(&status) {
         return Err(json["error"]
             .as_str()
@@ -58,17 +84,15 @@ fn get(path: &str, words: &Words) -> Result<serde_json::Value, String> {
     Ok(json)
 }
 
-/// The project Engram assigns to `cwd` (`GET /project/current`).
-pub(super) fn current_project(cwd: &std::path::Path, words: &Words) -> Option<String> {
-    let json = get(
-        &format!("/project/current?cwd={}", encode(&cwd.to_string_lossy())),
-        words,
-    )
-    .ok()?;
-    json["project"]
+/// The project Engram assigns to `folder` (`GET /project/current`); `None`
+/// when it assigns none, and why not when it couldn't be asked.
+pub(super) fn current_project(folder: &Folder, words: &Words) -> Result<Option<String>, String> {
+    let cwd = folder.to_string_lossy().into_owned();
+    let json = get(folder, &EngramRead::Project { cwd }, words)?;
+    Ok(json["project"]
         .as_str()
         .filter(|p| !p.is_empty())
-        .map(str::to_string)
+        .map(str::to_string))
 }
 
 /// The `shown` newest observations for an empty search, else `/search`'s best
@@ -76,22 +100,27 @@ pub(super) fn current_project(cwd: &std::path::Path, words: &Words) -> Option<St
 /// offset; `/search` also stops at Engram's result cap, so only the empty
 /// search browses further (by asking again for more).
 pub(super) fn load(
+    folder: &Folder,
     project: Option<&str>,
     query: &str,
     shown: usize,
     words: &Words,
 ) -> Result<(Vec<Observation>, bool), String> {
-    let scope = match project {
-        Some(p) => format!("project={}", encode(p)),
-        None => "all_projects=true".into(),
-    };
     let recent = query.trim().is_empty();
-    let path = if recent {
-        format!("/observations/recent?{scope}&limit={}", shown + 1)
+    let project_owned = project.map(str::to_string);
+    let read = if recent {
+        EngramRead::Recent {
+            project: project_owned,
+            limit: shown + 1,
+        }
     } else {
-        format!("/search?q={}&{scope}&limit=40", encode(query.trim()))
+        EngramRead::Search {
+            query: query.trim().to_string(),
+            project: project_owned,
+            limit: 40,
+        }
     };
-    match get(&path, words) {
+    match get(folder, &read, words) {
         Ok(value) if recent => Ok(recent_page(parse_observations(value), shown)),
         Ok(value) => Ok((parse_observations(value), false)),
         // A project Engram has never seen simply has no memories yet.
@@ -102,6 +131,6 @@ pub(super) fn load(
 
 /// One observation (`GET /observations/{id}`), for a memory the session
 /// status points at that the loaded page doesn't hold.
-pub(super) fn observation(id: i64, words: &Words) -> Option<Observation> {
-    serde_json::from_value(get(&format!("/observations/{id}"), words).ok()?).ok()
+pub(super) fn observation(folder: &Folder, id: i64, words: &Words) -> Option<Observation> {
+    serde_json::from_value(get(folder, &EngramRead::Observation { id }, words).ok()?).ok()
 }

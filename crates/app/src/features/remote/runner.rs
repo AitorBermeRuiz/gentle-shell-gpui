@@ -1,11 +1,11 @@
 //! Running a program on another machine for a tab that follows one of its
-//! sessions (`exec`, `pi_rpc::remote::Execs`): a [`Runner`] is the
-//! machine's way to do it off the UI thread, kept up to date with its
-//! connection by `machines.rs`.
+//! sessions (`exec`, `pi_rpc::remote::Execs`), or reading its Engram
+//! (`engram`): a [`Runner`] is the machine's way to do it off the UI
+//! thread, kept up to date with its connection by `machines.rs`.
 
 use std::sync::{Arc, Mutex};
 
-use pi_rpc::remote::relay::{Exec, ExecOutput};
+use pi_rpc::remote::relay::{EngramAnswer, EngramRead, Exec, ExecOutput};
 use pi_rpc::remote::{Connection, Execs};
 
 /// A machine's way to run a program there, for work off the UI thread:
@@ -53,18 +53,30 @@ impl Runner {
     /// couldn't run it). Never sent again by itself: after an `Err` it may
     /// have run there.
     pub fn run(&self, exec: &Exec) -> Result<ExecOutput, String> {
-        let link = self
-            .link
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|link| (link.connection.clone(), link.execs.clone()));
-        let Some((connection, execs)) = link else {
-            return Err(format!("{} isn't connected", self.name));
-        };
+        let (connection, execs) = self.link()?;
         execs
             .run(&connection, exec)
             .map_err(|why| format!("{}: {why}", self.name))
+    }
+
+    /// Read `read` from its Engram and wait, blocking, for what Engram
+    /// answered; why not, in [`Self::run`]'s words. Ask only a machine
+    /// whose server reads it (`machines.rs`).
+    pub fn engram(&self, read: &EngramRead) -> Result<EngramAnswer, String> {
+        let (connection, execs) = self.link()?;
+        execs
+            .read_engram(&connection, read)
+            .map_err(|why| format!("{}: {why}", self.name))
+    }
+
+    /// Its connection and what waits on it; why not while it isn't up.
+    fn link(&self) -> Result<(Arc<Connection>, Arc<Execs>), String> {
+        self.link
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|link| (link.connection.clone(), link.execs.clone()))
+            .ok_or_else(|| format!("{} isn't connected", self.name))
     }
 
     /// A runner over `connection` for tests, its answers read on a thread

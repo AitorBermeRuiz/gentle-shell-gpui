@@ -1,6 +1,8 @@
 //! Memory: browse and search Engram, Gentle Shell's persistent memory, over
 //! its local HTTP API (`gentle-engram` talks to the same server). Read-only:
-//! the agent owns writes through `mem_save` / `mem_update`.
+//! the agent owns writes through `mem_save` / `mem_update`. For a folder on
+//! another machine (a tab following one of its sessions) it reads that
+//! machine's Engram the same way, through its server.
 //!
 //! `client` talks HTTP to Engram, `view` renders; the protocol model and
 //! decoding live in `gentle_core::engram`. Opened from a session's Engram
@@ -9,12 +11,11 @@
 mod client;
 mod view;
 
-use std::path::PathBuf;
-
 use gentle_core::engram::{MemoryTarget, Observation, RECENT_PAGE};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
+use crate::features::backend::Folder;
 use crate::shared::language;
 
 pub enum MemoryEvent {
@@ -22,7 +23,8 @@ pub enum MemoryEvent {
 }
 
 pub struct MemoryView {
-    cwd: PathBuf,
+    /// The folder whose project it reads, and so whose machine's Engram.
+    folder: Folder,
     docked: bool,
     project: Option<String>,
     all_projects: bool,
@@ -44,8 +46,8 @@ pub struct MemoryView {
     detail_scroll: ScrollHandle,
     error: Option<String>,
     /// Why it shows nothing for the focused tab (docked, while that tab
-    /// follows another machine's session): this computer's Engram isn't
-    /// that machine's.
+    /// follows another machine's session whose server doesn't read its
+    /// Engram): this computer's Engram isn't that machine's.
     unavailable: Option<String>,
     loading: bool,
     _load: Task<()>,
@@ -60,7 +62,7 @@ impl EventEmitter<MemoryEvent> for MemoryView {}
 impl MemoryView {
     /// `target`: start on that project's memories, with that memory selected.
     pub fn new(
-        cwd: PathBuf,
+        folder: Folder,
         target: MemoryTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -78,7 +80,7 @@ impl MemoryView {
                 this.refresh_placeholder(window, cx)
             });
         let mut this = Self {
-            cwd,
+            folder,
             docked: false,
             project: target.project,
             all_projects: false,
@@ -104,10 +106,35 @@ impl MemoryView {
     }
 
     /// Reuse the same memory model in the narrow workspace sidebar.
-    pub fn new_docked(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut view = Self::new(cwd, MemoryTarget::default(), window, cx);
+    pub fn new_docked(folder: Folder, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::new(folder, MemoryTarget::default(), window, cx);
         view.docked = true;
         view
+    }
+
+    /// The folder it reads for.
+    pub fn folder(&self) -> &Folder {
+        &self.folder
+    }
+
+    /// Read for `folder` from now on (docked, the focused tab's), from the
+    /// start: its project is found again.
+    pub fn read_for(&mut self, folder: Folder, cx: &mut Context<Self>) {
+        if self.folder == folder {
+            return;
+        }
+        self.folder = folder;
+        self.project = None;
+        self.selected = None;
+        self.extra = None;
+        self.items.clear();
+        self.reload(cx);
+    }
+
+    /// The error it shows, while it does.
+    #[cfg(test)]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 
     /// Show `reason` instead of the memories, or them again with `None`.
@@ -162,7 +189,7 @@ impl MemoryView {
 
     /// `kept`: the memory on top from outside the pages, kept as is.
     fn load(&mut self, kept: Option<Observation>, cx: &mut Context<Self>) {
-        let cwd = self.cwd.clone();
+        let folder = self.folder.clone();
         let known = self.project.clone();
         let all = self.all_projects;
         let query = self.listed.clone();
@@ -179,16 +206,27 @@ impl MemoryView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let project = known.or_else(|| client::current_project(&cwd, &words));
-                    let page = match (all, project.as_deref()) {
-                        (true, _) => client::load(None, &query, shown, &words),
-                        (false, Some(project)) => {
-                            client::load(Some(project), &query, shown, &words)
+                    let project = match known {
+                        Some(known) => Ok(Some(known)),
+                        None => client::current_project(&folder, &words),
+                    };
+                    // This computer's Engram not answering leaves "This
+                    // project" empty, as ever; another machine's says why,
+                    // naming it.
+                    let (project, failed) = match project {
+                        Err(error) if folder.is_remote() => (None, Some(error)),
+                        project => (project.ok().flatten(), None),
+                    };
+                    let page = match (failed, all, project.as_deref()) {
+                        (Some(error), ..) => Err(error),
+                        (None, true, _) => client::load(&folder, None, &query, shown, &words),
+                        (None, false, Some(project)) => {
+                            client::load(&folder, Some(project), &query, shown, &words)
                         }
                         // Engram has no project for this folder, so it has
                         // no memories of its own: "This project" stays empty
                         // rather than falling back to every project's.
-                        (false, None) => Ok((Vec::new(), false)),
+                        (None, false, None) => Ok((Vec::new(), false)),
                     };
                     // The memory the screen opened on shows even when the
                     // pages loaded don't hold it.
@@ -198,7 +236,7 @@ impl MemoryView {
                             Some(observation) => missing(observation.id).then_some(observation),
                             None => focus
                                 .filter(|id| missing(*id))
-                                .and_then(|id| client::observation(id, &words)),
+                                .and_then(|id| client::observation(&folder, id, &words)),
                         };
                         let extra_id = extra.as_ref().map(|o| o.id);
                         if let Some(observation) = extra {

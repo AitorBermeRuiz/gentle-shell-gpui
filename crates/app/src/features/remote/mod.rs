@@ -45,9 +45,10 @@ pub use gentle_core::remote_machines::Machine as SavedMachine;
 #[cfg(test)]
 pub(crate) use machines::set_terminal_list;
 pub use machines::{
-    Machine, State as MachineState, add as add_machine, browse, close as close_session, follow,
-    is_server, make_host, open_session, opening as opening_session, remove as remove_machine,
-    rename as rename_machine, serves, session_folder, start_here, this_machine,
+    Machine, State as MachineState, add as add_machine, browse, close as close_session,
+    engram_folder, follow, is_server, make_host, open_session, opening as opening_session,
+    remove as remove_machine, rename as rename_machine, serves, session_folder, start_here,
+    this_machine,
 };
 pub(crate) use machines::{
     close_detached_terminal, refresh_terminals, terminal_ended, terminal_machine, terminal_target,
@@ -120,9 +121,15 @@ pub fn conversation_only(machine: &str) -> String {
 
 /// Why a remote tab's Files, Memory and Browser show nothing while its Git
 /// runs on `machine`, whose server runs it (a new terminal opens there, or
-/// says why not: [`terminal_machine`]).
-pub fn git_only(machine: &str, cx: &App) -> String {
-    crate::shared::language::text(cx, "remote.git_only").replace("{}", machine)
+/// says why not: [`terminal_machine`]); with `memory`, its Memory reads
+/// there too ([`engram_folder`]), so only Files and Browser don't.
+pub fn git_only(machine: &str, memory: bool, cx: &App) -> String {
+    let key = if memory {
+        "remote.git_and_memory"
+    } else {
+        "remote.git_only"
+    };
+    crate::shared::language::text(cx, key).replace("{}", machine)
 }
 
 /// Why something of a remote tab's Git can't open on this computer (a
