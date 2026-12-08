@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use gentle_core::remote_machines::server_not_repaired;
+use gentle_core::remote_machines::{server_missing, server_not_repaired};
 
 use super::archive::{extract, find_payload};
 use super::install::{
@@ -20,8 +20,6 @@ use super::network::{download, fetch_tagged_release, fetch_text};
 use super::release::{asset_name, is_dev, verify_digest};
 use super::{BINARY, CURRENT, Problem, Words, fail};
 
-const ON_MACOS: &str = "on macOS the server comes inside the app";
-const NOT_RELEASED: &str = "is not a released version";
 const NOT_PLACED: &str = "Couldn't put the server beside the app";
 
 /// The `gentle-shell-server` this app brought beside itself, tried once per
@@ -64,9 +62,14 @@ fn download_own(
     Ok((actual, sums))
 }
 
-/// The archive `exe`'s server can come from, when it can: an installed app
-/// (no Cargo build) on Windows or Linux, of a released version, in a folder
-/// it can write.
+/// Whether `exe` repairs its server at all: an installed app (no Cargo
+/// build) on Windows or Linux, of a released version. macOS's server is in
+/// the bundle an update swaps whole.
+fn attempts(exe: &Path, version: &str, os: &str, words: &Words) -> bool {
+    os != "macos" && !is_dev(version) && install_target(exe, os, words).is_ok()
+}
+
+/// The archive `exe`'s server can come from, when its folder can take it.
 fn archive_for(
     exe: &Path,
     version: &str,
@@ -74,13 +77,6 @@ fn archive_for(
     arch: &str,
     words: &Words,
 ) -> Result<String, Problem> {
-    if os == "macos" {
-        return Err(Problem::new(ON_MACOS));
-    }
-    if is_dev(version) {
-        return Err(Problem::new(format!("{version} {NOT_RELEASED}")));
-    }
-    install_target(exe, os, words)?;
     let name = asset_name(version, os, arch).ok_or_else(|| {
         Problem::new(format!(
             "{} {version} {} {os}-{arch}.",
@@ -104,6 +100,10 @@ pub(super) fn repair(
     words: &Words,
     fetch: impl FnOnce(&str, &Path) -> Result<(String, String), Problem>,
 ) -> Result<PathBuf, String> {
+    if !attempts(exe, version, os, words) {
+        // Nothing is tried, so nothing claims a download failed.
+        return Err(server_missing(false));
+    }
     let placed = archive_for(exe, version, os, arch, words).and_then(|name| {
         let _ = fs::remove_dir_all(work);
         fs::create_dir_all(work).map_err(fail(words.no_download_folder.clone()))?;
@@ -290,10 +290,8 @@ mod tests {
                 |_, _| panic!("{os} {version} {} downloaded", exe.display()),
             )
             .unwrap_err();
-            assert!(
-                error.starts_with(&format!("{}. ", server_missing(false))),
-                "{error}"
-            );
+            // Nothing was tried, so nothing claims a download failed.
+            assert_eq!(error, server_missing(false));
         }
         assert_eq!(names(&dir), [BINARY]);
         fs::remove_dir_all(dir).unwrap();
