@@ -1126,12 +1126,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        let machine = match source {
-            Some(session) => session.read(cx).remote_machine().map(str::to_owned),
-            None => self.focused_remote(cx),
+        let session = match source {
+            Some(session) => Some(session.clone()),
+            None => self
+                .focused_pane()
+                .and_then(|id| self.panes.get(&id))
+                .and_then(|pane| pane.session.clone()),
         };
-        let Some(machine) = machine else { return false };
-        let reason = crate::features::remote::conversation_only(&machine);
+        let Some(at) = session.and_then(|session| session.read(cx).remote_session().cloned())
+        else {
+            return false;
+        };
+        // Its machine may run its Git; nothing else these screens show.
+        let reason = match crate::features::remote::session_folder(&at, cx) {
+            Some(_) => crate::features::remote::git_only(&at.machine_name, cx),
+            None => crate::features::remote::conversation_only(&at.machine_name),
+        };
         window.push_notification(Notification::info(reason), cx);
         true
     }

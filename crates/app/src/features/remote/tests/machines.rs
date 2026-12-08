@@ -883,3 +883,58 @@ mod host_role {
         assert_eq!(host(cx), None);
     }
 }
+
+/// Where a remote tab's Git runs: on its machine, in its session's folder
+/// there, only when that machine's server says it runs exec and listed the
+/// folder; an older server keeps the tab conversation-only.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_remote_tabs_git_runs_on_its_machine_only_when_its_server_runs_exec(cx: &mut TestAppContext) {
+    use super::super::{SessionRef, serve_machine, session_folder};
+    use pi_rpc::remote::relay::SessionInfo;
+
+    let scratch = Scratch::new("machines-exec");
+    start(&scratch, cx);
+    let mut app = SessionInfo::named("s1", "app");
+    app.cwd = Some("/home/me/app".into());
+    let unlisted = SessionInfo::named("s2", "new");
+    let served = |host: &str, hello: serde_json::Value, cx: &mut TestAppContext| {
+        let address = remote_machines::SshAddress::parse(&format!("me@{host}")).unwrap();
+        let saved = Saved::over_ssh(&address);
+        let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let connection = Connection::plain(pi_rpc::remote::Stream::Unix(ours), "here".into());
+        let sessions = vec![app.clone(), unlisted.clone()];
+        let kept = saved.clone();
+        cx.update(|cx| serve_machine(kept, connection.unwrap(), &hello, sessions, cx));
+        saved
+    };
+    let new = served(
+        "new",
+        json!({"type": "hello", "version": 1, "exec": true}),
+        cx,
+    );
+    let old = served("old", json!({"type": "hello", "version": 1}), cx);
+    let at = |saved: &Saved, session: &str| SessionRef {
+        machine: saved.fingerprint.clone(),
+        machine_name: saved.name.clone(),
+        session: session.into(),
+        title: session.into(),
+    };
+    cx.update(|cx| {
+        let there = session_folder(&at(&new, "s1"), cx).expect("its machine runs it");
+        assert_eq!(there.path(), std::path::Path::new("/home/me/app"));
+        let machine = there.machine().unwrap();
+        assert_eq!(machine.fingerprint(), new.fingerprint);
+        assert_eq!(machine.name(), new.name);
+        assert_eq!(
+            session_folder(&at(&new, "s2"), cx),
+            None,
+            "no folder listed"
+        );
+        assert_eq!(
+            session_folder(&at(&old, "s1"), cx),
+            None,
+            "a server without exec"
+        );
+    });
+}

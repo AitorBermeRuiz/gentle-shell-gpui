@@ -3569,5 +3569,6 @@
   "files.tree.tab.files": "Archivos",
   "files.tree.tab.changes": "Cambios",
   "files.tree.tab.branches": "Ramas",
-  "files.tree.tab.history": "Historial"
+  "files.tree.tab.history": "Historial",
+  "remote.git_only": "El agente de esta pestaña se ejecuta en {}. Su Git (cambios, ramas, historial) se ejecuta allí; Archivos, Terminal, Memoria y Navegador muestran esta computadora, así que no están disponibles para ella."
 }

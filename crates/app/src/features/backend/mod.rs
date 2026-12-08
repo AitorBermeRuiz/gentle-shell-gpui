@@ -349,7 +349,6 @@ impl Folder {
     }
 
     /// `path` on the machine `machine` runs programs on.
-    #[cfg(test)]
     pub fn on(machine: crate::features::remote::Runner, path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),

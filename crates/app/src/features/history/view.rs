@@ -362,7 +362,8 @@ impl HistoryView {
                     }),
             )
             .child(div().flex_1())
-            .when(self.docked, |d| {
+            // The full pane reads this computer's folders only.
+            .when(self.docked && !self.toplevel.is_remote(), |d| {
                 d.child(
                     ActionButton::new("git-open-full")
                         .ghost()
@@ -599,7 +600,13 @@ impl HistoryView {
         let more = {
             let weak = weak.clone();
             let lfs = self.lfs;
-            let ides = self.ides.clone();
+            // Editors and terminals here can't open another machine's folder.
+            let here = !self.toplevel.is_remote();
+            let ides = if here {
+                self.ides.clone()
+            } else {
+                Rc::default()
+            };
             let root = self.toplevel.to_path_buf();
             ActionButton::new("git-more")
                 .ghost()
@@ -653,7 +660,7 @@ impl HistoryView {
                     menu = menu.separator().item(item(
                         "history.menu.open_terminal",
                         IconName::SquareTerminal,
-                        true,
+                        here,
                         |this, window, cx| this.open_terminal(window, cx),
                     ));
                     for ide in ides.iter() {
@@ -1356,6 +1363,8 @@ impl HistoryView {
         let current = history.and_then(|h| h.current.clone());
         let has_remote = history.is_some_and(|h| !h.remotes.is_empty());
         let commits = self.commits.clone();
+        // An agent here can't read another machine's repository.
+        let here = !self.toplevel.is_remote();
         move |menu, _, cx| {
             let commit = &commits[index];
             let hash = commit.hash.clone();
@@ -1525,7 +1534,7 @@ impl HistoryView {
             menu.separator().item(row(
                 language::text(cx, "history.menu.explain"),
                 IconName::Sparkles,
-                true,
+                here,
                 Rc::new(move |this, window, cx| this.explain(&s, &subj, window, cx)),
             ))
         }
@@ -2174,6 +2183,18 @@ impl HistoryView {
 
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(reason) = self.unavailable.clone() {
+            return v_flex()
+                .track_focus(&self.focus)
+                .size_full()
+                .min_h_0()
+                .p_4()
+                .gap_2()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(Icon::new(IconName::Monitor).small())
+                .child(reason);
+        }
         let width = self.width.clone();
         let view = cx.entity_id();
         v_flex()

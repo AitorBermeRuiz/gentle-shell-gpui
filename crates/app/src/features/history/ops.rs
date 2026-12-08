@@ -397,6 +397,10 @@ impl HistoryView {
     }
 
     pub(super) fn explain(&self, short: &str, subject: &str, window: &mut Window, cx: &mut App) {
+        // An agent here can't read another machine's repository.
+        if self.toplevel.is_remote() {
+            return;
+        }
         window.dispatch_action(
             Box::new(AskAgent {
                 cwd: self.toplevel.to_path_buf(),
@@ -407,6 +411,10 @@ impl HistoryView {
     }
 
     pub(super) fn open_terminal(&self, window: &mut Window, cx: &mut App) {
+        // A terminal here would open in this computer's folder of that name.
+        if self.toplevel.is_remote() {
+            return;
+        }
         window.dispatch_action(
             Box::new(OpenTerminalAt {
                 cwd: self.toplevel.to_path_buf(),
@@ -416,7 +424,11 @@ impl HistoryView {
     }
 
     pub(super) fn open_file_diff(&self, path: String, window: &mut Window, cx: &mut App) {
-        let Some(commit) = self.selected_commit() else {
+        // The diff pane reads this computer's repository.
+        let Some(commit) = self
+            .selected_commit()
+            .filter(|_| !self.toplevel.is_remote())
+        else {
             return;
         };
         window.dispatch_action(

@@ -98,6 +98,7 @@ pub(crate) enum GitSection {
 pub(crate) struct ChooseGitFolder;
 
 pub struct HistoryView {
+    /// The repository, here or on another machine (a remote tab's).
     toplevel: Folder,
     scope: Scope,
     mode: GraphMode,
@@ -154,6 +155,9 @@ pub struct HistoryView {
     activity: Option<Rc<Activity>>,
     /// The local UTC offset (seconds), for the strip's days.
     offset: i64,
+    /// Why it shows nothing for the focused tab (docked, while that tab
+    /// follows another machine's session whose server can't run git).
+    unavailable: Option<String>,
     _load: Task<()>,
     _detail: Task<()>,
     _activity: Task<()>,
@@ -177,8 +181,17 @@ impl HistoryView {
         Self::with_mode(Folder::here(cwd), false, window, cx)
     }
 
-    pub fn new_docked(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_mode(Folder::here(cwd), true, window, cx)
+    /// Docked in the sidebar; `cwd` may be on another machine.
+    pub fn new_docked(cwd: Folder, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_mode(cwd, true, window, cx)
+    }
+
+    /// Show `reason` instead of the history, or it again with `None`.
+    pub(crate) fn set_unavailable(&mut self, reason: Option<String>, cx: &mut Context<Self>) {
+        if self.unavailable != reason {
+            self.unavailable = reason;
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_integrated_git(&mut self, integrated: bool, cx: &mut Context<Self>) {
@@ -248,6 +261,7 @@ impl HistoryView {
             github_loading: false,
             activity: None,
             offset: 0,
+            unavailable: None,
             _load: Task::ready(()),
             _detail: Task::ready(()),
             _activity: Task::ready(()),

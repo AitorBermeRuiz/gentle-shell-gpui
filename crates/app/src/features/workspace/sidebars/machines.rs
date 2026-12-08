@@ -1055,4 +1055,72 @@ mod tests {
             );
         });
     }
+
+    /// A tab following a session of a machine whose server runs exec shows
+    /// that machine's Git in the sidebar (its Files say why they don't);
+    /// one whose server doesn't keeps the whole sidebar conversation-only,
+    /// as before, and a tab here shows this computer's again.
+    #[gpui_kit::test]
+    fn the_sidebar_shows_a_remote_tabs_git_only_when_its_machine_runs_it(cx: &mut TestAppContext) {
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-remote-git-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let root = scratch.0.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let (workspace, mut cx) =
+            drawn_workspace(cx, Space::new("app".into(), root.clone()), 1280., 1.);
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        cx.update(|window, cx| {
+            crate::features::files::init(cx);
+            remote::load(Some(store), Some(dir), false, cx);
+            let tree = gpui_kit::AppContext::new(cx, |cx| {
+                crate::features::files::FileTreeView::new(root, window, cx)
+            });
+            workspace.update(cx, |ws, cx| ws.set_sidebar(tree, window, cx));
+        });
+        let mut open = |host: &str, hello: serde_json::Value| {
+            let saved = SavedMachine::over_ssh(&SshAddress::parse(&format!("me@{host}")).unwrap());
+            let at = SessionRef {
+                machine: saved.fingerprint.clone(),
+                machine_name: saved.name.clone(),
+                session: "far".into(),
+                title: "far".into(),
+            };
+            let (connection, _) = recorded();
+            let sessions = vec![listed("far", std::path::Path::new("/home/me/app"))];
+            cx.update(|window, cx| {
+                remote::serve_machine(saved, connection, &hello, sessions, cx);
+                workspace.update(cx, |ws, cx| {
+                    ws.on_open_remote_session(&remote::OpenSession(at.clone()), window, cx)
+                });
+                let _ = window.draw(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let tree = workspace.read(cx).sidebar.clone().unwrap();
+                let tree = tree.read(cx);
+                (
+                    tree.unavailable().map(str::to_string),
+                    tree.remote_git().map(|folder| folder.to_path_buf()),
+                    at.machine_name,
+                )
+            })
+        };
+        let (reason, git, name) = open(
+            "new",
+            serde_json::json!({"type": "hello", "version": 1, "exec": true}),
+        );
+        assert_eq!(git.as_deref(), Some(std::path::Path::new("/home/me/app")));
+        let reason = reason.unwrap();
+        assert!(
+            reason.contains(&name)
+                && reason.contains("Git (Changes, Branches, history) runs there"),
+            "{reason}"
+        );
+        let (reason, git, name) = open("old", serde_json::json!({"type": "hello", "version": 1}));
+        assert_eq!(git, None);
+        assert_eq!(reason, Some(remote::conversation_only(&name)));
+    }
 }

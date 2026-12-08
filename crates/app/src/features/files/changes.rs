@@ -145,7 +145,7 @@ pub struct ChangesView {
     repo: Option<Option<Repo>>,
     /// The work tree shown once the sidebar picked it from the focused tab
     /// ([`Self::show_worktree`]); until then the root's, found by the first
-    /// read.
+    /// read. Another machine's for a tab following one of its sessions.
     worktree: Option<Folder>,
     /// [`Self::worktree`]'s shortened path when it is another worktree than
     /// the root's, named over the list.
@@ -335,7 +335,8 @@ impl ChangesView {
     }
 
     /// Show the work tree at `toplevel`: the root's, or (`other`) another
-    /// worktree of its repository the focused tab works in.
+    /// worktree of its repository the focused tab works in, or the one on
+    /// another machine a tab following one of its sessions works in.
     pub fn show_worktree(&mut self, toplevel: Folder, other: bool, cx: &mut Context<Self>) {
         if self.worktree.as_ref() == Some(&toplevel) {
             return;
@@ -558,7 +559,11 @@ impl ChangesView {
             return;
         };
         self.selected = Some((group, path.to_string()));
-        cx.emit(ChangesEvent::OpenDiff(toplevel.join(path)));
+        // Another machine's files don't open here: a path there isn't one
+        // on this computer.
+        if !toplevel.is_remote() {
+            cx.emit(ChangesEvent::OpenDiff(toplevel.join(path)));
+        }
         cx.notify();
     }
 
@@ -1292,6 +1297,8 @@ impl ChangesView {
         };
         let path = entry.path.clone();
         let menu_entry = entry.clone();
+        // Another machine's file doesn't open here.
+        let remote = self.toplevel().is_some_and(|top| top.is_remote());
         h_flex()
             .id(SharedString::from(id))
             .group(ROW_GROUP)
@@ -1384,7 +1391,7 @@ impl ChangesView {
                     let (weak, path) = (weak.clone(), entry.path.clone());
                     move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                         let _ = weak.update(cx, |this, cx| {
-                            if let Some(top) = this.toplevel() {
+                            if let Some(top) = this.toplevel().filter(|top| !top.is_remote()) {
                                 cx.emit(ChangesEvent::OpenFile(top.join(&path)));
                             }
                         });
@@ -1408,7 +1415,7 @@ impl ChangesView {
                 menu.item(
                     PopupMenuItem::new(language::text(cx, "files.changes.open_file"))
                         .icon(Icon::new(IconName::File))
-                        .disabled(deleted)
+                        .disabled(deleted || remote)
                         .on_click(open),
                 )
                 .item(
@@ -1835,7 +1842,13 @@ fn generate_message(toplevel: &Folder) -> Result<(String, String), String> {
     if diff.trim().is_empty() {
         return Err("Stage some changes first; the message is written from the staged diff".into());
     }
-    let spec = crate::features::backend::shell_spec(toplevel).map_err(|e| format!("{e:#}"))?;
+    // Another machine's diff is written up by this computer's Gentle Shell.
+    let spec = if toplevel.is_remote() {
+        crate::features::backend::home_shell_spec()
+    } else {
+        crate::features::backend::shell_spec(toplevel)
+    }
+    .map_err(|e| format!("{e:#}"))?;
     // Launcher options (home selectors) come before Pi's own arguments;
     // interactive-host dialogs make no sense for a one-shot print run.
     let mut command = spec.print_command(["--print", "--no-session", "--no-tools"]);

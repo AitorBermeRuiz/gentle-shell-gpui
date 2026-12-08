@@ -24,7 +24,6 @@ struct Link {
 }
 
 impl Runner {
-    #[cfg(test)]
     pub(super) fn new(fingerprint: &str, name: &str) -> Self {
         Self {
             fingerprint: fingerprint.to_string(),
@@ -33,9 +32,18 @@ impl Runner {
         }
     }
 
+    /// The machine's name, as the person gave it.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The machine's key fingerprint, as `machines.rs` knows it.
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
     /// Run over `connection` from now on, its answers coming through
     /// `execs`; `None` while the machine is unreachable.
-    #[cfg(test)]
     pub(super) fn connect(&self, link: Option<(Arc<Connection>, Arc<Execs>)>) {
         *self.link.lock().unwrap() = link.map(|(connection, execs)| Link { connection, execs });
     }

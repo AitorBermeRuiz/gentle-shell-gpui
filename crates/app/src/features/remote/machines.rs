@@ -42,10 +42,10 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use pi_rpc::Incoming;
 use pi_rpc::remote::relay::{self as wire, MachineList, SessionInfo};
-use pi_rpc::remote::{Connection, Identity, PairingLink, RemoteSession, plain};
+use pi_rpc::remote::{Connection, Execs, Identity, PairingLink, RemoteSession, plain};
 use serde_json::{Value, json};
 
-use super::{Remote, SessionRef};
+use super::{Remote, Runner, SessionRef};
 use crate::shared::language;
 
 /// The machine list, in the host's directory.
@@ -99,6 +99,11 @@ pub struct Machine {
     close_undo: bool,
     /// The system its server runs on, as its `hello` said.
     os: Option<String>,
+    /// Its server said in its `hello` that it runs `exec` for the machine's
+    /// owner: its tabs' git runs there ([`session_folder`]).
+    exec: bool,
+    /// Runs programs there through its connection, off the UI thread.
+    runner: Runner,
     /// When its connection was lost (Unix ms), while it is; `None` while
     /// connected, or before it ever was.
     pub last_seen: Option<u64>,
@@ -338,9 +343,16 @@ impl Machine {
                     Ok((connection, hello)) => {
                         let incoming = connection.incoming();
                         let connection = Arc::new(connection);
-                        cx.update(|cx| attached(&target.fingerprint, connection, &hello, cx));
+                        let execs = Arc::new(Execs::default());
+                        cx.update(|cx| {
+                            attached(&target.fingerprint, connection, execs.clone(), &hello, cx)
+                        });
                         let mut refused = None;
                         while let Ok(message) = incoming.recv().await {
+                            // An exec's answer goes to the run waiting for it.
+                            if execs.deliver(&message) {
+                                continue;
+                            }
                             // After `hello`: the host can't serve it now.
                             if message["type"] == "refused" {
                                 let reason = message["reason"].as_str().unwrap_or("no reason");
@@ -349,6 +361,7 @@ impl Machine {
                                 cx.update(|cx| route(&target.fingerprint, &message, cx));
                             }
                         }
+                        execs.lost();
                         cx.update(|cx| lost(&target.fingerprint, cx));
                         refused.unwrap_or(State::Connecting)
                     }
@@ -358,6 +371,7 @@ impl Machine {
                 cx.background_executor().timer(RETRY).await;
             }
         });
+        let runner = Runner::new(&saved.fingerprint, &saved.name);
         Self {
             saved,
             state,
@@ -365,6 +379,8 @@ impl Machine {
             closed: Vec::new(),
             close_undo: false,
             os: None,
+            exec: false,
+            runner,
             last_seen: None,
             listed: false,
             opening: None,
@@ -436,10 +452,16 @@ fn set_state(fingerprint: &str, state: State, cx: &mut App) {
 }
 
 /// `connection` to the machine is up, its server's `hello` saying how it
-/// closes, what it runs on and whether it is the host: it is asked for its
-/// sessions, the host for the machine list, and the tabs following them
-/// attach again.
-fn attached(fingerprint: &str, connection: Arc<Connection>, hello: &Value, cx: &mut App) {
+/// closes, whether it runs exec (its answers coming through `execs`), what
+/// it runs on and whether it is the host: it is asked for its sessions, the
+/// host for the machine list, and the tabs following them attach again.
+fn attached(
+    fingerprint: &str,
+    connection: Arc<Connection>,
+    execs: Arc<Execs>,
+    hello: &Value,
+    cx: &mut App,
+) {
     let _ = connection.send(&json!({"type": "list"}));
     if fingerprint == remote_machines::THIS_MACHINE {
         super::this_machine_connected(&connection, cx);
@@ -459,6 +481,8 @@ fn attached(fingerprint: &str, connection: Arc<Connection>, hello: &Value, cx: &
     };
     let close_undo = plain::closes_with_undo(hello);
     machine.os = plain::server_os(hello).map(str::to_string);
+    machine.exec = plain::runs_exec(hello);
+    machine.runner.connect(Some((connection.clone(), execs)));
     for follower in machine.followers() {
         follower.attach(connection.clone());
     }
@@ -1016,6 +1040,7 @@ fn lost(fingerprint: &str, cx: &mut App) {
         return;
     };
     machine.connection = None;
+    machine.runner.connect(None);
     machine.listed = false;
     // Its sessions stay, as last seen: from the first loss, not each retry.
     if machine.last_seen.is_none() && !machine.sessions.is_empty() {
@@ -1078,6 +1103,7 @@ pub(crate) fn set_this_machine(state: State, cx: &mut App) {
 /// `saved` in `state`, never reached.
 #[cfg(all(test, unix))]
 fn unreached(saved: Saved, state: State) -> Machine {
+    let runner = Runner::new(&saved.fingerprint, &saved.name);
     Machine {
         saved,
         state,
@@ -1085,6 +1111,8 @@ fn unreached(saved: Saved, state: State) -> Machine {
         closed: Vec::new(),
         close_undo: false,
         os: None,
+        exec: false,
+        runner,
         last_seen: None,
         listed: false,
         opening: None,
@@ -1095,6 +1123,32 @@ fn unreached(saved: Saved, state: State) -> Machine {
         followers: Vec::new(),
         _follow: Task::ready(()),
     }
+}
+
+/// Where git runs for a tab following `at`: its session's folder on that
+/// machine, through its server, when that server runs exec and listed the
+/// folder; `None` otherwise (a server from before exec, or a session not
+/// listed with its folder), and the tab's Git stays conversation-only.
+pub fn session_folder(at: &SessionRef, cx: &App) -> Option<crate::features::backend::Folder> {
+    let machine = cx
+        .try_global::<Remote>()?
+        .machines
+        .list
+        .iter()
+        .find(|machine| machine.saved.fingerprint == at.machine)?;
+    if !machine.exec {
+        return None;
+    }
+    let cwd = machine
+        .sessions
+        .iter()
+        .find(|session| session.id == at.session)?
+        .cwd
+        .clone()?;
+    Some(crate::features::backend::Folder::on(
+        machine.runner.clone(),
+        cwd,
+    ))
 }
 
 /// Whether this machine's server, as it last listed its sessions, still
@@ -1147,6 +1201,7 @@ pub(crate) fn serve_machine(
     machine.connection = Some(Arc::new(connection));
     machine.close_undo = plain::closes_with_undo(hello);
     machine.os = plain::server_os(hello).map(str::to_string);
+    machine.exec = plain::runs_exec(hello);
     machine.list(sessions);
     cx.global_mut::<Remote>().machines.list.push(machine);
 }
@@ -1162,7 +1217,8 @@ pub(crate) fn reconnect(
 ) {
     lost(fingerprint, cx);
     if let Some(connection) = connection {
-        attached(fingerprint, Arc::new(connection), hello, cx);
+        let execs = Arc::new(Execs::default());
+        attached(fingerprint, Arc::new(connection), execs, hello, cx);
     }
 }
 

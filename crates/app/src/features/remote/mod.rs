@@ -44,7 +44,7 @@ pub use gentle_core::remote_machines::Machine as SavedMachine;
 pub use machines::{
     Machine, State as MachineState, add as add_machine, browse, close as close_session, follow,
     is_server, make_host, open_session, opening as opening_session, remove as remove_machine,
-    rename as rename_machine, serves, start_here, this_machine,
+    rename as rename_machine, serves, session_folder, start_here, this_machine,
 };
 #[cfg(all(test, unix))]
 pub(crate) use machines::{serve_machine, serve_this_machine, set_this_machine};
@@ -91,6 +91,12 @@ pub fn conversation_only(machine: &str) -> String {
         "This tab's agent runs on {machine}. Files, Git, Terminal and Browser show this \
          computer, so they aren't available for it; its conversation is."
     )
+}
+
+/// Why a remote tab's Files, Terminal, Memory and Browser show nothing
+/// while its Git runs on `machine`, whose server runs it.
+pub fn git_only(machine: &str, cx: &App) -> String {
+    crate::shared::language::text(cx, "remote.git_only").replace("{}", machine)
 }
 
 /// A loopback port for a test host, free when chosen. It comes from
