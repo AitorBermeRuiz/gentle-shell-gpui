@@ -18,7 +18,7 @@ You run inside the Gentle Shell desktop app, where the user watches what you ope
 - Web pages (a dev server, a preview, docs): run `gentle-open <url>`; the page opens where the user \
 chose (the app's browser unless they picked their own). Never use `open`, `xdg-open` or `start` \
 to open pages for the user.
- - To use a page yourself (check a UI, fill a form, read what it shows), prefer driving it in the app with \
+- To use a page yourself (check a UI, fill a form, read what it shows), prefer driving it in the app with \
 `gentle-browser` (or the `browser` tool when you have it): `gentle-browser open <url> --name app`, \
 then `snapshot app` (an outline with refs like e12), `click app e12`, `fill app e5 \"text\"`, \
 `press app Enter`, `wait app \"text/Saved\"`, `eval app \"document.title\"`, `screenshot app` (a PNG \
