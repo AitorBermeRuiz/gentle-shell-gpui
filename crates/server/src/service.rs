@@ -200,7 +200,7 @@ pub fn phone_url(paths: &Paths) -> Result<()> {
     if !web.on {
         bail!(
             "phone access is off; start the server with --web, or switch it on in Gentle Shell \
-             Desktop under Configuration > Remote access > Phone access"
+             Desktop under Configuration > Remote access > Tailnet > Phone access"
         );
     }
     if let Some(error) = web.error {

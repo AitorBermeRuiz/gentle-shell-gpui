@@ -2454,9 +2454,6 @@ fn phone_access_drops_a_request_that_trickles_and_caps_its_connections() {
     assert!(!answer.starts_with("HTTP/1.1 200"), "{answer}");
 }
 
-/// A stand-in `ssh` in `scratch`'s `bin` that notes each call in
-/// `bin/ssh.log` and fails, with the login shell the server reads its
-/// search PATH from: the `bin` folder.
 /// `gentle-shell-server phone-url` says how the phone reaches this machine
 /// (the `tailscale serve` command with the secret prefix, then the address
 /// to open), or why it can't; `status` only says that it serves, never the
@@ -2539,6 +2536,9 @@ fn phone_url_says_how_the_phone_reaches_this_machine_or_why_not() {
     assert!(!status().contains("phone access"));
 }
 
+/// A stand-in `ssh` in `scratch`'s `bin` that notes each call in
+/// `bin/ssh.log` and fails, with the login shell the server reads its
+/// search PATH from: the `bin` folder.
 fn failing_ssh(scratch: &Scratch) -> PathBuf {
     let bin = scratch.0.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
