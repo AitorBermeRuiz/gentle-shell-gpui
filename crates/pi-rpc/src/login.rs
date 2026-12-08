@@ -4,15 +4,16 @@
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::home::{Homes, gentle_pi_root, pi_package};
+use crate::home::{Homes, gentle_pi_root, home_dir, pi_package};
 use crate::launch::{LaunchSpec, child_path, resolve_node};
 use crate::remote::relay;
 
@@ -256,13 +257,7 @@ impl LoginHelper {
             Some(bundled) => bundled.node.clone(),
             None => resolve_node(&spec.cwd)?,
         };
-        let script = std::env::temp_dir().join(format!(
-            "gentle-shell-gpui-login-{}.mjs",
-            env!("CARGO_PKG_VERSION")
-        ));
-        if std::fs::read_to_string(&script).ok().as_deref() != Some(SCRIPT) {
-            std::fs::write(&script, SCRIPT)?;
-        }
+        let script = install_script(&script_dir()).context("could not write the sign-in helper")?;
         let mut command = crate::command(node);
         command
             .args(helper_args(&script, &package, gentle_pi.as_deref()))
@@ -303,6 +298,92 @@ impl LoginHelper {
     pub fn request(&self, request: &LoginRequest) -> Result<()> {
         self.send(request.to_json())
     }
+}
+
+/// The folder this user's copy of the helper runs from, in their own cache
+/// (as `dirs::cache_dir` finds it: `%LOCALAPPDATA%` on Windows,
+/// `~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` elsewhere),
+/// never the shared temporary folder, where another account could put its
+/// own script by that name for this one to run.
+fn script_dir() -> PathBuf {
+    #[cfg(windows)]
+    let cache = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| home_dir().join("AppData").join("Local"));
+    #[cfg(target_os = "macos")]
+    let cache = home_dir().join("Library").join("Caches");
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| home_dir().join(".cache"));
+    cache.join("gentle-shell-gpui").join("login")
+}
+
+/// Write the helper into `dir` as a fresh file and say where: Node only
+/// ever runs a copy this process just wrote, in a folder only this user
+/// can write to, so nobody can swap it between the write and the run. On
+/// Unix `dir` is made 0700 when missing; one already there must be a real
+/// folder (not a link) of this user's that no one else can write to, or
+/// nothing runs. Whatever was at its name before is replaced, never read.
+fn install_script(dir: &Path) -> std::io::Result<PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    match builder.create(dir) {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error),
+        _ => {}
+    }
+    let name = format!("login-helper-{}.mjs", env!("CARGO_PKG_VERSION"));
+    let temp = dir.join(format!(
+        ".{name}.{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp)?;
+    let result = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            // The file just made is this user's: the folder must be too.
+            let me = file.metadata()?.uid();
+            let folder = std::fs::symlink_metadata(dir)?;
+            if !folder.is_dir() || folder.uid() != me || folder.mode() & 0o022 != 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "{} is not a folder only this user can write to",
+                        dir.display()
+                    ),
+                ));
+            }
+        }
+        file.write_all(SCRIPT.as_bytes())?;
+        file.sync_all()?;
+        let script = dir.join(&name);
+        std::fs::rename(&temp, &script)?;
+        Ok(script)
+    })();
+    drop(file);
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
 }
 
 /// Each line of `reader`, without its newline, to `line` until it ends or
@@ -404,6 +485,97 @@ mod tests {
             args(Some(Path::new("gentle-pi"))),
             ["helper.mjs", "pi-coding-agent", "gentle-pi"]
         );
+    }
+
+    /// A scratch folder of its own for test `name`, emptied first.
+    #[cfg(unix)]
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pi-rpc-script-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    /// The helper Node runs is never the shared temporary folder's: a
+    /// world-writable copy planted where it used to be stays untouched and
+    /// unused; the one run is a fresh file of this user's alone, in a
+    /// folder made 0700, even when something already had its name there.
+    #[cfg(unix)]
+    #[test]
+    fn the_helper_runs_from_a_private_folder_never_the_shared_one() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        assert!(
+            !script_dir().starts_with(std::env::temp_dir()),
+            "{}",
+            script_dir().display()
+        );
+        let shared = scratch("shared");
+        let planted = shared.join(format!(
+            "gentle-shell-gpui-login-{}.mjs",
+            env!("CARGO_PKG_VERSION")
+        ));
+        std::fs::write(&planted, SCRIPT).unwrap();
+        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o666)).unwrap();
+
+        let dir = shared.join("cache").join("login");
+        let script = install_script(&dir).unwrap();
+        assert_eq!(script.parent(), Some(dir.as_path()));
+        assert_ne!(script, planted);
+        assert_eq!(mode(&dir), 0o700, "the folder is the user's alone");
+        assert_eq!(mode(&script), 0o600);
+        assert_eq!(std::fs::read_to_string(&script).unwrap(), SCRIPT);
+        assert_eq!(mode(&planted), 0o666, "the planted copy is left alone");
+
+        // Something by its name in the folder is replaced, never run.
+        std::fs::write(&script, "evil").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let before = std::fs::metadata(&script).unwrap().ino();
+        let again = install_script(&dir).unwrap();
+        assert_eq!(again, script);
+        assert_ne!(std::fs::metadata(&again).unwrap().ino(), before);
+        assert_eq!(std::fs::read_to_string(&again).unwrap(), SCRIPT);
+        assert_eq!(mode(&again), 0o600);
+        std::fs::remove_dir_all(&shared).unwrap();
+    }
+
+    /// A folder others can write to, or a link in its place, runs nothing:
+    /// what is in it stays as it was and no copy is left behind.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_others_can_write_to_runs_nothing() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let shared = scratch("open");
+        let open = shared.join("login");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let planted = open.join(format!("login-helper-{}.mjs", env!("CARGO_PKG_VERSION")));
+        std::fs::write(&planted, "evil").unwrap();
+        let refused = install_script(&open).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read_to_string(&planted).unwrap(), "evil");
+        assert_eq!(std::fs::read_dir(&open).unwrap().count(), 1, "no copy left");
+
+        let real = shared.join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link = shared.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(
+            install_script(&link).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0);
+        std::fs::remove_dir_all(&shared).unwrap();
     }
 
     #[test]

@@ -14,6 +14,7 @@ use std::time::Duration;
 use pi_rpc::remote::Connection;
 use pi_rpc::remote::relay::{self as wire, LOGIN_HELPERS_LIMIT};
 use pi_rpc::{LoginHelper, LoginRequest};
+use serde_json::Value;
 
 const NO_HELPER: &str = "there is no such sign-in helper";
 
@@ -60,6 +61,24 @@ impl Logins {
         id: &str,
         connection: Arc<Connection>,
     ) -> Result<(), String> {
+        // As agents start here: the account's home, the server's
+        // `gentle-shell` and its homes.
+        self.open_with(client, id, connection, || {
+            let home = crate::host::folder("~")?;
+            pi_rpc::resolve_backend(&home)
+                .and_then(|spec| LoginHelper::spawn_relayed(&spec, &pi_rpc::resolve_homes()))
+                .map_err(|error| format!("{error:#}"))
+        })
+    }
+
+    /// [`Self::open`], with the helper `spawn` starts.
+    fn open_with(
+        self: &Arc<Self>,
+        client: u64,
+        id: &str,
+        connection: Arc<Connection>,
+        spawn: impl FnOnce() -> Result<(LoginHelper, async_channel::Receiver<Value>), String>,
+    ) -> Result<(), String> {
         {
             let open = self.open.lock().unwrap();
             let theirs = || open.iter().filter(|o| o.client == client);
@@ -72,14 +91,9 @@ impl Logins {
                 ));
             }
         }
-        // As agents start here: the account's home, the server's
-        // `gentle-shell` and its homes. Each client's messages are handled
-        // one at a time, so no other open of its can pass the checks above
-        // meanwhile.
-        let home = crate::host::folder("~")?;
-        let (helper, messages) = pi_rpc::resolve_backend(&home)
-            .and_then(|spec| LoginHelper::spawn_relayed(&spec, &pi_rpc::resolve_homes()))
-            .map_err(|error| format!("{error:#}"))?;
+        // Each client's messages are handled one at a time, so no other
+        // open of its can pass the checks above meanwhile.
+        let (helper, messages) = spawn()?;
         let serial = self.serial.fetch_add(1, Ordering::SeqCst);
         let (touch, touched) = mpsc::channel();
         self.open.lock().unwrap().push(Open {
@@ -107,7 +121,7 @@ impl Logins {
             std::thread::Builder::new()
                 .name("login-idle".into())
                 .spawn(move || {
-                    if idles(&touched, idle)
+                    if idles(|idle| touched.recv_timeout(idle), idle)
                         && let Some(logins) = logins.upgrade()
                     {
                         eprintln!(
@@ -167,12 +181,15 @@ impl Logins {
     }
 }
 
-/// Wait while `touched` hears from the client within `idle` of the last
-/// time: `true` once it doesn't, `false` once its helper is gone (the
-/// sender dropped).
-fn idles(touched: &mpsc::Receiver<()>, idle: Duration) -> bool {
+/// Wait while `heard` (one wait for the client, of the time it is given)
+/// hears from it, each time for the whole `idle` again: `true` once it
+/// doesn't, `false` once its helper is gone (the sender dropped).
+fn idles(
+    mut heard: impl FnMut(Duration) -> Result<(), mpsc::RecvTimeoutError>,
+    idle: Duration,
+) -> bool {
     loop {
-        match touched.recv_timeout(idle) {
+        match heard(idle) {
             Ok(()) => continue,
             Err(mpsc::RecvTimeoutError::Timeout) => return true,
             Err(mpsc::RecvTimeoutError::Disconnected) => return false,
@@ -182,25 +199,140 @@ fn idles(touched: &mpsc::Receiver<()>, idle: Duration) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
+
     use super::*;
 
-    /// A helper whose client keeps asking stays; one whose client goes
-    /// quiet for the idle time is stopped; one already gone isn't waited on.
+    /// Each word from the client restarts the whole idle time; quiet for
+    /// all of it, the helper idles; gone, it isn't waited on. What the
+    /// client says is scripted, so no clock can make it flaky.
     #[test]
     fn a_helper_idles_only_once_its_client_goes_quiet() {
-        let idle = Duration::from_millis(200);
-        let (touch, touched) = mpsc::channel();
-        let waiting = std::thread::spawn(move || idles(&touched, idle));
-        for _ in 0..5 {
-            std::thread::sleep(idle / 2);
-            touch.send(()).unwrap();
-        }
-        let started = std::time::Instant::now();
-        assert!(waiting.join().unwrap(), "quiet past the idle time");
-        assert!(started.elapsed() >= idle / 2);
+        let idle = Duration::from_secs(30 * 60);
+        let run = |said: Vec<Result<(), mpsc::RecvTimeoutError>>| {
+            let mut said = said.into_iter();
+            let mut waits = Vec::new();
+            let idled = idles(
+                |wait| {
+                    waits.push(wait);
+                    said.next().expect("asked past the script")
+                },
+                idle,
+            );
+            (idled, waits)
+        };
+        assert_eq!(
+            run(vec![Ok(()), Ok(()), Ok(()), Err(Timeout)]),
+            (true, vec![idle; 4]),
+            "quiet past the idle time, after each touch restarted it"
+        );
+        assert_eq!(run(vec![Ok(()), Err(Disconnected)]), (false, vec![idle; 2]));
+        assert_eq!(run(vec![Err(Disconnected)]), (false, vec![idle]));
+    }
 
-        let (touch, touched) = mpsc::channel::<()>();
-        drop(touch);
-        assert!(!idles(&touched, Duration::from_secs(60)));
+    /// A helper whose client says nothing for the idle time is stopped:
+    /// its process ends, the client hears `login_closed` once, and the id
+    /// names no helper any more.
+    #[cfg(unix)]
+    #[test]
+    fn an_idle_helper_is_stopped_and_closed_once() {
+        use std::net::{TcpListener, TcpStream};
+        use std::time::Instant;
+
+        use pi_rpc::remote::{Stream, plain};
+        use serde_json::json;
+
+        let dir = std::env::temp_dir().join(format!("gss-login-idle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // gentle-pi's launcher, and a stand-in Pi package with no providers
+        // that writes its pid to `helper.pid` in its agent dir.
+        let gentle_pi = dir.join("gp");
+        let pi = gentle_pi.join("node_modules/@earendil-works/pi-coding-agent");
+        let agent = dir.join("agent");
+        for folder in [pi.join("dist"), gentle_pi.join("bin"), agent.clone()] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(gentle_pi.join("package.json"), r#"{"name":"gentle-pi"}"#).unwrap();
+        std::fs::write(gentle_pi.join("bin/gentle-shell.mjs"), "").unwrap();
+        std::fs::write(
+            pi.join("package.json"),
+            r#"{"name":"@earendil-works/pi-coding-agent","type":"module"}"#,
+        )
+        .unwrap();
+        let pid_file = agent.join("helper.pid");
+        std::fs::write(
+            pi.join("dist/index.js"),
+            format!(
+                r#"import {{ writeFileSync }} from "node:fs";
+export const getAgentDir = () => {agent};
+writeFileSync({pid_file}, String(process.pid));
+export class SettingsManager {{ static create() {{ return {{}}; }} }}
+export class ModelRuntime {{
+  static async create() {{ return new ModelRuntime(); }}
+  getProviders() {{ return []; }}
+}}
+"#,
+                agent = json!(agent),
+                pid_file = json!(pid_file),
+            ),
+        )
+        .unwrap();
+        let launcher = gentle_pi.join("bin/gentle-shell.mjs");
+        let spec = pi_rpc::LaunchSpec {
+            program: launcher.clone(),
+            args: Vec::new(),
+            cwd: dir.clone(),
+            env: Vec::new(),
+            launcher,
+            bundled: None,
+        };
+        let homes = pi_rpc::Homes {
+            agent: agent.clone(),
+            config: dir.join("config"),
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let client = Connection::plain(Stream::Tcp(client), "server".into()).unwrap();
+        // Held, as the server holds its client's connection.
+        let server = Arc::new(Connection::plain(Stream::Tcp(server), "client".into()).unwrap());
+
+        // Long enough for Node to start and say it is ready first.
+        let idle = Duration::from_secs(2);
+        let logins = Arc::new(Logins {
+            idle,
+            ..Logins::default()
+        });
+        let started = Instant::now();
+        logins
+            .open_with(1, "s1", server.clone(), || {
+                LoginHelper::spawn_relayed(&spec, &homes).map_err(|error| format!("{error:#}"))
+            })
+            .unwrap();
+        let next = |within| plain::first_message(&client, within);
+        let within = Duration::from_secs(10);
+        assert_eq!(next(within), Some(wire::login_opened("s1")));
+        assert_eq!(
+            next(within),
+            Some(wire::login_message("s1", &json!({"type": "ready"})))
+        );
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        assert_eq!(next(within), Some(wire::login_closed("s1")));
+        assert!(started.elapsed() >= idle, "stopped before its idle time");
+        assert_eq!(next(Duration::from_millis(500)), None, "closed once");
+        assert_eq!(
+            logins.input(1, "s1", &LoginRequest::List),
+            Err(NO_HELPER.to_string())
+        );
+        // Stopping it waits for it to end: gone by the time it is closed.
+        let alive = std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(!alive, "helper {pid} still runs after it idled");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

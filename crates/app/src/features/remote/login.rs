@@ -5,6 +5,8 @@
 //! has, so credentials land in that machine's `auth.json`, never this
 //! computer's. Closing it, or dropping it, stops the helper there.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -32,11 +34,16 @@ const REPLY: Duration = Duration::from_secs(10);
 /// A sign-in helper running on another machine.
 pub(crate) struct RemoteLogin {
     connection: Connection,
+    /// Set once the machine said its helper closed, or the connection
+    /// ended ([`follow`]): nothing reads a request after that.
+    closed: Arc<AtomicBool>,
 }
 
 impl RemoteLogin {
-    /// Give the helper `request`.
+    /// Give the helper `request`; why not once it closed, so the screen says
+    /// so instead of waiting on a helper that is gone.
     pub(crate) fn request(&self, request: &LoginRequest) -> Result<()> {
+        ensure!(!self.closed.load(Ordering::SeqCst), "sign-in helper closed");
         self.connection.send(&wire::login_input(ID, request))
     }
 }
@@ -62,27 +69,43 @@ pub(crate) async fn open_login(
     let connection = connect(target, &unoffered, cx).await?;
     let deadline = cx.background_executor().timer(REPLY);
     let opened = open_on(&connection, deadline, &silent).await;
-    let login = RemoteLogin { connection };
+    let login = RemoteLogin {
+        connection,
+        closed: Arc::default(),
+    };
     opened?;
-    let incoming = login.connection.incoming();
     let (tx, rx) = async_channel::unbounded();
     cx.background_executor()
-        .spawn(async move {
-            while let Ok(message) = incoming.recv().await {
-                let message = match wire::parse_login_reply(&message, ID) {
-                    Some(LoginReply::Message(message)) => message,
-                    Some(LoginReply::Refused(why)) => LoginMessage::Error(why),
-                    Some(LoginReply::Closed) => break,
-                    Some(LoginReply::Opened) | None => continue,
-                };
-                if tx.send(message).await.is_err() {
-                    return;
-                }
-            }
-            let _ = tx.send(LoginMessage::Exited).await;
-        })
+        .spawn(follow(
+            login.connection.incoming(),
+            tx,
+            login.closed.clone(),
+        ))
         .detach();
     Ok((login, rx))
+}
+
+/// What the helper writes, from `incoming` to `tx`, until the machine says
+/// it closed or the connection ends: then `closed` is set, before
+/// [`LoginMessage::Exited`].
+async fn follow(
+    incoming: async_channel::Receiver<Value>,
+    tx: async_channel::Sender<LoginMessage>,
+    closed: Arc<AtomicBool>,
+) {
+    while let Ok(message) = incoming.recv().await {
+        let message = match wire::parse_login_reply(&message, ID) {
+            Some(LoginReply::Message(message)) => message,
+            Some(LoginReply::Refused(why)) => LoginMessage::Error(why),
+            Some(LoginReply::Closed) => break,
+            Some(LoginReply::Opened) | None => continue,
+        };
+        if tx.send(message).await.is_err() {
+            break;
+        }
+    }
+    closed.store(true, Ordering::SeqCst);
+    let _ = tx.send(LoginMessage::Exited).await;
 }
 
 /// A connection of its own to `target`, whose server must say, again, that
@@ -225,6 +248,7 @@ mod tests {
         let (desktop, relay) = pair();
         let login = RemoteLogin {
             connection: desktop,
+            closed: Arc::default(),
         };
         let answer = LoginRequest::Answer {
             id: 4,
@@ -239,5 +263,40 @@ mod tests {
         );
         drop(login);
         assert_eq!(run(incoming.recv()).unwrap(), wire::login_close(ID));
+    }
+
+    /// Once the machine says its helper closed, or the connection ends,
+    /// the screen hears it ended and a request fails at once: nothing
+    /// waits on a helper that is gone.
+    #[test]
+    fn requests_fail_once_the_helper_closed() {
+        for closes in [true, false] {
+            let (desktop, relay) = pair();
+            let login = RemoteLogin {
+                connection: desktop,
+                closed: Arc::default(),
+            };
+            let (tx, rx) = async_channel::unbounded();
+            relay
+                .send(&wire::login_message(ID, &json!({"type": "ready"})))
+                .unwrap();
+            login.request(&LoginRequest::List).unwrap();
+            if closes {
+                relay.send(&wire::login_closed(ID)).unwrap();
+            } else {
+                // What it sent goes out first; then it ends.
+                relay.finish();
+                drop(relay);
+            }
+            run(follow(
+                login.connection.incoming(),
+                tx,
+                login.closed.clone(),
+            ));
+            assert_eq!(rx.try_recv(), Ok(LoginMessage::Ready));
+            assert_eq!(rx.try_recv(), Ok(LoginMessage::Exited));
+            let refused = login.request(&LoginRequest::List).unwrap_err();
+            assert_eq!(refused.to_string(), "sign-in helper closed", "{closes}");
+        }
     }
 }
