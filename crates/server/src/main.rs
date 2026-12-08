@@ -41,6 +41,8 @@ mod rpc;
 mod saved;
 mod service;
 mod tailnet;
+#[cfg(target_os = "linux")]
+mod terminal;
 mod web;
 
 use std::process::ExitCode;
@@ -83,6 +85,9 @@ Options (run, start, install):
                               machine's owner in Tailscale gets in
   --web-local                 Also serve requests that don't come through
                               tailscale serve (testing on this machine)
+  --terminal-sessions         Linux only: allow this machine's owner to open
+                              interactive terminals that survive disconnects;
+                              off by default, not available through phone access
 
 Without --tailnet, the server listens on the tailnet when Gentle Shell Desktop
 on this machine switched it on (Configuration > Remote access > Reachable from
