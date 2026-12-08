@@ -1,9 +1,10 @@
 //! PTYs owned by the relay, on Unix (Linux and macOS), through POSIX calls
 //! only. The pump never waits for a peer or a PTY; it services bounded
-//! batches so a busy shell doesn't starve other terminals.
+//! batches so a busy shell doesn't starve other terminals. Only ending a
+//! terminal waits, at most [`GRACE`], for what runs in it to exit.
 
 use std::collections::VecDeque;
-use std::ffi::{CStr, OsStr};
+use std::ffi::{CStr, CString, OsStr};
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::{AsRawFd as _, FromRawFd as _};
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use pi_rpc::remote::{Connection, relay::DeviceMessage};
@@ -23,6 +24,12 @@ const MAX_INPUT: usize = 16 * 1024;
 const MAX_PENDING: usize = 64 * 1024;
 const RECENT: usize = 64 * 1024;
 const CHUNK: usize = 4096;
+/// How long a hung-up terminal's shell and foreground job get to exit
+/// before they are killed.
+const GRACE: Duration = Duration::from_secs(1);
+/// At most this much output is read once a shell has ended: more than a PTY
+/// holds, so a job the shell left writing can't hold the pump.
+const MAX_DRAIN: usize = 4 * RECENT;
 
 pub struct Terminals {
     // None once shutdown starts, so already admitted clients can't spawn more.
@@ -157,9 +164,7 @@ impl Terminals {
     pub fn stop(&self) {
         let sessions = self.sessions.lock().unwrap().take();
         self.pump.unpark();
-        for terminal in sessions.into_iter().flatten() {
-            terminal.end();
-        }
+        end_all(sessions.into_iter().flatten());
     }
 }
 
@@ -286,16 +291,41 @@ impl Terminal {
 
     /// Drain a bounded chunk from the PTY even without a controller. Check
     /// the child independently of EOF: a descendant may still hold the slave.
+    /// Once the shell has ended, what it wrote is read to the end before
+    /// `terminal_exit`; the jobs it left keep running, as a local shell's
+    /// do. One that can't be waited for (reaped elsewhere) may still run,
+    /// so it is hung up as a close hangs it up.
     fn pump(&mut self) -> bool {
-        let exited = !matches!(self.child.try_wait(), Ok(None));
+        let status = self.child.try_wait();
+        let exited = !matches!(status, Ok(None));
         if !exited
             && !self.pending.is_empty()
             && let Ok(count) = self.master.write(self.pending.as_slices().0)
         {
             self.pending.drain(..count);
         }
+        self.read(4);
+        if exited {
+            if status.is_err() {
+                let ending = [(session(&self.child), foreground(&self.master))];
+                hang_up(&ending, || {
+                    self.read(RECENT / CHUNK);
+                    true
+                });
+            }
+            self.read(MAX_DRAIN / CHUNK);
+            if let Some(controller) = &self.controller {
+                tell_exit(&controller.connection, &self.id);
+            }
+        }
+        !exited
+    }
+
+    /// Read output, up to `chunks` reads, into `recent` and to the
+    /// controller; stop once the PTY has none (or is hung up).
+    fn read(&mut self, chunks: usize) {
         let mut bytes = [0; CHUNK];
-        for _ in 0..4 {
+        for _ in 0..chunks {
             let Ok(size @ 1..) = self.master.read(&mut bytes) else {
                 break;
             };
@@ -309,19 +339,137 @@ impl Terminal {
                 self.detach();
             }
         }
-        if exited && let Some(controller) = &self.controller {
-            tell_exit(&controller.connection, &self.id);
-        }
-        !exited
     }
 
     fn end(self) {
-        let Self {
-            master, mut child, ..
-        } = self;
-        drop(master); // Hang up the controlling terminal, including its foreground job.
-        let _ = child.kill(); // An interactive shell may ignore hangup.
-        let _ = child.wait();
+        end_all([self]);
+    }
+}
+
+/// End `terminals` as closing local terminal windows does: hang up their
+/// PTYs and sessions ([`hang_up`]), then reap their shells.
+fn end_all(terminals: impl IntoIterator<Item = Terminal>) {
+    let mut shells = Vec::new();
+    let mut ending = Vec::new();
+    for terminal in terminals {
+        ending.push((session(&terminal.child), foreground(&terminal.master)));
+        shells.push(terminal.child);
+        // Its master closes here, hanging up its PTY.
+    }
+    hang_up(&ending, || {
+        let mut ended = true;
+        for shell in &mut shells {
+            ended &= !matches!(shell.try_wait(), Ok(None));
+        }
+        ended
+    });
+    shells.iter_mut().for_each(reap);
+}
+
+/// The session a terminal's shell leads (it calls `setsid`): its pid.
+fn session(shell: &Child) -> libc::pid_t {
+    shell.id() as libc::pid_t
+}
+
+/// The PTY's foreground process group, if it has one.
+fn foreground(master: &File) -> Option<libc::pid_t> {
+    // SAFETY: only reads the terminal's foreground group.
+    let group = unsafe { libc::tcgetpgrp(master.as_raw_fd()) };
+    (group > 1).then_some(group)
+}
+
+/// Hang up `terminals` (each its shell's session and its PTY's foreground
+/// group): SIGHUP to every process group in each session, the shell's and
+/// its jobs' (which `sh`, or a shell killed, doesn't hang up itself). Then,
+/// once [`GRACE`] has passed, SIGKILL to what is left of each foreground
+/// group ([`reap`] kills the shell); never to the other groups, so a
+/// background job that ignores hangup on purpose (`nohup`) keeps running,
+/// as after closing a local terminal. `settled` runs before each look
+/// (reaping the shells, reading output) and says whether every shell ended.
+fn hang_up(terminals: &[(libc::pid_t, Option<libc::pid_t>)], mut settled: impl FnMut() -> bool) {
+    let sessions: Vec<_> = terminals.iter().map(|(session, _)| *session).collect();
+    signal(&groups_in(&sessions), libc::SIGHUP);
+    let until = Instant::now() + GRACE;
+    loop {
+        let shells_ended = settled();
+        let groups = groups_in(&sessions);
+        let foreground: Vec<_> = terminals
+            .iter()
+            .filter_map(|(_, foreground)| *foreground)
+            .filter(|group| groups.contains(group))
+            .collect();
+        if shells_ended && foreground.is_empty() {
+            return;
+        }
+        if Instant::now() >= until {
+            signal(&foreground, libc::SIGKILL);
+            return;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Wait for `shell`, killing it first if it still runs (it may ignore
+/// hangup). One reaped elsewhere is left alone: its pid may be another's.
+fn reap(shell: &mut Child) {
+    if matches!(shell.try_wait(), Ok(None)) {
+        let _ = shell.kill();
+        let _ = shell.wait();
+    }
+}
+
+/// The process groups with a process in one of `sessions`.
+fn groups_in(sessions: &[libc::pid_t]) -> Vec<libc::pid_t> {
+    let mut groups: Vec<_> = pids()
+        .into_iter()
+        // SAFETY: both only read another process's ids (-1 if it is gone).
+        .filter(|&pid| sessions.contains(&unsafe { libc::getsid(pid) }))
+        .map(|pid| unsafe { libc::getpgid(pid) })
+        // Never 1: `kill(-1)` would signal every process.
+        .filter(|&group| group > 1)
+        .collect();
+    groups.sort_unstable();
+    groups.dedup();
+    groups
+}
+
+fn signal(groups: &[libc::pid_t], signal: libc::c_int) {
+    for &group in groups {
+        // SAFETY: signals one process group of a terminal's session.
+        unsafe {
+            libc::kill(-group, signal);
+        }
+    }
+}
+
+/// Every process's id, from `/proc`.
+#[cfg(not(target_os = "macos"))]
+fn pids() -> Vec<libc::pid_t> {
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .collect()
+}
+
+/// Every process's id, from `proc_listallpids`.
+#[cfg(target_os = "macos")]
+fn pids() -> Vec<libc::pid_t> {
+    // SAFETY: a null buffer only asks how many there are; the second call
+    // writes at most the buffer's size in bytes.
+    unsafe {
+        let count = libc::proc_listallpids(std::ptr::null_mut(), 0);
+        let Ok(count) = usize::try_from(count) else {
+            return Vec::new();
+        };
+        // Room for processes started between the two calls.
+        let mut pids: Vec<libc::pid_t> = vec![0; count + 64];
+        let size = libc::c_int::try_from(std::mem::size_of_val(pids.as_slice()))
+            .unwrap_or(libc::c_int::MAX);
+        let filled = libc::proc_listallpids(pids.as_mut_ptr().cast(), size);
+        pids.truncate(usize::try_from(filled).unwrap_or(0));
+        pids
     }
 }
 
@@ -336,28 +484,30 @@ fn tell_exit(connection: &Connection, terminal: &str) {
 }
 
 /// A PTY's two ends, by POSIX calls Linux and macOS share: the master from
-/// `posix_openpt`, the slave opened by the name `ptsname` gives. Called
-/// with the registry locked (`Terminals::act`), so no other thread uses
-/// `ptsname`'s static buffer meanwhile; nothing else in the server calls it.
+/// `posix_openpt` (with the only flags both document, `O_RDWR | O_NOCTTY`;
+/// close-on-exec and non-blocking set right after), the slave opened by the
+/// name [`pty_name`] gives.
 fn open_pty() -> io::Result<(File, File)> {
     // SAFETY: newly opened descriptors are transferred to exactly one File
-    // each, and open with CLOEXEC atomically (other relay threads can
-    // spawn). ptsname's result is copied before anything else can call it.
+    // each; fcntl only changes flags of the master this owns.
     unsafe {
-        let master =
-            libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_CLOEXEC);
+        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
         if master == -1 {
             return Err(io::Error::last_os_error());
         }
         let master = File::from_raw_fd(master);
-        if libc::grantpt(master.as_raw_fd()) == -1 || libc::unlockpt(master.as_raw_fd()) == -1 {
+        let fd = master.as_raw_fd();
+        // Other relay threads can spawn programs: they must not keep it.
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == -1
+            || flags == -1
+            || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == -1
+            || libc::grantpt(fd) == -1
+            || libc::unlockpt(fd) == -1
+        {
             return Err(io::Error::last_os_error());
         }
-        let name = libc::ptsname(master.as_raw_fd());
-        if name.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let name = CStr::from_ptr(name).to_owned();
+        let name = pty_name(fd)?;
         let slave = libc::open(
             name.as_ptr(),
             libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
@@ -366,6 +516,44 @@ fn open_pty() -> io::Result<(File, File)> {
             return Err(io::Error::last_os_error());
         }
         Ok((master, File::from_raw_fd(slave)))
+    }
+}
+
+/// The slave's name, written by `ptsname_r` into a buffer of this call's
+/// own (Linux; macOS since 10.13.4, below the app's minimum).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn pty_name(master: libc::c_int) -> io::Result<CString> {
+    #[cfg(target_os = "macos")]
+    unsafe extern "C" {
+        fn ptsname_r(fd: libc::c_int, buf: *mut libc::c_char, len: libc::size_t) -> libc::c_int;
+    }
+    #[cfg(target_os = "linux")]
+    use libc::ptsname_r;
+
+    let mut name = [0u8; 128];
+    // SAFETY: writes at most `name.len()` bytes, NUL included, into `name`.
+    match unsafe { ptsname_r(master, name.as_mut_ptr().cast(), name.len()) } {
+        0 => CStr::from_bytes_until_nul(&name)
+            .map(CStr::to_owned)
+            .map_err(io::Error::other),
+        // macOS and glibc set errno; musl returns the error, negated.
+        -1 => Err(io::Error::last_os_error()),
+        error => Err(io::Error::from_raw_os_error(error.abs())),
+    }
+}
+
+/// The slave's name, from `ptsname`. Called with the registry locked
+/// (`Terminals::act`), so no other thread uses `ptsname`'s static buffer
+/// meanwhile; nothing else in the server calls it.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn pty_name(master: libc::c_int) -> io::Result<CString> {
+    // SAFETY: the result is copied before anything else can call ptsname.
+    unsafe {
+        let name = libc::ptsname(master);
+        if name.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(CStr::from_ptr(name).to_owned())
     }
 }
 
@@ -416,4 +604,111 @@ fn shell() -> PathBuf {
         }
     }
     PathBuf::from("/bin/sh")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pi_rpc::remote::{Stream, plain};
+
+    /// A terminal running `child`, reading `master`, and the client that
+    /// controls it.
+    fn controlled(child: Child, master: File) -> (Terminal, Connection) {
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let client = Connection::plain(Stream::Unix(theirs), "test".into()).unwrap();
+        let connection = Arc::new(Connection::plain(Stream::Unix(ours), "test".into()).unwrap());
+        let terminal = Terminal {
+            id: "t".into(),
+            cwd: PathBuf::from("/"),
+            child,
+            master,
+            recent: VecDeque::new(),
+            pending: VecDeque::new(),
+            controller: Some(Controller {
+                number: 1,
+                connection,
+            }),
+        };
+        (terminal, client)
+    }
+
+    /// What `client` hears until `terminal_exit`.
+    fn output_until_exit(client: &Connection) -> Vec<u8> {
+        let mut output = Vec::new();
+        loop {
+            let record = plain::first_message(client, Duration::from_secs(10)).expect("a record");
+            if record["type"] != "terminal_output" {
+                assert_eq!(record, json!({"type":"terminal_exit", "terminal":"t"}));
+                return output;
+            }
+            output.extend(STANDARD.decode(record["data"].as_str().unwrap()).unwrap());
+        }
+    }
+
+    /// The output an exited shell left is sent to its end before
+    /// `terminal_exit`, more than one pump reads.
+    #[test]
+    fn an_exited_shell_sends_all_its_output_before_its_exit() {
+        let written: Vec<u8> = (0..40_000u32).map(|i| b'a' + (i % 26) as u8).collect();
+        let path = std::env::temp_dir().join(format!("gss-drain-{}", std::process::id()));
+        std::fs::write(&path, &written).unwrap();
+        let master = File::open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let mut child = Command::new("true").spawn().unwrap();
+        child.wait().unwrap();
+        let (mut terminal, client) = controlled(child, master);
+        assert!(!terminal.pump());
+        // Dropping the terminal closes its connection at once.
+        let heard = output_until_exit(&client);
+        assert_eq!(heard.len(), written.len());
+        assert!(heard == written);
+    }
+
+    /// A shell the pump can't wait for (reaped elsewhere) is hung up as a
+    /// close hangs one up: a job it left in its session gets SIGHUP too.
+    #[test]
+    fn a_shell_that_cannot_be_waited_for_is_hung_up_with_its_session() {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "sleep 300 >/dev/null 2>&1 & echo $!"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        // SAFETY: setsid only, as Terminal::open's hook.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().unwrap();
+        let mut line = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut line)
+            .unwrap();
+        let job: libc::pid_t = line.trim().parse().unwrap();
+        let shell = child.id() as libc::pid_t;
+        let mut status = 0;
+        // SAFETY: reaps this test's own child, so `try_wait` fails.
+        assert_eq!(unsafe { libc::waitpid(shell, &mut status, 0) }, shell);
+        let (mut terminal, client) = controlled(child, File::open("/dev/null").unwrap());
+        assert!(!terminal.pump());
+        output_until_exit(&client);
+        // SAFETY: signal 0 only checks that this test's job exists.
+        let alive = || unsafe { libc::kill(job, 0) } == 0;
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while alive() && std::time::Instant::now() < until {
+            thread::sleep(Duration::from_millis(50));
+        }
+        let survived = alive();
+        if survived {
+            // SAFETY: only this test's own job.
+            unsafe { libc::kill(job, libc::SIGKILL) };
+        }
+        assert!(!survived, "job {job} outlived its shell");
+    }
 }

@@ -304,6 +304,212 @@ fn terminal_sessions_survive_disconnect_and_end_on_close_exit_or_stop() {
     );
 }
 
+/// A Unix server started with `shell` as `$SHELL`, and a terminal it opened.
+#[cfg(unix)]
+fn shell_terminal(name: &str, shell: &str) -> (State, Connection, String) {
+    let state = State::new(name);
+    std::fs::create_dir(&state.0).unwrap();
+    let mut start = state.command("start");
+    start
+        .env("SHELL", shell)
+        .env("HOME", &state.0)
+        .env_remove("ENV");
+    let started = finish(start).expect("start returned");
+    assert!(started.status.success(), "{started:?}");
+    let (client, _) = relay_client(&state);
+    let opened = request(
+        &client,
+        json!({"type":"terminal_open","id":"o","cwd":state.0,"rows":24,"cols":80}),
+    );
+    let terminal = opened["terminal"]
+        .as_str()
+        .expect("terminal id")
+        .to_string();
+    (state, client, terminal)
+}
+
+/// Start `command` in the background of `terminal`'s shell: its PID.
+#[cfg(unix)]
+fn background_job(client: &Connection, terminal: &str, command: &str) -> u32 {
+    // `$!` unquoted: bash as `sh` expands history at `!"`.
+    job(
+        client,
+        terminal,
+        &format!("{command} & printf 'job-%s-end\\n' $!\n"),
+    )
+}
+
+/// Type `input`, which prints `job-<PID>-end`, in `terminal`: that PID.
+#[cfg(unix)]
+fn job(client: &Connection, terminal: &str, input: &str) -> u32 {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let input = STANDARD.encode(input);
+    client
+        .send(&json!({"type":"terminal_input","id":"i","terminal":terminal,"data":input}))
+        .unwrap();
+    let out = terminal_output_until(client, terminal, b"-end\r\n");
+    let pid: u32 = String::from_utf8_lossy(&out)
+        .lines()
+        .find_map(|l| l.strip_prefix("job-")?.strip_suffix("-end")?.parse().ok())
+        .expect("job PID");
+    assert!(alive(pid));
+    pid
+}
+
+/// Whether `pid` (a job this test started) is still running `wait` on;
+/// one that is gets killed.
+#[cfg(unix)]
+fn outlives(pid: u32, wait: Duration) -> bool {
+    let until = std::time::Instant::now() + wait;
+    while alive(pid) && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let survived = alive(pid);
+    // SAFETY: only this test's own job.
+    if survived {
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        }
+    }
+    survived
+}
+
+/// Closing a terminal ends what its shell left in the background too.
+#[cfg(unix)]
+#[test]
+fn closing_a_terminal_ends_its_background_jobs() {
+    let (_state, client, terminal) = shell_terminal("term-jobs", "/bin/sh");
+    let pid = background_job(&client, &terminal, "sleep 300");
+    client
+        .send(&json!({"type":"terminal_close","id":"c","terminal":terminal}))
+        .unwrap();
+    loop {
+        let r = receive(&client);
+        if r["type"] != "terminal_output" {
+            assert_eq!(r["type"], "terminal_closed");
+            break;
+        }
+    }
+    assert!(
+        !outlives(pid, Duration::from_secs(5)),
+        "background job {pid} outlived terminal_close"
+    );
+}
+
+/// Stopping the server ends its terminals' background jobs too, whichever
+/// shell runs them.
+#[cfg(unix)]
+#[test]
+fn stopping_the_server_ends_its_terminals_background_jobs() {
+    for shell in ["/bin/sh", "/bin/bash"] {
+        if !std::path::Path::new(shell).exists() {
+            continue;
+        }
+        let name = format!("term-stop-{}", shell.rsplit('/').next().unwrap());
+        let (state, client, terminal) = shell_terminal(&name, shell);
+        let pid = background_job(&client, &terminal, "sleep 300");
+        assert_eq!(state.output("stop").trim(), "stopped");
+        assert!(
+            !outlives(pid, Duration::from_secs(5)),
+            "{shell}: background job {pid} outlived stop"
+        );
+    }
+}
+
+/// A shell that exits sends all its output before `terminal_exit`, however
+/// much it had left to read.
+#[cfg(unix)]
+#[test]
+fn an_exiting_shell_sends_all_its_output() {
+    let (_state, client, terminal) = shell_terminal("term-drain", "/bin/sh");
+    let output = until_exit(&client, &terminal, "seq 1 20000; exit\n");
+    assert!(
+        output.contains("\r\n19999\r\n20000\r\n"),
+        "output ends: {:?}",
+        &output[output.len().saturating_sub(200)..]
+    );
+}
+
+/// A shell that exits leaves what it put in the background running, as a
+/// local shell does: nothing hangs it up.
+#[cfg(unix)]
+#[test]
+fn an_exiting_shell_leaves_its_background_jobs() {
+    let (_state, client, terminal) = shell_terminal("term-exit-jobs", "/bin/sh");
+    let pid = background_job(&client, &terminal, "sleep 300");
+    until_exit(&client, &terminal, "exit\n");
+    assert!(
+        outlives(pid, Duration::from_secs(2)),
+        "background job {pid} ended with its shell"
+    );
+}
+
+/// Closing a terminal hangs it up as closing a local terminal window does:
+/// a plain background job ends, and so does a foreground one that ignores
+/// the hangup (killed after the grace), but a job that ignores it on
+/// purpose in the background (`nohup`) keeps running.
+#[cfg(unix)]
+#[test]
+fn closing_a_terminal_leaves_what_ignores_hangup_in_the_background() {
+    let (_state, client, terminal) = shell_terminal("term-nohup", "/bin/sh");
+    let plain = background_job(&client, &terminal, "sleep 300");
+    let nohup = background_job(&client, &terminal, "nohup sleep 300 >/dev/null 2>&1");
+    let foreground = job(
+        &client,
+        &terminal,
+        "sh -c 'trap \"\" HUP; printf \"job-%s-end\\n\" $$; exec sleep 300'\n",
+    );
+    client
+        .send(&json!({"type":"terminal_close","id":"c","terminal":terminal}))
+        .unwrap();
+    loop {
+        let r = receive(&client);
+        if r["type"] != "terminal_output" {
+            assert_eq!(r["type"], "terminal_closed");
+            break;
+        }
+    }
+    let plain_survived = outlives(plain, Duration::from_secs(5));
+    let foreground_survived = outlives(foreground, Duration::from_secs(5));
+    let nohup_survived = outlives(nohup, Duration::from_secs(2));
+    assert!(
+        !plain_survived,
+        "background job {plain} outlived terminal_close"
+    );
+    assert!(
+        !foreground_survived,
+        "foreground job {foreground} outlived terminal_close"
+    );
+    assert!(
+        nohup_survived,
+        "nohup job {nohup} ended with terminal_close"
+    );
+}
+
+/// Type `input` in `terminal` and read its output until `terminal_exit`.
+#[cfg(unix)]
+fn until_exit(client: &Connection, terminal: &str, input: &str) -> String {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    client
+        .send(
+            &json!({"type":"terminal_input","id":"i","terminal":terminal,
+            "data":STANDARD.encode(input)}),
+        )
+        .unwrap();
+    let mut output = Vec::new();
+    loop {
+        let record = receive(client);
+        if record["type"] != "terminal_output" {
+            assert_eq!(record, json!({"type":"terminal_exit", "terminal":terminal}));
+            break;
+        }
+        output.extend(STANDARD.decode(record["data"].as_str().unwrap()).unwrap());
+    }
+    String::from_utf8_lossy(&output).into_owned()
+}
+
 #[test]
 fn a_local_server_starts_answers_and_stops() {
     let state = State::new("local");

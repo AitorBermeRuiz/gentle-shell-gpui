@@ -201,11 +201,20 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         crate::VERSION,
         listener.describe()
     );
+    // Without them it still serves everything else, and says it has none.
+    #[cfg(unix)]
+    let terminals = crate::terminal::Terminals::start()
+        .inspect_err(|error| eprintln!("serving without terminals: {error}"))
+        .ok();
+    #[cfg(unix)]
+    let has_terminals = terminals.is_some();
+    #[cfg(not(unix))]
+    let has_terminals = false;
     let server = Arc::new(Server {
         paths: paths.clone(),
         state: Mutex::default(),
         counter: AtomicU64::new(0),
-        pairing: Mutex::new(Pairing::load(&paths.dir)),
+        pairing: Mutex::new(Pairing::load(&paths.dir, hello(has_terminals))),
         tailnet: Mutex::new(Tailnet {
             switch,
             allow_identified: options.allow_identified,
@@ -216,7 +225,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         instance: saved::new_id(),
         hub: Mutex::default(),
         #[cfg(unix)]
-        terminals: crate::terminal::Terminals::start()?,
+        terminals,
         web: Mutex::new(Web {
             switch: web_switch,
             local: options.web_local,
@@ -280,19 +289,20 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
 }
 
 /// The `hello` the server answers every client with: its version, what it
-/// does and the system it runs on. Its pairing host answers paired devices
-/// with it as it is (`pairing.rs`); the other clients' adds the machine
-/// list's role and this run's id, which a paired device may not read.
-pub fn hello() -> Value {
+/// does (`terminals`: whether it has terminals) and the system it runs on.
+/// Its pairing host answers paired devices with it as it is (`pairing.rs`);
+/// the other clients' adds the machine list's role and this run's id, which
+/// a paired device may not read.
+pub fn hello(terminals: bool) -> Value {
     let mut hello = plain::hello();
     hello["server"] = json!(crate::VERSION);
     // `close` with `undo` keeps the agent that long (plain::closes_with_undo).
     hello["closeUndo"] = json!(true);
-    // It runs `exec` for the machine's owner (plain::runs_exec), and on
-    // Unix opens terminals for the same clients
+    // It runs `exec` for the machine's owner (plain::runs_exec), and when
+    // it has terminals (Unix) opens them for the same clients
     // (plain::supports_terminal_sessions).
     hello["exec"] = json!(true);
-    if cfg!(unix) {
+    if terminals {
         hello["terminalSessions"] = json!(true);
     }
     hello["os"] = json!(std::env::consts::OS);
@@ -344,9 +354,10 @@ struct Server {
     hub: Mutex<Option<Arc<Hub>>>,
     /// Phone access.
     web: Mutex<Web>,
-    /// Terminals ([`crate::terminal`]), for whoever may run a program here.
+    /// Terminals ([`crate::terminal`]), for whoever may run a program here;
+    /// `None` when they couldn't start.
     #[cfg(unix)]
-    terminals: crate::terminal::Terminals,
+    terminals: Option<crate::terminal::Terminals>,
 }
 
 /// Phone access: how it is switched, and while it serves, where.
@@ -946,7 +957,10 @@ impl Server {
             connection.finish();
             return;
         }
-        let mut hello = self::hello();
+        #[cfg(unix)]
+        let mut hello = self::hello(self.terminals.is_some());
+        #[cfg(not(unix))]
+        let mut hello = self::hello(false);
         let role = wire::machine_list(self.role.lock().unwrap().list());
         hello["host"] = role["host"].clone();
         hello["hostMoved"] = role["hostMoved"].clone();
@@ -984,7 +998,9 @@ impl Server {
             }
         }
         #[cfg(unix)]
-        self.terminals.detach(number);
+        if let Some(terminals) = &self.terminals {
+            terminals.detach(number);
+        }
         self.state
             .lock()
             .unwrap()
@@ -1237,7 +1253,9 @@ impl Server {
     /// is gone.
     fn stop(&self) {
         #[cfg(unix)]
-        self.terminals.stop();
+        if let Some(terminals) = &self.terminals {
+            terminals.stop();
+        }
         // Before the local endpoint closes and `stop` (the command) returns,
         // so a server started next can listen on the same port.
         self.pairing.lock().unwrap().close();
@@ -1373,7 +1391,7 @@ impl Server {
                     return Err(NOT_OWNER_EXEC.into());
                 }
                 #[cfg(unix)]
-                {
+                if let Some(terminals) = &self.terminals {
                     let connection = self
                         .state
                         .lock()
@@ -1381,9 +1399,8 @@ impl Server {
                         .client(number)
                         .map(|client| client.connection.clone())
                         .ok_or("terminal connection is closed")?;
-                    self.terminals.act(number, &connection, message)
+                    return terminals.act(number, &connection, message);
                 }
-                #[cfg(not(unix))]
                 Err("terminal sessions are unavailable".into())
             }
             DeviceMessage::Host { setting } => {
@@ -2306,20 +2323,15 @@ mod tests {
         assert!(folder("~root-nobody-here").is_err());
     }
 
-    /// Terminals are for whoever may run a program here (`exec`): this
-    /// machine's programs, a paired device, the owner over the tailnet;
-    /// someone let in only by `--tailnet-allow-identified` is refused as
-    /// `exec` refuses them. Every client's `hello` says the server has them.
+    /// A server for tests in `gss-<name>-<pid>`, with `terminals`.
     #[cfg(unix)]
-    #[test]
-    fn terminal_sessions_are_for_whoever_may_run_a_program_here() {
-        let paths = Paths::in_dir(
-            &std::env::temp_dir().join(format!("gss-terminal-via-{}", std::process::id())),
-        );
-        let server = Arc::new(Server {
+    fn test_server(name: &str, terminals: Option<crate::terminal::Terminals>) -> Arc<Server> {
+        let paths =
+            Paths::in_dir(&std::env::temp_dir().join(format!("gss-{name}-{}", std::process::id())));
+        Arc::new(Server {
             state: Mutex::default(),
             counter: AtomicU64::default(),
-            pairing: Mutex::new(Pairing::load(&paths.dir)),
+            pairing: Mutex::new(Pairing::load(&paths.dir, hello(terminals.is_some()))),
             tailnet: Mutex::new(Tailnet {
                 switch: tailnet::Switch::load(&paths.dir),
                 allow_identified: true,
@@ -2329,7 +2341,7 @@ mod tests {
             role: Mutex::new(Role::load(&paths.dir)),
             instance: "test".into(),
             hub: Mutex::default(),
-            terminals: crate::terminal::Terminals::start().unwrap(),
+            terminals,
             web: Mutex::new(Web {
                 switch: tailnet::Switch::read(&paths.dir.join("web.json"), web::DEFAULT_PORT),
                 local: false,
@@ -2338,28 +2350,51 @@ mod tests {
                 retry: None,
             }),
             paths,
-        });
-        let join = |via| {
-            let (peer, accepted) = std::os::unix::net::UnixStream::pair().unwrap();
-            let client = Connection::plain(Stream::Unix(peer), "test".into()).unwrap();
-            let accepted = Connection::plain(Stream::Unix(accepted), "test".into()).unwrap();
-            let server = server.clone();
-            let task = std::thread::spawn(move || server.admit(accepted, via, None));
-            let hello = plain::greet(&client, HELLO_DEADLINE).unwrap().unwrap();
-            (client, hello, task)
-        };
+        })
+    }
+
+    /// A client admitted to `server` as `via`: its connection, the `hello`
+    /// it got and the task serving it.
+    #[cfg(unix)]
+    fn join(server: &Arc<Server>, via: Via) -> (Connection, Value, std::thread::JoinHandle<()>) {
+        let (peer, accepted) = std::os::unix::net::UnixStream::pair().unwrap();
+        let client = Connection::plain(Stream::Unix(peer), "test".into()).unwrap();
+        let accepted = Connection::plain(Stream::Unix(accepted), "test".into()).unwrap();
+        let server = server.clone();
+        let task = std::thread::spawn(move || server.admit(accepted, via, None));
+        let hello = plain::greet(&client, HELLO_DEADLINE).unwrap().unwrap();
+        (client, hello, task)
+    }
+
+    /// Every terminal request, for a terminal nobody has.
+    #[cfg(unix)]
+    fn terminal_requests() -> [Value; 6] {
+        [
+            json!({"type":"terminal_list", "id":"list"}),
+            json!({"type":"terminal_open", "id":"open", "cwd":"/", "rows":24, "cols":80}),
+            json!({"type":"terminal_attach", "id":"attach", "terminal":"missing"}),
+            json!({"type":"terminal_input", "id":"input", "terminal":"missing", "data":"Cg=="}),
+            json!({"type":"terminal_resize", "id":"resize", "terminal":"missing", "rows":30, "cols":90}),
+            json!({"type":"terminal_close", "id":"close", "terminal":"missing"}),
+        ]
+    }
+
+    /// Terminals are for whoever may run a program here (`exec`): this
+    /// machine's programs, a paired device, the owner over the tailnet;
+    /// someone let in only by `--tailnet-allow-identified` is refused as
+    /// `exec` refuses them. Every client's `hello` says the server has them.
+    #[cfg(unix)]
+    #[test]
+    fn terminal_sessions_are_for_whoever_may_run_a_program_here() {
+        let server = test_server(
+            "terminal-via",
+            Some(crate::terminal::Terminals::start().unwrap()),
+        );
 
         {
-            let (client, hello, task) = join(Via::Tailnet { owner: false });
+            let (client, hello, task) = join(&server, Via::Tailnet { owner: false });
             assert_eq!(hello["terminalSessions"], true, "as `exec`: {hello}");
-            for message in [
-                json!({"type":"terminal_list", "id":"list"}),
-                json!({"type":"terminal_open", "id":"open", "cwd":"/", "rows":24, "cols":80}),
-                json!({"type":"terminal_attach", "id":"attach", "terminal":"missing"}),
-                json!({"type":"terminal_input", "id":"input", "terminal":"missing", "data":"Cg=="}),
-                json!({"type":"terminal_resize", "id":"resize", "terminal":"missing", "rows":30, "cols":90}),
-                json!({"type":"terminal_close", "id":"close", "terminal":"missing"}),
-            ] {
+            for message in terminal_requests() {
                 client.send(&message).unwrap();
                 assert_eq!(
                     plain::first_message(&client, HELLO_DEADLINE).unwrap(),
@@ -2371,7 +2406,7 @@ mod tests {
         }
 
         for via in [Via::Local, Via::Paired, Via::Tailnet { owner: true }] {
-            let (owner, hello, task) = join(via);
+            let (owner, hello, task) = join(&server, via);
             assert_eq!(hello["terminalSessions"], true);
             owner
                 .send(&json!({"type":"terminal_list", "id":"list"}))
@@ -2384,6 +2419,28 @@ mod tests {
             drop(owner);
             task.join().unwrap();
         }
+    }
+
+    /// A Unix server whose terminals couldn't start serves without them:
+    /// its `hello` doesn't say it has them, and every terminal request is
+    /// refused as on Windows.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_whose_terminals_could_not_start_serves_without_them() {
+        assert!(hello(false).get("terminalSessions").is_none());
+        let server = test_server("terminal-none", None);
+        let (client, hello, task) = join(&server, Via::Local);
+        assert!(hello.get("terminalSessions").is_none(), "{hello}");
+        assert_eq!(hello["exec"], true, "{hello}");
+        for message in terminal_requests() {
+            client.send(&message).unwrap();
+            assert_eq!(
+                plain::first_message(&client, HELLO_DEADLINE).unwrap(),
+                json!({"type":"error", "id":message["id"], "message":"terminal sessions are unavailable"})
+            );
+        }
+        drop(client);
+        task.join().unwrap();
     }
 
     #[test]
