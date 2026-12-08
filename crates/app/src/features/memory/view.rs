@@ -12,7 +12,7 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{MemoryEvent, MemoryScope, MemoryView};
+use super::{MemoryEvent, MemoryScope, MemoryView, PickMachine};
 use crate::shared::language;
 use crate::shared::ui;
 
@@ -39,6 +39,65 @@ fn section_color(kind: SectionKind) -> Hsla {
 }
 
 impl MemoryView {
+    /// What the docked panel's machine picker offers: this computer, then
+    /// each other machine in the list whose server reads its Engram, as its
+    /// key (`None`: this computer), its name and whether it is the one read
+    /// (none while the panel says why it reads nothing); nothing when no
+    /// other machine reads its Engram, or for the screen.
+    pub(crate) fn machine_choices(&self, cx: &App) -> Vec<(Option<String>, String, bool)> {
+        let machines = crate::features::remote::engram_machines(cx);
+        if !self.docked || machines.is_empty() {
+            return Vec::new();
+        }
+        let shown = self.unavailable.is_none();
+        let here = language::text(cx, "memory.machines.this_computer");
+        std::iter::once((None, here, shown && !self.folder.is_remote()))
+            .chain(machines.into_iter().map(|machine| {
+                let current = shown
+                    && self
+                        .folder
+                        .machine()
+                        .is_some_and(|there| there.is(&machine.runner));
+                (Some(machine.fingerprint), machine.name, current)
+            }))
+            .collect()
+    }
+
+    /// The machine picker: an icon whose tooltip names the machine read
+    /// (docked at 320 px a name beside it would push Close out, and the
+    /// menu's wrapper keeps the button from shrinking); its menu marks it.
+    /// Choosing another tells the workspace, which decides the folder there.
+    fn machine_picker(
+        &self,
+        choices: Vec<(Option<String>, String, bool)>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let weak = cx.entity().downgrade();
+        let shown = choices
+            .iter()
+            .find(|(_, _, current)| *current)
+            .map(|(_, name, _)| name.clone());
+        ActionButton::new("memory-machines")
+            .debug_selector(|| "memory-machines".into())
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::Monitor))
+            .tooltip(shown.unwrap_or_else(|| language::text(cx, "memory.machines")))
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                choices.iter().fold(menu, |menu, (machine, name, current)| {
+                    let weak = weak.clone();
+                    let machine = machine.clone();
+                    menu.item(PopupMenuItem::new(name.clone()).checked(*current).on_click(
+                        move |_, _, cx| {
+                            let picked = PickMachine(machine.clone());
+                            let _ = weak.update(cx, |_, cx| cx.emit(picked));
+                        },
+                    ))
+                })
+            })
+    }
+
     /// The menu of the machine's Engram projects, each with its memory
     /// count; choosing one shows its memories.
     fn project_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -91,7 +150,9 @@ impl MemoryView {
 
 impl Render for MemoryView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let machines = self.machine_choices(cx);
         if let Some(reason) = self.unavailable.clone() {
+            // The picker stays, so another machine's Engram can be read.
             return v_flex()
                 .size_full()
                 .min_h_0()
@@ -99,6 +160,9 @@ impl Render for MemoryView {
                 .gap_2()
                 .text_xs()
                 .text_color(ui::muted())
+                .when(!machines.is_empty(), |d| {
+                    d.child(h_flex().min_w_0().child(self.machine_picker(machines, cx)))
+                })
                 .child(Icon::new(IconName::Monitor).small())
                 .child(reason)
                 .into_any_element();
@@ -406,6 +470,9 @@ impl Render for MemoryView {
                     )
                     // Here rather than on the scope's row, which has no
                     // room for it docked: the header's text yields instead.
+                    .when(!machines.is_empty(), |d| {
+                        d.child(self.machine_picker(machines, cx))
+                    })
                     .when(!self.projects.is_empty(), |d| {
                         d.child(self.project_picker(cx))
                     })
@@ -479,7 +546,7 @@ impl Render for MemoryView {
                                     .small()
                                     .icon(Icon::new(IconName::RefreshCw))
                                     .tooltip(language::text(cx, "memory.reload"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                             ),
                     ),
             )
@@ -794,7 +861,8 @@ mod tests {
         });
     }
 
-    /// Draw until `done` holds of the screen, or about five seconds pass.
+    /// Draw until `done` holds of the screen; it fails once about five
+    /// seconds pass without it.
     fn until(
         cx: &mut VisualTestContext,
         memory: &Entity<MemoryView>,
@@ -803,10 +871,11 @@ mod tests {
         for _ in 0..500 {
             draw(cx);
             if memory.read_with(cx, |view, _| !view.loading && done(view)) {
-                break;
+                return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        panic!("the Memory screen didn't reach the state waited for within 5 s");
     }
 
     /// What another machine's Engram answers in the project tests: `shop`
@@ -962,6 +1031,148 @@ mod tests {
                 refresh.right() <= px(width),
                 "docked: {docked}: {refresh:?}"
             );
+        }
+    }
+
+    /// Reload reads the project list again, not only the memories.
+    #[gpui_kit::test]
+    fn reload_reads_the_project_list_again(cx: &mut TestAppContext) {
+        init(cx);
+        let (studio, reads) = machine(projects_machine);
+        let folder = crate::features::backend::Folder::on(studio, "/home/me/app");
+        let (memory, cx) = loaded(cx, folder);
+        until(cx, &memory, |view| !view.projects.is_empty());
+        let _: Vec<_> = reads.try_iter().collect();
+
+        let reload = bounds(cx, "memory-refresh");
+        cx.simulate_click(reload.center(), Modifiers::none());
+        until(cx, &memory, |view| !view.projects.is_empty());
+        let mut kinds: Vec<_> = std::iter::from_fn(|| {
+            reads
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .ok()
+                .map(|read| read["kind"].as_str().unwrap_or_default().to_string())
+        })
+        .take(2)
+        .collect();
+        kinds.sort();
+        assert_eq!(kinds, ["projects", "recent"]);
+    }
+
+    /// Read for another machine's folder with a project picked, Memory goes
+    /// back to This project, lets go of the first machine's project list
+    /// and reads the other's list, project and memories.
+    #[gpui_kit::test]
+    fn reading_for_another_folder_lets_the_picked_project_go(cx: &mut TestAppContext) {
+        init(cx);
+        let (studio, _) = machine(projects_machine);
+        let (other, reads) = machine(|read| {
+            Ok(match read["kind"].as_str() {
+                Some("project") => serde_json::json!({"status": 200, "body": {"project": "box"}}),
+                Some("projects") => serde_json::json!({"status": 200, "body": {"count": 1,
+                    "projects": [{"name": "box", "observation_count": 4}]}}),
+                _ => serde_json::json!({"status": 200,
+                    "body": [{"id": 7, "title": "seven", "type": "decision"}]}),
+            })
+        });
+        let folder = crate::features::backend::Folder::on(studio, "/home/me/app");
+        let (memory, cx) = loaded(cx, folder);
+        until(cx, &memory, |view| !view.projects.is_empty());
+        memory.update(cx, |view, cx| {
+            view.choose(super::super::MemoryScope::Project("api".into()), cx)
+        });
+        until(cx, &memory, |view| {
+            view.items.first().map(|o| o.id) == Some(5)
+        });
+
+        let there = crate::features::backend::Folder::on(other, "/srv/box");
+        memory.update(cx, |view, cx| {
+            view.read_for(there.clone(), cx);
+            assert_eq!(view.scope, super::super::MemoryScope::ThisProject);
+            assert!(view.projects.is_empty(), "{:?}", view.projects);
+        });
+        until(cx, &memory, |view| {
+            !view.projects.is_empty() && view.items.first().map(|o| o.id) == Some(7)
+        });
+        memory.read_with(cx, |view, _| {
+            assert_eq!(view.folder, there);
+            assert_eq!(view.project.as_deref(), Some("box"));
+            let names: Vec<_> = view.projects.iter().map(|p| p.name.as_str()).collect();
+            assert_eq!(names, ["box"]);
+        });
+        let mut reads: Vec<_> = reads.try_iter().collect();
+        reads.sort_by_key(|read| read["kind"].as_str().unwrap_or_default().to_string());
+        assert_eq!(
+            reads,
+            [
+                serde_json::json!({"kind": "project", "cwd": "/srv/box"}),
+                serde_json::json!({"kind": "projects"}),
+                serde_json::json!({"kind": "recent", "project": "box", "limit": 61}),
+            ]
+        );
+    }
+
+    /// Docked at its narrowest, with a machine whose name is long, the
+    /// machine picker sits in the header before the project picker and
+    /// Close stays in view, also while a read runs; the screen has none.
+    #[gpui_kit::test]
+    fn the_machine_picker_fits_the_header(cx: &mut TestAppContext) {
+        use pi_rpc::remote::{Connection, Stream};
+        init(cx);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (_theirs, _) = listener.accept().unwrap();
+        let ours = Connection::plain(Stream::Tcp(ours), "far".into()).unwrap();
+        let scratch = std::env::temp_dir().join(format!(
+            "gentle-memory-machines-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        cx.update(|cx| {
+            crate::features::remote::load(
+                Some(scratch.join("settings.json")),
+                Some(scratch.join("remote")),
+                false,
+                cx,
+            );
+            crate::features::remote::serve_machine(
+                crate::features::remote::SavedMachine {
+                    name: "a-build-machine-with-a-rather-long-name".into(),
+                    host: "127.0.0.1".into(),
+                    port: 1,
+                    fingerprint: "SHA256:far".into(),
+                },
+                ours,
+                &serde_json::json!({"type": "hello", "version": 1, "engram": true}),
+                vec![],
+                cx,
+            );
+        });
+        for (docked, width) in [(true, 320.), (false, 1000.)] {
+            let (memory, cx) = open(cx, docked, width);
+            memory.update(cx, |view, cx| {
+                view.project = Some("a-project-with-a-rather-long-name".into());
+                view.projects = vec![gentle_core::engram::ProjectSummary {
+                    name: "shop".into(),
+                    memories: 3,
+                }];
+                // The spinner too, as while a read runs.
+                view.loading = true;
+                cx.notify();
+            });
+            draw(cx);
+            if !docked {
+                assert!(cx.debug_bounds("memory-machines").is_none());
+                continue;
+            }
+            let machines = bounds(cx, "memory-machines");
+            let picker = bounds(cx, "memory-projects");
+            let close = bounds(cx, "memory-close");
+            let scope = bounds(cx, "memory-scope");
+            assert!(machines.bottom() <= scope.top(), "{machines:?}");
+            assert!(machines.right() <= picker.left(), "{machines:?} {picker:?}");
+            assert!(close.left() >= picker.right(), "{close:?}");
+            assert!(close.right() <= px(width), "{close:?}");
         }
     }
 

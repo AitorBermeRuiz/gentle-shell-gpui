@@ -22,6 +22,20 @@ pub enum MemoryEvent {
     Close,
 }
 
+/// The docked panel's machine picker chose a machine: its key, or `None`
+/// for this computer. The workspace decides the folder it reads there.
+pub struct PickMachine(pub Option<String>);
+
+/// A machine chosen in the docked panel's machine picker, and the tab shown
+/// then: Memory reads there instead of following the focus until another
+/// tab is shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachinePick {
+    /// Its key; `None` for this computer.
+    pub machine: Option<String>,
+    pub tab: Option<usize>,
+}
+
 /// Whose memories the list shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum MemoryScope {
@@ -39,6 +53,12 @@ pub struct MemoryView {
     docked: bool,
     project: Option<String>,
     scope: MemoryScope,
+    /// The scope is All projects only because a machine was picked with no
+    /// folder there to find a project for: reading for a folder again goes
+    /// back to This project.
+    all_for_machine: bool,
+    /// The machine picked in the docked panel's picker, while it holds.
+    pick: Option<MachinePick>,
     /// The Engram projects the picker lists; none (the picker hidden) until
     /// they are read, or when Engram or its server doesn't list them.
     projects: Vec<ProjectSummary>,
@@ -73,6 +93,7 @@ pub struct MemoryView {
 }
 
 impl EventEmitter<MemoryEvent> for MemoryView {}
+impl EventEmitter<PickMachine> for MemoryView {}
 
 impl MemoryView {
     /// `target`: start on that project's memories, with that memory selected.
@@ -99,6 +120,8 @@ impl MemoryView {
             docked: false,
             project: target.project,
             scope: MemoryScope::ThisProject,
+            all_for_machine: false,
+            pick: None,
             projects: Vec::new(),
             query,
             items: Vec::new(),
@@ -141,6 +164,46 @@ impl MemoryView {
         if self.folder == folder {
             return;
         }
+        if std::mem::take(&mut self.all_for_machine) && self.scope == MemoryScope::AllProjects {
+            self.scope = MemoryScope::ThisProject;
+        }
+        self.follow(folder, cx);
+    }
+
+    /// Read every project's memories on `folder`'s machine from now on: a
+    /// machine picked with no folder there to find a project for, so This
+    /// project would have none. Reading for a folder again goes back to
+    /// This project.
+    pub fn read_anywhere(&mut self, folder: Folder, cx: &mut Context<Self>) {
+        if self.folder == folder {
+            return;
+        }
+        if self.scope != MemoryScope::AllProjects {
+            self.scope = MemoryScope::AllProjects;
+            self.all_for_machine = true;
+        }
+        self.follow(folder, cx);
+    }
+
+    /// The machine picked in the docked panel's picker, while it holds.
+    pub fn pick(&self) -> Option<&MachinePick> {
+        self.pick.as_ref()
+    }
+
+    /// Hold `pick` (the workspace, once the picker chose a machine), or let
+    /// it go with `None`.
+    pub fn set_pick(&mut self, pick: Option<MachinePick>) {
+        self.pick = pick;
+    }
+
+    /// Whether it lists every project's memories.
+    #[cfg(test)]
+    pub fn shows_all_projects(&self) -> bool {
+        self.scope == MemoryScope::AllProjects
+    }
+
+    /// Read for `folder`, from the start.
+    fn follow(&mut self, folder: Folder, cx: &mut Context<Self>) {
         self.folder = folder;
         self.project = None;
         if let MemoryScope::Project(_) = self.scope {
@@ -184,6 +247,7 @@ impl MemoryView {
     /// Show `scope`'s memories, from the start.
     fn choose(&mut self, scope: MemoryScope, cx: &mut Context<Self>) {
         if self.scope != scope {
+            self.all_for_machine = false;
             self.scope = scope;
             self.reload(cx);
         }

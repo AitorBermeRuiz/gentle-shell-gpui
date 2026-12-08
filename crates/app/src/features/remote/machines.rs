@@ -1332,6 +1332,46 @@ pub fn files_folder(at: &SessionRef, cx: &App) -> Option<crate::features::backen
     listed_folder(at, |machine| machine.files, cx)
 }
 
+/// A machine in the list, other than this computer, whose server reads its
+/// Engram: one Memory's machine picker offers.
+pub struct EngramMachine {
+    pub fingerprint: String,
+    pub name: String,
+    pub runner: Runner,
+    /// A folder there to read its Engram for: the first of its sessions'
+    /// folders as it listed them, else the first of its shells'; `None`
+    /// when it listed neither.
+    pub folder: Option<crate::features::backend::Folder>,
+}
+
+/// The machines in the list, other than this computer, whose server reads
+/// its Engram, in the list's order.
+pub fn engram_machines(cx: &App) -> Vec<EngramMachine> {
+    let Some(remote) = cx.try_global::<Remote>() else {
+        return Vec::new();
+    };
+    remote
+        .machines
+        .list
+        .iter()
+        .filter(|machine| machine.engram && !machine.saved.is_this_machine())
+        .map(|machine| {
+            let sessions = machine.sessions.iter().filter_map(|s| s.cwd.as_deref());
+            let terminals = machine.terminals.iter().flatten().map(|t| t.cwd.as_str());
+            let folder = sessions
+                .chain(terminals)
+                .find(|cwd| !cwd.is_empty())
+                .map(|cwd| crate::features::backend::Folder::on(machine.runner.clone(), cwd));
+            EngramMachine {
+                fingerprint: machine.saved.fingerprint.clone(),
+                name: machine.saved.name.clone(),
+                runner: machine.runner.clone(),
+                folder,
+            }
+        })
+        .collect()
+}
+
 /// Whether the machine `runner` reaches is still in the list, that same
 /// machine (not one removed and added again), and its server reads its
 /// files: `None` once it was removed, so nothing keeps asking a runner no

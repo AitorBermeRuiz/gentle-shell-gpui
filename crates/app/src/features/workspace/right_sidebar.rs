@@ -59,6 +59,21 @@ impl Workspace {
                     this.toggle_sidebar(window, cx);
                 }
             });
+        // A machine chosen in its picker holds while this tab is shown.
+        cx.subscribe_in(
+            &view,
+            window,
+            |this, memory, picked: &crate::features::memory::PickMachine, window, cx| {
+                let pick = crate::features::memory::MachinePick {
+                    machine: picked.0.clone(),
+                    tab: this.tab().map(|tab| tab.id),
+                };
+                memory.update(cx, |memory, _| memory.set_pick(Some(pick)));
+                this.sync_docked(window, cx);
+                cx.notify();
+            },
+        )
+        .detach();
         self.sidebar_memory = Some((view, subscription));
     }
 
@@ -198,10 +213,35 @@ impl Workspace {
     /// can't; Memory reads that machine's Engram for the session's folder
     /// there when its server reads it, also while a diff or file of that
     /// machine is focused (this computer's again once a tab here is
-    /// focused), and otherwise says why it shows nothing.
+    /// focused), and otherwise says why it shows nothing. A machine picked in
+    /// Memory's picker overrides that while the tab it was picked in is
+    /// shown (and that machine still reads its Engram).
     pub(super) fn sync_docked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let remote = self.focused_remote_git(cx);
-        if let Some((memory, _)) = &self.sidebar_memory {
+        let tab = self.tab().map(|tab| tab.id);
+        let picked = self.sidebar_memory.as_ref().and_then(|(memory, _)| {
+            let pick = memory.read(cx).pick()?;
+            let folder = (pick.tab == tab)
+                .then(|| self.picked_memory_folder(pick.machine.as_deref(), cx))
+                .flatten();
+            Some((memory.clone(), folder))
+        });
+        if let Some((memory, folder)) = picked {
+            match folder {
+                Some((folder, project)) => memory.update(cx, |memory, cx| {
+                    memory.set_unavailable(None, cx);
+                    if project {
+                        memory.read_for(folder, cx);
+                    } else {
+                        memory.read_anywhere(folder, cx);
+                    }
+                }),
+                None => memory.update(cx, |memory, _| memory.set_pick(None)),
+            }
+        }
+        if let Some((memory, _)) = &self.sidebar_memory
+            && memory.read(cx).pick().is_none()
+        {
             let there = self.focused_remote_memory(cx);
             let reason = match (&there, &remote) {
                 (Some(_), _) | (None, None) => None,

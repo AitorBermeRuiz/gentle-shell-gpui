@@ -2459,6 +2459,8 @@
   "memory.error.without_json": "without JSON",
   "memory.header.all_projects": "Engram · all projects",
   "memory.load_more": "Load older memories",
+  "memory.machines": "Machine to read Engram from",
+  "memory.machines.this_computer": "This computer",
   "memory.projects": "Engram projects",
   "memory.reload": "Reload",
   "memory.revisions": "revisions",
