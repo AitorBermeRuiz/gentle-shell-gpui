@@ -654,6 +654,26 @@ impl SessionView {
         true
     }
 
+    /// Insert dictated text at the cursor, through the paste path's own
+    /// semantics: a long transcript becomes a `[Pasted text #N]` chip, a
+    /// short one types in as text. Never sends.
+    pub(super) fn insert_dictation(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        if !self.paste_text(text.clone(), window, cx) {
+            self.composer.update(cx, |state, cx| {
+                state.insert(text, window, cx);
+            });
+            cx.notify();
+        }
+    }
+
     /// Type attachment `n`'s token of `kind` at the cursor as its chip,
     /// spaced from the word before it and followed by a space.
     fn type_token(&mut self, kind: Kind, n: usize, window: &mut Window, cx: &mut Context<Self>) {

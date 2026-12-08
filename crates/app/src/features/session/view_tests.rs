@@ -3,6 +3,7 @@
 //! send, driven by simulated clicks.
 
 mod conversation_only;
+mod voice;
 
 // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
 use std::cell::RefCell;
