@@ -35,6 +35,7 @@ use serde_json::Value;
 
 use crate::shared::{data_dir, qr::Qr, themes};
 
+mod login;
 mod machines;
 mod runner;
 mod terminals;
@@ -42,6 +43,9 @@ mod terminals;
 mod tests;
 
 pub use gentle_core::remote_machines::Machine as SavedMachine;
+#[cfg(test)]
+pub(crate) use login::TestLoginConnections;
+pub(crate) use login::{RemoteLogin, open_login};
 #[cfg(test)]
 pub(crate) use machines::set_terminal_list;
 pub use machines::{
@@ -51,7 +55,8 @@ pub use machines::{
     rename as rename_machine, serves, session_folder, start_here, terminal_folder, this_machine,
 };
 pub(crate) use machines::{
-    close_detached_terminal, refresh_terminals, terminal_ended, terminal_machine, terminal_target,
+    close_detached_terminal, login_target, refresh_terminals, terminal_ended, terminal_machine,
+    terminal_target,
 };
 #[cfg(test)]
 pub(crate) use machines::{reconnect, run_over, serve_machine};

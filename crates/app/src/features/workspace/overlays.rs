@@ -694,7 +694,14 @@ impl Workspace {
                     }
                     Screen::Resume => self.open_sessions(window, cx),
                     Screen::Login | Screen::Logout => {
-                        if let Some(session) = self.active_session() {
+                        // A tab following another machine's session signs
+                        // in there, on that machine's credentials.
+                        if let Some(machine) = self.active_machine(cx) {
+                            let logout = Some(screen == Screen::Logout);
+                            let view = cx
+                                .new(|cx| ProvidersView::for_machine(machine, logout, window, cx));
+                            self.attach_providers(view, window, cx);
+                        } else if let Some(session) = self.active_session() {
                             let agent = session.read(cx);
                             let cwd = agent.cwd().clone();
                             let backend = agent.credential_backend();
@@ -1255,10 +1262,37 @@ impl Workspace {
         self.show_overlay(Overlay::Usage(view), subscription, window, cx);
     }
 
+    /// The Sign in screen for the active agent: another machine's, when it
+    /// follows one of its sessions, else this computer's.
     pub(super) fn open_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_machine(cx) {
+            Some(machine) => {
+                let view = cx.new(|cx| ProvidersView::for_machine(machine, None, window, cx));
+                self.attach_providers(view, window, cx);
+            }
+            None => self.open_providers_here(window, cx),
+        }
+    }
+
+    /// This computer's Sign in screen.
+    fn open_providers_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cwd = self.active_cwd(cx);
         let view = cx.new(|cx| ProvidersView::new(cwd, window, cx));
         self.attach_providers(view, window, cx);
+    }
+
+    /// The other machine the active agent runs on, when it follows one of
+    /// its sessions: its credentials are that machine's. This machine's own
+    /// server's sessions use this computer's.
+    fn active_machine(&self, cx: &App) -> Option<crate::features::providers::OnMachine> {
+        let session = self.active_session()?;
+        let at = session.read(cx).remote_session()?;
+        (at.machine != gentle_core::remote_machines::THIS_MACHINE).then(|| {
+            crate::features::providers::OnMachine {
+                fingerprint: at.machine.clone(),
+                name: at.machine_name.clone(),
+            }
+        })
     }
 
     fn attach_providers(
@@ -1278,10 +1312,20 @@ impl Workspace {
                         this.attach_welcome(view, window, cx);
                     }
                 }
-                ProvidersEvent::Changed => {
+                // A change here reloads every tab, as before; one on
+                // another machine only the tabs following its sessions,
+                // which ask their agent there (`reload_credentials`).
+                ProvidersEvent::Changed(machine) => {
                     for tab in this.sessions() {
-                        tab.update(cx, |session, cx| session.reload_credentials(window, cx));
+                        let on = tab.read(cx).remote_session().map(|at| at.machine.clone());
+                        if machine.is_none() || on == *machine {
+                            tab.update(cx, |session, cx| session.reload_credentials(window, cx));
+                        }
                     }
+                }
+                ProvidersEvent::MachineTerminal(open) => {
+                    this.close_overlay(window, cx);
+                    this.on_open_machine_terminal(open, window, cx);
                 }
                 ProvidersEvent::Terminal(cwd, command) => {
                     this.close_overlay(window, cx);
@@ -1344,7 +1388,7 @@ impl Workspace {
                 WelcomeEvent::Setup(OnboardingEvent::SignIn) => {
                     this.resume_welcome = Some(view.clone());
                     this.close_overlay(window, cx);
-                    this.open_providers(window, cx);
+                    this.open_providers_here(window, cx);
                 }
                 WelcomeEvent::Setup(event) => {
                     let usable = view.read(cx).usable(cx);
@@ -1372,9 +1416,10 @@ impl Workspace {
                     self.retry_failed_sessions(window, cx);
                 }
             }
+            // Setting up this computer: its own sign-ins, whatever tab is shown.
             OnboardingEvent::SignIn => {
                 self.close_overlay(window, cx);
-                self.open_providers(window, cx);
+                self.open_providers_here(window, cx);
             }
             OnboardingEvent::Terminal(command) => {
                 self.close_overlay(window, cx);
@@ -1527,5 +1572,195 @@ mod tests {
             assert_eq!(shown.read(cx).session_file(), None);
         });
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    mod sign_in_on_a_machine {
+        use std::time::{Duration, Instant};
+
+        use gentle_core::commands::Screen;
+        use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+        use pi_rpc::remote::relay::{self as wire, SessionInfo};
+        use pi_rpc::remote::{Connection, Stream};
+        use serde_json::{Value, json};
+
+        use super::super::super::render::tests::drawn_workspace;
+        use super::super::super::{Overlay, PaletteAction, Space, Workspace};
+        use crate::features::providers::ProvidersView;
+        use crate::features::remote::{
+            self, OpenSession, SavedMachine, SessionRef, TestLoginConnections,
+        };
+
+        /// A folder for the test's files, removed after.
+        struct Scratch(std::path::PathBuf);
+
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn relay_pair() -> (Connection, Connection) {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let desktop = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (relay, _) = listener.accept().unwrap();
+            (
+                Connection::plain(Stream::Tcp(desktop), "relay".into()).unwrap(),
+                Connection::plain(Stream::Tcp(relay), "desktop".into()).unwrap(),
+            )
+        }
+
+        fn next_record(cx: &mut VisualTestContext, relay: &Connection) -> Value {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let incoming = relay.incoming();
+            loop {
+                cx.run_until_parked();
+                if let Ok(record) = incoming.try_recv() {
+                    return record;
+                }
+                assert!(Instant::now() < deadline, "no record reached the machine");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        /// A workspace with a local agent tab and a tab following session
+        /// `s1` of "studio", whose server's `hello` is `hello`; the
+        /// remote tab is shown.
+        fn studio(
+            cx: &mut TestAppContext,
+            name: &str,
+            hello: Value,
+        ) -> (Entity<Workspace>, VisualTestContext, Scratch, String) {
+            cx.executor().allow_parking();
+            let dir = Scratch(
+                std::env::temp_dir().join(format!("gentle-sign-in-{name}-{}", std::process::id())),
+            );
+            std::fs::create_dir_all(&dir.0).unwrap();
+            let (workspace, mut cx) =
+                drawn_workspace(cx, Space::new("app".into(), dir.0.clone()), 1280., 1.);
+            let saved = SavedMachine {
+                name: "studio".into(),
+                host: "127.0.0.1".into(),
+                port: 1,
+                fingerprint: "SHA256:studio".into(),
+            };
+            let (follower, _follower_peer) = relay_pair();
+            let at = SessionRef {
+                machine: saved.fingerprint.clone(),
+                machine_name: saved.name.clone(),
+                session: "s1".into(),
+                title: "app".into(),
+            };
+            let fingerprint = saved.fingerprint.clone();
+            cx.update(|window, cx| {
+                remote::load(Some(dir.0.join("s")), Some(dir.0.join("r")), false, cx);
+                let session = SessionInfo::named("s1", "app");
+                remote::serve_machine(saved, follower, &hello, vec![session], cx);
+                cx.set_global(TestLoginConnections::default());
+                workspace.update(cx, |ws, cx| {
+                    assert!(ws.active_machine(cx).is_none(), "no remote tab yet");
+                    ws.on_open_remote_session(&OpenSession(at), window, cx)
+                });
+            });
+            (workspace, cx, dir, fingerprint)
+        }
+
+        /// The Sign in screen shown, when it is.
+        fn sign_in(
+            workspace: &Entity<Workspace>,
+            cx: &mut VisualTestContext,
+        ) -> Entity<ProvidersView> {
+            workspace.read_with(cx, |ws, _| match &ws.overlay {
+                Some((Overlay::Providers(view), _)) => view.clone(),
+                _ => panic!("the Sign in screen isn't shown"),
+            })
+        }
+
+        /// A remote tab's Sign in, and its `/login`, sign in on its machine
+        /// with that machine's own helper, never this computer's: the
+        /// header says whose credentials these are, and every request goes
+        /// there.
+        #[gpui_kit::test]
+        fn a_remote_tabs_sign_in_runs_on_its_machine(cx: &mut TestAppContext) {
+            let hello = json!({"type":"hello", "version":1, "login":true});
+            let (workspace, mut cx, _dir, fingerprint) = studio(cx, "remote", hello.clone());
+            for screen in [None, Some(Screen::Login)] {
+                let (desktop, relay) = relay_pair();
+                cx.update(|window, cx| {
+                    cx.global_mut::<TestLoginConnections>()
+                        .0
+                        .push_back((desktop, hello.clone()));
+                    workspace.update(cx, |ws, cx| match screen {
+                        None => ws.open_providers(window, cx),
+                        Some(screen) => {
+                            ws.run_palette_action(PaletteAction::Screen(screen), window, cx)
+                        }
+                    });
+                });
+                // Only borrowed: the screen goes once it closes.
+                sign_in(&workspace, &mut cx).read_with(&cx, |view, cx| {
+                    assert_eq!(view.machine(), Some(fingerprint.as_str()));
+                    let hint = view.hint(cx);
+                    assert!(hint.contains("studio's Gentle Shell"), "{hint}");
+                });
+                assert_eq!(next_record(&mut cx, &relay), wire::login_open("login"));
+                relay.send(&wire::login_opened("login")).unwrap();
+                assert_eq!(
+                    next_record(&mut cx, &relay),
+                    wire::login_input("login", &pi_rpc::LoginRequest::List)
+                );
+                // Closing the screen stops the helper there.
+                cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.close_overlay(window, cx)));
+                assert_eq!(next_record(&mut cx, &relay), wire::login_close("login"));
+            }
+        }
+
+        /// A machine whose server is from before signing in there says so,
+        /// by its name, and offers a terminal there; nothing is asked of
+        /// this computer's helper or the machine.
+        #[gpui_kit::test]
+        fn an_older_server_says_why_and_never_signs_in_here(cx: &mut TestAppContext) {
+            let hello = json!({"type":"hello", "version":1, "exec":true});
+            let (workspace, mut cx, _dir, fingerprint) = studio(cx, "older", hello);
+            cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.open_providers(window, cx)));
+            let view = sign_in(&workspace, &mut cx);
+            view.read_with(&cx, |view, _| {
+                assert_eq!(view.machine(), Some(fingerprint.as_str()));
+                let why = view.machine_refusal().expect("why it can't sign in there");
+                assert!(
+                    why.starts_with("studio's Gentle Shell server is older"),
+                    "{why}"
+                );
+                assert!(why.contains("Open a terminal on studio"), "{why}");
+            });
+            cx.run_until_parked();
+            assert!(
+                cx.update(|_, cx| cx.global::<TestLoginConnections>().0.is_empty()),
+                "no connection was taken"
+            );
+            assert!(cx.debug_bounds("providers-machine-terminal").is_some());
+        }
+
+        /// A local tab's Sign in stays this computer's.
+        #[gpui_kit::test]
+        fn a_local_tab_signs_in_here(cx: &mut TestAppContext) {
+            let hello = json!({"type":"hello", "version":1, "login":true});
+            let (workspace, mut cx, dir, _) = studio(cx, "local", hello);
+            cx.update(|window, cx| {
+                workspace.update(cx, |ws, cx| {
+                    assert!(ws.active_machine(cx).is_some(), "the remote tab");
+                    let saved = super::super::SavedPane {
+                        kind: super::super::PaneKind::Agent,
+                        cwd: dir.0.join("gone"),
+                        path: None,
+                        session: None,
+                        title: None,
+                        served: None,
+                    };
+                    let pane = ws.restore_pane_in_space(0, &saved, window, cx).unwrap();
+                    ws.push_pane_tab(pane, window, cx);
+                    assert!(ws.active_machine(cx).is_none(), "a local agent");
+                })
+            });
+        }
     }
 }

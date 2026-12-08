@@ -272,6 +272,211 @@ fn opening_a_folder_that_is_not_there_says_why() {
     );
 }
 
+/// A stand-in for the Pi package the sign-in helper drives
+/// (`@earendil-works/pi-coding-agent`'s `dist/index.js`): one provider,
+/// OpenAI, signed in with an API key it asks for after showing a sign-in
+/// page, kept in `auth.json` in the agent dir the helper is given. Each
+/// helper adds its pid to `helper.pids` there.
+const FAKE_PI: &str = r#"
+import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+export const getAgentDir = () => process.env.PI_CODING_AGENT_DIR;
+mkdirSync(getAgentDir(), { recursive: true });
+appendFileSync(join(getAgentDir(), "helper.pids"), `${process.pid}\n`);
+const auth = () => join(getAgentDir(), "auth.json");
+export class SettingsManager {
+  static create() { return { getOrCreateDeviceId: () => "device" }; }
+}
+export class ModelRuntime {
+  static async create() { return new ModelRuntime(); }
+  getProviders() { return [{ id: "openai", name: "OpenAI", auth: { apiKey: { login: true } } }]; }
+  getProviderAuthStatus() { return existsSync(auth()) ? { configured: true, source: "stored" } : { configured: false }; }
+  async login(provider, authType, callbacks) {
+    callbacks.notify({ type: "auth_url", url: "https://example.test/sign-in" });
+    const key = await callbacks.prompt({ type: "secret", message: "API key" });
+    writeFileSync(auth(), JSON.stringify({ [provider]: { type: authType, key } }));
+  }
+  async logout() { rmSync(auth(), { force: true }); }
+}
+"#;
+
+/// Whether process `pid` is gone (or a zombie no more), within ten seconds.
+fn gone(pid: &str) -> bool {
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < until {
+        if gone_now(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+/// The next answer about sign-in helper `id` (`login_message` and
+/// `login_closed` for it, or an `error` naming it), others skipped.
+fn login_reply(connection: &Connection, id: &str) -> Value {
+    loop {
+        let message = plain::first_message(connection, Duration::from_secs(20))
+            .unwrap_or_else(|| panic!("no answer about {id} came"));
+        if message["id"] == id {
+            return message;
+        }
+    }
+}
+
+/// The next message sign-in helper `id` wrote.
+fn helper_wrote(connection: &Connection, id: &str) -> Value {
+    let reply = login_reply(connection, id);
+    assert_eq!(reply["type"], "login_message", "{reply}");
+    reply["message"].clone()
+}
+
+/// A client signs in on the server's machine through the server's own
+/// sign-in helper, which writes that machine's `auth.json` (under the
+/// server's homes): the sign-in page, the prompt and its answer, as the
+/// app's Sign in does here. Closing the helper, or the client leaving,
+/// stops it; one client has at most two open, one per id.
+#[test]
+fn a_client_signs_in_on_the_servers_machine_through_its_helper() {
+    let scratch = Scratch::new("login");
+    let home = scratch.0.join("home");
+    let gentle_pi = scratch.0.join("gp");
+    let pi = gentle_pi.join("node_modules/@earendil-works/pi-coding-agent");
+    std::fs::create_dir_all(pi.join("dist")).unwrap();
+    std::fs::create_dir_all(gentle_pi.join("bin")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(gentle_pi.join("package.json"), r#"{"name":"gentle-pi"}"#).unwrap();
+    std::fs::write(gentle_pi.join("bin/gentle-shell.mjs"), "").unwrap();
+    std::fs::write(
+        pi.join("package.json"),
+        r#"{"name":"@earendil-works/pi-coding-agent","type":"module"}"#,
+    )
+    .unwrap();
+    std::fs::write(pi.join("dist/index.js"), FAKE_PI).unwrap();
+
+    let mut stdio = scratch.command("stdio");
+    stdio
+        .env("HOME", &home)
+        .env("GENTLE_SHELL_BIN", gentle_pi.join("bin/gentle-shell.mjs"));
+    // Where this test runs (an agent's tab) names its own homes.
+    for key in [
+        "PI_CODING_AGENT_DIR",
+        "GENTLE_SHELL_HOME",
+        "GENTLE_SHELL_ARGS",
+        "GENTLE_SHELL_CONFIG",
+        "GENTLE_SHELL_USER_PI_HOME",
+        "GENTLE_PI_CONFIG_HOME",
+    ] {
+        stdio.env_remove(key);
+    }
+    let child = stdio
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let client = Connection::plain(Stream::Child(child), "test".into()).unwrap();
+    let hello = plain::greet(&client, Duration::from_secs(20))
+        .unwrap()
+        .unwrap();
+    assert!(plain::runs_login(&hello), "{hello}");
+
+    client.send(&relay::login_open("s1")).unwrap();
+    assert_eq!(login_reply(&client, "s1"), relay::login_opened("s1"));
+    assert_eq!(helper_wrote(&client, "s1"), json!({"type": "ready"}));
+    let list = relay::login_input("s1", &pi_rpc::LoginRequest::List);
+    client.send(&list).unwrap();
+    let providers = helper_wrote(&client, "s1");
+    assert_eq!(providers["providers"][0]["id"], "openai", "{providers}");
+    assert_eq!(providers["providers"][0]["configured"], false);
+
+    let login = pi_rpc::LoginRequest::Login {
+        provider: "openai".into(),
+        oauth: false,
+    };
+    client.send(&relay::login_input("s1", &login)).unwrap();
+    assert_eq!(
+        helper_wrote(&client, "s1"),
+        json!({"type": "event", "event": {"type": "auth_url", "url": "https://example.test/sign-in"}})
+    );
+    let prompt = helper_wrote(&client, "s1");
+    assert_eq!(prompt["type"], "prompt", "{prompt}");
+    assert_eq!(prompt["prompt"]["type"], "secret");
+    let answer = pi_rpc::LoginRequest::Answer {
+        id: prompt["id"].as_u64().unwrap(),
+        value: "sk-on-the-server".into(),
+    };
+    client.send(&relay::login_input("s1", &answer)).unwrap();
+    assert_eq!(
+        helper_wrote(&client, "s1"),
+        json!({"type": "done", "provider": "openai"})
+    );
+    client.send(&list).unwrap();
+    let providers = helper_wrote(&client, "s1");
+    assert_eq!(providers["providers"][0]["configured"], true, "{providers}");
+    assert_eq!(providers["providers"][0]["source"], "stored");
+    // The server's machine's auth.json: its homes, under its HOME.
+    let agent = home.join(".gentle-shell/agent");
+    let saved = std::fs::read_to_string(agent.join("auth.json")).unwrap();
+    assert!(saved.contains("sk-on-the-server"), "{saved}");
+
+    // One per id, at most two at once.
+    client.send(&relay::login_open("s1")).unwrap();
+    assert_eq!(
+        login_reply(&client, "s1"),
+        json!({"type": "error", "id": "s1", "message": "a sign-in helper by that id is open"})
+    );
+    client.send(&relay::login_open("s2")).unwrap();
+    assert_eq!(login_reply(&client, "s2"), relay::login_opened("s2"));
+    client.send(&relay::login_open("s3")).unwrap();
+    assert_eq!(
+        login_reply(&client, "s3"),
+        json!({"type": "error", "id": "s3",
+            "message": "at most 2 sign-in helpers may be open at once"})
+    );
+
+    // Closing it stops it, and says so.
+    let pids = || std::fs::read_to_string(agent.join("helper.pids")).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while pids().lines().count() < 2 {
+        assert!(std::time::Instant::now() < until, "s2 never started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let first = pids().lines().next().unwrap().to_string();
+    client.send(&relay::login_close("s1")).unwrap();
+    loop {
+        let reply = login_reply(&client, "s1");
+        if reply["type"] == "login_closed" {
+            break;
+        }
+        assert_eq!(reply["type"], "login_message", "{reply}");
+    }
+    assert!(gone(&first), "helper {first} still runs after its close");
+    client.send(&list).unwrap();
+    assert_eq!(
+        login_reply(&client, "s1"),
+        json!({"type": "error", "id": "s1", "message": "there is no such sign-in helper"})
+    );
+
+    // The client leaving stops the one it left open.
+    let second = pids().lines().nth(1).unwrap().to_string();
+    assert!(!gone_now(&second), "s2 runs while its client is here");
+    drop(client);
+    assert!(
+        gone(&second),
+        "helper {second} still runs after its client left"
+    );
+}
+
+/// Whether process `pid` is gone now.
+fn gone_now(pid: &str) -> bool {
+    !Command::new("kill")
+        .args(["-0", pid])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
 /// `exec`, as a client sends it: `argv` in `cwd`, with `extra`'s fields
 /// (`env`, `timeoutMs`) added.
 fn exec(id: &str, cwd: &Path, argv: &[&str], extra: Value) -> Value {
@@ -2706,9 +2911,11 @@ fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
     // not the machine list's role, which a paired device may not read.
     let paired_hello = json!({"type": "hello", "version": 1,
         "server": env!("CARGO_PKG_VERSION"), "closeUndo": true, "exec": true,
-        "engram": true, "files": true, "terminalSessions": true, "os": std::env::consts::OS});
+        "engram": true, "files": true, "login": true, "terminalSessions": true,
+        "os": std::env::consts::OS});
     assert_eq!(hello, paired_hello);
     assert!(plain::runs_exec(&hello));
+    assert!(plain::runs_login(&hello));
     assert!(plain::runs_engram(&hello));
     assert!(plain::runs_files(&hello));
     assert!(plain::supports_terminal_sessions(&hello));

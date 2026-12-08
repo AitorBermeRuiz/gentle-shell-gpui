@@ -3,9 +3,9 @@
 //! (`login-helper.mjs`) that speaks JSONL, and which writes `auth.json` itself.
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::home::{Homes, gentle_pi_root, pi_package};
 use crate::launch::{LaunchSpec, child_path, resolve_node};
+use crate::remote::relay;
 
 const SCRIPT: &str = include_str!("login-helper.mjs");
 
@@ -90,6 +91,53 @@ pub enum AuthEvent {
     Other,
 }
 
+/// One request to the helper, as `login-helper.mjs` reads it.
+#[derive(Clone, PartialEq, Eq)]
+pub enum LoginRequest {
+    /// The providers, answered `providers`.
+    List,
+    /// Sign in to `provider`, with an account (`oauth`) or an API key.
+    Login { provider: String, oauth: bool },
+    /// Remove `provider`'s stored credentials.
+    Logout { provider: String },
+    /// The answer to prompt `id` (an API key, a code, a choice).
+    Answer { id: u64, value: String },
+    /// Prompt `id` goes unanswered: the sign-in it belongs to fails.
+    CancelPrompt { id: u64 },
+    /// Stop the sign-in in progress.
+    Cancel,
+}
+
+impl LoginRequest {
+    /// As the helper reads it, one JSON line.
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::List => json!({"type": "list"}),
+            Self::Login { provider, oauth } => {
+                json!({"type": "login", "provider": provider, "authType": if *oauth { "oauth" } else { "api_key" }})
+            }
+            Self::Logout { provider } => json!({"type": "logout", "provider": provider}),
+            Self::Answer { id, value } => json!({"type": "response", "id": id, "value": value}),
+            Self::CancelPrompt { id } => json!({"type": "cancel_prompt", "id": id}),
+            Self::Cancel => json!({"type": "cancel"}),
+        }
+    }
+}
+
+/// Never an answer's value: it may be an API key or a code.
+impl std::fmt::Debug for LoginRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::List => write!(f, "List"),
+            Self::Login { provider, oauth } => write!(f, "Login({provider}, oauth: {oauth})"),
+            Self::Logout { provider } => write!(f, "Logout({provider})"),
+            Self::Answer { id, .. } => write!(f, "Answer({id})"),
+            Self::CancelPrompt { id } => write!(f, "CancelPrompt({id})"),
+            Self::Cancel => write!(f, "Cancel"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum LoginMessage {
     Ready,
@@ -103,7 +151,12 @@ pub enum LoginMessage {
 }
 
 fn parse(line: &str) -> Option<LoginMessage> {
-    let value: Value = serde_json::from_str(line).ok()?;
+    parse_message(&serde_json::from_str(line).ok()?)
+}
+
+/// One of the helper's messages, as it wrote it (a line of its output, or
+/// one relayed from another machine's helper); `None` for anything else.
+pub fn parse_message(value: &Value) -> Option<LoginMessage> {
     Some(match value["type"].as_str()? {
         "ready" => LoginMessage::Ready,
         "providers" => {
@@ -145,10 +198,55 @@ pub struct LoginHelper {
 }
 
 impl LoginHelper {
+    /// Start the helper for `spec`'s Gentle Shell, on `homes`' `auth.json`:
+    /// its messages, and [`LoginMessage::Exited`] once it ends.
     pub fn spawn(
         spec: &LaunchSpec,
         homes: &Homes,
     ) -> Result<(Self, async_channel::Receiver<LoginMessage>)> {
+        let (helper, stdout) = Self::start(spec, homes)?;
+        let (tx, rx) = async_channel::unbounded();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if let Some(message) = parse(&line)
+                    && tx.send_blocking(message).is_err()
+                {
+                    return;
+                }
+            }
+            let _ = tx.send_blocking(LoginMessage::Exited);
+        });
+        Ok((helper, rx))
+    }
+
+    /// [`Self::spawn`], for a server that relays the helper to another
+    /// machine (`pi_rpc::remote::relay`'s `login_message`): its messages as
+    /// it wrote them, only the ones [`parse_message`] knows, a line longer
+    /// than [`relay::LOGIN_LINE_LIMIT`] skipped. The channel closes once it
+    /// ends.
+    pub fn spawn_relayed(
+        spec: &LaunchSpec,
+        homes: &Homes,
+    ) -> Result<(Self, async_channel::Receiver<Value>)> {
+        let (helper, stdout) = Self::start(spec, homes)?;
+        let (tx, rx) = async_channel::unbounded();
+        std::thread::spawn(move || {
+            read_lines(
+                stdout,
+                relay::LOGIN_LINE_LIMIT,
+                |line| match serde_json::from_slice::<Value>(line) {
+                    Ok(message) if parse_message(&message).is_some() => {
+                        tx.send_blocking(message).is_ok()
+                    }
+                    _ => true,
+                },
+            );
+        });
+        Ok((helper, rx))
+    }
+
+    fn start(spec: &LaunchSpec, homes: &Homes) -> Result<(Self, ChildStdout)> {
         let package = pi_package(spec)?;
         // A Shell without a locatable gentle-pi package keeps the providers it
         // already had: the helper treats the argument as optional.
@@ -180,24 +278,12 @@ impl LoginHelper {
         crate::job::contain(&child);
         let stdin = child.stdin.take().context("helper stdin")?;
         let stdout = child.stdout.take().context("helper stdout")?;
-        let (tx, rx) = async_channel::unbounded();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if let Some(message) = parse(&line)
-                    && tx.send_blocking(message).is_err()
-                {
-                    return;
-                }
-            }
-            let _ = tx.send_blocking(LoginMessage::Exited);
-        });
         Ok((
             Self {
                 stdin: Mutex::new(Some(stdin)),
                 child: Arc::new(Mutex::new(child)),
             },
-            rx,
+            stdout,
         ))
     }
 
@@ -213,23 +299,47 @@ impl LoginHelper {
         Ok(())
     }
 
-    pub fn list(&self) -> Result<()> {
-        self.send(json!({"type": "list"}))
+    /// Send `request` to the helper.
+    pub fn request(&self, request: &LoginRequest) -> Result<()> {
+        self.send(request.to_json())
     }
-    pub fn login(&self, provider: &str, oauth: bool) -> Result<()> {
-        self.send(json!({"type": "login", "provider": provider, "authType": if oauth { "oauth" } else { "api_key" }}))
-    }
-    pub fn logout(&self, provider: &str) -> Result<()> {
-        self.send(json!({"type": "logout", "provider": provider}))
-    }
-    pub fn answer(&self, id: u64, value: &str) -> Result<()> {
-        self.send(json!({"type": "response", "id": id, "value": value}))
-    }
-    pub fn cancel_prompt(&self, id: u64) -> Result<()> {
-        self.send(json!({"type": "cancel_prompt", "id": id}))
-    }
-    pub fn cancel(&self) -> Result<()> {
-        self.send(json!({"type": "cancel"}))
+}
+
+/// Each line of `reader`, without its newline, to `line` until it ends or
+/// `line` says to stop (`false`); one longer than `limit` bytes is skipped
+/// whole, never held.
+fn read_lines(reader: impl Read, limit: usize, mut line: impl FnMut(&[u8]) -> bool) {
+    let mut reader = BufReader::new(reader);
+    let mut buf = Vec::new();
+    // Up to `limit` bytes and the newline after them.
+    let mut next = |buf: &mut Vec<u8>| {
+        buf.clear();
+        (&mut reader)
+            .take(limit as u64 + 1)
+            .read_until(b'\n', buf)
+            .unwrap_or(0)
+    };
+    loop {
+        if next(&mut buf) == 0 {
+            return;
+        }
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+        } else if buf.len() > limit {
+            // Too long: what is left of it goes unread up to its newline.
+            loop {
+                if next(&mut buf) == 0 {
+                    return;
+                }
+                if buf.last() == Some(&b'\n') {
+                    break;
+                }
+            }
+            continue;
+        }
+        if !line(&buf) {
+            return;
+        }
     }
 }
 
@@ -246,6 +356,34 @@ impl Drop for LoginHelper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lines up to the limit come whole, without their newline, the last
+    /// one too; a longer one is skipped whole, and the next comes after it.
+    #[test]
+    fn lines_past_the_limit_are_skipped_whole() {
+        let lines = |text: &str, limit: usize| {
+            let mut seen = Vec::new();
+            read_lines(text.as_bytes(), limit, |line| {
+                seen.push(String::from_utf8_lossy(line).into_owned());
+                true
+            });
+            seen
+        };
+        assert_eq!(lines("ab\ncd\nef", 4), ["ab", "cd", "ef"]);
+        assert_eq!(lines("abcd\nabcde\nxy\n", 4), ["abcd", "xy"]);
+        assert_eq!(
+            lines(&format!("{}\nok\n", "z".repeat(50)), 4),
+            ["ok"],
+            "many reads past the limit"
+        );
+        assert_eq!(lines("abcdefgh", 4), Vec::<String>::new());
+        let mut first = Vec::new();
+        read_lines("a\nb\n".as_bytes(), 4, |line| {
+            first.push(line.to_vec());
+            false
+        });
+        assert_eq!(first, [b"a".to_vec()], "stops when told");
+    }
 
     /// The helper's arguments as the app builds them: the script and the Pi
     /// package as before, and the gentle-pi package only when one is known.

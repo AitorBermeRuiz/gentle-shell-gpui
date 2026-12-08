@@ -5,6 +5,7 @@
 //! `exec` for the machine's owner, [`runs_exec`]), `"engram": true` (it
 //! reads its Engram for the same clients, [`runs_engram`]), `"files": true`
 //! (it lists and reads its files for them, read-only, [`runs_files`]),
+//! `"login": true` (it runs its sign-in helper for them, [`runs_login`]),
 //! `"terminalSessions": true`
 //! (it opens terminals for the same clients, on Linux and macOS,
 //! [`supports_terminal_sessions`]), the system it runs on
@@ -78,6 +79,14 @@ pub fn runs_engram(hello: &Value) -> bool {
 /// so answers `fs_list` and `fs_read` "unknown message type".
 pub fn runs_files(hello: &Value) -> bool {
     hello["files"] == true
+}
+
+/// Whether the server whose `hello` this is signs in to model providers
+/// on its machine for the machine's owner, with its own sign-in helper and
+/// `auth.json` (`"login": true`): one that doesn't say so answers
+/// `login_open` "unknown message type".
+pub fn runs_login(hello: &Value) -> bool {
+    hello["login"] == true
 }
 
 /// Whether the server whose `hello` this is opens terminals for the
@@ -174,6 +183,16 @@ mod tests {
         assert!(!runs_files(&hello));
         hello["files"] = json!(true);
         assert!(runs_files(&hello));
+    }
+
+    #[test]
+    fn only_a_server_that_says_so_signs_in_there() {
+        let mut hello = hello();
+        assert!(!runs_login(&hello), "a server from before login");
+        hello["login"] = json!("yes");
+        assert!(!runs_login(&hello));
+        hello["login"] = json!(true);
+        assert!(runs_login(&hello));
     }
 
     #[test]

@@ -116,6 +116,10 @@ pub struct Machine {
     /// the machine's owner: its tabs' Files show them there, read-only
     /// ([`files_folder`]).
     files: bool,
+    /// Its server said in its `hello` that it signs in to providers there
+    /// for the machine's owner, with its own helper and `auth.json`: its
+    /// tabs' Sign in acts there ([`login_target`]).
+    login: bool,
     /// Runs programs there through its connection, off the UI thread.
     runner: Runner,
     /// When its connection was lost (Unix ms), while it is; `None` while
@@ -386,6 +390,7 @@ impl Machine {
             exec: false,
             engram: false,
             files: false,
+            login: false,
             runner,
             last_seen: None,
             listed: false,
@@ -447,6 +452,36 @@ pub(crate) fn terminal_target(fingerprint: &str, cx: &App) -> Option<(Saved, Opt
         .iter()
         .find(|machine| machine.saved.fingerprint == fingerprint && machine.supports_terminals())
         .map(|machine| (machine.saved.clone(), machines.identity.clone()))
+}
+
+/// Where a tab following a session of the machine whose key is
+/// `fingerprint` signs in: that machine, and this computer's key for a
+/// paired one, when its server signs in there; else why not, by its name
+/// (`name` once it isn't listed): it isn't connected, or its server is
+/// from before signing in there.
+pub(crate) fn login_target(
+    fingerprint: &str,
+    name: &str,
+    cx: &App,
+) -> Result<(Saved, Option<Identity>), String> {
+    let remote = cx.try_global::<Remote>();
+    let machine = remote.and_then(|remote| {
+        remote
+            .machines
+            .list
+            .iter()
+            .find(|machine| machine.saved.fingerprint == fingerprint)
+    });
+    let why = match machine {
+        Some(machine) if machine.state == State::Connected && machine.login => {
+            let identity = remote.and_then(|remote| remote.machines.identity.clone());
+            return Ok((machine.saved.clone(), identity));
+        }
+        Some(machine) if machine.state == State::Connected => "providers.machine.unoffered",
+        _ => "providers.machine.offline",
+    };
+    let name = machine.map_or(name, |machine| machine.saved.name.as_str());
+    Err(language::text(cx, why).replace("{}", name))
 }
 
 /// The machine whose key is `fingerprint`, when its server opens
@@ -650,6 +685,7 @@ fn attached(
     machine.exec = plain::runs_exec(hello);
     machine.engram = plain::runs_engram(hello);
     machine.files = plain::runs_files(hello);
+    machine.login = plain::runs_login(hello);
     machine
         .runner
         .connect(Some((connection.clone(), execs.clone())));
@@ -1294,6 +1330,7 @@ fn unreached(saved: Saved, state: State) -> Machine {
         exec: false,
         engram: false,
         files: false,
+        login: false,
         runner,
         last_seen: None,
         listed: false,
@@ -1516,6 +1553,7 @@ pub(crate) fn serve_machine(
     machine.exec = plain::runs_exec(hello);
     machine.engram = plain::runs_engram(hello);
     machine.files = plain::runs_files(hello);
+    machine.login = plain::runs_login(hello);
     machine.list(sessions);
     cx.global_mut::<Remote>().machines.list.push(machine);
 }
