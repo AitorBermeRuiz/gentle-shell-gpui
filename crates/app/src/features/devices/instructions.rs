@@ -3,8 +3,8 @@
 //! `gentle-open`; with "Agents can use devices" on, simulators and
 //! emulators open in the device panel with `gentle-device` and are driven
 //! with `agent-device`; and app themes go in the app's themes folder. The
-//! point is that the user watches everything inside the app; nothing opens
-//! a separate browser, Simulator or emulator window.
+//! point is that the user can watch the default workflow inside the app;
+//! browser validation can use alternatives when requested or needed.
 
 use std::path::{Path, PathBuf};
 
