@@ -28,6 +28,7 @@
 //! ```
 
 mod bridge;
+mod engram;
 mod exec;
 mod host;
 mod hub;

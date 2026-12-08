@@ -662,6 +662,181 @@ fn large_exec_answers_to_a_slow_reader_keep_the_connection() {
     let _ = child.wait();
 }
 
+/// A stand-in for this machine's Engram on loopback: each request's target
+/// and `Authorization` header are recorded, and it is answered by
+/// [`engram_says`]. Its port, and what it heard.
+fn stand_in_engram() -> (u16, std::sync::mpsc::Receiver<(String, Option<String>)>) {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (heard, hearing) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let first = lines.next().unwrap().unwrap();
+            let target = first.split(' ').nth(1).unwrap_or_default().to_string();
+            let mut auth = None;
+            for line in lines.map_while(Result::ok).take_while(|l| !l.is_empty()) {
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("authorization")
+                {
+                    auth = Some(value.trim().to_string());
+                }
+            }
+            let (status, body) = engram_says(&target);
+            let _ = heard.send((format!("{} {target}", &first[..3]), auth));
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (port, hearing)
+}
+
+/// What the stand-in Engram answers for `target`.
+fn engram_says(target: &str) -> (u16, &'static str) {
+    match target {
+        t if t.starts_with("/project/current") => (200, r#"{"project":"shop"}"#),
+        t if t.starts_with("/observations/recent") => (200, r#"[{"id":1,"title":"one"}]"#),
+        t if t.starts_with("/search") => (200, r#"[{"id":2,"title":"two"}]"#),
+        "/observations/7" => (404, r#"{"error":"observation not found"}"#),
+        _ => (200, "not json"),
+    }
+}
+
+/// The next answer to an Engram read (`engram_result` or `error`).
+fn engram_answer(connection: &Connection) -> Value {
+    loop {
+        let message = plain::first_message(connection, Duration::from_secs(20))
+            .unwrap_or_else(|| panic!("no engram answer came"));
+        if matches!(message["type"].as_str(), Some("engram_result" | "error")) {
+            return message;
+        }
+    }
+}
+
+/// Each of the four reads Memory makes reaches this machine's own Engram
+/// as the app would ask it (`ENGRAM_URL`, `ENGRAM_HTTP_TOKEN`), answered
+/// with Engram's status and JSON body; anything else is refused and never
+/// reaches Engram.
+#[test]
+fn engram_reads_reach_this_machines_engram_and_nothing_else_does() {
+    let scratch = Scratch::new("engram");
+    let (port, heard) = stand_in_engram();
+    let started = scratch
+        .command("start")
+        .env("ENGRAM_URL", format!("http://127.0.0.1:{port}/"))
+        .env("ENGRAM_HTTP_TOKEN", "secret")
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let (client, hello) = scratch.client_greeted();
+    assert!(plain::runs_engram(&hello), "{hello}");
+
+    let shop = json!([{"id": 1, "title": "one"}]);
+    let found = json!([{"id": 2, "title": "two"}]);
+    let reads = [
+        (
+            json!({"kind": "project", "cwd": "/home/me/my app"}),
+            "/project/current?cwd=%2Fhome%2Fme%2Fmy%20app",
+            json!({"status": 200, "body": {"project": "shop"}}),
+        ),
+        (
+            json!({"kind": "recent", "project": "shop", "limit": 61}),
+            "/observations/recent?project=shop&limit=61",
+            json!({"status": 200, "body": shop}),
+        ),
+        (
+            json!({"kind": "recent", "limit": 61}),
+            "/observations/recent?all_projects=true&limit=61",
+            json!({"status": 200, "body": shop}),
+        ),
+        (
+            json!({"kind": "search", "q": "a&b", "project": "shop", "limit": 40}),
+            "/search?q=a%26b&project=shop&limit=40",
+            json!({"status": 200, "body": found}),
+        ),
+        (
+            json!({"kind": "search", "q": "x", "limit": 40}),
+            "/search?q=x&all_projects=true&limit=40",
+            json!({"status": 200, "body": found}),
+        ),
+        (
+            json!({"kind": "observation", "id": 7}),
+            "/observations/7",
+            json!({"status": 404, "body": {"error": "observation not found"}}),
+        ),
+        // An answer that isn't JSON comes without a body.
+        (
+            json!({"kind": "observation", "id": 8}),
+            "/observations/8",
+            json!({"status": 200}),
+        ),
+    ];
+    for (n, (read, target, answer)) in reads.into_iter().enumerate() {
+        let id = format!("m{n}");
+        client
+            .send(&json!({"type": "engram", "id": id, "read": read}))
+            .unwrap();
+        let mut expected = answer;
+        expected["type"] = json!("engram_result");
+        expected["id"] = json!(id);
+        assert_eq!(engram_answer(&client), expected, "{read}");
+        assert_eq!(
+            heard.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (format!("GET {target}"), Some("Bearer secret".to_string()))
+        );
+    }
+
+    // Not one of the four: refused, and Engram never asked.
+    for read in [
+        json!({"kind": "save", "title": "x"}),
+        json!({"kind": "delete", "id": 7}),
+        json!("/observations/7"),
+        json!({"kind": "recent"}),
+        json!({"kind": "recent", "limit": 0}),
+        json!({"kind": "search", "q": "", "limit": 40}),
+        json!({"kind": "observation", "id": -1}),
+        json!({"kind": "project", "cwd": ""}),
+    ] {
+        client
+            .send(&json!({"type": "engram", "id": "bad", "read": read}))
+            .unwrap();
+        let answer = engram_answer(&client);
+        assert_eq!(
+            (&answer["type"], &answer["id"]),
+            (&json!("error"), &json!("bad")),
+            "{read}"
+        );
+    }
+    assert!(heard.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+/// A read while this machine's Engram isn't running says so.
+#[test]
+fn an_engram_read_says_when_engram_is_not_running_here() {
+    let scratch = Scratch::new("engramoff");
+    let started = scratch
+        .command("start")
+        .env("ENGRAM_URL", format!("http://127.0.0.1:{}", free_port()))
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = scratch.client();
+    let read = json!({"type": "engram", "id": "m1",
+        "read": {"kind": "recent", "limit": 5}});
+    client.send(&read).unwrap();
+    assert_eq!(
+        engram_answer(&client),
+        json!({"type": "error", "id": "m1",
+            "message": "Engram is not running on this machine"})
+    );
+}
+
 #[test]
 fn stop_ends_the_server_and_its_sessions() {
     let scratch = Scratch::new("stop");
@@ -1948,9 +2123,10 @@ fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
     // not the machine list's role, which a paired device may not read.
     let paired_hello = json!({"type": "hello", "version": 1,
         "server": env!("CARGO_PKG_VERSION"), "closeUndo": true, "exec": true,
-        "terminalSessions": true, "os": std::env::consts::OS});
+        "engram": true, "terminalSessions": true, "os": std::env::consts::OS});
     assert_eq!(hello, paired_hello);
     assert!(plain::runs_exec(&hello));
+    assert!(plain::runs_engram(&hello));
     assert!(plain::supports_terminal_sessions(&hello));
     assert!(plain::closes_with_undo(&hello));
     // Told the new device, and no longer asked about it, in either order.
@@ -2817,7 +2993,8 @@ fn phone_access_streams_machines_and_sessions_and_drives_them() {
 
 /// Phone access has no way to run a program on the machine: no route of
 /// its own, and an `exec` sent as a session's command or a Desktop request
-/// runs nothing.
+/// runs nothing. Nor to read its Engram (`engram`): no route, no Desktop
+/// method.
 #[test]
 fn phone_access_has_no_way_to_run_a_program() {
     let scratch = Scratch::new("webexec");
@@ -2851,6 +3028,15 @@ fn phone_access_has_no_way_to_run_a_program() {
     assert_eq!(status, 200, "goes to the agent, as any command");
     let body = json!({"machine": "this", "session": session, "method": "exec",
         "params": sent});
+    let (status, _) = http(port, "POST", "/api/desktop", None, Some(&body));
+    assert_eq!(status, 403);
+    let read = json!({"type": "engram", "id": "m1", "read": {"kind": "recent", "limit": 5}});
+    for method in ["GET", "POST"] {
+        let (status, _) = http(port, method, "/api/engram", None, Some(&read));
+        assert_eq!(status, 404, "{method}");
+    }
+    let body = json!({"machine": "this", "session": session, "method": "engram",
+        "params": read});
     let (status, _) = http(port, "POST", "/api/desktop", None, Some(&body));
     assert_eq!(status, 403);
     // The machine's own client still runs one: had one of those run, its

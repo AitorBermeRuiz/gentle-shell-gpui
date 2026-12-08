@@ -25,8 +25,9 @@
 //! caller is, when [`crate::tailnet`]'s policy allows it. A client admitted
 //! as the machine's owner (this machine's programs, SSH, a paired device,
 //! the owner over the tailnet) may also run a program here ([`crate::exec`])
-//! and, on Unix, open a terminal here ([`crate::terminal`]); anyone else is
-//! refused both ([`Via::runs_programs`]). Made host
+//! and, on Unix, open a terminal here ([`crate::terminal`]), and read this
+//! machine's Engram the way the app's Memory does ([`crate::engram`]);
+//! anyone else is refused all three ([`Via::runs_programs`]). Made host
 //! (`make_host`), it keeps the owner's machine list ([`crate::role`]),
 //! keeps those machines connected ([`crate::hub`]) and, switched on
 //! (`--web`, or `web` from this machine), serves the phone on loopback
@@ -154,6 +155,7 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 const NOT_ATTACHED: &str = "this client is not attached to that session";
 const NO_SESSION: &str = "there is no such session";
 const NOT_OWNER_EXEC: &str = "only this machine's owner may run commands on it";
+const NOT_OWNER_ENGRAM: &str = "only this machine's owner may read its memory";
 
 /// How long an agent has to say which conversation file it writes.
 const FILE_DEADLINE: Duration = Duration::from_secs(5);
@@ -298,10 +300,12 @@ pub fn hello(terminals: bool) -> Value {
     hello["server"] = json!(crate::VERSION);
     // `close` with `undo` keeps the agent that long (plain::closes_with_undo).
     hello["closeUndo"] = json!(true);
-    // It runs `exec` for the machine's owner (plain::runs_exec), and when
-    // it has terminals (Unix) opens them for the same clients
+    // It runs `exec` for the machine's owner (plain::runs_exec), reads its
+    // Engram for the same clients (plain::runs_engram), and when it has
+    // terminals (Unix) opens them for them too
     // (plain::supports_terminal_sessions).
     hello["exec"] = json!(true);
+    hello["engram"] = json!(true);
     if terminals {
         hello["terminalSessions"] = json!(true);
     }
@@ -537,7 +541,8 @@ struct Client {
     /// Only one that came in through the local endpoint may choose how an
     /// agent starts; a paired device may not touch the machine list.
     via: Via,
-    /// Held by an exec's answer from waiting for the client to catch up
+    /// Held by an exec's or an Engram read's answer from waiting for the
+    /// client to catch up
     /// until it is sent, so answers go one at a time: however many end
     /// together, at most one large answer is queued beyond [`WINDOW`].
     exec_turn: Arc<Mutex<()>>,
@@ -1577,6 +1582,21 @@ impl Server {
                     Ok(Some(wire::exec_error(&id, NOT_OWNER_EXEC)))
                 }
             }
+            // This machine's memory is its owner's, as running a program
+            // here is; read on a thread of its own, as an exec runs.
+            DeviceMessage::Engram { id, read } => {
+                if !via().is_some_and(Via::runs_programs) {
+                    return Err(NOT_OWNER_ENGRAM.into());
+                }
+                self.answer_apart(number, "engram", move |_| {
+                    match crate::engram::read(&read) {
+                        Ok(answer) => wire::engram_result(&id, &answer),
+                        Err(error) => json!({"type": "error", "id": id, "message": error}),
+                    }
+                })
+                .map(|()| None)
+                .map_err(|error| format!("could not read Engram: {error}"))
+            }
             // Sent on a thread of its own: a slow service holds up nothing
             // else this client asked for.
             DeviceMessage::NotifyTest { channel } => {
@@ -1602,22 +1622,42 @@ impl Server {
     /// `exec_error` now when no thread can run it. It is stopped when the
     /// client's connection closes (it left, or was revoked).
     fn exec(self: &Arc<Self>, number: u64, id: String, exec: wire::Exec) -> Option<Value> {
+        let answer_id = id.clone();
+        let spawned = self.answer_apart(number, "exec", move |connection| {
+            let gone = || connection.incoming().is_closed();
+            match crate::exec::run(&exec, gone) {
+                Ok(output) => wire::exec_result(&answer_id, &output),
+                Err(error) => wire::exec_error(&answer_id, &error),
+            }
+        });
+        match spawned {
+            Ok(()) => None,
+            Err(error) => Some(wire::exec_error(&id, &format!("could not run it: {error}"))),
+        }
+    }
+
+    /// Make client `number`'s answer with `work` on a thread named `name`,
+    /// so its other messages go on meanwhile, and send it once made; why
+    /// not when no thread can make it. Nothing when the client is gone.
+    fn answer_apart(
+        self: &Arc<Self>,
+        number: u64,
+        name: &str,
+        work: impl FnOnce(&Connection) -> Value + Send + 'static,
+    ) -> std::io::Result<()> {
         let client = {
             let mut state = self.state.lock().unwrap();
             state
                 .client(number)
                 .map(|client| (client.connection.clone(), client.exec_turn.clone()))
         };
-        let (connection, turn) = client?;
-        let answer_id = id.clone();
-        let spawned = std::thread::Builder::new()
-            .name("exec".into())
+        let Some((connection, turn)) = client else {
+            return Ok(());
+        };
+        std::thread::Builder::new()
+            .name(name.into())
             .spawn(move || {
-                let gone = || connection.incoming().is_closed();
-                let reply = match crate::exec::run(&exec, gone) {
-                    Ok(output) => wire::exec_result(&answer_id, &output),
-                    Err(error) => wire::exec_error(&answer_id, &error),
-                };
+                let reply = work(&connection);
                 // Its turn, then once the client caught up, as a forwarder
                 // waits: answers ending together never pile up unread
                 // past the connection's bound, which would close it.
@@ -1626,11 +1666,8 @@ impl Server {
                     std::thread::sleep(WAIT_STEP);
                 }
                 let _ = connection.send(&reply);
-            });
-        match spawned {
-            Ok(_) => None,
-            Err(error) => Some(wire::exec_error(&id, &format!("could not run it: {error}"))),
-        }
+            })
+            .map(drop)
     }
 
     /// Write client `number`'s command to attached `session`'s agent, its
@@ -2419,6 +2456,26 @@ mod tests {
             drop(owner);
             task.join().unwrap();
         }
+    }
+
+    /// Reading this machine's Engram is for whoever may run a program here:
+    /// someone let in only by `--tailnet-allow-identified` is refused before
+    /// anything is read. Every client's `hello` says the server reads it.
+    #[cfg(unix)]
+    #[test]
+    fn engram_reads_are_for_whoever_may_run_a_program_here() {
+        let server = test_server("engram-via", None);
+        let (client, hello, task) = join(&server, Via::Tailnet { owner: false });
+        assert_eq!(hello["engram"], true, "{hello}");
+        let read = json!({"type":"engram", "id":"m1", "read":{"kind":"recent", "limit":5}});
+        client.send(&read).unwrap();
+        assert_eq!(
+            plain::first_message(&client, HELLO_DEADLINE).unwrap(),
+            json!({"type":"error", "id":"m1",
+                "message":"only this machine's owner may read its memory"})
+        );
+        drop(client);
+        task.join().unwrap();
     }
 
     /// A Unix server whose terminals couldn't start serves without them:
