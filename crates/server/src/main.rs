@@ -30,6 +30,7 @@
 mod bridge;
 mod engram;
 mod exec;
+mod files;
 mod host;
 mod hub;
 mod local;

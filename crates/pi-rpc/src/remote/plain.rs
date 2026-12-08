@@ -3,7 +3,8 @@
 //! [`PROTOCOL_VERSION`] first; the server's adds its version,
 //! `"closeUndo": true` ([`closes_with_undo`]), `"exec": true` (it runs
 //! `exec` for the machine's owner, [`runs_exec`]), `"engram": true` (it
-//! reads its Engram for the same clients, [`runs_engram`]),
+//! reads its Engram for the same clients, [`runs_engram`]), `"files": true`
+//! (it lists and reads its files for them, read-only, [`runs_files`]),
 //! `"terminalSessions": true`
 //! (it opens terminals for the same clients, on Linux and macOS,
 //! [`supports_terminal_sessions`]), the system it runs on
@@ -70,6 +71,13 @@ pub fn runs_exec(hello: &Value) -> bool {
 /// answers `engram` "unknown message type".
 pub fn runs_engram(hello: &Value) -> bool {
     hello["engram"] == true
+}
+
+/// Whether the server whose `hello` this is lists and reads its machine's
+/// files for the machine's owner (`"files": true`): one that doesn't say
+/// so answers `fs_list` and `fs_read` "unknown message type".
+pub fn runs_files(hello: &Value) -> bool {
+    hello["files"] == true
 }
 
 /// Whether the server whose `hello` this is opens terminals for the
@@ -156,6 +164,16 @@ mod tests {
         assert!(!runs_exec(&hello));
         hello["exec"] = json!(true);
         assert!(runs_exec(&hello));
+    }
+
+    #[test]
+    fn only_a_server_that_says_so_reads_files() {
+        let mut hello = hello();
+        assert!(!runs_files(&hello), "a server from before files");
+        hello["files"] = json!("yes");
+        assert!(!runs_files(&hello));
+        hello["files"] = json!(true);
+        assert!(runs_files(&hello));
     }
 
     #[test]
