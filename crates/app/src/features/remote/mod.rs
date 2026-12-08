@@ -85,6 +85,17 @@ pub struct OpenSession(pub SessionRef);
 #[action(namespace = remote, no_json)]
 pub struct BrowseMachine(pub String);
 
+/// Open a terminal on the machine whose key is `machine` (`name` once it
+/// isn't listed), in `cwd` there, beside the focused pane; or say why it
+/// can't ([`terminal_machine`]).
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = remote, no_json)]
+pub struct OpenTerminal {
+    pub machine: String,
+    pub name: String,
+    pub cwd: String,
+}
+
 /// The color a session status of `tone` is drawn in.
 pub fn status_color(tone: gentle_core::remote_machines::Tone) -> gpui_kit::Hsla {
     use crate::shared::ui;
@@ -115,7 +126,7 @@ pub fn git_only(machine: &str, cx: &App) -> String {
 }
 
 /// Why something of a remote tab's Git can't open on this computer (a
-/// file, a diff, a terminal, an editor, an agent here): it would open here,
+/// file, a diff, an editor, an agent here): it would open here,
 /// and opening `machine`'s files here comes in a later version.
 pub fn opens_later(machine: &str, cx: &App) -> String {
     crate::shared::language::text(cx, "remote.opens_later").replace("{}", machine)

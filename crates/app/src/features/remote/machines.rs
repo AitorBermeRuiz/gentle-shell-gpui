@@ -495,7 +495,7 @@ pub(crate) fn refresh_terminals(fingerprint: &str, cx: &mut App) {
         let (fingerprint, name) = (target.0.fingerprint.clone(), target.0.name.clone());
         let listed = super::terminals::list_terminals(target, unavailable, cx).await;
         if let Err(why) = &listed {
-            eprintln!("gentle-shell-gpui: could not list the terminals of {name}: {why}");
+            eprintln!("gentle-shell-gpui: could not list the terminals of {name}: {why:#}");
         }
         cx.update(|cx| {
             let Some(current) = machine(&fingerprint, cx).filter(|m| {
@@ -509,7 +509,7 @@ pub(crate) fn refresh_terminals(fingerprint: &str, cx: &mut App) {
             match listed {
                 Ok(terminals) => set_terminal_list(&fingerprint, terminals, cx),
                 Err(why) => {
-                    current.terminals_error = Some(why.to_string());
+                    current.terminals_error = Some(format!("{why:#}"));
                     cx.refresh_windows();
                 }
             }

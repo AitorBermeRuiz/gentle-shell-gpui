@@ -28,7 +28,8 @@ const MAX_INPUT: usize = 16 * 1024;
 /// How long a request (open, attach, list, close) waits for the relay's
 /// answer before it fails with why: a relay that stays silent never leaves
 /// a pane waiting for good ("Ending terminal…"). Ending a shell takes the
-/// relay about a second.
+/// relay about a second. An open that fails this way still closes the
+/// shell the relay opens later ([`close_late_shell`]).
 const REPLY: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Deserialize)]
@@ -214,7 +215,8 @@ pub(super) async fn list_terminals(
         &silent,
     )
     .await?;
-    let terminals: Vec<TerminalInfo> = serde_json::from_value(reply["terminals"].clone())?;
+    let terminals: Vec<TerminalInfo> =
+        serde_json::from_value(reply["terminals"].clone()).context("invalid terminal listing")?;
     for terminal in &terminals {
         ensure!(
             valid_id(&terminal.terminal) && terminal.cwd.len() <= MAX_CWD,
@@ -280,7 +282,14 @@ async fn start_on(
             )
         }
     };
-    let reply = request(&connection, message, answer, deadline, silent).await?;
+    connection.send(&message)?;
+    let Ok(reply) = reply(&connection, &message["id"], deadline).await else {
+        if matches!(start, StartTerminal::Open { .. }) {
+            close_late_shell(connection);
+        }
+        bail!("{silent}");
+    };
+    let reply = answered(reply, answer)?;
     let id = reply["terminal"]
         .as_str()
         .filter(|id| valid_id(id))
@@ -304,9 +313,8 @@ fn reply_deadline(cx: &mut gpui_kit::AsyncApp) -> (gpui_kit::Task<()>, String) {
     (cx.background_executor().timer(REPLY), silent)
 }
 
-/// Read through the correlated reply, leaving all subsequent output in the
-/// same queue for the terminal's reader. Unrelated machine records are
-/// ignored. Once `deadline` passes without it, fails with `silent`.
+/// Send `message` and read through the correlated reply. Once `deadline`
+/// passes without it, fails with `silent`.
 async fn request(
     connection: &Connection,
     message: Value,
@@ -314,22 +322,40 @@ async fn request(
     deadline: impl Future<Output = ()>,
     silent: &str,
 ) -> Result<Value> {
-    let incoming = connection.incoming();
     connection.send(&message)?;
+    let Ok(reply) = reply(connection, &message["id"], deadline).await else {
+        bail!("{silent}")
+    };
+    answered(reply, answer)
+}
+
+/// The reply to request `id`, read through and leaving all subsequent
+/// output in the same queue for the terminal's reader; `None` when the
+/// connection ends first. Unrelated machine records are ignored. `Err`
+/// once `deadline` passes without it.
+async fn reply(
+    connection: &Connection,
+    id: &Value,
+    deadline: impl Future<Output = ()>,
+) -> Result<Option<Value>, ()> {
+    let incoming = connection.incoming();
     let correlated = async {
         while let Ok(reply) = incoming.recv().await {
-            if reply["id"] == message["id"] {
+            if reply["id"] == *id {
                 return Some(reply);
             }
         }
         None
     };
-    let reply = smol::future::or(async { Ok(correlated.await) }, async {
+    smol::future::or(async { Ok(correlated.await) }, async {
         deadline.await;
         Err(())
     })
-    .await;
-    let Ok(reply) = reply else { bail!("{silent}") };
+    .await
+}
+
+/// `reply` when it is the `answer` expected; else why not.
+fn answered(reply: Option<Value>, answer: &str) -> Result<Value> {
     let Some(reply) = reply else {
         bail!("the terminal connection ended before the relay replied")
     };
@@ -338,6 +364,34 @@ async fn request(
     }
     ensure!(reply["type"] == answer, "unexpected terminal response");
     Ok(reply)
+}
+
+/// An open that failed at its deadline may still start a shell there,
+/// which no pane would ever show or end (and which counts toward the
+/// relay's limit): keep `connection`, on a thread of its own, until the
+/// relay answers the open, and close the shell it opened. Ends with the
+/// connection, or once that shell is closed or the open refused.
+fn close_late_shell(connection: Connection) {
+    let _ = std::thread::Builder::new()
+        .name("remote-late-shell".into())
+        .spawn(move || {
+            smol::block_on(async {
+                let never = std::future::pending();
+                let Ok(Some(opened)) = reply(&connection, &json!("open"), never).await else {
+                    return;
+                };
+                let Some(id) = opened["terminal"]
+                    .as_str()
+                    .filter(|id| opened["type"] == "terminal_opened" && valid_id(id))
+                else {
+                    return;
+                };
+                let close = json!({"type": "terminal_close", "id": "close", "terminal": id});
+                if connection.send(&close).is_ok() {
+                    let _ = reply(&connection, &close["id"], std::future::pending()).await;
+                }
+            })
+        });
 }
 
 fn valid_id(id: &str) -> bool {
@@ -532,6 +586,41 @@ mod tests {
             },
         ));
         assert_eq!(answered.0.unwrap()["type"], "terminals");
+    }
+
+    /// An open the relay answers only after its deadline never leaves a
+    /// shell running there: the late shell gets a `terminal_close`, and the
+    /// connection ends once it is closed.
+    #[test]
+    fn a_shell_opened_after_its_deadline_is_closed() {
+        let (desktop, relay) = pair();
+        let incoming = relay.incoming();
+        let open = StartTerminal::Open {
+            cwd: "~".into(),
+            rows: 24,
+            cols: 80,
+        };
+        let late = run(start_on(
+            desktop,
+            open,
+            async {
+                smol::Timer::after(Duration::from_millis(50)).await;
+            },
+            "no answer in time",
+        ));
+        assert_eq!(late.err().unwrap().to_string(), "no answer in time");
+        assert_eq!(run(incoming.recv()).unwrap()["type"], "terminal_open");
+        relay
+            .send(&json!({"type":"terminal_opened", "id":"open", "terminal":"late"}))
+            .unwrap();
+        assert_eq!(
+            run(incoming.recv()).unwrap(),
+            json!({"type":"terminal_close", "id":"close", "terminal":"late"})
+        );
+        relay
+            .send(&json!({"type":"terminal_closed", "id":"close", "terminal":"late"}))
+            .unwrap();
+        assert!(run(incoming.recv()).is_err());
     }
 
     #[test]

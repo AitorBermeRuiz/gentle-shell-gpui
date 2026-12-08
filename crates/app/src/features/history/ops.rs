@@ -397,9 +397,9 @@ impl HistoryView {
         .detach();
     }
 
-    /// Say, in a notification, why what would open on this computer (a
-    /// terminal, an agent, a diff, an editor) doesn't for another machine's
-    /// repository; whether it is one.
+    /// Say, in a notification, why what would open on this computer (an
+    /// agent, a diff, an editor) doesn't for another machine's repository;
+    /// whether it is one.
     pub(super) fn say_why_not_here(&self, window: &mut Window, cx: &mut App) -> bool {
         let Some(machine) = self.toplevel.machine() else {
             return false;
@@ -423,9 +423,15 @@ impl HistoryView {
         );
     }
 
+    /// A terminal in the repository's folder, on the machine it is on.
     pub(super) fn open_terminal(&self, window: &mut Window, cx: &mut App) {
-        // A terminal here would open in this computer's folder of that name.
-        if self.say_why_not_here(window, cx) {
+        if let Some(machine) = self.toplevel.machine() {
+            let action = crate::features::remote::OpenTerminal {
+                machine: machine.fingerprint().to_owned(),
+                name: machine.name().to_owned(),
+                cwd: self.toplevel.path().to_string_lossy().into_owned(),
+            };
+            window.dispatch_action(Box::new(action), cx);
             return;
         }
         window.dispatch_action(

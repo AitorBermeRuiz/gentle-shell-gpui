@@ -699,68 +699,101 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        use crate::features::remote::StartTerminal;
         let Some((machine, start)) = self.tab_terminal_start(cx) else {
             return false;
         };
+        let beside = self.focused_pane().filter(|_| beside);
+        self.open_terminal_there(&machine, start, beside, window, cx);
+        true
+    }
+
+    /// A new terminal on the machine whose key is `machine`, in `start`'s
+    /// folder there (`beside` that pane, else a tab of its own), or a
+    /// notification of why it can't open there (`start`'s `Err`).
+    pub(super) fn open_terminal_there(
+        &mut self,
+        machine: &str,
+        start: Result<String, String>,
+        beside: Option<PaneId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::features::remote::StartTerminal;
         match start {
             Ok(cwd) => {
                 let (rows, cols) = crate::features::terminal::INITIAL_GRID;
                 let start = StartTerminal::Open { cwd, rows, cols };
-                let beside = self.focused_pane().filter(|_| beside);
-                self.open_relay_terminal(&machine, start, beside, window, cx);
+                self.open_relay_terminal(machine, start, beside, window, cx);
             }
             Err(why) => window.push_notification(Notification::info(why), cx),
         }
-        true
     }
 
-    /// The machine (its key) the shown tab is on when it is another
-    /// machine's: its focused pane's, else the first of its panes that
-    /// follows a session there or is a terminal there. With where a new
-    /// terminal opens there (`Ok`): that session's or terminal's folder as
-    /// the machine lists it, else the account's home (`~`); or why it can't
-    /// (`Err`). `None` for a tab of this computer.
+    /// The machine (its key) the shown tab's new terminal opens on when it
+    /// is another machine's, with where it opens there (`Ok`): that
+    /// session's or terminal's folder as the machine lists it, else the
+    /// account's home (`~`); or why it can't (`Err`). `None` for this
+    /// computer. The focused pane decides when it is an agent or a terminal
+    /// (of this computer or of another machine); with none of those
+    /// focused, the first of the tab's panes that follows a session on
+    /// another machine or is a terminal there.
     pub(super) fn tab_terminal_start(&self, cx: &App) -> Option<(String, Result<String, String>)> {
-        use crate::features::remote;
         let tab = self.tab()?;
+        match tab
+            .focused()
+            .and_then(|id| self.pane_terminal_start(id, cx))
+        {
+            Some(focused) => focused,
+            None => tab
+                .leaves()
+                .into_iter()
+                .find_map(|id| self.pane_terminal_start(id, cx).flatten()),
+        }
+    }
+
+    /// Where a new terminal beside pane `id` opens: on another machine
+    /// (`Some(Some(..))`, as [`Self::tab_terminal_start`] says), on this
+    /// computer (`Some(None)`, an agent or terminal here), or nothing to
+    /// tell (`None`, any other pane).
+    fn pane_terminal_start(
+        &self,
+        id: PaneId,
+        cx: &App,
+    ) -> Option<Option<(String, Result<String, String>)>> {
+        use crate::features::remote;
+        let pane = self.panes.get(&id)?;
         let home = || "~".to_owned();
-        tab.focused()
-            .into_iter()
-            .chain(tab.leaves())
-            .find_map(|id| {
-                let pane = self.panes.get(&id)?;
-                if let Some(at) = pane
-                    .session
-                    .as_ref()
-                    .and_then(|session| session.read(cx).remote_session())
-                {
-                    let start = remote::terminal_machine(&at.machine, &at.machine_name, cx).map(
-                        |machine| {
-                            machine
-                                .sessions
-                                .iter()
-                                .find(|session| session.id == at.session)
-                                .and_then(|session| session.cwd.clone())
-                                .unwrap_or_else(home)
-                        },
-                    );
-                    return Some((at.machine.clone(), start));
-                }
-                let view = pane.terminal_view()?;
-                let view = view.read(cx);
-                let fingerprint = view.relay_machine()?;
-                let start =
-                    remote::terminal_machine(fingerprint, &view.title(), cx).map(|machine| {
-                        machine
-                            .terminals
-                            .iter()
-                            .flatten()
-                            .find(|info| view.follows_terminal(fingerprint, &info.terminal))
-                            .map_or_else(home, |info| info.cwd.clone())
-                    });
-                Some((fingerprint.to_owned(), start))
-            })
+        if let Some(session) = &pane.session {
+            let Some(at) = session.read(cx).remote_session() else {
+                return Some(None);
+            };
+            let start =
+                remote::terminal_machine(&at.machine, &at.machine_name, cx).map(|machine| {
+                    machine
+                        .sessions
+                        .iter()
+                        .find(|session| session.id == at.session)
+                        .and_then(|session| session.cwd.clone())
+                        .unwrap_or_else(home)
+                });
+            return Some(Some((at.machine.clone(), start)));
+        }
+        let relay = pane.terminal_view();
+        let Some((view, fingerprint)) = relay.as_ref().and_then(|view| {
+            let view = view.read(cx);
+            Some((view, view.relay_machine()?))
+        }) else {
+            return (pane.item.kind == PaneKind::Terminal).then_some(None);
+        };
+        let start = remote::terminal_machine(fingerprint, &view.title(), cx).map(|machine| {
+            machine
+                .terminals
+                .iter()
+                .flatten()
+                .find(|info| view.follows_terminal(fingerprint, &info.terminal))
+                .map_or_else(home, |info| info.cwd.clone())
+        });
+        Some(Some((fingerprint.to_owned(), start)))
     }
 
     pub(super) fn new_pane(

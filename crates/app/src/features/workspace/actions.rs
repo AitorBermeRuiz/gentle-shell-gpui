@@ -657,6 +657,20 @@ impl Workspace {
         self.tile(Some((PaneKind::Terminal, action.cwd.clone())), window, cx);
     }
 
+    /// A terminal beside the focused pane, on another machine in `cwd`
+    /// there, as a remote tab's new terminal opens; or why it can't.
+    pub(super) fn on_open_machine_terminal(
+        &mut self,
+        action: &crate::features::remote::OpenTerminal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let start = crate::features::remote::terminal_machine(&action.machine, &action.name, cx)
+            .map(|_| action.cwd.clone());
+        let beside = self.focused_pane();
+        self.open_terminal_there(&action.machine, start, beside, window, cx);
+    }
+
     pub(super) fn on_close_overlay(
         &mut self,
         _: &CloseOverlay,
