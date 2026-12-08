@@ -1,7 +1,9 @@
 //! A file pane: an editable, syntax-highlighted source buffer that saves with
 //! ⌘S and follows outside writes, or a file's read-only working-tree diff
 //! against HEAD. Markdown files also render: in place of the buffer, or
-//! beside it, live as you type.
+//! beside it, live as you type. Another machine's file (a remote tab's
+//! Files) shows the same way but read-only, read there, following its
+//! writes there.
 
 use crate::shared::button::ActionButton;
 use std::cell::Cell;
@@ -12,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -34,6 +36,7 @@ use crate::features::git::{self, Folder};
 use crate::shared::language;
 use crate::shared::pane::{CloseViewer, ShowInPane};
 use crate::shared::ui;
+use pi_rpc::remote::relay::{FS_READ_LIMIT, FsFile};
 
 actions!(file_view, [Save]);
 
@@ -101,6 +104,19 @@ pub struct FileView {
     /// Long diff lines wrap; `None` follows the mode (Split wraps, so the
     /// new side stays in view) until the header's wrap button picks.
     diff_wrap: Option<bool>,
+    /// Another machine's file, shown read-only ([`Self::machine_file`]);
+    /// `None` for this computer's.
+    remote: Option<Remote>,
+}
+
+/// A file on another machine a pane shows, read there.
+struct Remote {
+    /// The folder there it was opened from (a remote tab's Files root):
+    /// the pane belongs to that machine's folder.
+    root: Folder,
+    /// The file's stamp there when last read.
+    stamp: Option<Stamp>,
+    _poll: Task<()>,
 }
 
 /// What a diff pane runs git for.
@@ -160,6 +176,11 @@ struct Markdown {
     /// Mermaid blocks in the document: with no renderer installed, the
     /// preview offers to download it.
     diagram_blocks: usize,
+    /// Another machine's name, for its file: images and links pointing to
+    /// a file there don't open here, and the preview says so for images.
+    there: Option<SharedString>,
+    /// The document has images (only said for another machine's file).
+    has_images: bool,
     _renderer: Subscription,
     mdx: bool,
     /// The editor scroll top last mirrored into the split preview.
@@ -228,6 +249,7 @@ impl FileView {
             header_width: Rc::default(),
             diff_mode: DiffMode::Unified,
             diff_wrap: None,
+            remote: None,
         };
         // Stat before reading: a write in between shows up as a change.
         let stamp = stamp_of(&this.path);
@@ -236,6 +258,73 @@ impl FileView {
             Err(notice) => this.show_notice(notice, cx),
         }
         this
+    }
+
+    /// Show `path`, a file of `root`, a folder on another machine (a remote
+    /// tab's Files), read there and shown read-only: its text, binary and
+    /// size notices and Markdown as for a file here, following writes there.
+    /// Nothing of it is read from, written to or opened on this computer:
+    /// its path there isn't one here. Editing it is that tab's agent's or a
+    /// terminal's job there.
+    pub fn machine_file(
+        root: Folder,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let rel = path.strip_prefix(root.path()).unwrap_or(&path);
+        let mut this = Self {
+            crumbs: crumbs(&rel.to_string_lossy().replace('\\', "/")),
+            meta: Meta {
+                language: content_language(&path).1,
+                ..Meta::default()
+            },
+            path,
+            diff: false,
+            patch: None,
+            commit: None,
+            body: Body::Loading,
+            edit: None,
+            markdown: None,
+            focus: cx.focus_handle(),
+            header_width: Rc::default(),
+            diff_mode: DiffMode::Unified,
+            diff_wrap: None,
+            remote: Some(Remote {
+                root,
+                stamp: None,
+                _poll: Task::ready(()),
+            }),
+        };
+        this.load_there(false, window, cx);
+        this
+    }
+
+    /// Another machine's file read there off the UI thread, then shown.
+    fn load_there(&mut self, asked: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.remote.as_ref().map(|remote| remote.root.clone()) else {
+            return;
+        };
+        let path = self.path.clone();
+        self.body = Body::Loading;
+        cx.spawn_in(window, async move |this, cx| {
+            let read = cx
+                .background_executor()
+                .spawn(async move { read_there(&root, &path, asked) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let focused = this.focus.contains_focused(window, cx);
+                match read {
+                    Ok((text, size, stamp)) => {
+                        this.show_text(text, size, Some(stamp), asked, window, cx)
+                    }
+                    Err(notice) => this.show_notice(notice, cx),
+                }
+                this.refocus(focused, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The file past its soft size limit: read off the UI thread, then shown.
@@ -337,27 +426,49 @@ impl FileView {
             .default_value(text)
         });
         self.meta.lines = Some(rope_lines(editor.read(cx).text()));
-        self.edit = Some(Editing {
-            saved: editor.read(cx).text().clone(),
-            dirty: stamp.is_none(),
-            stamp,
-            saving: false,
-            just_saved: false,
-            banner: None,
-            _changes: cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.refresh_dirty(cx);
-                    this.schedule_preview(cx);
+        // Another machine's file has no edits to keep: it follows the file
+        // there.
+        let there = self.remote.as_ref().map(|remote| remote.root.clone());
+        match there {
+            Some(root) => {
+                let poll = Self::watch_there(root, path.clone(), asked, window, cx);
+                if let Some(remote) = self.remote.as_mut() {
+                    remote.stamp = stamp;
+                    remote._poll = poll;
                 }
-            }),
-            _poll: Self::watch(path.clone(), asked, window, cx),
-            _flash: Task::ready(()),
-        });
+            }
+            None => {
+                self.edit = Some(Editing {
+                    saved: editor.read(cx).text().clone(),
+                    dirty: stamp.is_none(),
+                    stamp,
+                    saving: false,
+                    just_saved: false,
+                    banner: None,
+                    _changes: cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            this.refresh_dirty(cx);
+                            this.schedule_preview(cx);
+                        }
+                    }),
+                    _poll: Self::watch(path.clone(), asked, window, cx),
+                    _flash: Task::ready(()),
+                });
+            }
+        }
+        let there = self
+            .remote
+            .as_ref()
+            .and_then(|remote| remote.root.machine())
+            .map(|machine| SharedString::from(machine.name().to_string()));
+        let has_images = there.is_some() && has_images(editor.read(cx).text());
         self.markdown = preview.map(|preview| Markdown {
             mode: MdMode::last(),
             preview,
             dir: path.parent().unwrap_or(Path::new("")).into(),
             images: Arc::default(),
+            there,
+            has_images,
             diagrams,
             mdx: path
                 .extension()
@@ -422,13 +533,14 @@ impl FileView {
         Self::patch_view(root, PathBuf::from(path), commit, window, cx)
     }
 
-    /// The repository on another machine a diff reads; `None` for a file or
-    /// a diff of this computer's.
+    /// The folder on another machine a diff reads, or another machine's
+    /// file was opened from; `None` for a file or a diff of this computer's.
     pub fn machine_folder(&self) -> Option<&Folder> {
         self.patch
             .as_ref()
             .map(|patch| &patch.root)
             .filter(|root| root.is_remote())
+            .or(self.remote.as_ref().map(|remote| &remote.root))
     }
 
     fn patch_view(
@@ -445,10 +557,7 @@ impl FileView {
         };
         let rel = abs.strip_prefix(root.path()).unwrap_or(&abs).to_path_buf();
         let rel_text = rel.to_string_lossy().replace('\\', "/");
-        let crumbs = match rel_text.rsplit_once('/') {
-            Some((dir, leaf)) => (format!("{dir}/"), leaf.to_string()),
-            None => (String::new(), rel_text.clone()),
-        };
+        let crumbs = crumbs(&rel_text);
         let short = commit
             .as_ref()
             .map(|(hash, _)| hash.get(..7).unwrap_or(hash).to_string());
@@ -477,6 +586,7 @@ impl FileView {
             header_width: Rc::default(),
             diff_mode: DiffMode::Unified,
             diff_wrap: None,
+            remote: None,
         };
         this.load_diff(false, window, cx);
         this
@@ -519,6 +629,8 @@ impl FileView {
     fn load_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.diff {
             self.load_diff(true, window, cx);
+        } else if self.remote.is_some() {
+            self.load_there(true, window, cx);
         } else {
             self.load_file_anyway(window, cx);
         }
@@ -700,6 +812,84 @@ impl FileView {
         self.schedule_preview(cx);
     }
 
+    /// Check another machine's file for writes there while the window is in
+    /// front, as [`Self::watch`] checks one here: its stamp read there, and
+    /// its text only when it changed. Shown read-only, it simply follows.
+    fn watch_there(
+        root: Folder,
+        path: PathBuf,
+        asked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut checked = Instant::now();
+            loop {
+                cx.background_executor().timer(POLL).await;
+                crate::shared::diagnostics::tick();
+                let Ok(due) = this.update_in(cx, |this, window, cx| {
+                    let every = if this.focus.contains_focused(window, cx) {
+                        POLL
+                    } else {
+                        POLL_UNFOCUSED
+                    };
+                    window.is_window_active() && checked.elapsed() >= every
+                }) else {
+                    break;
+                };
+                if !due {
+                    continue;
+                }
+                checked = Instant::now();
+                let (job_root, job_path) = (root.clone(), path.clone());
+                let stamp = cx
+                    .background_executor()
+                    .spawn(async move { stamp_there(&job_root, &job_path) })
+                    .await;
+                let Ok(changed) = this.update(cx, |this, _| {
+                    stamp.is_some() && this.remote.as_ref().is_some_and(|r| r.stamp != stamp)
+                }) else {
+                    break;
+                };
+                if !changed {
+                    continue;
+                }
+                let (job_root, job_path) = (root.clone(), path.clone());
+                let read = cx
+                    .background_executor()
+                    .spawn(async move { read_there(&job_root, &job_path, asked) })
+                    .await;
+                if this
+                    .update_in(cx, |this, window, cx| this.changed_there(read, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
+    /// Another machine's file changed there: show it as it is now. One that
+    /// can no longer be read or shown as text keeps what was shown.
+    fn changed_there(
+        &mut self,
+        read: Result<(String, u64, Stamp), Notice>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Body::Code(editor), Ok((text, size, stamp))) = (&self.body, read) else {
+            return;
+        };
+        if let Some(remote) = self.remote.as_mut() {
+            remote.stamp = Some(stamp);
+        }
+        self.meta.size = Some(size);
+        replace_buffer(editor, text, window, cx);
+        self.meta.lines = Some(rope_lines(editor.read(cx).text()));
+        self.schedule_preview(cx);
+        cx.notify();
+    }
+
     /// Recompute the dirty flag and line count from the buffer.
     fn refresh_dirty(&mut self, cx: &mut Context<Self>) {
         let (Body::Code(editor), Some(edit)) = (&self.body, self.edit.as_mut()) else {
@@ -824,6 +1014,7 @@ impl FileView {
             md.diagrams
                 .prepare(&text, mermaid::dark(cx), mermaid::ready_cli(cx).as_ref());
         md.diagram_blocks = prepared.blocks;
+        md.has_images = md.there.is_some() && has_images(editor.read(cx).text());
         let list = md.preview.read(cx).list_state().clone();
         md.restore
             .set(Some((list.logical_scroll_top(), list.item_count())));
@@ -928,6 +1119,8 @@ impl FileView {
         let images = md.images.clone();
         let diagrams = md.diagrams.clone();
         let link_dir = md.dir.clone();
+        // Another machine's file: its folder there isn't one here.
+        let here = md.there.is_none();
         // Front matter (title, owner, sources…) shows as a small description
         // list instead of a run-on paragraph.
         let view = TextView::new(&md.preview)
@@ -937,13 +1130,23 @@ impl FileView {
             .selectable(true)
             .stream_fade(false)
             .image_source(move |uri| {
-                diagrams
-                    .image(uri)
-                    .unwrap_or_else(|| image_source(&image_dir, &images, uri))
+                diagrams.image(uri).unwrap_or_else(|| {
+                    if here {
+                        image_source(&image_dir, &images, uri)
+                    } else {
+                        image_there(&images, uri)
+                    }
+                })
             })
             .on_link_click({
                 let (focus, pane) = pane.clone();
-                move |url, _, window, cx| open_link(&link_dir, url, &focus, pane, window, cx)
+                move |url, _, window, cx| {
+                    if here {
+                        open_link(&link_dir, url, &focus, pane, window, cx)
+                    } else if local_target(&link_dir, url).is_none() {
+                        cx.open_url(url.trim())
+                    }
+                }
             });
         let view = if md.mdx { view.markdown_mdx() } else { view };
         div()
@@ -969,6 +1172,18 @@ impl FileView {
                 .size_full(),
             )
             .when_some(diagram_banner(md, cx), |d, banner| d.child(banner))
+            .when_some(md.there.as_ref().filter(|_| md.has_images), |d, machine| {
+                d.child(
+                    div()
+                        .mx_6()
+                        .mt_3()
+                        .text_size(rems(12. / 16.))
+                        .text_color(ui::muted())
+                        .child(
+                            language::text(cx, "files.viewer.remote_images").replace("{}", machine),
+                        ),
+                )
+            })
             .child(view.px_6().py_4())
     }
 
@@ -1055,6 +1270,15 @@ impl FileView {
                 let label = change_label.as_deref().unwrap_or_default();
                 budget.take(chars(&counts) * 7. + chars(label) * 6. + 42.)
             });
+        // Another machine's file says it is read-only, and why.
+        let read_only = self
+            .remote
+            .as_ref()
+            .and_then(|remote| remote.root.machine())
+            .map(|machine| crate::features::remote::read_only(machine.name(), cx));
+        let read_only_label = language::text(cx, "files.viewer.read_only");
+        let show_read_only =
+            read_only.is_some() && !stacked && budget.take(chars(&read_only_label) * 6. + 24.);
         let show_language = !stacked && budget.take(chars(&chip_label) * 6. + 24.);
         let show_facts = !stacked && !facts.is_empty() && budget.take(chars(&facts) * 6.6 + 8.);
         let show_prefix = !stacked && budget.take((chars(&self.crumbs.0) * 6.8).min(90.) + 8.);
@@ -1146,6 +1370,14 @@ impl FileView {
                         .text_size(rems(12. / 16.))
                         .text_color(ui::muted())
                         .child(facts),
+                )
+            })
+            .when_some(read_only.filter(|_| show_read_only), |d, why| {
+                d.child(
+                    ui::chip(read_only_label.clone(), ui::muted())
+                        .id("file-view-read-only")
+                        .flex_none()
+                        .tooltip(move |window, cx| ui::tooltip(why.clone()).build(window, cx)),
                 )
             })
             .when(show_language && !plain_chip, |d| {
@@ -1440,8 +1672,10 @@ impl Render for FileView {
                 .child(Spinner::new().small().color(ui::muted()))
                 .into_any_element(),
             Body::Code(editor) => {
+                let read_only = self.remote.is_some();
                 let code = || {
                     Editor::new(editor)
+                        .readonly(read_only)
                         .appearance(false)
                         .font_family(ui::mono())
                         .text_size(ui::code_rems(12.5))
@@ -1637,18 +1871,28 @@ fn read_text(path: &Path, asked: bool) -> Result<(String, u64), Notice> {
             Detail::Text(path.display().to_string()),
         ));
     }
-    let fit = preview::FILE.fit(meta.len(), asked);
-    if fit != Fit::Load {
-        return Err(Notice::too_large(
+    fits(meta.len(), preview::FILE, asked)?;
+    text_of(std::fs::read(path).map_err(unreadable)?)
+}
+
+/// A file of `len` bytes loads within `limits` (past the soft one only
+/// `asked`), or the notice that takes its place.
+fn fits(len: u64, limits: Limits, asked: bool) -> Result<(), Notice> {
+    match limits.fit(len, asked) {
+        Fit::Load => Ok(()),
+        fit => Err(Notice::too_large(
             "files.viewer.notice.too_large_preview",
             "files.viewer.notice.over_preview_before",
             "files.viewer.notice.over_preview_after",
-            meta.len(),
-            preview::FILE,
+            len,
+            limits,
             fit,
-        ));
+        )),
     }
-    let bytes = std::fs::read(path).map_err(unreadable)?;
+}
+
+/// A file's bytes as text with their size, or the notice for a binary one.
+fn text_of(bytes: Vec<u8>) -> Result<(String, u64), Notice> {
     let size = bytes.len() as u64;
     let binary = || Notice {
         size: Some(size),
@@ -1664,6 +1908,71 @@ fn read_text(path: &Path, asked: bool) -> Result<(String, u64), Notice> {
     String::from_utf8(bytes)
         .map(|t| (t, size))
         .map_err(|_| binary())
+}
+
+/// Another machine's file `path` as text with its size and stamp, read
+/// there through `root`'s machine, or the reason it can't be shown, as
+/// [`read_text`] gives it. It reads at most [`FS_READ_LIMIT`]: past that
+/// nothing loads (no Load anyway). Nothing is read from this computer.
+fn read_there(root: &Folder, path: &Path, asked: bool) -> Result<(String, u64, Stamp), Notice> {
+    let unreadable = |why: String| {
+        Notice::new(
+            IconName::CircleAlert,
+            "files.viewer.notice.unreadable",
+            Detail::Text(why),
+        )
+    };
+    let machine = root
+        .machine()
+        .ok_or_else(|| unreadable(path.display().to_string()))?;
+    let limits = Limits {
+        soft: preview::FILE.soft.min(FS_READ_LIMIT),
+        hard: FS_READ_LIMIT,
+    };
+    let limit = if asked { limits.hard } else { limits.soft };
+    let file = machine.read(path, limit).map_err(unreadable)?;
+    fits(file.len, limits, asked)?;
+    let stamp = stamp_of_there(&file);
+    let (text, size) = text_of(file.data)?;
+    Ok((text, size, stamp))
+}
+
+/// Another machine's file `path`'s stamp there; `None` when it can't be read.
+fn stamp_there(root: &Folder, path: &Path) -> Option<Stamp> {
+    root.machine()?
+        .read(path, 0)
+        .ok()
+        .map(|file| stamp_of_there(&file))
+}
+
+/// What a read there says of the file's metadata.
+fn stamp_of_there(file: &FsFile) -> Stamp {
+    Stamp {
+        modified: file
+            .modified
+            .map(|ms| UNIX_EPOCH + Duration::from_millis(ms)),
+        len: file.len,
+    }
+}
+
+/// Whether Markdown `text` shows images (`![…](…)` or `<img`).
+fn has_images(text: &Rope) -> bool {
+    let text = text.to_string();
+    text.contains("![") || text.contains("<img")
+}
+
+/// The image a preview of another machine's file shows for `uri`: a
+/// `data:` URL's and one on the web as here; a file's, whose path is that
+/// machine's, never one of this computer's: an empty image, which draws
+/// nothing (the preview says why).
+fn image_there(embedded: &EmbeddedImages, uri: &SharedUri) -> ImageSource {
+    if uri.starts_with("data:") {
+        return embedded_image(embedded, uri).unwrap_or_else(|| uri.clone().into());
+    }
+    match local_target(Path::new(""), uri) {
+        Some(_) => ImageSource::Image(Arc::new(Image::from_bytes(ImageFormat::Png, Vec::new()))),
+        None => uri.clone().into(),
+    }
 }
 
 /// A NUL byte in the first 8 KB, as git decides.
@@ -2070,6 +2379,10 @@ fn load_patch(root: &Folder, abs: &Path, rel: &str, asked: bool) -> Result<Strin
                 Detail::Text(rel.to_string()),
             ));
         };
+        // An empty file prints nothing there: it reads as one here does.
+        if patch.is_empty() {
+            return Ok(untracked_patch(rel, ""));
+        }
         patch_fits(patch.len() as u64, asked)?;
         return Ok(patch);
     }
@@ -2109,6 +2422,15 @@ fn unread(why: git::Unread) -> Notice {
             "files.viewer.notice.diff_unreadable",
             Detail::Text(why),
         ),
+    }
+}
+
+/// A path's breadcrumb from its `/`-separated `rel` text: the folders
+/// (muted) and the name (bold).
+fn crumbs(rel: &str) -> (String, String) {
+    match rel.rsplit_once('/') {
+        Some((dir, leaf)) => (format!("{dir}/"), leaf.to_string()),
+        None => (String::new(), rel.to_string()),
     }
 }
 
@@ -2602,6 +2924,204 @@ Binary files a/logo.png and b/logo.png differ
                 assert!(!view.patch.as_ref().unwrap().root.is_remote());
             });
         }
+        let _ = fs::remove_dir_all(dir.path());
+    }
+
+    /// A pane's notice once loaded: its title and detail.
+    fn notice(
+        view: &gpui_kit::Entity<super::FileView>,
+        cx: &mut gpui_kit::VisualTestContext,
+    ) -> Option<(String, String)> {
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| match &view.body {
+            super::Body::Notice { title, detail, .. } => {
+                Some((title.to_string(), detail.to_string()))
+            }
+            _ => None,
+        })
+    }
+
+    /// The text a file pane shows, once loaded.
+    fn text(
+        view: &gpui_kit::Entity<super::FileView>,
+        cx: &mut gpui_kit::VisualTestContext,
+    ) -> Option<String> {
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| match &view.body {
+            super::Body::Code(editor) => Some(editor.read(cx).text().to_string()),
+            _ => None,
+        })
+    }
+
+    /// Another machine's file (a remote tab's Files) shows its text read on
+    /// that machine, read-only: there are no edits to keep and saving
+    /// writes nothing, and a write there is followed. A binary one says so,
+    /// and a Markdown one renders, saying its images there don't show
+    /// here. Nothing of it is read from this computer: its folder there
+    /// isn't one here.
+    #[gpui::test]
+    fn another_machines_file_shows_read_only_from_there(cx: &mut gpui_kit::TestAppContext) {
+        use crate::features::git::{self, Folder};
+        use pi_rpc::remote::relay::FS_READ_LIMIT;
+
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let here = temp_dir("machine-file");
+        fs::create_dir_all(here.join("src")).unwrap();
+        fs::write(here.join("src/main.rs"), "fn main() {}\n").unwrap();
+        fs::write(here.join("blob.bin"), [0u8, 1, 2]).unwrap();
+        fs::write(here.join("notes.md"), "# Notes\n\n![logo](logo.png)\n").unwrap();
+        let there = PathBuf::from(format!(
+            "/gs-viewer-file-nowhere-{}/app",
+            std::process::id()
+        ));
+        assert!(!there.exists());
+        let (machine, heard) = git::tests::machine_at(&there, &here);
+        let root = Folder::on(machine, &there);
+        fn open<'a>(
+            root: &Folder,
+            path: PathBuf,
+            cx: &'a mut gpui_kit::TestAppContext,
+        ) -> (
+            gpui_kit::Entity<super::FileView>,
+            &'a mut gpui_kit::VisualTestContext,
+        ) {
+            let root = root.clone();
+            cx.add_window_view(move |window, cx| {
+                super::FileView::machine_file(root, path, window, cx)
+            })
+        }
+
+        let (view, cx_main) = open(&root, there.join("src/main.rs"), cx);
+        assert_eq!(text(&view, cx_main).as_deref(), Some("fn main() {}\n"));
+        view.read_with(cx_main, |view, _| {
+            assert!(view.edit.is_none(), "no edits to keep");
+            assert!(!view.has_unsaved());
+            assert_eq!(view.machine_folder(), Some(&root));
+            assert_eq!(view.title(), "main.rs");
+            assert_eq!(view.crumbs, ("src/".to_string(), "main.rs".to_string()));
+        });
+        let read = heard.lock().unwrap()[0].clone();
+        assert_eq!(
+            (&read["type"], &read["path"], &read["limit"]),
+            (
+                &serde_json::json!("fs_read"),
+                &serde_json::json!(there.join("src/main.rs").to_string_lossy()),
+                &serde_json::json!(FS_READ_LIMIT)
+            )
+        );
+        cx_main
+            .update(|window, cx| view.update(cx, |view, cx| view.save(&super::Save, window, cx)));
+        cx_main.run_until_parked();
+        assert_eq!(
+            fs::read_to_string(here.join("src/main.rs")).unwrap(),
+            "fn main() {}\n"
+        );
+        // Written there: shown as it is now.
+        fs::write(here.join("src/main.rs"), "fn main() { two() }\n").unwrap();
+        let (main, root_there) = (there.join("src/main.rs"), root.clone());
+        cx_main.update(|window, cx| {
+            let read = super::read_there(&root_there, &main, false);
+            view.update(cx, |view, cx| view.changed_there(read, window, cx))
+        });
+        assert_eq!(
+            text(&view, cx_main).as_deref(),
+            Some("fn main() { two() }\n")
+        );
+
+        let (blob, cx_blob) = open(&root, there.join("blob.bin"), cx);
+        assert_eq!(
+            notice(&blob, cx_blob).map(|n| n.0),
+            Some("Binary file".to_string())
+        );
+
+        let (notes, cx_notes) = open(&root, there.join("notes.md"), cx);
+        assert!(text(&notes, cx_notes).is_some());
+        notes.read_with(cx_notes, |view, _| {
+            let md = view.markdown.as_ref().expect("rendered");
+            assert_eq!(md.there.as_deref(), Some("studio"));
+            assert!(md.has_images);
+        });
+        assert!(!there.exists());
+        let _ = fs::remove_dir_all(&here);
+    }
+
+    /// A file here opens as before: read from this computer's disk,
+    /// editable, with no machine behind it.
+    #[gpui::test]
+    fn a_file_here_never_goes_through_a_machine(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = temp_dir("file-here");
+        let path = dir.join("main.rs");
+        fs::write(&path, "fn main() {}\n").unwrap();
+        let (view, cx) =
+            cx.add_window_view(move |window, cx| super::FileView::open(path, window, cx));
+        assert_eq!(text(&view, cx).as_deref(), Some("fn main() {}\n"));
+        view.read_with(cx, |view, _| {
+            assert!(view.edit.is_some(), "editable");
+            assert!(view.remote.is_none());
+            assert_eq!(view.machine_folder(), None);
+        });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// An empty new file on another machine reads as one here does ("A
+    /// new, empty file."), not as no change; a diff whose output came cut
+    /// says it is too large, and a machine that can't be reached says the
+    /// diff couldn't be read, naming why.
+    #[gpui::test]
+    fn another_machines_diff_says_what_this_computers_would(cx: &mut gpui_kit::TestAppContext) {
+        use crate::features::git::{self, Folder};
+        use pi_rpc::remote::relay::ExecOutput;
+
+        let Some(dir) = git::tests::stat_dirty_repo("viewer-empty") else {
+            return;
+        };
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        fs::write(dir.join("empty.txt"), "").unwrap();
+        let there = PathBuf::from(format!(
+            "/gs-viewer-empty-nowhere-{}/app",
+            std::process::id()
+        ));
+        let (machine, _) = git::tests::machine_at(&there, dir.path());
+        let diff = |root: Folder, cx: &mut gpui_kit::TestAppContext| {
+            let (view, cx) = cx.add_window_view(move |window, cx| {
+                super::FileView::machine_diff(root, "empty.txt".into(), None, window, cx)
+            });
+            notice(&view, cx)
+        };
+        let root = dir.to_path_buf();
+        let (view, cx_here) = cx.add_window_view(move |window, cx| {
+            super::FileView::diff(root.clone(), root.join("empty.txt"), window, cx)
+        });
+        let here = notice(&view, cx_here);
+        assert_eq!(
+            here,
+            Some((
+                "No content changes".to_string(),
+                "A new, empty file.".to_string()
+            ))
+        );
+        assert_eq!(diff(Folder::on(machine, &there), cx), here);
+
+        let cut = git::tests::answering(ExecOutput {
+            code: Some(0),
+            stdout: "diff --git a/empty.txt b/empty.txt\n".into(),
+            stderr: String::new(),
+            truncated: true,
+        });
+        assert_eq!(
+            diff(Folder::on(cut, &there), cx),
+            Some((
+                "Diff too large".to_string(),
+                "The machine sent only part of it, so it isn't shown.".to_string()
+            ))
+        );
+        let (gone, _) = git::tests::played_machine(false);
+        let (title, why) = diff(Folder::on(gone, &there), cx).unwrap();
+        assert_eq!(title, "Couldn't read the diff");
+        assert!(why.starts_with("studio: "), "{why}");
         let _ = fs::remove_dir_all(dir.path());
     }
 }

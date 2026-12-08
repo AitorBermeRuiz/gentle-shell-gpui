@@ -1566,6 +1566,8 @@
   "files.viewer.line_other": "líneas",
   "files.viewer.colors_off": "Los colores de sintaxis se desactivan en contenido de más de",
   "files.viewer.saved": "Guardado",
+  "files.viewer.read_only": "Solo lectura",
+  "files.viewer.remote_images": "Las imágenes guardadas en {} no se muestran aquí; las de la web y las incrustadas sí.",
   "files.viewer.wrap_off": "No cortar las líneas largas (desplazarse en horizontal)",
   "files.viewer.wrap_on": "Cortar las líneas largas",
   "files.viewer.save": "Guardar",
@@ -3584,5 +3586,6 @@
   "remote.opens_later": "Esto se abre en esta computadora, que aún no puede abrir los archivos de {}; abrirlos aquí llegará en una versión posterior.",
   "remote.terminal_unoffered": "El servidor de {} no ofrece terminales, así que esta pestaña no puede abrir una allí.",
   "remote.terminal_offline": "No hay conexión con {}, así que esta pestaña no puede abrir una terminal allí hasta que la haya.",
-  "remote.here_only": "El agente de esta pestaña se ejecuta en {}. Esto lee esta computadora, así que no está disponible para ella; su conversación sí, y su Git está en la barra lateral (cambios, ramas, historial)."
+  "remote.here_only": "El agente de esta pestaña se ejecuta en {}. Esto lee esta computadora, así que no está disponible para ella; su conversación sí, y su Git está en la barra lateral (cambios, ramas, historial).",
+  "remote.files_read_only": "Los archivos de {} son de solo lectura aquí. Edítalos, créalos, renómbralos, muévelos o elimínalos con el agente de esta pestaña o una terminal en {}."
 }

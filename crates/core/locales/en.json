@@ -1566,6 +1566,8 @@
   "files.viewer.line_other": "lines",
   "files.viewer.colors_off": "Syntax colors are off for content over",
   "files.viewer.saved": "Saved",
+  "files.viewer.read_only": "Read-only",
+  "files.viewer.remote_images": "Images saved on {} don't show here; images from the web and embedded ones do.",
   "files.viewer.wrap_off": "Don't wrap long lines (scroll sideways)",
   "files.viewer.wrap_on": "Wrap long lines",
   "files.viewer.save": "Save",
@@ -3584,5 +3586,6 @@
   "remote.opens_later": "This opens on this computer, which can't open {}'s files yet; opening them here comes in a later version.",
   "remote.terminal_unoffered": "{}'s server doesn't offer terminals, so this tab can't open one there.",
   "remote.terminal_offline": "{} isn't connected, so this tab can't open a terminal there until it is.",
-  "remote.here_only": "This tab's agent runs on {}. This reads this computer, so it isn't available for it; its conversation is, and its Git is in the sidebar (Changes, Branches, history)."
+  "remote.here_only": "This tab's agent runs on {}. This reads this computer, so it isn't available for it; its conversation is, and its Git is in the sidebar (Changes, Branches, history).",
+  "remote.files_read_only": "{}'s files are read-only here. Edit, create, rename, move or delete them with this tab's agent or a terminal on {}."
 }

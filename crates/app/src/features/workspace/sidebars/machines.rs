@@ -2771,12 +2771,12 @@ mod tests {
     /// that machine's execs. No path of this computer's keys it, so it never
     /// stands for a file here: it isn't saved (to come back as one), and
     /// splitting it opens nothing. While it is focused, the sidebar's Git
-    /// stays on that machine.
+    /// stays on that machine (one in the list).
     #[gpui_kit::test]
     fn a_remote_diff_opens_as_a_pane_of_that_machines_repository(cx: &mut TestAppContext) {
         use super::super::super::SplitAxis;
         use crate::features::files::FileView;
-        use crate::features::git::{self, Folder};
+        use crate::features::git;
 
         let Some(repo) = git::tests::stat_dirty_repo("remote-diff-pane") else {
             return;
@@ -2791,17 +2791,30 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let (workspace, mut cx) =
             drawn_workspace(cx, Space::new("app".into(), root.clone()), 1280., 1.);
-        cx.update(|window, cx| {
+        let there =
+            std::path::PathBuf::from(format!("/gs-pane-nowhere-{}/app", std::process::id()));
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        let saved = SavedMachine::over_ssh(&SshAddress::parse("me@far").unwrap());
+        let at = SessionRef {
+            machine: saved.fingerprint.clone(),
+            machine_name: saved.name.clone(),
+            session: "far".into(),
+            title: "far".into(),
+        };
+        let (connection, _) = recorded();
+        let (played, heard) = git::tests::connection_at(&there, repo.path());
+        let hello = serde_json::json!({"type": "hello", "version": 1, "exec": true});
+        let folder = cx.update(|window, cx| {
             crate::features::files::init(cx);
+            remote::load(Some(store), Some(dir), false, cx);
+            remote::serve_machine(saved, connection, &hello, vec![listed("far", &there)], cx);
+            remote::run_over(&at.machine, played, cx);
             let tree = gpui_kit::AppContext::new(cx, |cx| {
                 crate::features::files::FileTreeView::new(root.clone(), window, cx)
             });
             workspace.update(cx, |ws, cx| ws.set_sidebar(tree, window, cx));
+            remote::session_folder(&at, cx).unwrap()
         });
-        let there =
-            std::path::PathBuf::from(format!("/gs-pane-nowhere-{}/app", std::process::id()));
-        let (machine, heard) = git::tests::machine_at(&there, repo.path());
-        let folder = Folder::on(machine, &there);
         let before = workspace.read_with(&cx, |ws, _| ws.panes.len());
 
         let open = remote::OpenDiff {
@@ -2859,6 +2872,148 @@ mod tests {
         workspace.read_with(&cx, |ws, _| {
             assert_eq!(ws.panes.len(), before + 1, "split into a pane here");
             assert_eq!(ws.focused_pane(), Some(pane));
+        });
+        let _ = std::fs::remove_dir_all(repo.path());
+    }
+
+    /// A tab following a session of a machine whose server reads its files
+    /// lists that machine's folder in the sidebar's Files, every listing
+    /// asked there, with no reason in its place. A file opened from the
+    /// sidebar (its action dispatched from there) reaches the workspace as
+    /// a read-only pane of that machine's folder, as a change's diff from
+    /// Changes does; while one is focused, Files and Git stay on that
+    /// machine, and once the machine is removed nothing points at it.
+    #[gpui_kit::test]
+    fn a_remote_tabs_files_list_its_machines_folder_and_open_read_only(cx: &mut TestAppContext) {
+        use crate::features::files::FileView;
+        use crate::features::git;
+        use std::path::{Path, PathBuf};
+
+        let Some(repo) = git::tests::stat_dirty_repo("remote-files-pane") else {
+            return;
+        };
+        cx.executor().allow_parking();
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-remote-files-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let root = scratch.0.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let (workspace, mut cx) =
+            drawn_workspace(cx, Space::new("app".into(), root.clone()), 1280., 1.);
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        let there = PathBuf::from(format!("/gs-files-nowhere-{}/app", std::process::id()));
+        let saved = SavedMachine::over_ssh(&SshAddress::parse("me@far").unwrap());
+        let fingerprint = saved.fingerprint.clone();
+        let at = SessionRef {
+            machine: saved.fingerprint.clone(),
+            machine_name: saved.name.clone(),
+            session: "far".into(),
+            title: "far".into(),
+        };
+        let (connection, _) = recorded();
+        let (played, heard) = git::tests::connection_at(&there, repo.path());
+        let hello = serde_json::json!({"type": "hello", "version": 1,
+            "exec": true, "engram": true, "files": true});
+        let tree = cx.update(|window, cx| {
+            crate::features::files::init(cx);
+            remote::load(Some(store), Some(dir), false, cx);
+            remote::serve_machine(saved, connection, &hello, vec![listed("far", &there)], cx);
+            remote::run_over(&fingerprint, played, cx);
+            let tree = gpui_kit::AppContext::new(cx, |cx| {
+                crate::features::files::FileTreeView::new(root.clone(), window, cx)
+            });
+            workspace.update(cx, |ws, cx| {
+                ws.set_sidebar(tree.clone(), window, cx);
+                ws.sidebar_visible = true;
+                ws.on_open_remote_session(&remote::OpenSession(at), window, cx)
+            });
+            let _ = window.draw(cx);
+            tree
+        });
+        cx.run_until_parked();
+        let folder = cx.update(|_, cx| {
+            let tree = tree.read(cx);
+            assert_eq!(tree.unavailable(), None);
+            let folder = tree.files_there().cloned().expect("lists there");
+            assert_eq!(folder.path(), there.as_path());
+            folder
+        });
+        let asked = |kind: &str| -> Vec<serde_json::Value> {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|m| m["type"] == kind)
+                .map(|m| m["path"].clone())
+                .collect()
+        };
+        assert!(
+            asked("fs_list").contains(&serde_json::json!(there.to_string_lossy())),
+            "{:?}",
+            asked("fs_list")
+        );
+
+        // Opened from the sidebar: the action goes up from its Files.
+        let before = workspace.read_with(&cx, |ws, _| ws.panes.len());
+        let open = |cx: &mut gpui_kit::VisualTestContext, action: Box<dyn gpui_kit::Action>| {
+            cx.update(|window, cx| {
+                tree.update(cx, |tree, cx| tree.focus_files(window, cx));
+                window.dispatch_action(action, cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            cx.run_until_parked();
+        };
+        let file = remote::OpenFile {
+            root: folder.clone(),
+            path: there.join("edit.txt"),
+        };
+        open(&mut cx, Box::new(file));
+        let pane = workspace.read_with(&cx, |ws, cx| {
+            assert_eq!(ws.panes.len(), before + 1);
+            let id = ws.focused_pane().unwrap();
+            let pane = &ws.panes[&id];
+            assert_eq!(pane.item.kind, PaneKind::File);
+            assert_eq!(pane.path, None, "keyed by a path of this computer's");
+            let view = pane.item.view.clone().downcast::<FileView>().unwrap();
+            assert_eq!(view.read(cx).machine_folder(), Some(&folder));
+            assert!(!view.read(cx).has_unsaved());
+            assert_eq!(ws.pane_title(id), "edit.txt");
+            assert!(ws.saved_pane(id, cx).is_none(), "saved to reopen here");
+            assert_eq!(ws.focused_remote_files(cx), Some(folder.clone()));
+            assert_eq!(ws.focused_remote_git(cx), Some(Ok(folder.clone())));
+            id
+        });
+        assert!(
+            asked("fs_read").contains(&serde_json::json!(there.join("edit.txt").to_string_lossy()))
+        );
+        assert!(!Path::new(&there).exists());
+
+        // A change's diff, from Changes, reaches the workspace the same way.
+        let diff = remote::OpenDiff {
+            root: folder.clone(),
+            path: "edit.txt".into(),
+            commit: None,
+        };
+        cx.update(|window, cx| tree.update(cx, |tree, cx| tree.focus_changes(window, cx)));
+        cx.update(|window, cx| window.dispatch_action(Box::new(diff), cx));
+        cx.run_until_parked();
+        workspace.read_with(&cx, |ws, cx| {
+            let id = ws.focused_pane().unwrap();
+            assert_eq!(id, pane, "the preview pane shows it instead");
+            assert_eq!(ws.pane_title(id), "edit.txt · diff");
+            assert_eq!(ws.panes[&id].machine_folder(cx), Some(folder.clone()));
+        });
+
+        // The machine removed: its pane no longer keeps anything on it.
+        cx.update(|_, cx| remote::remove_machine(&fingerprint, cx));
+        workspace.read_with(&cx, |ws, cx| {
+            assert_eq!(ws.focused_remote_git(cx), None);
+            assert_eq!(ws.focused_remote_files(cx), None);
         });
         let _ = std::fs::remove_dir_all(repo.path());
     }

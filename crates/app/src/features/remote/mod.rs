@@ -46,15 +46,15 @@ pub use gentle_core::remote_machines::Machine as SavedMachine;
 pub(crate) use machines::set_terminal_list;
 pub use machines::{
     Machine, State as MachineState, add as add_machine, browse, close as close_session,
-    engram_folder, follow, is_server, make_host, open_session, opening as opening_session,
-    remove as remove_machine, rename as rename_machine, serves, session_folder, start_here,
-    this_machine,
+    engram_folder, files_folder, follow, is_server, make_host, offers_files, open_session,
+    opening as opening_session, remove as remove_machine, rename as rename_machine, serves,
+    session_folder, start_here, this_machine,
 };
 pub(crate) use machines::{
     close_detached_terminal, refresh_terminals, terminal_ended, terminal_machine, terminal_target,
 };
 #[cfg(test)]
-pub(crate) use machines::{reconnect, serve_machine};
+pub(crate) use machines::{reconnect, run_over, serve_machine};
 #[cfg(all(test, unix))]
 pub(crate) use machines::{serve_this_machine, set_this_machine};
 pub use runner::Runner;
@@ -110,6 +110,16 @@ pub struct OpenDiff {
     pub commit: Option<(String, Option<String>)>,
 }
 
+/// Show `path`, a file of the folder `root` on another machine (a remote
+/// tab's Files), read there, read-only: no file of this computer's is
+/// read, written or opened for it.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = remote, no_json)]
+pub struct OpenFile {
+    pub root: crate::features::backend::Folder,
+    pub path: std::path::PathBuf,
+}
+
 /// The color a session status of `tone` is drawn in.
 pub fn status_color(tone: gentle_core::remote_machines::Tone) -> gpui_kit::Hsla {
     use crate::shared::ui;
@@ -150,6 +160,14 @@ pub fn git_only(machine: &str, memory: bool, cx: &App) -> String {
 /// and opening `machine`'s files here comes in a later version.
 pub fn opens_later(machine: &str, cx: &App) -> String {
     crate::shared::language::text(cx, "remote.opens_later").replace("{}", machine)
+}
+
+/// Why a file of `machine`'s, shown in a remote tab's Files or a pane,
+/// can't be edited, saved, created, renamed, moved, copied, deleted or
+/// opened in an app here: it is read there and shown read-only, and
+/// changing it is the job of that tab's agent or a terminal there.
+pub fn read_only(machine: &str, cx: &App) -> String {
+    crate::shared::language::text(cx, "remote.files_read_only").replace("{}", machine)
 }
 
 /// Why a screen that reads this computer (a file, the review of changes,

@@ -1,6 +1,8 @@
 //! The project sidebar: the lazily loaded file tree (Tern-style context menu,
 //! inline create and rename, keyboard navigation), the working-tree changes
-//! and the branches, switched with icon tabs.
+//! and the branches, switched with icon tabs. While the focused tab works on
+//! another machine whose server reads its files, the tree lists that
+//! machine's folder there, read-only ([`FileTreeView::follow_files`]).
 
 use crate::shared::button::ActionButton;
 use std::collections::{HashMap, HashSet};
@@ -251,8 +253,32 @@ pub struct FileTreeView {
     /// The window's workspace: another machine's Git pane opens docked
     /// through it.
     workspace: Option<WeakEntity<crate::features::workspace::Workspace>>,
+    /// The folder on another machine Files lists, read-only, while the
+    /// focused tab works there and its server reads files
+    /// ([`Self::follow_files`]): `root` and the listings are that folder's
+    /// then, and this computer's tree waits in `parked`.
+    there: Option<Folder>,
+    /// This computer's tree while Files lists another machine's.
+    parked: Option<Parked>,
+    /// Why the machine's folder couldn't be listed, until it can.
+    unlisted: Option<String>,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What the tree lists and where it stands in it: this computer's, kept
+/// aside while Files lists another machine's folder.
+#[derive(Default)]
+struct Parked {
+    root: PathBuf,
+    name: SharedString,
+    children: HashMap<PathBuf, Vec<Entry>>,
+    expanded: HashSet<PathBuf>,
+    selected: Option<PathBuf>,
+    rows: Rc<Vec<Row>>,
+    clipboard: Option<(PathBuf, ClipMode)>,
+    changed: HashMap<PathBuf, char>,
+    dirty_dirs: HashSet<PathBuf>,
 }
 
 impl EventEmitter<FileTreeEvent> for FileTreeView {}
@@ -334,6 +360,9 @@ impl FileTreeView {
             unavailable: None,
             remote: None,
             workspace: None,
+            there: None,
+            parked: None,
+            unlisted: None,
             _poll: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -350,13 +379,17 @@ impl FileTreeView {
         this._poll = cx.spawn_in(window, async move |this, cx| {
             loop {
                 // The status decorates the Files tab: only while it is shown
-                // and the window is in front.
-                let Ok(due) = this.update_in(cx, |this, window, _| {
-                    (this.visible
-                        && this.tab == Tab::Files
-                        && this.remote.is_none()
-                        && window.is_window_active())
-                    .then(|| this.git_job())
+                // and the window is in front. Another machine's folder has
+                // no status here: its listings are read again instead.
+                let Ok(due) = this.update_in(cx, |this, window, cx| {
+                    let shown = this.visible && this.tab == Tab::Files && window.is_window_active();
+                    if this.there.is_some() {
+                        if shown {
+                            this.reload_listings(cx);
+                        }
+                        return None;
+                    }
+                    (shown && this.remote.is_none()).then(|| this.git_job())
                 }) else {
                     break;
                 };
@@ -428,6 +461,86 @@ impl FileTreeView {
         }
     }
 
+    /// List `folder`, on another machine, in Files, read-only, while the
+    /// focused tab works there; `None` lists this computer's tree again, as
+    /// it was left. Each machine folder starts closed.
+    pub fn follow_files(&mut self, folder: Option<Folder>, cx: &mut Context<Self>) {
+        if self.there == folder {
+            return;
+        }
+        self.editing = None;
+        let mut listing = match self.parked.take() {
+            // Back from another machine: this computer's tree as it was.
+            Some(parked) if folder.is_none() => parked,
+            // Leaving this computer's tree: kept to come back to.
+            Some(parked) => {
+                self.parked = Some(parked);
+                Parked::default()
+            }
+            None => Parked::default(),
+        };
+        if let Some(there) = &folder {
+            listing.root = there.to_path_buf();
+            listing.name = file_name(there.path()).into();
+        }
+        std::mem::swap(&mut self.root, &mut listing.root);
+        std::mem::swap(&mut self.name, &mut listing.name);
+        std::mem::swap(&mut self.children, &mut listing.children);
+        std::mem::swap(&mut self.expanded, &mut listing.expanded);
+        std::mem::swap(&mut self.selected, &mut listing.selected);
+        std::mem::swap(&mut self.rows, &mut listing.rows);
+        std::mem::swap(&mut self.clipboard, &mut listing.clipboard);
+        std::mem::swap(&mut self.changed, &mut listing.changed);
+        std::mem::swap(&mut self.dirty_dirs, &mut listing.dirty_dirs);
+        if self.there.is_none() {
+            self.parked = Some(listing);
+        }
+        self.there = folder;
+        self.unlisted = None;
+        self.reload_listings(cx);
+        cx.notify();
+    }
+
+    /// The folder on another machine Files lists, while it does.
+    #[cfg(test)]
+    pub fn files_there(&self) -> Option<&Folder> {
+        self.there.as_ref()
+    }
+
+    /// This computer's root folder, also while Files lists another
+    /// machine's.
+    fn local_root(&self) -> &Path {
+        self.parked
+            .as_ref()
+            .map_or(&self.root, |parked| &parked.root)
+    }
+
+    /// Another machine's files aren't changed or opened in an app from
+    /// here: says why, and whether that is so.
+    fn read_only(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(machine) = self.there.as_ref().and_then(Folder::machine) else {
+            return false;
+        };
+        let why = crate::features::remote::read_only(machine.name(), cx);
+        window.push_notification(Notification::info(why), cx);
+        true
+    }
+
+    /// Show the file at `path`: in the tab's preview pane, read on its
+    /// machine when Files lists another machine's folder.
+    fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.there {
+            Some(root) => {
+                let open = crate::features::remote::OpenFile {
+                    root: root.clone(),
+                    path,
+                };
+                window.dispatch_action(Box::new(open), cx);
+            }
+            None => cx.emit(FileTreeEvent::Open(path)),
+        }
+    }
+
     /// Point Changes and Branches at `folder`, on another machine, where the
     /// focused tab works; `None` when it works here again (the next
     /// [`Self::follow_cwd`] points them back).
@@ -467,7 +580,7 @@ impl FileTreeView {
     /// repository, so they never stay on another machine's repository shown
     /// before. A newer folder replaces one still resolving.
     pub fn follow_cwd(&mut self, cwd: PathBuf, cx: &mut Context<Self>) {
-        let root = self.root.clone();
+        let root = self.local_root().to_path_buf();
         let known = self
             .git
             .as_ref()
@@ -622,6 +735,10 @@ impl FileTreeView {
     }
 
     fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        // Another machine's folder has no status here.
+        if self.there.is_some() {
+            return;
+        }
         let job = self.git_job();
         cx.spawn(async move |this, cx| {
             let state = cx.background_executor().spawn(job).await;
@@ -647,17 +764,54 @@ impl FileTreeView {
         }
     }
 
+    /// List `dir` off the UI thread: here, or on the machine whose folder
+    /// Files lists, through its server.
     fn load_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         let show_ignored = self.show_ignored;
+        let there = self.there.clone();
         cx.spawn(async move |this, cx| {
             let listed = dir.clone();
+            let source = there.clone();
             let entries = cx
                 .background_executor()
-                .spawn(async move { list_dir(&listed, show_ignored) })
+                .spawn(async move {
+                    match source.as_ref().and_then(Folder::machine) {
+                        Some(machine) => machine.list(&listed, show_ignored).map(|entries| {
+                            entries
+                                .into_iter()
+                                .map(|e| Entry {
+                                    path: listed.join(&e.name),
+                                    name: e.name,
+                                    is_dir: e.is_dir,
+                                    hidden: e.hidden,
+                                    ignored: e.ignored,
+                                })
+                                .collect()
+                        }),
+                        None => Ok(list_dir(&listed, show_ignored)),
+                    }
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                // A listing from before the ignored toggle flipped is stale.
-                if this.show_ignored == show_ignored && this.children.get(&dir) != Some(&entries) {
+                // A listing from before the ignored toggle flipped, or of the
+                // other tree, is stale.
+                if this.show_ignored != show_ignored || this.there != there {
+                    return;
+                }
+                let entries = match entries {
+                    Ok(entries) => entries,
+                    Err(why) => {
+                        if dir == this.root {
+                            this.unlisted = Some(why);
+                            cx.notify();
+                        }
+                        return;
+                    }
+                };
+                if dir == this.root && this.unlisted.take().is_some() {
+                    cx.notify();
+                }
+                if this.children.get(&dir) != Some(&entries) {
                     this.children.insert(dir, entries);
                     this.rebuild_rows();
                     cx.notify();
@@ -726,7 +880,9 @@ impl FileTreeView {
     }
 
     fn apply_git(&mut self, state: Option<GitState>, cx: &mut Context<Self>) {
-        if self.git.as_ref() == Some(&state) {
+        // This computer's status, read before Files moved to another
+        // machine's folder, marks none of its entries.
+        if self.git.as_ref() == Some(&state) || self.there.is_some() {
             return;
         }
         let paths_changed = self.git.as_ref().and_then(|g| g.as_ref()).map(|g| paths(g))
@@ -915,7 +1071,7 @@ impl FileTreeView {
         self.focus.focus(window, cx);
         match click_outcome(entry.is_dir, clicks) {
             ClickOutcome::Toggle => self.toggle_dir(&entry.path, cx),
-            ClickOutcome::Open => cx.emit(FileTreeEvent::Open(entry.path.clone())),
+            ClickOutcome::Open => self.open_file(entry.path.clone(), window, cx),
             ClickOutcome::Nothing => {}
         }
         cx.notify();
@@ -923,32 +1079,43 @@ impl FileTreeView {
 
     // ── Actions ───────────────────────────────────────────────────────────
 
-    fn open(&mut self, _: &Open, _: &mut Window, cx: &mut Context<Self>) {
+    fn open(&mut self, _: &Open, window: &mut Window, cx: &mut Context<Self>) {
         match self.target_entry() {
             Some((path, true)) => self.toggle_dir(&path, cx),
-            Some((path, false)) => cx.emit(FileTreeEvent::Open(path)),
+            Some((path, false)) => self.open_file(path, window, cx),
             None => {}
         }
     }
 
-    fn open_to_side(&mut self, _: &OpenToSide, _: &mut Window, cx: &mut Context<Self>) {
+    /// Another machine's file opens once, in the preview pane: its pane is
+    /// no file here to split or keep in a tab of its own.
+    fn open_to_side(&mut self, _: &OpenToSide, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((path, false)) = self.target_entry() {
-            cx.emit(FileTreeEvent::OpenToSide(path));
+            match self.there {
+                Some(_) => self.open_file(path, window, cx),
+                None => cx.emit(FileTreeEvent::OpenToSide(path)),
+            }
         }
     }
 
-    fn open_in_new_tab(&mut self, _: &OpenInNewTab, _: &mut Window, cx: &mut Context<Self>) {
+    fn open_in_new_tab(&mut self, _: &OpenInNewTab, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((path, false)) = self.target_entry() {
-            cx.emit(FileTreeEvent::OpenInNewTab(path));
+            match self.there {
+                Some(_) => self.open_file(path, window, cx),
+                None => cx.emit(FileTreeEvent::OpenInNewTab(path)),
+            }
         }
     }
 
     fn open_with_default_app(
         &mut self,
         _: &OpenWithDefaultApp,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only(window, cx) {
+            return;
+        }
         let (path, _) = self.target();
         cx.open_with_system(&path);
     }
@@ -974,7 +1141,10 @@ impl FileTreeView {
         )));
     }
 
-    fn reveal(&mut self, _: &RevealInFinder, _: &mut Window, cx: &mut Context<Self>) {
+    fn reveal(&mut self, _: &RevealInFinder, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only(window, cx) {
+            return;
+        }
         let (path, _) = self.target();
         cx.reveal_path(&path);
     }
@@ -988,6 +1158,9 @@ impl FileTreeView {
     }
 
     fn rename(&mut self, _: &Rename, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only(window, cx) {
+            return;
+        }
         let Some((path, is_dir)) = self.target_entry() else {
             return;
         };
@@ -1009,6 +1182,9 @@ impl FileTreeView {
     }
 
     fn duplicate(&mut self, _: &Duplicate, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only(window, cx) {
+            return;
+        }
         let Some((path, is_dir)) = self.target_entry() else {
             return;
         };
@@ -1031,14 +1207,20 @@ impl FileTreeView {
         );
     }
 
-    fn cut(&mut self, _: &CutEntry, _: &mut Window, cx: &mut Context<Self>) {
+    fn cut(&mut self, _: &CutEntry, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only(window, cx) {
+            return;
+        }
         if let Some((path, _)) = self.target_entry() {
             self.clipboard = Some((path, ClipMode::Cut));
             cx.notify();
         }
     }
 
-    fn copy(&mut self, _: &CopyEntry, _: &mut Window, cx: &mut Context<Self>) {
+    fn copy(&mut self, _: &CopyEntry, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only(window, cx) {
+            return;
+        }
         if let Some((path, _)) = self.target_entry() {
             self.clipboard = Some((path, ClipMode::Copy));
             cx.notify();
@@ -1046,6 +1228,9 @@ impl FileTreeView {
     }
 
     fn paste(&mut self, _: &PasteEntry, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only(window, cx) {
+            return;
+        }
         let Some((source, mode)) = self.clipboard.clone() else {
             return;
         };
@@ -1099,6 +1284,9 @@ impl FileTreeView {
     }
 
     fn move_to_trash(&mut self, _: &MoveToTrash, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only(window, cx) {
+            return;
+        }
         let Some((path, _)) = self.target_entry() else {
             return;
         };
@@ -1211,6 +1399,9 @@ impl FileTreeView {
     /// A name field for a new file or folder, in the selected folder (or the
     /// selected file's).
     fn start_new(&mut self, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only(window, cx) {
+            return;
+        }
         let (target, target_is_dir) = self.target();
         let dir = if target_is_dir {
             target
@@ -1497,11 +1688,14 @@ impl FileTreeView {
             .cursor_pointer()
             // Dragged onto an agent tab, the row attaches there, as a path
             // dropped from Finder does (S12). A click that doesn't travel
-            // still opens or toggles it.
-            .on_drag(
-                FileDrag::new(entry.path.clone(), entry.name.clone(), entry.is_dir),
-                |drag, _, _, cx| cx.new(|_| drag.clone()),
-            )
+            // still opens or toggles it. Another machine's isn't a file here
+            // to attach.
+            .when(self.there.is_none(), |d| {
+                d.on_drag(
+                    FileDrag::new(entry.path.clone(), entry.name.clone(), entry.is_dir),
+                    |drag, _, _, cx| cx.new(|_| drag.clone()),
+                )
+            })
             // Bubbles before the context menu opens, so it acts on this row.
             .on_mouse_down(
                 MouseButton::Right,
@@ -1537,7 +1731,9 @@ impl FileTreeView {
 
     fn render_files(&self, cx: &mut Context<Self>) -> AnyElement {
         let body = if self.rows.is_empty() {
-            let text = if self.children.contains_key(&self.root) {
+            let text = if let Some(why) = &self.unlisted {
+                why.clone()
+            } else if self.children.contains_key(&self.root) {
                 language::text(cx, "files.tree.empty")
             } else {
                 language::text(cx, "files.tree.loading")
@@ -1633,6 +1829,9 @@ impl FileTreeView {
         let menu = menu
             .action_context(self.focus.clone())
             .min_w(rems(250. / 16.).to_pixels(rem_size));
+        if let Some(machine) = self.there.as_ref().and_then(Folder::machine) {
+            return self.read_only_menu(menu, is_dir, machine.name(), cx);
+        }
         let menu = if is_dir {
             menu.item(item(
                 "files.tree.menu_new_file",
@@ -1729,6 +1928,44 @@ impl FileTreeView {
         }
     }
 
+    /// [`Self::context_menu`] for another machine's folder: opening a file
+    /// (read there) and its paths; what would change it or open it in an
+    /// app here is left out, and the last line says why.
+    fn read_only_menu(&self, menu: PopupMenu, is_dir: bool, machine: &str, cx: &App) -> PopupMenu {
+        let item = |key: &'static str, icon: IconName, action: Box<dyn Action>| {
+            PopupMenuItem::new(language::text(cx, key))
+                .icon(Icon::new(icon))
+                .action(action)
+        };
+        let menu = if is_dir {
+            menu
+        } else {
+            menu.item(item("files.tree.menu_open", IconName::File, Box::new(Open)))
+                .separator()
+        };
+        menu.item(item(
+            "files.tree.menu_insert_path",
+            IconName::Terminal,
+            Box::new(InsertPath),
+        ))
+        .item(item(
+            "files.tree.menu_copy_path",
+            IconName::Copy,
+            Box::new(CopyPath),
+        ))
+        .item(item(
+            "files.tree.menu_copy_rel_path",
+            IconName::Copy,
+            Box::new(CopyRelativePath),
+        ))
+        .separator()
+        .item(
+            PopupMenuItem::new(crate::features::remote::read_only(machine, cx))
+                .icon(Icon::new(IconName::Lock))
+                .disabled(true),
+        )
+    }
+
     /// The ⋯ menu: view options for the whole tree.
     fn more_menu(
         &self,
@@ -1755,7 +1992,16 @@ impl FileTreeView {
                 PopupMenuItem::new(language::text(cx, "files.tree.collapse_all"))
                     .icon(Icon::new(IconName::ChevronsDownUp))
                     .on_click(act(Self::collapse_all)),
-            )
+            );
+        // Another machine's folder isn't one here to show or open in an app.
+        if self.there.is_some() {
+            return menu.separator().item(
+                PopupMenuItem::new(language::text(cx, "files.tree.show_ignored"))
+                    .checked(self.show_ignored)
+                    .on_click(act(Self::toggle_ignored)),
+            );
+        }
+        let menu = menu
             .item(
                 PopupMenuItem::new(language::text(cx, reveal_key()))
                     .icon(Icon::new(IconName::FolderInput))
@@ -1877,7 +2123,7 @@ impl Render for FileTreeView {
                     })
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(FileTreeEvent::ChooseFolder))),
             )
-            .when(local_files, |d| {
+            .when(local_files && self.there.is_none(), |d| {
                 d.child(
                     Self::header_button(
                         "file-tree-new-file",
@@ -1894,7 +2140,9 @@ impl Render for FileTreeView {
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.start_new(true, window, cx))),
                 )
-                .child(
+            })
+            .when(local_files, |d| {
+                d.child(
                     Self::header_button(
                         "file-tree-more",
                         IconName::Ellipsis,
@@ -1950,7 +2198,7 @@ impl Render for FileTreeView {
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
                         let repo = this.git.as_ref().and_then(|git| git.as_ref()).map_or_else(
-                            || Folder::here(&this.root),
+                            || Folder::here(this.local_root()),
                             |state| state.toplevel.clone(),
                         );
                         // Another machine's, while the focused tab works there.
@@ -1959,8 +2207,9 @@ impl Render for FileTreeView {
                     })),
                 )
             });
-        // Finding a file, under the tabs while the tree shows.
-        let search = local_files.then(|| {
+        // Finding a file, under the tabs while the tree shows (this
+        // computer's: the finder searches here).
+        let search = (local_files && self.there.is_none()).then(|| {
             h_flex().flex_none().px_2().pb_1p5().child(
                 ui::field()
                     .id("file-tree-search")
@@ -2467,5 +2716,190 @@ mod drag_tests {
             "a click on the row still opens the file"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+
+    use super::{
+        CopyEntry, CutEntry, Duplicate, FileTreeEvent, FileTreeView, Item, MoveToTrash, NewFile,
+        OpenWithDefaultApp, PasteEntry, Rename, RevealInFinder,
+    };
+    use crate::features::git::{self, Folder};
+    use crate::features::remote::OpenFile;
+
+    /// A fresh scratch folder named after `tag`.
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "gs-tree-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The paths the tree shows, in order.
+    fn rows(tree: &Entity<FileTreeView>, cx: &mut VisualTestContext) -> Vec<PathBuf> {
+        cx.run_until_parked();
+        tree.read_with(cx, |tree, _| {
+            tree.rows
+                .iter()
+                .filter_map(|row| match &row.item {
+                    Item::Entry(entry) => Some(entry.path.clone()),
+                    Item::Draft { .. } => None,
+                })
+                .collect()
+        })
+    }
+
+    /// Everything under `dir`, relative, sorted: what changed here.
+    fn contents(dir: &Path) -> Vec<PathBuf> {
+        let mut all: Vec<PathBuf> = ignore::WalkBuilder::new(dir)
+            .hidden(false)
+            .ignore(false)
+            .git_ignore(false)
+            .build()
+            .filter_map(Result::ok)
+            .map(|e| e.path().strip_prefix(dir).unwrap().to_path_buf())
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// A remote tab's Files lists its machine's folder there, as the app's
+    /// tree lists one here (`.gitignore` honored), every listing asked of
+    /// that machine; a file opens read on that machine, never as one of
+    /// this computer's. What would change a file, or open it in an app
+    /// here, says why it doesn't and changes nothing. Back on this
+    /// computer, the tree is this computer's again, listed here.
+    #[gpui::test]
+    fn another_machines_folder_lists_there_and_changes_nothing(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (here, local) = (scratch("there"), scratch("here"));
+        std::fs::write(here.join(".gitignore"), "*.log\n").unwrap();
+        std::fs::create_dir_all(here.join("src")).unwrap();
+        for file in ["main.rs", "debug.log", "src/lib.rs"] {
+            std::fs::write(here.join(file), "x").unwrap();
+        }
+        std::fs::write(local.join("local.txt"), "x").unwrap();
+        let there = PathBuf::from(format!("/gs-tree-nowhere-{}/app", std::process::id()));
+        assert!(!there.exists());
+        let (machine, heard) = git::tests::machine_at(&there, &here);
+        let folder = Folder::on(machine, &there);
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(super::ShowIgnored {
+                value: false,
+                path: None,
+            });
+        });
+        let asked: Rc<RefCell<Vec<OpenFile>>> = Rc::default();
+        let seen = asked.clone();
+        cx.update(|cx| {
+            cx.on_action(move |open: &OpenFile, _| seen.borrow_mut().push(open.clone()));
+        });
+        let root = local.clone();
+        let (window, tree) = cx
+            .update(|cx| {
+                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                    gpui_kit::AppContext::new(cx, |cx| FileTreeView::new(root, window, cx))
+                })
+            })
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        let events: Rc<RefCell<Vec<FileTreeEvent>>> = Rc::default();
+        let heard_events = events.clone();
+        let _events = cx.update(|_, cx| {
+            cx.subscribe(&tree, move |_, event: &FileTreeEvent, _| {
+                heard_events.borrow_mut().push(event.clone())
+            })
+        });
+        assert_eq!(rows(&tree, cx), vec![local.join("local.txt")]);
+
+        tree.update(cx, |tree, cx| tree.follow_files(Some(folder.clone()), cx));
+        let listed: Vec<PathBuf> = pi_rpc::remote::relay::listing::list_dir(&here, false)
+            .into_iter()
+            .map(|entry| there.join(entry.name))
+            .collect();
+        assert_eq!(rows(&tree, cx), listed);
+        assert!(listed.contains(&there.join("main.rs")));
+        assert!(!listed.contains(&there.join("debug.log")), "ignored there");
+        let lists = || -> Vec<serde_json::Value> {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|m| m["type"] == "fs_list")
+                .map(|m| m["path"].clone())
+                .collect()
+        };
+        assert_eq!(lists()[0], there.to_string_lossy().as_ref());
+        // A folder opens with its listing there.
+        cx.update(|_, cx| tree.update(cx, |tree, cx| tree.toggle_dir(&there.join("src"), cx)));
+        assert!(rows(&tree, cx).contains(&there.join("src/lib.rs")));
+        assert!(lists().contains(&serde_json::json!(there.join("src").to_string_lossy())));
+
+        // A file opens read on its machine.
+        cx.update(|window, cx| {
+            tree.update(cx, |tree, cx| {
+                let entry = tree.entry(&there.join("main.rs")).unwrap().clone();
+                tree.click_entry(&entry, 1, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            *asked.borrow(),
+            [OpenFile {
+                root: folder.clone(),
+                path: there.join("main.rs"),
+            }]
+        );
+
+        // Nothing changes it, and each says why.
+        let before = contents(&here);
+        cx.update(|window, cx| {
+            tree.update(cx, |tree, cx| {
+                tree.selected = Some(there.join("main.rs"));
+                let notes = window.notifications(cx).len();
+                tree.cut(&CutEntry, window, cx);
+                tree.copy(&CopyEntry, window, cx);
+                tree.paste(&PasteEntry, window, cx);
+                tree.rename(&Rename, window, cx);
+                tree.duplicate(&Duplicate, window, cx);
+                tree.move_to_trash(&MoveToTrash, window, cx);
+                tree.new_file(&NewFile, window, cx);
+                tree.reveal(&RevealInFinder, window, cx);
+                tree.open_with_default_app(&OpenWithDefaultApp, window, cx);
+                assert!(window.notifications(cx).len() > notes, "says why");
+                assert!(tree.editing.is_none() && tree.clipboard.is_none());
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(contents(&here), before);
+        assert!(!there.exists());
+        assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+
+        // Back on this computer: its tree as it was, listed here.
+        let asked_there = heard.lock().unwrap().len();
+        tree.update(cx, |tree, cx| tree.follow_files(None, cx));
+        assert_eq!(rows(&tree, cx), vec![local.join("local.txt")]);
+        tree.read_with(cx, |tree, _| assert_eq!(tree.files_there(), None));
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            asked_there,
+            "nothing asked there"
+        );
+        let _ = std::fs::remove_dir_all(&here);
+        let _ = std::fs::remove_dir_all(&local);
     }
 }

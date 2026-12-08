@@ -205,7 +205,8 @@ struct Pane {
     /// Folder of a terminal; parent folder of a file.
     cwd: PathBuf,
     /// The file of this computer's a file pane shows; `None` for another
-    /// machine's diff ([`Pane::machine_diff`]), whose path isn't one here.
+    /// machine's diff or file ([`Pane::machine_folder`]), whose path isn't
+    /// one here.
     path: Option<PathBuf>,
     /// Last conversation file seen, to save when it changes.
     session_file: Option<PathBuf>,
@@ -232,9 +233,10 @@ impl Pane {
             .flatten()
     }
 
-    /// The repository on another machine a diff pane reads
-    /// ([`Workspace::on_open_machine_diff`]); `None` for every other pane.
-    fn machine_diff(&self, cx: &App) -> Option<crate::features::git::Folder> {
+    /// The folder on another machine a diff pane reads
+    /// ([`Workspace::on_open_machine_diff`]) or a file pane was opened from
+    /// ([`Workspace::on_open_machine_file`]); `None` for every other pane.
+    fn machine_folder(&self, cx: &App) -> Option<crate::features::git::Folder> {
         let view = (self.item.kind == PaneKind::File)
             .then(|| {
                 self.item
@@ -1057,14 +1059,17 @@ impl Workspace {
     /// shows that worktree. Runs on render, which every focus change brings;
     /// git only runs once the folder differs.
     /// A tab following another machine's session whose server runs git
-    /// shows its Changes and Branches there instead, and its Files say why
-    /// they don't.
+    /// shows its Changes and Branches there instead; its Files list its
+    /// folder there, read-only, when that server reads files, and say why
+    /// they don't otherwise.
     pub(super) fn sync_sidebar_cwd(&mut self, cx: &mut App) {
         let Some(sidebar) = self.sidebar.clone() else {
             return;
         };
+        let files = self.focused_remote_files(cx);
         let (unavailable, there) = match self.focused_remote_git(cx) {
             None => (None, None),
+            Some(Ok(folder)) if files.is_some() => (None, Some(folder)),
             Some(Ok(folder)) => {
                 let machine = folder.machine().map_or("", |machine| machine.name());
                 let memory = self
@@ -1079,6 +1084,7 @@ impl Workspace {
         sidebar.update(cx, |tree, cx| {
             tree.set_unavailable(unavailable, cx);
             tree.follow_remote(there, cx);
+            tree.follow_files(files, cx);
         });
         if remote_git {
             // Back on a tab here, Changes and Branches follow it again.

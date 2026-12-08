@@ -317,9 +317,10 @@ pub(crate) mod tests {
 
     /// Another machine, played over 127.0.0.1: its server runs each exec
     /// it is sent as `gentle-shell-server` would (the program directly, in
-    /// the folder, with the variables) and answers how it ended; what it
+    /// the folder, with the variables) and answers how it ended, and lists
+    /// and reads its files (`fs_list`, `fs_read`) as it would; what it
     /// was asked comes in `Heard`. `up: false` drops its end at once.
-    fn played_machine(up: bool) -> (crate::features::remote::Runner, Heard) {
+    pub(crate) fn played_machine(up: bool) -> (crate::features::remote::Runner, Heard) {
         play(up, None)
     }
 
@@ -333,10 +334,21 @@ pub(crate) mod tests {
         play(true, Some((there.to_path_buf(), here.to_path_buf())))
     }
 
+    /// [`machine_at`]'s connection, for a machine of the list to run over
+    /// (`remote::run_over`).
+    pub(crate) fn connection_at(there: &Path, here: &Path) -> (pi_rpc::remote::Connection, Heard) {
+        played(true, Some((there.to_path_buf(), here.to_path_buf())))
+    }
+
     fn play(
         up: bool,
         folder: Option<(PathBuf, PathBuf)>,
     ) -> (crate::features::remote::Runner, Heard) {
+        let (ours, heard) = played(up, folder);
+        (crate::features::remote::Runner::over("studio", ours), heard)
+    }
+
+    fn played(up: bool, folder: Option<(PathBuf, PathBuf)>) -> (pi_rpc::remote::Connection, Heard) {
         use pi_rpc::remote::relay::{self as wire, ExecOutput};
         use pi_rpc::remote::{Connection, Stream};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -349,21 +361,26 @@ pub(crate) mod tests {
             let heard = heard.clone();
             std::thread::spawn(move || {
                 let incoming = theirs.incoming();
+                // A path there, as it is here.
+                let here = |there_path: &str| match &folder {
+                    Some((there, here)) => {
+                        here.join(Path::new(there_path).strip_prefix(there).unwrap())
+                    }
+                    None => PathBuf::from(there_path),
+                };
                 while let Ok(exec) = incoming.recv_blocking() {
                     heard.lock().unwrap().push(exec.clone());
                     let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+                    if let Some(answer) = files_answer(&exec, &here) {
+                        theirs.send(&answer).unwrap();
+                        continue;
+                    }
                     let argv: Vec<String> =
                         exec["argv"].as_array().unwrap().iter().map(text).collect();
                     let mut command = std::process::Command::new(&argv[0]);
                     command
                         .args(&argv[1..])
-                        .current_dir(match &folder {
-                            Some((there, here)) => {
-                                let cwd = PathBuf::from(text(&exec["cwd"]));
-                                here.join(cwd.strip_prefix(there).unwrap())
-                            }
-                            None => PathBuf::from(text(&exec["cwd"])),
-                        })
+                        .current_dir(here(&text(&exec["cwd"])))
                         .stdin(Stdio::null());
                     if let Some(env) = exec["env"].as_object() {
                         command.envs(env.iter().map(|(k, v)| (k, text(v))));
@@ -385,8 +402,62 @@ pub(crate) mod tests {
                 }
             });
         }
-        let runner = crate::features::remote::Runner::over("studio", ours);
-        (runner, heard)
+        (ours, heard)
+    }
+
+    /// A played machine's answer to `fs_list` or `fs_read`, as its server
+    /// gives it, with `here` for where a path there is; `None` for any
+    /// other message.
+    fn files_answer(
+        message: &serde_json::Value,
+        here: &dyn Fn(&str) -> PathBuf,
+    ) -> Option<serde_json::Value> {
+        use pi_rpc::remote::relay::{self as wire, FsEntry, FsFile};
+        use std::io::Read as _;
+        let id = message["id"].as_str()?;
+        let path = here(message["path"].as_str()?);
+        let refused = |why: String| serde_json::json!({"type": "error", "id": id, "message": why});
+        Some(match message["type"].as_str()? {
+            "fs_list" => {
+                let show = message["showIgnored"].as_bool().unwrap_or(false);
+                let entries: Vec<FsEntry> = wire::listing::list_dir(&path, show)
+                    .into_iter()
+                    .map(|e| FsEntry {
+                        name: e.name,
+                        is_dir: e.is_dir,
+                        hidden: e.hidden,
+                        ignored: e.ignored,
+                    })
+                    .collect();
+                wire::fs_list_result(id, &entries)
+            }
+            "fs_read" => match std::fs::File::open(&path) {
+                Ok(file) => {
+                    let meta = file.metadata().unwrap();
+                    let mut data = Vec::new();
+                    file.take(message["limit"].as_u64().unwrap())
+                        .read_to_end(&mut data)
+                        .unwrap();
+                    let modified = meta.modified().unwrap();
+                    wire::fs_read_result(
+                        id,
+                        &FsFile {
+                            len: meta.len(),
+                            modified: Some(
+                                modified
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .unwrap()
+                                    .as_millis() as u64,
+                            ),
+                            truncated: (data.len() as u64) < meta.len(),
+                            data,
+                        },
+                    )
+                }
+                Err(error) => refused(format!("{}: {error}", path.display())),
+            },
+            _ => return None,
+        })
     }
 
     /// A remote tab's repository: the same git runs on its machine, in its
@@ -523,7 +594,7 @@ pub(crate) mod tests {
     }
 
     /// Another machine whose server answers every exec with `output`.
-    fn answering(output: ExecOutput) -> crate::features::remote::Runner {
+    pub(crate) fn answering(output: ExecOutput) -> crate::features::remote::Runner {
         use pi_rpc::remote::relay as wire;
         use pi_rpc::remote::{Connection, Stream};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

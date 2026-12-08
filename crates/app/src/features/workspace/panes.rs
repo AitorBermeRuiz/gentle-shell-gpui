@@ -1181,7 +1181,7 @@ impl Workspace {
                 if pane
                     .terminal_view()
                     .is_some_and(|view| view.read(cx).is_remote())
-                    || pane.machine_diff(cx).is_some()
+                    || pane.machine_folder(cx).is_some()
                 {
                     return;
                 }

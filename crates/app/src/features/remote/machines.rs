@@ -112,6 +112,10 @@ pub struct Machine {
     /// Its server said in its `hello` that it reads its Engram for the
     /// machine's owner: its tabs' Memory reads there ([`engram_folder`]).
     engram: bool,
+    /// Its server said in its `hello` that it lists and reads its files for
+    /// the machine's owner: its tabs' Files show them there, read-only
+    /// ([`files_folder`]).
+    files: bool,
     /// Runs programs there through its connection, off the UI thread.
     runner: Runner,
     /// When its connection was lost (Unix ms), while it is; `None` while
@@ -381,6 +385,7 @@ impl Machine {
             os: None,
             exec: false,
             engram: false,
+            files: false,
             runner,
             last_seen: None,
             listed: false,
@@ -644,6 +649,7 @@ fn attached(
     machine.os = plain::server_os(hello).map(str::to_string);
     machine.exec = plain::runs_exec(hello);
     machine.engram = plain::runs_engram(hello);
+    machine.files = plain::runs_files(hello);
     machine
         .runner
         .connect(Some((connection.clone(), execs.clone())));
@@ -1287,6 +1293,7 @@ fn unreached(saved: Saved, state: State) -> Machine {
         os: None,
         exec: false,
         engram: false,
+        files: false,
         runner,
         last_seen: None,
         listed: false,
@@ -1315,6 +1322,36 @@ pub fn session_folder(at: &SessionRef, cx: &App) -> Option<crate::features::back
 /// tab's Memory keeps saying why it shows nothing.
 pub fn engram_folder(at: &SessionRef, cx: &App) -> Option<crate::features::backend::Folder> {
     listed_folder(at, |machine| machine.engram, cx)
+}
+
+/// Where Files lists for a tab following `at`: its session's folder on
+/// that machine, whose server lists and reads its files, read-only, when
+/// that server says it does and listed the folder; `None` otherwise, and
+/// the tab's Files keeps saying why it shows nothing.
+pub fn files_folder(at: &SessionRef, cx: &App) -> Option<crate::features::backend::Folder> {
+    listed_folder(at, |machine| machine.files, cx)
+}
+
+/// Whether the machine `runner` reaches is still in the list, that same
+/// machine (not one removed and added again), and its server reads its
+/// files: `None` once it was removed, so nothing keeps asking a runner no
+/// connection serves any more.
+pub fn offers_files(runner: &Runner, cx: &App) -> Option<bool> {
+    cx.try_global::<Remote>()?
+        .machines
+        .list
+        .iter()
+        .find(|machine| machine.runner.is(runner))
+        .map(|machine| machine.files)
+}
+
+/// The machine whose key is `fingerprint` runs what its tabs ask over
+/// `connection` from now on (tests: a played machine).
+#[cfg(test)]
+pub(crate) fn run_over(fingerprint: &str, connection: Connection, cx: &mut App) {
+    if let Some(machine) = machine(fingerprint, cx) {
+        machine.runner.answer_over(connection);
+    }
 }
 
 /// `at`'s folder on its machine, when the machine `can` and listed it.
@@ -1397,6 +1434,7 @@ pub(crate) fn serve_machine(
     machine.os = plain::server_os(hello).map(str::to_string);
     machine.exec = plain::runs_exec(hello);
     machine.engram = plain::runs_engram(hello);
+    machine.files = plain::runs_files(hello);
     machine.list(sessions);
     cx.global_mut::<Remote>().machines.list.push(machine);
 }
