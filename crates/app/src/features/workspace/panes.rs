@@ -1639,7 +1639,7 @@ mod tests {
         Workspace,
     };
     use crate::features::palette::PaletteAction;
-    use crate::shared::pane::PaneItem;
+    use crate::shared::pane::{PaneFactories, PaneItem};
 
     fn file_preview(
         ws: &mut Workspace,
@@ -1655,6 +1655,73 @@ mod tests {
             unsaved: Some(Rc::new(move |_| dirty)),
         };
         ws.file_pane(item, ws.root().join(name), cx)
+    }
+
+    fn install_file_factory(cx: &mut Context<Workspace>) {
+        let factories = PaneFactories::get(cx);
+        cx.set_global(PaneFactories {
+            file: Some(Rc::new(|_, _, cx| PaneItem {
+                kind: PaneKind::File,
+                view: cx.new(|_| Invisible).into(),
+                focus: cx.focus_handle(),
+                title: Rc::new(|_| "a.txt".into()),
+                unsaved: Some(Rc::new(|_| false)),
+            })),
+            ..factories
+        });
+    }
+
+    #[gpui::test]
+    fn opening_a_dirty_file_focuses_the_existing_editor(cx: &mut TestAppContext) {
+        let space = Space::new("A".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            install_file_factory(cx);
+            let path = ws.root().join("a.txt");
+            let editor = file_preview(ws, "a.txt", true, cx);
+            ws.push_pane_tab(editor, window, cx);
+            let original_view = ws.panes[&editor].item.view.entity_id();
+            let root = ws.root();
+            ws.split(
+                SplitAxis::Horizontal,
+                Some((PaneKind::Terminal, root)),
+                false,
+                window,
+                cx,
+            );
+            assert_ne!(ws.focused_pane(), Some(editor));
+            let panes = ws.panes.len();
+            let leaves = ws.tab().unwrap().leaves().len();
+
+            ws.open_file(path, window, cx);
+
+            assert_eq!(
+                ws.panes.len(),
+                panes,
+                "opening a dirty file created another pane"
+            );
+            assert_eq!(ws.tab().unwrap().leaves().len(), leaves);
+            assert_eq!(ws.panes[&editor].item.view.entity_id(), original_view);
+            assert_eq!(ws.focused_pane(), Some(editor));
+        });
+    }
+
+    #[gpui::test]
+    fn opening_a_clean_file_reuses_its_existing_editor(cx: &mut TestAppContext) {
+        let space = Space::new("A".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            install_file_factory(cx);
+            let path = ws.root().join("a.txt");
+            let editor = file_preview(ws, "a.txt", false, cx);
+            ws.push_pane_tab(editor, window, cx);
+            let original_view = ws.panes[&editor].item.view.entity_id();
+
+            ws.open_file(path, window, cx);
+
+            assert_eq!(ws.panes.len(), 1);
+            assert_eq!(ws.tab().unwrap().leaves(), vec![editor]);
+            assert_ne!(ws.panes[&editor].item.view.entity_id(), original_view);
+            assert_eq!(ws.focused_pane(), Some(editor));
+        });
     }
 
     #[gpui::test]
