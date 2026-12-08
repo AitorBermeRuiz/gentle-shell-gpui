@@ -656,7 +656,7 @@ impl SessionView {
             .tooltip(language::text(cx, "session.composer.attach_tooltip"))
             .disabled(!ready)
             .on_click(cx.listener(|this, _, window, cx| this.pick_attachments(window, cx)));
-        // The mic toggle beside attach, only on a Shell with the voice domain.
+        // The mic toggle beside send, only on a Shell with the voice domain.
         let voice = self.render_voice_button(cx);
         // The model, effort and plan chips every style keeps together.
         let controls = h_flex()
@@ -765,11 +765,11 @@ impl SessionView {
                             .child(
                                 row()
                                     .child(attach)
-                                    .children(voice)
                                     .child(controls)
                                     .child(spacer())
                                     .children(ring)
                                     .children(usage)
+                                    .children(voice)
                                     .child(action),
                             ),
                     ),
@@ -797,10 +797,10 @@ impl SessionView {
                                 .bg(ui::border()),
                         )
                         .child(attach)
-                        .children(voice)
                         .child(spacer())
                         .children(ring)
                         .children(usage)
+                        .children(voice)
                         .child(action),
                 ),
             // Console: a framed `❯` line in the code font; the model,
@@ -839,13 +839,19 @@ impl SessionView {
                                 .child("❀"),
                         )
                         .child(segment(div()).min_w_0().flex_shrink(1.).child(controls))
-                        .child(segment(div()).px_1().child(attach).children(voice))
+                        .child(segment(div()).px_1().child(attach))
                         .child(spacer())
                         .children(ring)
                         .children(usage.map(|usage| {
                             segment(div()).px_1().border_r_0().border_l_1().child(usage)
                         }))
-                        .child(segment(div()).border_r_0().border_l_1().child(action))
+                        .child(
+                            segment(div())
+                                .border_r_0()
+                                .border_l_1()
+                                .children(voice)
+                                .child(action),
+                        )
                         .into_any_element(),
                 );
                 h_flex()
@@ -903,7 +909,6 @@ impl SessionView {
                         // text: each in a box as tall as one line with the
                         // text area's padding.
                         .child(on_text_line(attach))
-                        .children(voice.map(on_text_line))
                         .child(
                             v_flex()
                                 .flex_1()
@@ -912,6 +917,7 @@ impl SessionView {
                                 .children(attachments.map(|a| div().pt_2().child(a)))
                                 .child(text),
                         )
+                        .children(voice.map(on_text_line))
                         .child(on_text_line(action)),
                 )
                 .child(
@@ -944,11 +950,11 @@ impl SessionView {
                         row()
                             .px_0p5()
                             .child(attach)
-                            .children(voice)
                             .child(spacer())
                             .children(ring)
                             .children(usage)
                             .child(controls)
+                            .children(voice)
                             .child(action),
                     ),
             ),
