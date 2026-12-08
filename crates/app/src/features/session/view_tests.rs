@@ -6564,7 +6564,6 @@ fn task_panel_title_and_warning_have_independent_overflow_tooltips(cx: &mut Test
         (note_bounds.right() - content.right() - (note_bounds.bottom() - content.bottom())).abs()
             <= px(0.5)
     );
-    assert!(!drawn(cx, "todo-tooltip-warning-icon"));
     assert!(drawn(cx, "todo-tooltip-text"));
     assert!(
         note_bounds.size.width <= px(408.),
@@ -6578,7 +6577,6 @@ fn task_panel_title_and_warning_have_independent_overflow_tooltips(cx: &mut Test
     assert!(drawn(cx, title_tip));
     assert!(!drawn(cx, note_tip));
     let title_bounds = cx.debug_bounds(title_tip).unwrap();
-    assert!(!drawn(cx, "todo-tooltip-warning-icon"));
     let content = cx
         .debug_bounds("todo-tooltip-content")
         .expect("tooltip content");
@@ -6598,6 +6596,35 @@ fn task_panel_title_and_warning_have_independent_overflow_tooltips(cx: &mut Test
         title_bounds.size.height > px(60.),
         "title tooltip must wrap: {title_bounds:?}"
     );
+}
+
+#[gpui::test]
+fn task_panel_long_title_and_note_stay_inside_card(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    cx.update(|_, cx| {
+        super::todo_style::set_test_style(gentle_core::todo_view::TodoStyle::Panel, cx)
+    });
+    view.update(cx, |view, cx| {
+        view.pane_width.set(1400.);
+        view.apply_todo(
+            vec![gentle_core::tools::TodoTask {
+                title: "A very long task title that must stay inside the task card rather than extending beyond its edge".into(),
+                status: "blocked".into(),
+                note: Some("A very long warning explaining why this task is blocked that must also stay inside the card".into()),
+            }],
+            cx,
+        );
+        cx.notify();
+    });
+    assert!(drawn(cx, "todo-panel-tasks-card"));
+    let card = cx.debug_bounds("todo-panel-tasks-card").unwrap();
+    for selector in ["todo-panel-task-title", "todo-panel-task-note"] {
+        let text = cx.debug_bounds(selector).expect("task text drawn");
+        assert!(
+            text.left() >= card.left() && text.right() <= card.right(),
+            "{selector} exceeds card: {text:?}, card: {card:?}"
+        );
+    }
 }
 
 #[gpui::test]

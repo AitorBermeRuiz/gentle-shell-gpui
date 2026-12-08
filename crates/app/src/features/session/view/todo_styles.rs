@@ -807,6 +807,7 @@ impl SessionView {
                 Some(progress_bar(progress).h(px(3.))),
                 rows,
             )
+            .debug_selector(|| "todo-panel-tasks-card".into())
         });
         let helpers = self.helpers_visible().then(|| {
             let (active, rows) = self.helper_rows();
