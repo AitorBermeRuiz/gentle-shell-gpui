@@ -1546,6 +1546,58 @@ mod launcher_tests {
         });
     }
 
+    /// A detached shell that can't be ended (machine gone, close refused) still closes its pane.
+    #[gpui_kit::test]
+    fn relay_terminal_detached_pane_closes_when_its_shell_cannot_end(cx: &mut TestAppContext) {
+        use serde_json::json;
+        cx.executor().allow_parking();
+        let dir =
+            Scratch(std::env::temp_dir().join(format!("relay-detached-{}", std::process::id())));
+        let (workspace, mut cx) =
+            drawn_workspace(cx, Space::new("app".into(), dir.0.clone()), 1280., 1.);
+        let saved =
+            SavedMachine::over_tailnet(&TailnetAddress::parse("tailscale://127.0.0.1").unwrap());
+        let hello = json!({"type":"hello", "version":1, "terminalSessions":true});
+        let ((follower, _peer), (closer, close_peer)) = (relay_pair(), relay_pair());
+        cx.update(|_, cx| {
+            remote::load(Some(dir.0.join("s")), Some(dir.0.join("r")), false, cx);
+            remote::serve_machine(saved.clone(), follower, &hello, vec![], cx);
+            cx.set_global(remote::TestTerminalConnections([(closer, hello)].into()));
+        });
+        for machine in ["gone".to_owned(), saved.fingerprint] {
+            let (desktop, shell) = relay_pair();
+            let (pane, view) = cx.update(|window, cx| {
+                workspace.update(cx, |ws, cx| {
+                    let terminal = remote::RelayTerminal::for_test(desktop, "shell");
+                    ws.show_relay_terminal(
+                        machine.clone(),
+                        "Box".into(),
+                        terminal,
+                        None,
+                        window,
+                        cx,
+                    );
+                    let pane = ws.focused_pane().unwrap();
+                    (pane, ws.panes[&pane].terminal_view().unwrap())
+                })
+            });
+            drop(shell);
+            redraw_until(&mut cx, |cx| view.read_with(cx, |v, _| v.can_reattach()));
+            let notices = cx.update(|window, cx| window.notifications(cx).len());
+            cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.close_pane(pane, window, cx)));
+            if machine != "gone" {
+                let id = next_record(&mut cx, &close_peer)["id"].clone();
+                close_peer
+                    .send(&json!({"type":"error", "id":id, "message":"x"}))
+                    .unwrap();
+            }
+            redraw_until(&mut cx, |cx| {
+                workspace.read_with(cx, |ws, _| !ws.panes.contains_key(&pane))
+            });
+            assert_eq!(cx.update(|w, cx| w.notifications(cx).len()), notices + 1);
+        }
+    }
+
     fn relay_pair() -> (Connection, Connection) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let desktop = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();

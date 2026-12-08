@@ -29,6 +29,7 @@ use gentle_core::box_drawing::{self, Corner, Piece};
 use gentle_core::double_interrupt::{self, DoubleInterrupt, Outcome};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -526,7 +527,7 @@ impl TerminalView {
                 .is_some_and(|relay| relay.connection.is_none() && !relay.ending_detached)
     }
 
-    pub(crate) fn end_relay(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn end_relay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(relay) = &mut self.relay else {
             return;
         };
@@ -542,26 +543,35 @@ impl TerminalView {
                 error.to_string().into()
             });
         } else {
+            // A shell that can't be ended (relay restarted, machine gone) never keeps its pane.
+            let title = relay.title.clone();
+            let abandon = move |this: &mut Self,
+                                error: anyhow::Error,
+                                window: &mut Window,
+                                cx: &mut Context<Self>| {
+                window.push_notification(Notification::warning(format!("{title}: {error}")), cx);
+                this.on_term_event(TermEvent::Exit, cx);
+            };
             match remote::close_detached_terminal(&relay.machine, &relay.id, cx) {
                 Ok(close) => {
                     relay.ending_detached = true;
                     self.error = None;
-                    cx.spawn(async move |this, cx| {
+                    cx.spawn_in(window, async move |this, cx| {
                         let result = close.await;
-                        let _ = this.update(cx, |this, cx| {
+                        let _ = this.update_in(cx, |this, window, cx| {
                             if let Some(relay) = &mut this.relay {
                                 relay.ending_detached = false;
                             }
                             match result {
                                 Ok(()) => this.on_term_event(TermEvent::Exit, cx),
-                                Err(error) => this.error = Some(error.to_string().into()),
+                                Err(error) => abandon(this, error, window, cx),
                             }
                             cx.notify();
                         });
                     })
                     .detach();
                 }
-                Err(error) => self.error = Some(error.to_string().into()),
+                Err(error) => abandon(self, error, window, cx),
             }
         }
         cx.notify();
@@ -1606,8 +1616,8 @@ impl Render for TerminalView {
                     menu.item(
                         PopupMenuItem::new(language::text(cx, "terminal.relay.end"))
                             .disabled(relay_closing)
-                            .on_click(move |_, _, cx| {
-                                let _ = entity.update(cx, Self::end_relay);
+                            .on_click(move |_, window, cx| {
+                                let _ = entity.update(cx, |this, cx| this.end_relay(window, cx));
                             }),
                     )
                 })

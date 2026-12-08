@@ -1548,7 +1548,7 @@ impl Workspace {
     /// Close `pane`, asking first when it holds unsaved edits or its agent
     /// is working or waiting on you.
     pub(super) fn close_pane(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.end_relay_pane(pane, cx) {
+        if self.end_relay_pane(pane, window, cx) {
             return;
         }
         let unsaved = self.unsaved_titles([pane], cx);
@@ -1563,14 +1563,14 @@ impl Workspace {
     }
 
     /// Explicit close of a relay shell waits for the relay to end it.
-    fn end_relay_pane(&self, pane: PaneId, cx: &mut App) -> bool {
+    fn end_relay_pane(&self, pane: PaneId, window: &mut Window, cx: &mut App) -> bool {
         let Some(terminal) = self.panes.get(&pane).and_then(|pane| pane.terminal_view()) else {
             return false;
         };
         if !terminal.read(cx).is_remote() {
             return false;
         }
-        terminal.update(cx, |terminal, cx| terminal.end_relay(cx));
+        terminal.update(cx, |terminal, cx| terminal.end_relay(window, cx));
         true
     }
 
@@ -1830,7 +1830,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let mut panes = self.spaces[space].tabs[index].leaves();
-        panes.retain(|pane| !self.end_relay_pane(*pane, cx));
+        panes.retain(|pane| !self.end_relay_pane(*pane, window, cx));
         if !panes.is_empty() {
             self.close_panes_now_in_tab(space, index, &panes, window, cx);
         }
