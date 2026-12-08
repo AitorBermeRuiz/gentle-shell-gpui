@@ -16,14 +16,16 @@ use pi_rpc::remote::relay::{self as wire, EXEC_OUTPUT_LIMIT, Exec, ExecOutput};
 const POLL: Duration = Duration::from_millis(20);
 
 /// How long a program's output may still come once it ended: a process it
-/// left running holds its pipes open, and isn't waited for.
+/// left running holds its pipes open, and isn't waited for (what it held
+/// back makes the answer `truncated`).
 const DRAIN_GRACE: Duration = Duration::from_millis(200);
 
 /// Run `exec` and say how it ended; why not, in plain words, when its
-/// folder isn't one, its program isn't found or can't start, or it ran past
-/// its time (it is stopped then, with every process it started that stayed
-/// in its process group, or on Windows its job).
-pub fn run(exec: &Exec) -> Result<ExecOutput, String> {
+/// folder isn't one, its program isn't found or can't start, it ran past
+/// its time, or `gone` says whoever asked left (it is stopped then, with
+/// every process it started that stayed in its process group, or on
+/// Windows its job).
+pub fn run(exec: &Exec, gone: impl Fn() -> bool) -> Result<ExecOutput, String> {
     let cwd = wire::resolve_folder(&exec.cwd, None)?;
     let program = &exec.argv[0];
     let found = find(program, &cwd).ok_or_else(|| format!("program not found: {program}"))?;
@@ -52,6 +54,10 @@ pub fn run(exec: &Exec) -> Result<ExecOutput, String> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
+            Ok(None) if gone() => {
+                pi_rpc::kill_tree(&mut child);
+                return Err(format!("{program} was stopped: its client left"));
+            }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(POLL),
             Ok(None) => {
                 pi_rpc::kill_tree(&mut child);
@@ -92,12 +98,13 @@ fn find(program: &str, cwd: &Path) -> Option<PathBuf> {
     }
 }
 
-/// What a pipe gave: its first [`EXEC_OUTPUT_LIMIT`] bytes, whether there
-/// was more, and whether it ended.
+/// What a pipe gave: its first [`EXEC_OUTPUT_LIMIT`] bytes, whether that
+/// isn't all of it (there was more, or reading it failed), and whether it
+/// ended.
 #[derive(Default)]
 struct Captured {
     bytes: Vec<u8>,
-    over: bool,
+    cut: bool,
     done: bool,
 }
 
@@ -115,14 +122,20 @@ fn capture(pipe: Option<impl std::io::Read + Send + 'static>) -> Arc<Mutex<Captu
         .name("exec-output".into())
         .spawn(move || {
             let mut buffer = [0u8; 64 * 1024];
-            while let Ok(read) = pipe.read(&mut buffer) {
-                if read == 0 {
-                    break;
-                }
+            loop {
+                let read = match pipe.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => read,
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        filled.lock().unwrap().cut = true;
+                        break;
+                    }
+                };
                 let mut filled = filled.lock().unwrap();
                 let room = EXEC_OUTPUT_LIMIT.saturating_sub(filled.bytes.len());
                 filled.bytes.extend_from_slice(&buffer[..read.min(room)]);
-                filled.over |= read > room;
+                filled.cut |= read > room;
             }
             filled.lock().unwrap().done = true;
         });
@@ -133,12 +146,13 @@ fn capture(pipe: Option<impl std::io::Read + Send + 'static>) -> Arc<Mutex<Captu
 }
 
 /// What `captured` holds as text (invalid UTF-8 replaced) cut to
-/// [`EXEC_OUTPUT_LIMIT`] bytes as sent, and whether anything was cut.
+/// [`EXEC_OUTPUT_LIMIT`] bytes as sent, and whether that isn't all of it:
+/// cut here or while read, or not read to its end.
 fn text(captured: &Mutex<Captured>) -> (String, bool) {
     let captured = captured.lock().unwrap();
     let text = String::from_utf8_lossy(&captured.bytes).into_owned();
     let (text, cut) = fit(text, EXEC_OUTPUT_LIMIT);
-    (text, cut || captured.over)
+    (text, cut || captured.cut || !captured.done)
 }
 
 /// `text` cut so that it takes at most `budget` bytes in a JSON string,

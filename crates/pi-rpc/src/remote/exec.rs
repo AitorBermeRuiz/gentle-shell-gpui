@@ -3,8 +3,9 @@
 //! and wait for how it ended.
 //!
 //! Whoever reads the connection hands every message to [`Execs::deliver`]
-//! first, which takes the answers to execs; a caller waits in
-//! [`Execs::run`] on a thread of its own (it blocks) for its own answer.
+//! first, which takes the answers to execs, and calls [`Execs::lost`] once
+//! the connection ends; a caller waits in [`Execs::run`] on a thread of its
+//! own (it blocks) for its own answer.
 //! Ask only a server whose `hello` says it runs exec
 //! ([`super::plain::runs_exec`]); an older one answers "unknown message
 //! type".
@@ -23,18 +24,29 @@ use super::relay::{self as wire, Exec, ExecOutput};
 /// output on the way, up to two [`wire::EXEC_OUTPUT_LIMIT`] streams.
 const ANSWER_MARGIN: Duration = Duration::from_secs(30);
 
+/// Why a run ended without an answer once its connection was lost.
+pub const LOST: &str = "the connection to the machine was lost";
+
 /// The execs one machine connection has in flight, by id.
 #[derive(Default)]
 pub struct Execs {
     next: AtomicU64,
-    pending: Mutex<HashMap<String, mpsc::SyncSender<Result<ExecOutput, String>>>>,
+    pending: Mutex<Pending>,
+}
+
+#[derive(Default)]
+struct Pending {
+    waiting: HashMap<String, mpsc::SyncSender<Result<ExecOutput, String>>>,
+    /// The connection ended ([`Execs::lost`]).
+    lost: bool,
 }
 
 impl Execs {
     /// Run `exec` on the server `connection` reaches and wait, blocking, for
     /// how it ended: up to its own time and [`ANSWER_MARGIN`]. An `Err`
-    /// says why it didn't run or finish, in the server's words, or that no
-    /// answer came.
+    /// says why it didn't run or finish, in the server's words, that no
+    /// answer came, or that the connection was lost ([`LOST`]). Never
+    /// send it again by itself after an `Err`: it may have run.
     pub fn run(&self, connection: &Connection, exec: &Exec) -> Result<ExecOutput, String> {
         self.run_within(connection, exec, exec.timeout() + ANSWER_MARGIN)
     }
@@ -48,13 +60,19 @@ impl Execs {
     ) -> Result<ExecOutput, String> {
         let id = format!("exec-{}", self.next.fetch_add(1, Ordering::Relaxed) + 1);
         let (answer, answered) = mpsc::sync_channel(1);
-        self.pending.lock().unwrap().insert(id.clone(), answer);
+        {
+            let mut pending = self.pending.lock().unwrap();
+            if pending.lost {
+                return Err(LOST.to_string());
+            }
+            pending.waiting.insert(id.clone(), answer);
+        }
         if let Err(error) = connection.send(&wire::exec(&id, exec)) {
-            self.pending.lock().unwrap().remove(&id);
+            self.pending.lock().unwrap().waiting.remove(&id);
             return Err(format!("could not send the command: {error:#}"));
         }
         let outcome = answered.recv_timeout(wait);
-        self.pending.lock().unwrap().remove(&id);
+        self.pending.lock().unwrap().waiting.remove(&id);
         outcome.unwrap_or_else(|_| {
             Err(format!(
                 "the machine didn't answer within {} ms",
@@ -71,12 +89,22 @@ impl Execs {
         let Some((id, outcome)) = wire::parse_exec_answer(message) else {
             return false;
         };
-        let waiting = self.pending.lock().unwrap().remove(&id);
+        let waiting = self.pending.lock().unwrap().waiting.remove(&id);
         let ours = waiting.is_some() || message["type"] != "error";
         if let Some(waiting) = waiting {
             let _ = waiting.try_send(outcome);
         }
         ours
+    }
+
+    /// The connection ended: every run waiting ends now with [`LOST`],
+    /// and so does every later one, without being sent.
+    pub fn lost(&self) {
+        let mut pending = self.pending.lock().unwrap();
+        pending.lost = true;
+        for (_, waiting) in pending.waiting.drain() {
+            let _ = waiting.try_send(Err(LOST.to_string()));
+        }
     }
 }
 
@@ -101,7 +129,8 @@ mod tests {
     }
 
     /// The app's reader: every message goes through `execs` first; the
-    /// others are kept, and returned once the connection closes.
+    /// others are kept, and returned once the connection closes, when
+    /// `execs` hears it was lost.
     fn read(connection: &Connection, execs: &Arc<Execs>) -> std::thread::JoinHandle<Vec<Value>> {
         let (incoming, execs) = (connection.incoming(), execs.clone());
         std::thread::spawn(move || {
@@ -111,6 +140,7 @@ mod tests {
                     others.push(message);
                 }
             }
+            execs.lost();
             others
         })
     }
@@ -195,7 +225,32 @@ mod tests {
         // A late answer is taken, and goes nowhere.
         let late = exec_error(sent["id"].as_str().unwrap(), "late");
         assert!(execs.deliver(&late));
-        assert!(execs.pending.lock().unwrap().is_empty());
+        assert!(execs.pending.lock().unwrap().waiting.is_empty());
+    }
+
+    #[test]
+    fn a_run_fails_at_once_when_its_connection_is_lost() {
+        let (client, server) = pair();
+        let client = Arc::new(client);
+        let execs = Arc::new(Execs::default());
+        let reader = read(&client, &execs);
+        let running = {
+            let (client, execs) = (client.clone(), execs.clone());
+            std::thread::spawn(move || {
+                let started = std::time::Instant::now();
+                (execs.run(&client, &ls()), started.elapsed())
+            })
+        };
+        // The exec reached the machine; then its connection drops.
+        server.incoming().recv_blocking().unwrap();
+        drop(server);
+        let (outcome, waited) = running.join().unwrap();
+        assert_eq!(outcome, Err(LOST.to_string()));
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+        reader.join().unwrap();
+        // Later ones too, without waiting.
+        assert_eq!(execs.run(&client, &ls()), Err(LOST.to_string()));
+        assert!(execs.pending.lock().unwrap().waiting.is_empty());
     }
 
     #[test]
@@ -209,6 +264,6 @@ mod tests {
             failed.starts_with("could not send the command: "),
             "{failed}"
         );
-        assert!(execs.pending.lock().unwrap().is_empty());
+        assert!(execs.pending.lock().unwrap().waiting.is_empty());
     }
 }

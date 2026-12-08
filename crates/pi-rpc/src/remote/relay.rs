@@ -59,7 +59,8 @@
 //!   each runs on its own, so several may be in flight while the
 //!   connection's other messages go on. Past `timeoutMs` (default
 //!   [`EXEC_TIMEOUT_MS`], at most [`EXEC_MAX_TIMEOUT_MS`]) it is stopped,
-//!   with what it started.
+//!   with what it started, and so it is when the client's connection
+//!   closes (it left, or was revoked).
 //! - To a server, from a client on its own machine only, its pairing host
 //!   (paired devices, a phone's way in): `{"type":"host"}` asks how it
 //!   stands and `{"type":"host","enabled":true,"address":"0.0.0.0","port":47470}`
@@ -125,8 +126,10 @@
 //! - `{"type":"exec_result","id":"…","code":0,"stdout":"…","stderr":"…","truncated":false}`:
 //!   how exec `id` ended ([`ExecOutput`]): its exit code (`null` when a
 //!   signal ended it) and what it printed, read as UTF-8 with invalid bytes
-//!   replaced, each stream cut at [`EXEC_OUTPUT_LIMIT`] bytes as sent
-//!   (`truncated` says one was).
+//!   replaced, each stream cut at [`EXEC_OUTPUT_LIMIT`] bytes as sent;
+//!   `truncated` says a stream isn't all the program printed: one was cut
+//!   there, couldn't be read, or was still held open by a process it left
+//!   running when it ended.
 //! - `{"type":"exec_error","id":"…","error":"…"}`: why exec `id` didn't run
 //!   or finish: its folder isn't one, its program isn't found or can't
 //!   start, it ran past its time, or this client isn't the machine's owner.
@@ -486,7 +489,9 @@ pub struct ExecOutput {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
-    /// A stream was longer than [`EXEC_OUTPUT_LIMIT`] and was cut.
+    /// A stream isn't all the program printed: it was longer than
+    /// [`EXEC_OUTPUT_LIMIT`] and was cut, reading it failed, or a process
+    /// the program left running still held it open when it ended.
     pub truncated: bool,
 }
 

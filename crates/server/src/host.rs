@@ -1528,25 +1528,24 @@ impl Server {
 
     /// Run `exec` for client `number` on a thread of its own, so its other
     /// messages go on meanwhile, and answer it under `id` once it ends;
-    /// `exec_error` now when no thread can run it.
+    /// `exec_error` now when no thread can run it. It is stopped when the
+    /// client's connection closes (it left, or was revoked).
     fn exec(self: &Arc<Self>, number: u64, id: String, exec: wire::Exec) -> Option<Value> {
-        let server = self.clone();
+        let client = {
+            let mut state = self.state.lock().unwrap();
+            state
+                .client(number)
+                .map(|client| (client.connection.clone(), client.exec_turn.clone()))
+        };
+        let (connection, turn) = client?;
         let answer_id = id.clone();
         let spawned = std::thread::Builder::new()
             .name("exec".into())
             .spawn(move || {
-                let reply = match crate::exec::run(&exec) {
+                let gone = || connection.incoming().is_closed();
+                let reply = match crate::exec::run(&exec, gone) {
                     Ok(output) => wire::exec_result(&answer_id, &output),
                     Err(error) => wire::exec_error(&answer_id, &error),
-                };
-                let client = {
-                    let mut state = server.state.lock().unwrap();
-                    state
-                        .client(number)
-                        .map(|client| (client.connection.clone(), client.exec_turn.clone()))
-                };
-                let Some((connection, turn)) = client else {
-                    return;
                 };
                 // Its turn, then once the client caught up, as a forwarder
                 // waits: answers ending together never pile up unread

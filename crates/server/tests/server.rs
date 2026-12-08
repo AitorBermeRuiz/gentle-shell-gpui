@@ -408,23 +408,90 @@ fn an_exec_past_its_time_is_stopped_with_what_it_started() {
     );
     assert!(started.elapsed() < Duration::from_secs(10));
     // The process it started went with it.
-    let pid = std::fs::read_to_string(project.join("child.pid")).unwrap();
-    let alive = || {
-        Command::new("kill")
-            .args(["-0", pid.trim()])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap()
-            .success()
-    };
+    stopped_soon(&project.join("child.pid"));
+}
+
+/// Whether process `pid` runs: there, and not a zombie (one killed and
+/// not reaped yet, which `kill -0` would still find).
+fn running(pid: &str) -> bool {
+    let state = Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+    let state = String::from_utf8_lossy(&state.stdout);
+    let state = state.trim();
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+/// The process whose pid `file` holds stops running within five seconds.
+fn stopped_soon(file: &Path) {
+    let pid = std::fs::read_to_string(file).unwrap();
+    let pid = pid.trim();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while alive() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "sleep {pid} still runs"
-        );
+    while running(pid) {
+        assert!(std::time::Instant::now() < deadline, "{pid} still runs");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The file `file` exists within ten seconds.
+fn appears(file: &Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !file.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no {}",
+            file.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn an_exec_stops_with_what_it_started_when_its_client_leaves() {
+    let scratch = Scratch::new("execgone");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let client = scratch.client();
+    client
+        .send(&exec(
+            "g1",
+            &project,
+            &[
+                "sh",
+                "-c",
+                "sleep 30 & echo $! > child.pid; echo $$ > sh.pid; wait",
+            ],
+            json!({"timeoutMs": 60_000}),
+        ))
+        .unwrap();
+    appears(&project.join("child.pid"));
+    appears(&project.join("sh.pid"));
+    drop(client);
+    stopped_soon(&project.join("sh.pid"));
+    stopped_soon(&project.join("child.pid"));
+}
+
+/// Output a process the program left running still holds open when it
+/// ended isn't all of it: the answer says so.
+#[test]
+fn an_exec_whose_output_was_not_read_to_its_end_says_it_was_cut() {
+    let scratch = Scratch::new("execdrain");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let client = scratch.client();
+    client
+        .send(&exec(
+            "d1",
+            &project,
+            &["sh", "-c", "echo hi; (sleep 2; echo late) &"],
+            json!({}),
+        ))
+        .unwrap();
+    assert_eq!(
+        exec_answer(&client),
+        json!({"type": "exec_result", "id": "d1", "code": 0, "stdout": "hi\n",
+            "stderr": "", "truncated": true})
+    );
 }
 
 #[test]
@@ -2595,6 +2662,54 @@ fn phone_access_streams_machines_and_sessions_and_drives_them() {
         }
     }
     panic!("the closed session is still listed");
+}
+
+/// Phone access has no way to run a program on the machine: no route of
+/// its own, and an `exec` sent as a session's command or a Desktop request
+/// runs nothing.
+#[test]
+fn phone_access_has_no_way_to_run_a_program() {
+    let scratch = Scratch::new("webexec");
+    let port = free_port();
+    let started = scratch
+        .command("start")
+        .arg(format!("--web={port}"))
+        .arg("--web-local")
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = scratch.client();
+    client.send(&relay::make_host(&[])).unwrap();
+    let web = web_of(&client);
+    assert_eq!((web.on, web.error), (true, None));
+    let port = (port, web.prefix.as_str());
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    client
+        .send(&relay::open("o1", project.to_str().unwrap()))
+        .unwrap();
+    let session = next(&client, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let sent = exec("p1", &project, &["touch", "ran"], json!({}));
+
+    let (status, _) = http(port, "POST", "/api/exec", None, Some(&sent));
+    assert_eq!(status, 404);
+    let body = json!({"machine": "this", "session": session, "command": sent});
+    let (status, _) = http(port, "POST", "/api/command", None, Some(&body));
+    assert_eq!(status, 200, "goes to the agent, as any command");
+    let body = json!({"machine": "this", "session": session, "method": "exec",
+        "params": sent});
+    let (status, _) = http(port, "POST", "/api/desktop", None, Some(&body));
+    assert_eq!(status, 403);
+    // The machine's own client still runs one: had one of those run, its
+    // file would be there by now.
+    client
+        .send(&exec("p2", &project, &["touch", "after"], json!({})))
+        .unwrap();
+    assert_eq!(exec_answer(&client)["id"], "p2");
+    assert!(project.join("after").exists());
+    assert!(!project.join("ran").exists());
 }
 
 /// Through `tailscale serve`, only this machine's owner in Tailscale gets
