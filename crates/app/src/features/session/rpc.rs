@@ -755,6 +755,13 @@ impl SessionView {
                 let applied = self.desktop.reads_expire(generation);
                 self.apply_reads(applied, cx);
             }
+            // The voice slice lands with the composer feature (T3); no app
+            // request issues these yet, so their timers have nothing to route.
+            DesktopMethod::VoiceStatus
+            | DesktopMethod::VoiceInstall
+            | DesktopMethod::VoiceStart
+            | DesktopMethod::VoiceStop
+            | DesktopMethod::VoiceCancel => {}
         }
         // Whichever request was dropped, the shared slot may be free for the
         // next queued config request or screen read, review change or owed
@@ -834,6 +841,13 @@ impl SessionView {
                 let applied = self.desktop.reads_outer(generation, handled);
                 self.apply_reads(applied, cx);
             }
+            // As in `expire_desktop`: the voice slice lands with T3, so these
+            // dispositions have nothing to route yet.
+            DesktopMethod::VoiceStatus
+            | DesktopMethod::VoiceInstall
+            | DesktopMethod::VoiceStart
+            | DesktopMethod::VoiceStop
+            | DesktopMethod::VoiceCancel => {}
         }
         self.sync_config(cx);
         self.sync_review(cx);
