@@ -454,7 +454,10 @@ fn run(shared: &Shared, setup: Setup, ready: &async_channel::Sender<()>) -> Resu
         let image = setup.image.map(|(natural, camera)| {
             super::model::image_rect(size, natural, camera.as_ref(), time)
         });
-        match engine.frame(size, time, image) {
+        let clock = crate::shared::diagnostics::clock();
+        let drawn_frame = engine.frame(size, time, image);
+        crate::shared::diagnostics::scene_js(clock);
+        match drawn_frame {
             Ok((commands, points)) => {
                 failures = 0;
                 if drawn.is_none() {

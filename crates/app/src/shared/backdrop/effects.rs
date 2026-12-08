@@ -10,6 +10,8 @@
 
 use std::sync::Arc;
 
+use gpui_kit::RenderImage;
+
 use super::model::{Effect, EffectKind};
 
 /// The most pixels one effect's patch renders per frame; a larger region is
@@ -65,15 +67,26 @@ impl Picture {
     }
 }
 
-/// One rendered effect: `width` × `height` BGRA pixels with straight alpha
-/// (the region's soft mask), covering `rect` of the picture (`[u0, v0, u1,
-/// v1]`, 0–1).
+/// One rendered effect: an image of BGRA pixels with straight alpha (the
+/// region's soft mask), covering `rect` of the picture (`[u0, v0, u1, v1]`,
+/// 0–1). Made on the scene's thread, so the window paints it as is.
 #[derive(Clone)]
 pub struct Patch {
     pub rect: [f32; 4],
-    pub width: u32,
-    pub height: u32,
-    pub bgra: Arc<Vec<u8>>,
+    pub image: Arc<RenderImage>,
+}
+
+impl Patch {
+    /// Its width and height in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        let size = self.image.size(0);
+        (size.width.0 as u32, size.height.0 as u32)
+    }
+
+    /// Its BGRA pixels, row by row.
+    pub fn bgra(&self) -> &[u8] {
+        self.image.as_bytes(0).unwrap_or_default()
+    }
 }
 
 /// An effect ready to render: where its patch sits in the picture, at what
@@ -121,7 +134,7 @@ impl Effects {
         self.prepare(shown);
         self.prepared
             .iter()
-            .map(|p| render(&self.picture, p, t))
+            .filter_map(|p| render(&self.picture, p, t))
             .collect()
     }
 
@@ -131,9 +144,10 @@ impl Effects {
     pub fn moment(&mut self, index: usize, t: f64) -> Option<(u32, u32, Vec<u8>)> {
         self.prepare(1.);
         let prepared = self.prepared.get(index)?;
-        let patch = render(&self.picture, prepared, t);
-        let mut rgba = Vec::with_capacity(patch.bgra.len());
-        for (i, over) in patch.bgra.as_chunks::<4>().0.iter().enumerate() {
+        let patch = render(&self.picture, prepared, t)?;
+        let bgra = patch.bgra();
+        let mut rgba = Vec::with_capacity(bgra.len());
+        for (i, over) in bgra.as_chunks::<4>().0.iter().enumerate() {
             let (x, y) = ((i % prepared.width) as f32, (i / prepared.width) as f32);
             let under = self.picture.sample(
                 prepared.left + (x + 0.5) * prepared.step - 0.5,
@@ -145,7 +159,8 @@ impl Effects {
             }
             rgba.push(255);
         }
-        Some((patch.width, patch.height, rgba))
+        let (width, height) = patch.size();
+        Some((width, height, rgba))
     }
 
     /// Prepare every effect for a picture shown at `shown` window pixels per
@@ -383,7 +398,7 @@ fn box_blur(values: &mut [f32], width: usize, height: usize, radius: usize) {
     pass(values, width, height, &|column, k| k * width + column);
 }
 
-fn render(picture: &Picture, p: &Prepared, t: f64) -> Patch {
+fn render(picture: &Picture, p: &Prepared, t: f64) -> Option<Patch> {
     let (pw, ph) = (picture.width as f32, picture.height as f32);
     let mut bgra = vec![0u8; p.width * p.height * 4];
     let cycles = t * f64::from(p.effect.speed);
@@ -442,17 +457,16 @@ fn render(picture: &Picture, p: &Prepared, t: f64) -> Patch {
             bgra[o + 3] = (color[3] * mask) as u8;
         }
     }
-    Patch {
+    let buffer = image::RgbaImage::from_raw(p.width as u32, p.height as u32, bgra)?;
+    Some(Patch {
         rect: [
             p.left / pw,
             p.top / ph,
             (p.left + p.width as f32 * p.step) / pw,
             (p.top + p.height as f32 * p.step) / ph,
         ],
-        width: p.width as u32,
-        height: p.height as u32,
-        bgra: Arc::new(bgra),
-    }
+        image: Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])),
+    })
 }
 
 fn mix(a: [f32; 4], b: [f32; 4], k: f32) -> [f32; 4] {
@@ -557,8 +571,9 @@ mod tests {
         // A pixel well inside shows content from elsewhere in its column,
         // and it changes over time: the stripes slide.
         let middle = |p: &Patch| {
-            let i = ((p.height / 2) * p.width + p.width / 2) as usize * 4;
-            (p.bgra[i + 2], p.bgra[i + 3])
+            let (width, height) = p.size();
+            let i = ((height / 2) * width + width / 2) as usize * 4;
+            (p.bgra()[i + 2], p.bgra()[i + 3])
         };
         let (red0, alpha) = middle(&patch);
         assert_eq!(alpha, 255);
@@ -578,8 +593,9 @@ mod tests {
         let patch = Effects::new(stripes(200, 200), &[triangle])
             .render(0., 1.)
             .remove(0);
-        let last = (patch.width * patch.height - 1) as usize * 4;
-        assert_eq!(patch.bgra[last + 3], 0, "outside the region stays clear");
+        let (width, height) = patch.size();
+        let last = (width * height - 1) as usize * 4;
+        assert_eq!(patch.bgra()[last + 3], 0, "outside the region stays clear");
     }
 
     #[test]
@@ -598,7 +614,8 @@ mod tests {
             }],
         );
         let patch = effects.render(1., 1.).remove(0);
-        assert!((patch.width * patch.height) as f32 <= PATCH_BUDGET * 1.01);
+        let (width, height) = patch.size();
+        assert!((width * height) as f32 <= PATCH_BUDGET * 1.01);
         assert!(
             patch
                 .rect
@@ -622,7 +639,7 @@ mod tests {
         )
         .render(1., 0.5)
         .remove(0);
-        assert_eq!((small.width, small.height), (200, 150));
+        assert_eq!(small.size(), (200, 150));
     }
 
     #[test]
@@ -685,7 +702,7 @@ mod tests {
         );
         let alphas: Vec<u8> = (0..20)
             .map(|k| {
-                effects.render(f64::from(k) * 0.37, 1.).remove(0).bgra
+                effects.render(f64::from(k) * 0.37, 1.).remove(0).bgra()
                     [(60 * pw as usize + 60) * 4 + 3]
             })
             .collect();

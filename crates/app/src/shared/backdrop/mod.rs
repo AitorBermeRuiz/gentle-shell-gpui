@@ -1,30 +1,36 @@
 //! The active theme's backdrop, drawn behind the panes: a sky gradient, an
-//! image (animated GIFs play) and a scene, the theme's own JavaScript run
-//! sandboxed in [`scene`]. The panes are glass, so it shows through them at
-//! the window's transparency.
+//! image (animated GIFs play) or a video, and a scene, the theme's own
+//! JavaScript run sandboxed in [`scene`]. The panes are glass, so it shows
+//! through them at the window's transparency. The person's own picture or
+//! video ([`custom`]) replaces the theme's.
 //!
-//! The scene moves only while the window is focused (or behind it too, when
-//! the person keeps motion running: [`animate_unfocused`]), and holds still
-//! with reduced motion or a speed of 0. With the decorations hidden
-//! ([`ThemeDecorations`]) nothing draws and no scene runs.
+//! The scene and the video move only while the window is focused (or
+//! behind it too, when the person keeps motion running:
+//! [`animate_unfocused`]), and hold still with reduced motion or a speed of
+//! 0. With the decorations hidden ([`ThemeDecorations`]) nothing draws and
+//! no scene or video runs.
 
+pub mod custom;
 mod effects;
 pub mod model;
 pub mod preview;
 mod scene;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
+use gentle_core::backdrop_layout::{ease_offset, media_rect, parallax_offset};
 use gentle_core::theme_decorations::{self, ThemeDecorations};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::platform::power::{self, Power};
+use crate::platform::video::{PlayOptions, VideoError, VideoFrame, VideoPlayer};
 use crate::shared::themes::Themes;
 use crate::shared::ui;
 pub use model::{Backdrop, SHARE_EXTENSION};
+use model::{Fit, VideoSource};
 pub use scene::AppState;
 use scene::{Pace, STRIDE, Scene, Setup};
 
@@ -152,14 +158,82 @@ pub fn scene_error(theme: &str) -> Option<String> {
         .map(|(_, e)| e.clone())
 }
 
-/// The scene running for this window, and what it was started from; and
-/// the latest frame's effect patches as images (dropped from GPUI's atlas
-/// when the next frame replaces them).
+/// The scene running for this window, and what it was started from; the
+/// latest frame's effect patches as images (dropped from GPUI's atlas when
+/// the next frame replaces them); and the video playing.
 #[derive(Default)]
 struct Slot {
     running: Option<Running>,
     patches: Option<(usize, Vec<Arc<RenderImage>>)>,
     blurred: Option<Blurred>,
+    video: Option<Playing>,
+}
+
+/// The backdrop's video in this window, and the task that redraws the
+/// window as its frames come.
+struct Playing {
+    path: PathBuf,
+    options: PlayOptions,
+    player: Result<VideoPlayer, VideoError>,
+    playing: bool,
+    /// The newest frame's pixels made an image (where frames are pixels),
+    /// dropped from GPUI's atlas when the next frame replaces it.
+    image: Option<(Arc<Vec<u8>>, Arc<RenderImage>)>,
+    _redraw: Option<Task<()>>,
+}
+
+impl Playing {
+    /// Open `source` paused; each frame it decodes redraws the window.
+    fn open(source: &VideoSource, options: PlayOptions, cx: &mut Context<Slot>) -> Self {
+        let player = VideoPlayer::open(&source.path, options);
+        let redraw = player.as_ref().ok().map(|player| {
+            let ready = player.ready();
+            cx.spawn(async move |slot, cx| {
+                while ready.recv().await.is_ok() {
+                    crate::shared::diagnostics::frame_at(std::panic::Location::caller());
+                    if slot.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+        });
+        Self {
+            path: source.path.clone(),
+            options,
+            player,
+            playing: false,
+            image: None,
+            _redraw: redraw,
+        }
+    }
+}
+
+/// The video that couldn't play, and why.
+struct VideoTrouble(Option<(PathBuf, VideoError)>);
+
+impl Global for VideoTrouble {}
+
+/// Why the backdrop's video can't play, if it can't: its picture (if it
+/// has one) shows instead.
+pub fn video_error(cx: &App) -> Option<VideoError> {
+    let (path, error) = cx.try_global::<VideoTrouble>()?.0.as_ref()?;
+    let video = custom::effective(cx)?.video.as_ref()?;
+    (video.path == *path).then(|| error.clone())
+}
+
+/// Note whether the video at `path` plays, for [`video_error`]; the windows
+/// redraw (Configuration shows it) when that changes.
+fn note_video(path: &std::path::Path, error: Option<VideoError>, cx: &mut App) {
+    let now = cx.try_global::<VideoTrouble>().and_then(|t| t.0.as_ref());
+    let changed = match (&error, now) {
+        (Some(error), now) => now != Some(&(path.to_path_buf(), error.clone())),
+        (None, Some((failed, _))) => failed == path,
+        (None, None) => false,
+    };
+    if changed {
+        cx.set_global(VideoTrouble(error.map(|e| (path.to_path_buf(), e))));
+        cx.defer(|cx| cx.refresh_windows());
+    }
 }
 
 /// A scene, the code and settings it was started from, and the task that
@@ -188,10 +262,10 @@ struct Blurred {
 pub enum Motion {
     /// Up to 60 fps, in step with the display.
     Fluid,
-    /// Up to 24 fps.
-    Smooth,
-    /// Up to 12 fps: about half the work of Smooth, and the default.
+    /// Up to 24 fps, the default: on battery it eases to Calm ([`motion_now`]).
     #[default]
+    Smooth,
+    /// Up to 12 fps: about half the work of Smooth.
     Calm,
     /// One still frame: no work while it shows.
     Still,
@@ -294,8 +368,8 @@ fn read_animate_unfocused(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Read the saved motion, decorations and background motion choices, and
-/// keep following the power state.
+/// Read the saved motion, decorations, background motion and custom
+/// background choices, and keep following the power state.
 pub fn init(cx: &mut App) {
     let store = crate::shared::themes::store_path();
     let saved = store
@@ -318,6 +392,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(UnfocusedChoice(
         store.as_deref().is_some_and(read_animate_unfocused),
     ));
+    custom::init(cx);
     cx.set_global(PowerNow(power::current()));
     cx.spawn(async move |cx| {
         loop {
@@ -464,12 +539,13 @@ pub fn set_decorations(choice: ThemeDecorations, cx: &mut App) {
     }
 }
 
-/// The active theme's backdrop as it draws now: `None` when the theme has
-/// none or its decorations are hidden.
+/// The backdrop as it draws now: the active theme's with the person's
+/// custom background over it ([`custom`]); `None` when there is nothing to
+/// draw or the decorations are hidden.
 pub fn shown(cx: &App) -> Option<&Backdrop> {
     decorations(cx)
         .shown()
-        .then(|| cx.global::<Themes>().active_theme().background.as_ref())
+        .then(|| custom::effective(cx))
         .flatten()
 }
 
@@ -477,13 +553,19 @@ pub fn shown(cx: &App) -> Option<&Backdrop> {
 /// rests: nobody is watching it, and every frame redraws the window.
 const IDLE: Duration = Duration::from_secs(120);
 
+/// Longest step of the parallax drift's easing between two frames: after
+/// a rest, the first frame eases from where it was instead of jumping.
+const DRIFT_STEP: f32 = 1. / 30.;
+
 /// The window's content drawn over the theme's backdrop. The backdrop's
 /// keyed state belongs to this small view, so a moving scene's frames
 /// redraw it and the window root only: the content (the workspace) is
 /// reused from its cache unless it changed itself. A scene holds still
 /// after [`IDLE`] without a key, click, scroll or pointer move in the
 /// window, and moves again with the next one. The scene reads the shown
-/// conversation (`g.app`) from `app`.
+/// conversation (`g.app`) from `app`. With parallax, the picture or video
+/// drifts against the pointer, eased; the shell redraws only while it
+/// drifts.
 pub struct Shell {
     content: AnyView,
     app: Box<dyn Fn(&App) -> AppState>,
@@ -492,6 +574,13 @@ pub struct Shell {
     idle: bool,
     /// When the pending idle check fires, and the task that fires it.
     check: Option<(Instant, Task<()>)>,
+    /// The backdrop drifts with the pointer: pointer moves redraw.
+    drifts: bool,
+    /// Where the pointer was last seen in the window.
+    pointer: Option<Point<Pixels>>,
+    /// How far the picture has drifted, and when that was worked out.
+    drift: (f32, f32),
+    drift_at: Instant,
 }
 
 impl Shell {
@@ -502,6 +591,10 @@ impl Shell {
             last_input: Instant::now(),
             idle: false,
             check: None,
+            drifts: false,
+            pointer: None,
+            drift: (0., 0.),
+            drift_at: Instant::now(),
         }
     }
 
@@ -532,6 +625,36 @@ impl Shell {
         });
         self.check = Some((at, task));
     }
+
+    /// How far the picture drifts this frame with `parallax`: eased toward
+    /// where the pointer puts it, asking for the next frame until it
+    /// settles. Without parallax it rests in place.
+    fn drift_now(&mut self, parallax: f32, window: &mut Window) -> (f32, f32) {
+        let now = Instant::now();
+        let step = now
+            .duration_since(self.drift_at)
+            .as_secs_f32()
+            .min(DRIFT_STEP);
+        self.drift_at = now;
+        if parallax <= 0. {
+            self.drift = (0., 0.);
+            return self.drift;
+        }
+        let viewport = window.viewport_size();
+        let target = self.pointer.map_or((0., 0.), |pointer| {
+            parallax_offset(
+                (f32::from(pointer.x), f32::from(pointer.y)),
+                (f32::from(viewport.width), f32::from(viewport.height)),
+                parallax,
+            )
+        });
+        let (drift, settled) = ease_offset(self.drift, target, step);
+        self.drift = drift;
+        if !settled {
+            ui::request_animation_frame(window);
+        }
+        drift
+    }
 }
 
 impl Render for Shell {
@@ -539,7 +662,14 @@ impl Render for Shell {
         crate::shared::diagnostics::render("Backdrop");
         self.idle = self.last_input.elapsed() >= IDLE;
         let app = (self.app)(cx);
-        let layer = layer(self.idle, app, window, cx);
+        let parallax = if cx.reduce_motion() {
+            0.
+        } else {
+            shown(cx).map_or(0., |b| b.parallax)
+        };
+        self.drifts = parallax > 0.;
+        let drift = self.drift_now(parallax, window);
+        let layer = layer(self.idle, app, drift, window, cx);
         if !self.idle && layer.as_ref().is_some_and(|l| l.moves) {
             self.check_idle_at(self.last_input + IDLE, cx);
         }
@@ -548,7 +678,13 @@ impl Render for Shell {
             .size_full()
             .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, cx| this.touched(cx)))
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| this.touched(cx)))
-            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.touched(cx)))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.touched(cx);
+                this.pointer = Some(event.position);
+                if this.drifts {
+                    cx.notify();
+                }
+            }))
             .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| this.touched(cx)))
             .children(layer.map(|l| l.element))
             .child(content(&self.content))
@@ -576,34 +712,79 @@ fn content(content: &AnyView) -> AnyElement {
     content.clone().into_any_element()
 }
 
-/// The backdrop layer, and whether its scene moves.
+/// The backdrop layer, and whether its scene or video moves.
 struct Layer {
     element: AnyElement,
     moves: bool,
 }
 
+/// What the media canvas draws this frame, and its size in pixels.
+enum Media {
+    /// A picture (or a video frame made one), at a frame of it.
+    Image(Arc<RenderImage>, usize),
+    /// A video frame the system decoded, drawn without a copy.
+    #[cfg(target_os = "macos")]
+    Surface(objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>),
+}
+
+/// Where the picture or video goes: how it fits, where it anchors, its
+/// parallax share and how far it has drifted.
+#[derive(Clone, Copy)]
+struct Placement {
+    fit: Fit,
+    position: (f32, f32),
+    parallax: f32,
+    drift: (f32, f32),
+}
+
 /// The backdrop layer for the window, or `None` when the active theme has
 /// none or its decorations are hidden. Without the layer its keyed state
-/// leaves with the frame, and the scene thread with it. `idle`: nobody has
-/// touched the window for a while, so the scene holds still. `app`: the
-/// shown conversation, which the scene reads without restarting.
-fn layer(idle: bool, app: AppState, window: &mut Window, cx: &mut App) -> Option<Layer> {
+/// leaves with the frame, and the scene thread and video with it. `idle`:
+/// nobody has touched the window for a while, so the scene and video hold
+/// still. `app`: the shown conversation, which the scene reads without
+/// restarting. `drift`: how far the picture has drifted with the pointer.
+fn layer(
+    idle: bool,
+    app: AppState,
+    drift: (f32, f32),
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Layer> {
     let backdrop = shown(cx)?.clone();
     let theme = cx.global::<Themes>().active_theme().clone();
     let motion = motion_now(cx);
-    let moving = scene_moves(
-        motion,
-        backdrop.speed,
-        idle,
-        window.is_window_active(),
-        animate_unfocused(cx),
-        cx.reduce_motion(),
-    );
+    let active = window.is_window_active();
+    let unfocused = animate_unfocused(cx);
+    let reduce = cx.reduce_motion();
+    let moving = scene_moves(motion, backdrop.speed, idle, active, unfocused, reduce);
+    // A GIF plays whenever motion may run, whatever the scene's speed.
+    let lively = scene_moves(motion, 1., idle, active, unfocused, reduce);
+    let power = cx
+        .try_global::<PowerNow>()
+        .map_or_else(Power::default, |p| p.0);
+    // Only a custom video can ask to rest on battery.
+    let battery_rest =
+        power == Power::Battery && custom::custom(cx).is_some_and(|c| c.pause_on_battery);
+    let video_moves = backdrop
+        .video
+        .as_ref()
+        .is_some_and(|v| scene_moves(motion, v.speed, idle, active, unfocused, reduce))
+        && !battery_rest;
 
     // Kept while the layer renders, so the scene stops with the window or the theme.
     let slot = window.use_keyed_state("theme-backdrop", cx, |_, _| Slot::default());
+    let video_on = play(backdrop.video.as_ref(), video_moves, &slot, window, cx);
+    // A playing video replaces the picture: it is only its poster then,
+    // shown sharp until the first frame.
+    let picture = backdrop.image.clone();
     let blur = cx.global::<Themes>().glass.blur;
-    let blurred = blurred_picture(&backdrop, blur, &slot, window, cx);
+    let blurred = blurred_picture(
+        picture.as_ref().filter(|_| !video_on),
+        blur,
+        &slot,
+        window,
+        cx,
+    );
     // A scene is redrawn every frame: it is faded toward the background
     // instead of blurred (no CPU blur per frame).
     let fade = if backdrop.scene.is_some() {
@@ -611,21 +792,29 @@ fn layer(idle: bool, app: AppState, window: &mut Window, cx: &mut App) -> Option
     } else {
         0.
     };
+    // A camera or effects move the picture on the scene's clock, so they run
+    // a scene that draws nothing when the theme has none.
+    let picture_moves = !video_on && backdrop.picture_moves();
     // Effects move the picture's own pixels: they start from the same
     // blurred picture, so a new strength restarts them.
-    let effects_blur = if backdrop.effects.is_empty() {
-        0
-    } else {
+    let effects_blur = if picture_moves && !backdrop.effects.is_empty() {
         gentle_core::glass::blur_percent(blur)
+    } else {
+        0
     };
-    // A camera or effects move the image on the scene's clock, so they run
-    // a scene that draws nothing when the theme has none.
-    let natural = backdrop.image.as_ref().and(backdrop.image_size);
     let code = backdrop
         .scene
         .as_ref()
         .map(|s| s.code.clone())
-        .or_else(|| backdrop.moves().then(|| STILL.clone()));
+        .or_else(|| picture_moves.then(|| STILL.clone()));
+    // With a scene running, a picture it can place (covering the window,
+    // centered, still or moved by the camera) is painted where each frame
+    // puts it, so what the scene draws on it stays on it.
+    let centered =
+        backdrop.fit == Fit::Cover && backdrop.position == (0.5, 0.5) && backdrop.parallax == 0.;
+    let natural = backdrop.image_size.filter(|_| {
+        picture.is_some() && !video_on && code.is_some() && (picture_moves || centered)
+    });
     let scene = code.as_ref().map(|code| {
         let key = format!(
             "{}|{}|{}|{:?}|{:?}|{:?}|{effects_blur}",
@@ -633,8 +822,12 @@ fn layer(idle: bool, app: AppState, window: &mut Window, cx: &mut App) -> Option
             backdrop.cell,
             backdrop.speed,
             natural,
-            backdrop.camera,
-            backdrop.effects
+            backdrop.camera.filter(|_| picture_moves),
+            backdrop
+                .effects
+                .iter()
+                .filter(|_| picture_moves)
+                .collect::<Vec<_>>()
         );
         slot.update(cx, |slot, cx| {
             let same = slot
@@ -649,11 +842,11 @@ fn layer(idle: bool, app: AppState, window: &mut Window, cx: &mut App) -> Option
                         cell: backdrop.cell,
                         speed: backdrop.speed,
                         colors: model::scene_colors(&theme),
-                        image: natural.map(|size| (size, backdrop.camera)),
-                        effects: backdrop
-                            .image
+                        image: natural
+                            .map(|size| (size, backdrop.camera.filter(|_| picture_moves))),
+                        effects: picture
                             .clone()
-                            .filter(|_| !backdrop.effects.is_empty())
+                            .filter(|_| picture_moves && !backdrop.effects.is_empty())
                             .map(|image| (image, backdrop.effects.clone())),
                         blur: effects_blur as f32 / 100.,
                     },
@@ -698,12 +891,18 @@ fn layer(idle: bool, app: AppState, window: &mut Window, cx: &mut App) -> Option
     let bg = theme.bg;
     let size_slot = slot.clone();
     let patch_slot = slot.clone();
-    // With a scene running, the image is painted where each frame puts it,
-    // so what the scene draws on it stays on it as the camera moves.
-    let framed_image = backdrop
-        .image
-        .clone()
-        .filter(|_| code.is_some() && natural.is_some());
+    let video_slot = slot.clone();
+    let framed_image = picture.clone().filter(|_| natural.is_some());
+    // Otherwise the picture (or the video's poster) is placed by its fit.
+    let poster = picture.filter(|_| natural.is_none());
+    let poster_size = backdrop.image_size;
+    let poster_blurred = blurred.clone();
+    let placement = Placement {
+        fit: backdrop.fit,
+        position: backdrop.position,
+        parallax: backdrop.parallax,
+        drift,
+    };
 
     let mut layer = div().absolute().inset_0();
     if !sky.is_empty() {
@@ -716,22 +915,37 @@ fn layer(idle: bool, app: AppState, window: &mut Window, cx: &mut App) -> Option
             .inset_0(),
         );
     }
-    if let Some(image) = backdrop.image.clone().filter(|_| framed_image.is_none()) {
-        let source = match blurred.clone() {
-            Some(blurred) => ImageSource::Render(blurred),
-            None => ImageSource::Image(image),
-        };
-        layer = layer
-            .child(
-                img(source)
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Cover),
+    if poster.is_some() || video_on {
+        layer = layer.child(
+            canvas(
+                move |_, window, cx| {
+                    if video_on && let Some(media) = video_media(&video_slot, window, cx) {
+                        return Some(media);
+                    }
+                    let sharp = poster?.use_render_image(window, cx)?;
+                    let image = poster_blurred.unwrap_or(sharp);
+                    let (index, next) = gif_frame(&image);
+                    if let Some(next) = next.filter(|_| lively) {
+                        ui::request_frame_in(next, window, cx);
+                    }
+                    let size = poster_size.unwrap_or_else(|| {
+                        let size = image.size(index);
+                        (size.width.0 as f32, size.height.0 as f32)
+                    });
+                    Some((Media::Image(image, index), size))
+                },
+                move |bounds, media, window, _| {
+                    if let Some((media, size)) = media {
+                        paint_media(&media, size, placement, bounds, window);
+                        if dim > 0. {
+                            window.paint_quad(fill(bounds, color(f64::from(bg), f64::from(dim))));
+                        }
+                    }
+                },
             )
-            .when(dim > 0., |d| {
-                d.child(div().absolute().inset_0().bg(rgb(bg)).opacity(dim))
-            });
+            .absolute()
+            .inset_0(),
+        );
     }
     if code.is_some() {
         layer = layer.child(
@@ -799,25 +1013,162 @@ fn layer(idle: bool, app: AppState, window: &mut Window, cx: &mut App) -> Option
     }
     Some(Layer {
         element: layer.into_any_element(),
-        moves: moving,
+        moves: moving || video_moves,
     })
 }
 
-/// The theme's picture blurred at `blur` (0–1), once it is ready; `None`
-/// while it is sharp or still being made (the sharp picture shows). The
-/// copy is made on a background thread from the frames GPUI already
-/// decoded; a copy for another picture or strength leaves the atlas.
+/// Open, keep or close the window's video for `source`, and play or pause
+/// it. A new file opens a new player; new options reach the one playing.
+/// Whether a video plays (opened).
+fn play(
+    source: Option<&VideoSource>,
+    playing: bool,
+    slot: &Entity<Slot>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let Some(source) = source else {
+        let stale = slot.update(cx, |slot, _| slot.video.take().and_then(|v| v.image));
+        if let Some((_, image)) = stale {
+            let _ = window.drop_image(image);
+        }
+        return false;
+    };
+    let options = PlayOptions {
+        speed: source.speed,
+        looping: source.looping,
+    };
+    let (stale, error) = slot.update(cx, |slot, cx| {
+        let mut stale = None;
+        if slot.video.as_ref().is_none_or(|v| v.path != source.path) {
+            stale = slot.video.take().and_then(|v| v.image);
+            slot.video = Some(Playing::open(source, options, cx));
+        }
+        let Some(video) = slot.video.as_mut() else {
+            return (stale, None);
+        };
+        if let Ok(player) = &video.player {
+            if video.options != options {
+                player.set_options(options);
+                video.options = options;
+            }
+            if video.playing != playing {
+                player.set_playing(playing);
+                video.playing = playing;
+            }
+        }
+        (stale, video.player.as_ref().err().cloned())
+    });
+    if let Some((_, image)) = stale {
+        let _ = window.drop_image(image);
+    }
+    let opened = error.is_none();
+    note_video(&source.path, error, cx);
+    opened
+}
+
+/// The video's newest frame, ready to paint, and its size (the video's
+/// own, which a copied frame may be scaled down from); `None` before the
+/// first. Pixel frames become an image once each, and the previous one
+/// leaves GPUI's atlas.
+fn video_media(
+    slot: &Entity<Slot>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(Media, (f32, f32))> {
+    let (frame, size) = {
+        let player = slot.read(cx).video.as_ref()?.player.as_ref().ok()?;
+        (player.frame()?, player.size())
+    };
+    match frame {
+        // Placed once the decoder knows the video's size.
+        #[cfg(target_os = "macos")]
+        VideoFrame::Surface(buffer) => Some((Media::Surface(buffer), size?)),
+        VideoFrame::Pixels {
+            width,
+            height,
+            bgra,
+        } => {
+            let size = size.unwrap_or((width as f32, height as f32));
+            let (image, stale) = slot.update(cx, |slot, _| {
+                let playing = slot.video.as_mut()?;
+                if let Some((held, image)) = &playing.image
+                    && Arc::ptr_eq(held, &bgra)
+                {
+                    return Some((image.clone(), None));
+                }
+                let buffer = image::RgbaImage::from_raw(width, height, bgra.as_ref().clone())?;
+                let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
+                let stale = playing.image.replace((bgra, image.clone()));
+                Some((image, stale.map(|(_, old)| old)))
+            })?;
+            if let Some(stale) = stale {
+                let _ = window.drop_image(stale);
+            }
+            Some((Media::Image(image, 0), size))
+        }
+    }
+}
+
+/// Paint `media` (`natural` pixels) in `bounds` where `placement` puts it:
+/// once, or tiled; never outside `bounds`.
+fn paint_media(
+    media: &Media,
+    natural: (f32, f32),
+    placement: Placement,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let area = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    let rects = media_rect(
+        area,
+        natural,
+        placement.fit,
+        placement.position,
+        placement.parallax,
+        placement.drift,
+    );
+    for [x, y, w, h] in rects {
+        let at = Bounds::new(
+            point(bounds.origin.x + px(x), bounds.origin.y + px(y)),
+            gpui_kit::size(px(w), px(h)),
+        );
+        match media {
+            Media::Image(image, index) => {
+                let _ = window.paint_image(
+                    bounds,
+                    at,
+                    Corners::default(),
+                    image.clone(),
+                    *index,
+                    false,
+                );
+            }
+            // A surface stretches to its bounds: the mask crops what
+            // overflows the window.
+            #[cfg(target_os = "macos")]
+            Media::Surface(buffer) => {
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    window.paint_surface(at, buffer.clone())
+                });
+            }
+        }
+    }
+}
+
+/// `picture` blurred at `blur` (0–1), once it is ready; `None` while it is
+/// sharp or still being made (the sharp picture shows). The copy is made on
+/// a background thread from the frames GPUI already decoded; a copy for
+/// another picture or strength leaves the atlas.
 fn blurred_picture(
-    backdrop: &Backdrop,
+    picture: Option<&Arc<Image>>,
     blur: f32,
     slot: &Entity<Slot>,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
     let percent = gentle_core::glass::blur_percent(blur);
-    let key = backdrop
-        .image
-        .as_ref()
+    let key = picture
         .filter(|_| percent > 0)
         .map(|image| (image.id(), percent));
     let existing = slot.update(cx, |slot, _| match &slot.blurred {
@@ -833,7 +1184,7 @@ fn blurred_picture(
     }
     let key = key?;
     // GPUI decodes the picture (and caches it); until then, try next frame.
-    let sharp = backdrop.image.clone()?.use_render_image(window, cx)?;
+    let sharp = picture.cloned()?.use_render_image(window, cx)?;
     let strength = percent as f32 / 100.;
     let making = cx
         .background_executor()
@@ -898,9 +1249,9 @@ fn soften(picture: image::RgbaImage, blur: f32) -> image::RgbaImage {
 /// theme has no scene of its own.
 static STILL: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("SCENES.still = {};"));
 
-/// Paint `frame`'s effect patches over the picture drawn at `picture`. Each
-/// frame's patches become images once; the previous frame's are dropped
-/// from GPUI's atlas, so a moving effect doesn't fill it.
+/// Paint `frame`'s effect patches over the picture drawn at `picture`. The
+/// scene's thread made them images; the previous frame's are dropped from
+/// GPUI's atlas once a new frame's show, so a moving effect doesn't fill it.
 fn paint_patches(
     frame: &Arc<scene::Frame>,
     picture: Bounds<Pixels>,
@@ -909,51 +1260,36 @@ fn paint_patches(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if frame.patches.is_empty() {
-        return;
-    }
-    let key = Arc::as_ptr(frame) as usize;
-    let (images, stale) = slot.update(cx, |slot, _| {
-        if let Some((at, images)) = &slot.patches
-            && *at == key
-        {
-            return (images.clone(), Vec::new());
+    let clock = crate::shared::diagnostics::clock();
+    // Every patch is a new image, so the first one's id tells frames apart.
+    let key = frame.patches.first().map(|patch| patch.image.id.0);
+    let held = slot.read(cx).patches.as_ref().map(|(at, _)| *at);
+    if held != key {
+        let stale = slot.update(cx, |slot, _| {
+            let images = frame.patches.iter().map(|p| p.image.clone()).collect();
+            match key {
+                Some(key) => slot.patches.replace((key, images)),
+                None => slot.patches.take(),
+            }
+        });
+        for old in stale.into_iter().flat_map(|(_, old)| old) {
+            let _ = window.drop_image(old);
         }
-        let images: Vec<Arc<RenderImage>> = frame
-            .patches
-            .iter()
-            .filter_map(|patch| {
-                let buffer = image::RgbaImage::from_raw(
-                    patch.width,
-                    patch.height,
-                    patch.bgra.as_ref().clone(),
-                )?;
-                Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
-            })
-            .collect();
-        let stale = slot
-            .patches
-            .replace((key, images.clone()))
-            .map(|(_, old)| old)
-            .unwrap_or_default();
-        (images, stale)
-    });
-    for old in stale {
-        let _ = window.drop_image(old);
     }
     let (x, y) = (f32::from(picture.origin.x), f32::from(picture.origin.y));
     let (w, h) = (
         f32::from(picture.size.width),
         f32::from(picture.size.height),
     );
-    for (patch, image) in frame.patches.iter().zip(images) {
+    for patch in &frame.patches {
         let [u0, v0, u1, v1] = patch.rect;
         let at = Bounds::new(
             point(px(x + u0 * w), px(y + v0 * h)),
             gpui_kit::size(px((u1 - u0) * w), px((v1 - v0) * h)),
         );
-        let _ = window.paint_image(clip, at, Corners::default(), image, 0, false);
+        let _ = window.paint_image(clip, at, Corners::default(), patch.image.clone(), 0, false);
     }
+    crate::shared::diagnostics::backdrop_patches(clock);
 }
 
 /// The frame of an animated image (a GIF) to show now, by the wall clock,
@@ -1196,21 +1532,177 @@ fn glow_picture(rgb: u32, alpha: f64) -> Option<RenderImage> {
     Some(RenderImage::new(vec![image::Frame::new(buffer)]))
 }
 
+/// The x, y pairs of a path command's `count` points from `start`, or none
+/// when the command points outside `points`.
+fn command_points(points: &[f64], start: f64, count: f64) -> &[[f64; 2]] {
+    let pairs = points.as_chunks::<2>().0;
+    let (start, count) = (start as usize, count as usize);
+    pairs.get(start..start.saturating_add(count)).unwrap_or(&[])
+}
+
 /// The subpaths of a path command's `count` points from `start` (`kit.js`:
 /// each run of x, y pairs ends with a NaN pair, `1` when it closes), or
 /// nothing when the command points outside `points`.
 fn subpaths(points: &[f64], start: f64, count: f64) -> impl Iterator<Item = (&[[f64; 2]], bool)> {
-    let pairs = points.as_chunks::<2>().0;
-    let (start, count) = (start as usize, count as usize);
-    let run = pairs.get(start..start.saturating_add(count)).unwrap_or(&[]);
-    run.split_inclusive(|p| p[0].is_nan())
+    command_points(points, start, count)
+        .split_inclusive(|p| p[0].is_nan())
         .map(|run| match run.split_last() {
             Some((last, body)) if last[0].is_nan() => (body, last[1] != 0.),
             _ => (run, false),
         })
 }
 
-/// Paint a scene's frame (`kit.js` documents the commands).
+/// What a path command's tessellation depends on (not its color): the
+/// command, its stroke width (0 fills), where the frame is drawn and a hash
+/// of its points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct PathKey {
+    op: u32,
+    width: u32,
+    origin: (u32, u32),
+    points: u64,
+    len: usize,
+}
+
+/// FxHash's step: a few cycles a number, where tessellating costs far more.
+fn fx(hash: u64, value: u64) -> u64 {
+    (hash.rotate_left(5) ^ value).wrapping_mul(0x517c_c1b7_2722_0a95)
+}
+
+impl PathKey {
+    fn new(op: u32, width: f32, origin: Point<Pixels>, points: &[[f64; 2]]) -> Self {
+        Self {
+            op,
+            width: width.to_bits(),
+            origin: (f32::from(origin.x).to_bits(), f32::from(origin.y).to_bits()),
+            points: points
+                .as_flattened()
+                .iter()
+                .fold(0, |hash, v| fx(hash, v.to_bits())),
+            len: points.len(),
+        }
+    }
+}
+
+/// Hashes a [`PathKey`] for the cache's map with [`fx`]: its points are
+/// hashed already, and the default hasher would cost about as much as a
+/// lookup saves for a scene whose shapes all move.
+#[derive(Default)]
+struct PathKeyHasher(u64);
+
+impl std::hash::Hasher for PathKeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = fx(self.0, u64::from(*byte));
+        }
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.0 = fx(self.0, n.into());
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = fx(self.0, n);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.0 = fx(self.0, n as u64);
+    }
+}
+
+/// The most path geometries a window keeps: guards a scene that draws a
+/// great many shapes, which then tessellates the rest each frame.
+const MAX_PATHS: usize = 4096;
+
+/// A window whose scene hasn't painted for this long loses its paths (it
+/// closed, or its scene stopped).
+const PATHS_IDLE: Duration = Duration::from_secs(30);
+
+/// The paths a window's scene painted in its last frame, built (tessellated)
+/// once: a shape that holds still is cloned frame after frame instead.
+struct PathCache {
+    /// Each geometry, with the paint that last drew it, and its path once
+    /// two paints in a row (or one, twice) drew it: a shape that moves every
+    /// frame is never copied into the cache.
+    paths:
+        HashMap<PathKey, (u64, Option<Path<Pixels>>), std::hash::BuildHasherDefault<PathKeyHasher>>,
+    /// Paints of the window's frame so far.
+    paint: u64,
+    painted: Instant,
+}
+
+impl PathCache {
+    fn new() -> Self {
+        Self {
+            paths: HashMap::default(),
+            paint: 0,
+            painted: Instant::now(),
+        }
+    }
+
+    /// The path of `key`: kept from the last paint, or built by `build`.
+    fn path(
+        &mut self,
+        key: PathKey,
+        build: impl FnOnce() -> Option<Path<Pixels>>,
+    ) -> Option<Path<Pixels>> {
+        let paint = self.paint;
+        let full = self.paths.len() >= MAX_PATHS;
+        match self.paths.entry(key) {
+            std::collections::hash_map::Entry::Occupied(mut seen) => {
+                let (used, kept) = seen.get_mut();
+                *used = paint;
+                if let Some(path) = kept {
+                    return Some(path.clone());
+                }
+                let path = build()?;
+                *kept = Some(path.clone());
+                Some(path)
+            }
+            std::collections::hash_map::Entry::Vacant(new) => {
+                if !full {
+                    new.insert((paint, None));
+                }
+                build()
+            }
+        }
+    }
+
+    /// Forget the geometries this paint didn't draw and start the next.
+    fn finish(&mut self) {
+        let paint = self.paint;
+        self.paths.retain(|_, (used, _)| *used == paint);
+        self.paint += 1;
+        self.painted = Instant::now();
+    }
+}
+
+thread_local! {
+    /// Each window's [`PathCache`].
+    static PATH_CACHE: std::cell::RefCell<HashMap<WindowId, PathCache>> = Default::default();
+}
+
+/// A line along an axis as the quad it strokes (butt ends, like the path
+/// it replaces), or `None` for a slanted or empty line.
+fn axis_line(x1: f64, y1: f64, x2: f64, y2: f64, width: f32) -> Option<[f32; 4]> {
+    let (x1, y1, x2, y2) = (x1 as f32, y1 as f32, x2 as f32, y2 as f32);
+    let half = width / 2.;
+    if y1 == y2 && x1 != x2 {
+        Some([x1.min(x2), y1 - half, (x2 - x1).abs(), width])
+    } else if x1 == x2 && y1 != y2 {
+        Some([x1 - half, y1.min(y2), width, (y2 - y1).abs()])
+    } else {
+        None
+    }
+}
+
+/// Paint a scene's frame (`kit.js` documents the commands). Paths keep
+/// their tessellation from the window's last paint while their geometry
+/// holds ([`PathCache`]).
 fn paint_frame(
     commands: &[f64],
     points: &[f64],
@@ -1218,6 +1710,7 @@ fn paint_frame(
     window: &mut Window,
     _: &mut App,
 ) {
+    let clock = crate::shared::diagnostics::clock();
     let family = ui::mono();
     GLYPH_FAMILY.with(|current| {
         if *current.borrow() != family {
@@ -1225,6 +1718,10 @@ fn paint_frame(
             *current.borrow_mut() = family.clone();
         }
     });
+    let id = window.window_handle().window_id();
+    let mut paths = PATH_CACHE
+        .with_borrow_mut(|caches| caches.remove(&id))
+        .unwrap_or_else(PathCache::new);
     let (ox, oy) = (f32::from(origin.x), f32::from(origin.y));
     let at = |x: f64, y: f64| point(px(ox + x as f32), px(oy + y as f32));
     for c in commands.as_chunks::<STRIDE>().0 {
@@ -1294,10 +1791,21 @@ fn paint_frame(
             }
             // line: x1, y1, x2, y2, width, color, alpha
             6 => {
-                let mut path = PathBuilder::stroke(px((c[5] as f32).max(0.5)));
-                path.move_to(at(c[1], c[2]));
-                path.line_to(at(c[3], c[4]));
-                if let Ok(path) = path.build() {
+                let width = (c[5] as f32).max(0.5);
+                if let Some([x, y, w, h]) = axis_line(c[1], c[2], c[3], c[4], width) {
+                    let bounds = Bounds::new(point(px(ox + x), px(oy + y)), size(px(w), px(h)));
+                    window.paint_quad(fill(bounds, color(c[6], c[7])));
+                    continue;
+                }
+                let ends = [[c[1], c[2]], [c[3], c[4]]];
+                let key = PathKey::new(6, width, origin, &ends);
+                let path = paths.path(key, || {
+                    let mut path = PathBuilder::stroke(px(width));
+                    path.move_to(at(c[1], c[2]));
+                    path.line_to(at(c[3], c[4]));
+                    path.build().ok()
+                });
+                if let Some(path) = path {
                     window.paint_path(path, color(c[6], c[7]));
                 }
             }
@@ -1309,25 +1817,34 @@ fn paint_frame(
                 if !gradient && c[5] < 0.005 {
                     continue;
                 }
-                let mut path = if width > 0. {
-                    PathBuilder::stroke(px(width))
-                } else {
-                    PathBuilder::fill()
-                };
-                for (run, closed) in subpaths(points, c[1], c[2]) {
-                    let [first, rest @ ..] = run else { continue };
-                    if rest.is_empty() {
-                        continue;
+                let key = PathKey::new(
+                    c[0] as u32,
+                    width,
+                    origin,
+                    command_points(points, c[1], c[2]),
+                );
+                let path = paths.path(key, || {
+                    let mut path = if width > 0. {
+                        PathBuilder::stroke(px(width))
+                    } else {
+                        PathBuilder::fill()
+                    };
+                    for (run, closed) in subpaths(points, c[1], c[2]) {
+                        let [first, rest @ ..] = run else { continue };
+                        if rest.is_empty() {
+                            continue;
+                        }
+                        path.move_to(at(first[0], first[1]));
+                        for p in rest {
+                            path.line_to(at(p[0], p[1]));
+                        }
+                        if closed || width == 0. {
+                            path.close();
+                        }
                     }
-                    path.move_to(at(first[0], first[1]));
-                    for p in rest {
-                        path.line_to(at(p[0], p[1]));
-                    }
-                    if closed || width == 0. {
-                        path.close();
-                    }
-                }
-                let Ok(path) = path.build() else { continue };
+                    path.build().ok()
+                });
+                let Some(path) = path else { continue };
                 if gradient {
                     window.paint_path(
                         path,
@@ -1344,14 +1861,83 @@ fn paint_frame(
             _ => {}
         }
     }
+    paths.finish();
+    PATH_CACHE.with_borrow_mut(|caches| {
+        caches.retain(|_, cache| cache.painted.elapsed() < PATHS_IDLE);
+        caches.insert(id, paths);
+    });
+    crate::shared::diagnostics::backdrop_paint(clock);
 }
 
 #[cfg(test)]
 mod tests {
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
     use super::{
-        Motion, Power, UNFOCUSED_KEY, eased, lets_move, read_animate_unfocused, scene_moves,
+        Motion, PathCache, PathKey, Power, UNFOCUSED_KEY, axis_line, eased, lets_move,
+        read_animate_unfocused, scene_moves,
     };
+    use gpui_kit::{PathBuilder, point, px};
+
+    #[test]
+    fn smooth_is_the_default_and_slows_to_calm_on_battery() {
+        assert_eq!(Motion::default(), Motion::Smooth);
+        assert_eq!(eased(Motion::default(), Power::Plugged), Motion::Smooth);
+        assert_eq!(eased(Motion::default(), Power::Battery), Motion::Calm);
+        assert_eq!(eased(Motion::default(), Power::Saving), Motion::Still);
+    }
+
+    #[test]
+    fn a_path_is_tessellated_again_only_when_its_geometry_changes() {
+        let origin = point(px(0.), px(0.));
+        let square = [[0., 0.], [10., 0.], [10., 10.], [0., 10.]];
+        let moved = [[1., 0.], [11., 0.], [11., 10.], [1., 10.]];
+        let mut cache = PathCache::new();
+        let builds = std::cell::Cell::new(0);
+        let paint = |cache: &mut PathCache, points: &[[f64; 2]]| {
+            let key = PathKey::new(7, 0., origin, points);
+            let path = cache.path(key, || {
+                builds.set(builds.get() + 1);
+                let mut path = PathBuilder::fill();
+                path.move_to(point(px(points[0][0] as f32), px(points[0][1] as f32)));
+                for p in &points[1..] {
+                    path.line_to(point(px(p[0] as f32), px(p[1] as f32)));
+                }
+                path.close();
+                path.build().ok()
+            });
+            assert!(path.is_some_and(|p| !p.vertices.is_empty()));
+            cache.finish();
+            builds.get()
+        };
+        // Built the first two paints (a shape that moves each frame is
+        // never copied into the cache), then reused while it holds still.
+        assert_eq!(paint(&mut cache, &square), 1);
+        assert_eq!(paint(&mut cache, &square), 2);
+        assert_eq!(paint(&mut cache, &square), 2);
+        assert_eq!(paint(&mut cache, &square), 2);
+        // Moved, it is built again; the old geometry leaves with that paint.
+        assert_eq!(paint(&mut cache, &moved), 3);
+        assert_eq!(cache.paths.len(), 1);
+        assert_eq!(paint(&mut cache, &square), 4);
+        // Another stroke width or place is another geometry.
+        let at = point(px(5.), px(0.));
+        assert_ne!(
+            PathKey::new(7, 0., origin, &square),
+            PathKey::new(7, 2., origin, &square)
+        );
+        assert_ne!(
+            PathKey::new(7, 0., origin, &square),
+            PathKey::new(7, 0., at, &square)
+        );
+    }
+
+    #[test]
+    fn a_line_along_an_axis_is_the_quad_its_stroke_covers() {
+        assert_eq!(axis_line(30., 5., 10., 5., 2.), Some([10., 4., 20., 2.]));
+        assert_eq!(axis_line(4., 0., 4., 8., 1.), Some([3.5, 0., 1., 8.]));
+        assert_eq!(axis_line(0., 0., 3., 4., 1.), None);
+        assert_eq!(axis_line(2., 2., 2., 2., 1.), None);
+    }
 
     #[test]
     fn a_window_behind_rests_motion_unless_the_person_keeps_it() {
