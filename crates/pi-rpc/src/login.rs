@@ -257,7 +257,7 @@ impl LoginHelper {
             Some(bundled) => bundled.node.clone(),
             None => resolve_node(&spec.cwd)?,
         };
-        let script = install_script(&script_dir()).context("could not write the sign-in helper")?;
+        let script = prepare_script(&script_dir())?;
         let mut command = crate::command(node);
         command
             .args(helper_args(&script, &package, gentle_pi.as_deref()))
@@ -321,6 +321,19 @@ fn script_dir() -> PathBuf {
     cache.join("gentle-shell-gpui").join("login")
 }
 
+/// [`install_script`], its failure said naming `dir` and why: the helper
+/// never falls back to the shared temporary folder.
+fn prepare_script(dir: &Path) -> Result<PathBuf> {
+    install_script(dir).map_err(|why| {
+        anyhow!(
+            "could not prepare the sign-in helper in {}: {why}. It only runs from that private \
+             folder, never the shared temporary one: make sure it can be created, that only you \
+             can write to it and that it isn't a link, then try again.",
+            dir.display()
+        )
+    })
+}
+
 /// Write the helper into `dir` as a fresh file and say where: Node only
 /// ever runs a copy this process just wrote, in a folder only this user
 /// can write to, so nobody can swap it between the write and the run. On
@@ -366,10 +379,7 @@ fn install_script(dir: &Path) -> std::io::Result<PathBuf> {
             if !folder.is_dir() || folder.uid() != me || folder.mode() & 0o022 != 0 {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
-                    format!(
-                        "{} is not a folder only this user can write to",
-                        dir.display()
-                    ),
+                    "it is not a folder only this user can write to",
                 ));
             }
         }
@@ -575,6 +585,49 @@ mod tests {
             std::io::ErrorKind::PermissionDenied
         );
         assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0);
+        std::fs::remove_dir_all(&shared).unwrap();
+    }
+
+    /// A private folder that can't be made, or isn't safe, stops the
+    /// sign-in with an error naming it and why (what Sign in shows), never
+    /// a copy in the shared temporary folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cant_hold_the_helper_is_named_with_why() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let shared = scratch("named");
+        let blocked = shared.join("file");
+        std::fs::write(&blocked, "").unwrap();
+        let dir = blocked.join("login");
+        let error = format!("{:#}", prepare_script(&dir).unwrap_err());
+        let why = install_script(&dir).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "could not prepare the sign-in helper in {}: {why}. It only runs from that \
+                 private folder, never the shared temporary one: make sure it can be created, \
+                 that only you can write to it and that it isn't a link, then try again.",
+                dir.display()
+            )
+        );
+
+        let open = shared.join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let error = format!("{:#}", prepare_script(&open).unwrap_err());
+        assert!(
+            error.starts_with(&format!(
+                "could not prepare the sign-in helper in {}: it is not a folder only this user \
+                 can write to.",
+                open.display()
+            )),
+            "{error}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&open).unwrap().count(),
+            0,
+            "nothing written"
+        );
         std::fs::remove_dir_all(&shared).unwrap();
     }
 

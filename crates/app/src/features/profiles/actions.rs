@@ -7,6 +7,8 @@
 //! stays on the files. Clearing the session binding is its
 //! `clear_profile_binding` where advertised, else `/gentle:profiles clear`.
 
+use std::path::{Path, PathBuf};
+
 use gentle_core::profiles::{
     PROFILE_EXPORT_FILE, PinRead, ProfileExport, ProfilesFile, Routing, create_profile,
     delete_profile, duplicate_profile, normalize_routing, parse_model_ref, parse_profile_export,
@@ -43,6 +45,21 @@ const APPLIED_STORES: [ConfigStore; 5] = [
     ConfigStore::Subagents,
     ConfigStore::ManagedAssets,
 ];
+
+/// The folder Export opens in: Gentle Shell's config home on this computer,
+/// where `/gentle:profiles import` finds it, once the homes are resolved
+/// (`None` until then); another machine's tab has none here, so `home`.
+pub(super) fn export_folder(
+    config_home: Option<&Path>,
+    remote: bool,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if remote {
+        home
+    } else {
+        config_home.map(Path::to_path_buf)
+    }
+}
 
 /// Gentle Shell's notes as one status line, in order.
 fn notes_text(notes: &[ProfileNote]) -> String {
@@ -211,8 +228,13 @@ impl ProfilesView {
             return;
         }
         // Another machine's session only ever gets a model from its own
-        // store: never one read from this computer's files.
-        if self.machine.is_some() && !self.is_rpc() {
+        // store: never one read from this computer's files. Say why not.
+        if let Some(machine) = self.machine.clone()
+            && !self.is_rpc()
+        {
+            let why = self.remote_reason(&machine, cx);
+            self.say(why, Tone::Bad);
+            cx.notify();
             return;
         }
         self.save_then(cx, move |this, saved, cx| {
@@ -932,14 +954,7 @@ impl ProfilesView {
         let Some(name) = self.selected.clone() else {
             return;
         };
-        // Gentle Shell's own export folder here; another machine's tab has
-        // none on this computer, so the home folder.
-        let Some(folder) = self
-            .env
-            .as_ref()
-            .map(|env| env.config_home.clone())
-            .or_else(dirs::home_dir)
-        else {
+        let Some(folder) = self.export_location() else {
             return;
         };
         let Some(config) = self.file.get(&name) else {
@@ -996,6 +1011,15 @@ impl ProfilesView {
             });
         })
         .detach();
+    }
+
+    /// Where Export opens: see [`export_folder`].
+    pub(super) fn export_location(&self) -> Option<PathBuf> {
+        export_folder(
+            self.env.as_ref().map(|env| env.config_home.as_path()),
+            self.machine.is_some(),
+            dirs::home_dir(),
+        )
     }
 
     /// Save pending edits, then read a profile export the user picks and

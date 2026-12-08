@@ -239,7 +239,7 @@ mod tests {
         use std::net::{TcpListener, TcpStream};
         use std::time::Instant;
 
-        use pi_rpc::remote::{Stream, plain};
+        use pi_rpc::remote::Stream;
         use serde_json::json;
 
         let dir = std::env::temp_dir().join(format!("gss-login-idle-{}", std::process::id()));
@@ -298,29 +298,59 @@ export class ModelRuntime {{
         // Held, as the server holds its client's connection.
         let server = Arc::new(Connection::plain(Stream::Tcp(server), "client".into()).unwrap());
 
-        // Long enough for Node to start and say it is ready first.
-        let idle = Duration::from_secs(2);
+        // Short: until Node says it is ready, however long it takes, the
+        // test keeps touching the helper as its client would, so the idle
+        // time that counts starts at the last touch, never at the spawn.
+        let idle = Duration::from_secs(1);
         let logins = Arc::new(Logins {
             idle,
             ..Logins::default()
         });
-        let started = Instant::now();
         logins
             .open_with(1, "s1", server.clone(), || {
                 LoginHelper::spawn_relayed(&spec, &homes).map_err(|error| format!("{error:#}"))
             })
             .unwrap();
-        let next = |within| plain::first_message(&client, within);
+        let incoming = client.incoming();
+        // The next message within `within`, `meanwhile` run while none came.
+        let next = |within: Duration, meanwhile: &mut dyn FnMut()| {
+            let deadline = Instant::now() + within;
+            loop {
+                if let Ok(message) = incoming.try_recv() {
+                    return Some(message);
+                }
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                meanwhile();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let mut touched = Instant::now();
+        let mut touch = || {
+            touched = Instant::now();
+            for open in logins.open.lock().unwrap().iter() {
+                let _ = open.touch.send(());
+            }
+        };
         let within = Duration::from_secs(10);
-        assert_eq!(next(within), Some(wire::login_opened("s1")));
+        assert_eq!(next(within, &mut touch), Some(wire::login_opened("s1")));
         assert_eq!(
-            next(within),
+            next(within, &mut touch),
             Some(wire::login_message("s1", &json!({"type": "ready"})))
         );
+        let quiet_since = touched;
         let pid = std::fs::read_to_string(&pid_file).unwrap();
-        assert_eq!(next(within), Some(wire::login_closed("s1")));
-        assert!(started.elapsed() >= idle, "stopped before its idle time");
-        assert_eq!(next(Duration::from_millis(500)), None, "closed once");
+        assert_eq!(next(within, &mut || {}), Some(wire::login_closed("s1")));
+        assert!(
+            quiet_since.elapsed() >= idle,
+            "stopped before its idle time"
+        );
+        assert_eq!(
+            next(Duration::from_millis(500), &mut || {}),
+            None,
+            "closed once"
+        );
         assert_eq!(
             logins.input(1, "s1", &LoginRequest::List),
             Err(NO_HELPER.to_string())

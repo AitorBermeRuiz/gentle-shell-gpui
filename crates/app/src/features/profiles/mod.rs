@@ -33,7 +33,9 @@
 //! Shell over the relayed Desktop channel, never this computer's files,
 //! homes or Claude accounts. When that Shell can't serve them (no Desktop
 //! extension, too old, or its session is gone) the screen says so, naming
-//! the machine, instead of showing this computer's.
+//! the machine, instead of showing this computer's, and decides again once
+//! the tab's session changes (it reconnects, its Shell is probed again) or
+//! on Retry.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -77,6 +79,21 @@ use files::{
 /// the config stores before saying so instead of spinning.
 const SUPPORT_DEADLINE: Duration = Duration::from_secs(15);
 
+/// Another machine's Shell confirms it doesn't serve its profiles.
+const UNSERVED: &str = "profiles.error.remote_unserved";
+
+/// Why another machine's profiles can't be read, from its tab's session:
+/// its connection is down, its Desktop channel failed, its Shell hasn't
+/// said yet, or its Shell doesn't serve them.
+fn unserved_key(support: ConfigSupport, up: bool) -> &'static str {
+    match support {
+        _ if !up => "profiles.error.remote_down",
+        ConfigSupport::Unavailable => "profiles.error.remote_channel_failed",
+        ConfigSupport::NotReady => "profiles.error.remote_not_reported",
+        ConfigSupport::Legacy | ConfigSupport::Rpc => UNSERVED,
+    }
+}
+
 /// The text for `key` with `{machine}` in it filled with `machine`.
 fn machine_text(cx: &App, key: &'static str, machine: &str) -> String {
     language::text(cx, key).replace("{machine}", machine)
@@ -93,9 +110,12 @@ enum Backend {
     Legacy,
     /// Through the tab's Desktop RPC session.
     Rpc(Box<Remote<Then>>),
-    /// Another machine's Shell refused the config methods: nothing is read
-    /// or written, and the screen says why.
-    Unserved,
+    /// Another machine's Shell isn't serving its config: nothing is read or
+    /// written, and the screen says why. `support` and `up` are the tab's
+    /// session as that reason was decided from: once either changes (it
+    /// reconnects, its Shell is probed again) or on Retry, the screen
+    /// decides again.
+    Unserved { support: ConfigSupport, up: bool },
 }
 
 /// The tab's session as the screen's [`ConfigPort`].
@@ -307,6 +327,16 @@ impl ProfilesView {
     pub(crate) fn press_make_default(&mut self, cx: &mut Context<Self>) {
         self.request_make_default(cx);
     }
+
+    /// Press Retry, or the header's refresh: both re-read.
+    pub(crate) fn press_refresh(&mut self, cx: &mut Context<Self>) {
+        self.reload(cx);
+    }
+
+    /// The folder Export opens in.
+    pub(crate) fn export_folder(&self) -> Option<PathBuf> {
+        self.export_location()
+    }
 }
 
 impl ProfilesView {
@@ -464,7 +494,8 @@ impl ProfilesView {
         match self.backend {
             Backend::Legacy => return self.reload_files(cx),
             Backend::Rpc(_) => return self.reload_rpc(cx),
-            Backend::Unserved => return,
+            // Retry: what failed may have been passing.
+            Backend::Unserved { .. } => self.backend = Backend::Undecided,
             Backend::Undecided => {}
         }
         let support = match &self.session {
@@ -474,7 +505,7 @@ impl ProfilesView {
         if let Some(machine) = self.machine.clone()
             && matches!(support, ConfigSupport::Legacy | ConfigSupport::Unavailable)
         {
-            return self.remote_unserved(&machine, support, cx);
+            return self.remote_unserved(&machine, None, cx);
         }
         match support {
             ConfigSupport::Legacy => {
@@ -513,25 +544,48 @@ impl ProfilesView {
         cx.notify();
     }
 
-    /// Another machine's Shell can't serve its config (no extension, no
-    /// config methods, a failed channel, or no session to ask): say so,
-    /// naming it. Nothing of this computer's is read in its place; the
-    /// screen decides again when the tab's session changes.
-    fn remote_unserved(&mut self, machine: &str, support: ConfigSupport, cx: &mut Context<Self>) {
-        let up = self
-            .session
-            .as_ref()
-            .is_some_and(|session| session.read(cx).backend_up());
-        let key = if !up {
-            "profiles.error.remote_down"
-        } else if support == ConfigSupport::Unavailable {
-            "profiles.error.remote_channel_failed"
-        } else {
-            "profiles.error.remote_unserved"
-        };
+    /// Another machine's Shell can't serve its config now (no extension,
+    /// no config methods, a failed channel, its connection down, or no
+    /// session to ask): say why, naming it, with what its Shell answered
+    /// (`failure`) when that is the reason. Nothing of this computer's is
+    /// read in its place; the screen decides again when the tab's session
+    /// changes, or on Retry.
+    fn remote_unserved(
+        &mut self,
+        machine: &str,
+        failure: Option<&ConfigFailure>,
+        cx: &mut Context<Self>,
+    ) {
+        let (support, up) = self.session_state(cx);
+        let key = unserved_key(support, up);
+        let reason = machine_text(cx, key, machine);
+        self.backend = Backend::Unserved { support, up };
         self.loading = false;
-        self.error = Some(machine_text(cx, key, machine));
+        self.error = Some(match failure {
+            Some(failure) if key == UNSERVED => format!("{} {reason}", failure.message()),
+            _ => reason,
+        });
+        self.sync_busy();
         cx.notify();
+    }
+
+    /// Why another machine's profiles can't be read or changed now, naming
+    /// it.
+    fn remote_reason(&self, machine: &str, cx: &App) -> String {
+        let (support, up) = self.session_state(cx);
+        machine_text(cx, unserved_key(support, up), machine)
+    }
+
+    /// The tab's session as a reason is decided from: where its config is
+    /// served, and whether its backend is up.
+    fn session_state(&self, cx: &App) -> (ConfigSupport, bool) {
+        match &self.session {
+            Some(session) => {
+                let session = session.read(cx);
+                (session.config_support(), session.backend_up())
+            }
+            None => (ConfigSupport::Legacy, false),
+        }
     }
 
     /// Re-read which Claude account each profile uses. The file is Gentle
@@ -565,7 +619,13 @@ impl ProfilesView {
             cx.notify();
         }
         match self.backend {
-            Backend::Legacy | Backend::Unserved => {}
+            Backend::Legacy => {}
+            Backend::Unserved { support, up } => {
+                if self.session_state(cx) != (support, up) {
+                    self.backend = Backend::Undecided;
+                    self.reload(cx);
+                }
+            }
             Backend::Undecided => {
                 if session.read(cx).config_support() != ConfigSupport::NotReady {
                     self.reload(cx);
@@ -899,16 +959,7 @@ impl ProfilesView {
         self.seeding = false;
         // Another machine's files are not here to fall back to.
         if let Some(machine) = self.machine.clone() {
-            self.backend = Backend::Unserved;
-            self.loading = false;
-            self.error = Some(format!(
-                "{} {}",
-                failure.message(),
-                machine_text(cx, "profiles.error.remote_unserved", &machine)
-            ));
-            self.sync_busy();
-            cx.notify();
-            return;
+            return self.remote_unserved(&machine, Some(failure), cx);
         }
         self.backend = Backend::Legacy;
         self.say(

@@ -1,6 +1,7 @@
 //! A tab of another machine and its Profiles: that machine's Gentle Shell,
 //! reached over the relay, and never this computer's files.
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 use super::super::SessionView;
 use super::super::state::{BackendStatus, Link};
 use crate::features::profiles::{ConfigSupport, ProfilesView};
+use crate::shared::language;
 
 /// The attachment number the played host tags the tab's Desktop requests
 /// with.
@@ -77,15 +79,18 @@ impl Played {
     }
 
     /// Answer what the tab asks, as `answer` says, and hand it what comes
-    /// back, until neither side has anything more.
+    /// back, until `done` holds once everything that arrived on either side
+    /// was handled. Never a quiet period: a condition that doesn't come
+    /// within [`PLAY_DEADLINE`] fails the test.
     fn play(
         &mut self,
         view: &Entity<SessionView>,
         cx: &mut VisualTestContext,
         answer: &dyn Fn(&Value) -> Vec<Value>,
+        done: impl Fn(&Self, &mut VisualTestContext) -> bool,
     ) {
-        let mut quiet_since = Instant::now();
-        while quiet_since.elapsed() < Duration::from_millis(300) {
+        let deadline = Instant::now() + PLAY_DEADLINE;
+        loop {
             cx.run_until_parked();
             let mut moved = false;
             while let Ok(message) = self.host.try_recv() {
@@ -101,12 +106,49 @@ impl Played {
                 view.update_in(cx, |view, window, cx| view.handle_batch(items, window, cx));
             }
             if moved {
-                quiet_since = Instant::now();
-            } else {
-                std::thread::sleep(Duration::from_millis(10));
+                continue;
             }
+            if done(self, cx) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the condition never held; sent: {:?}",
+                self.sent
+            );
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+/// How long [`Played::play`] waits for its condition before failing.
+const PLAY_DEADLINE: Duration = Duration::from_secs(10);
+
+/// The tab knows its machine's Gentle Shell serves its config, and has that
+/// machine's models.
+fn connected(view: &Entity<SessionView>) -> impl Fn(&Played, &mut VisualTestContext) -> bool {
+    let view = view.clone();
+    move |_, cx| {
+        view.read_with(cx, |view, _| {
+            view.config_support() == ConfigSupport::Rpc && !view.model_choices().is_empty()
+        })
+    }
+}
+
+/// Profiles shows `studio`'s profiles, read over the relay.
+fn listing(screen: &Entity<ProfilesView>) -> impl Fn(&Played, &mut VisualTestContext) -> bool {
+    let screen = screen.clone();
+    move |_, cx| {
+        screen.read_with(cx, |screen, _| {
+            screen.on_rpc() && screen.error().is_none() && screen.listed().1 == Some("openai")
+        })
+    }
+}
+
+/// Profiles says why it shows nothing.
+fn failed(screen: &Entity<ProfilesView>) -> impl Fn(&Played, &mut VisualTestContext) -> bool {
+    let screen = screen.clone();
+    move |_, cx| screen.read_with(cx, |screen, _| screen.error().is_some())
 }
 
 /// [`MACHINE`]'s session: a Gentle Shell with the Desktop extension, one
@@ -117,6 +159,12 @@ fn studio(message: &Value) -> Vec<Value> {
 
 /// [`studio`], with or without `apply_profile`.
 fn studio_with(applies: bool, message: &Value) -> Vec<Value> {
+    studio_answering(applies, false, message)
+}
+
+/// [`studio_with`]; `refuses` answers `get_config` `unsupported_method`,
+/// as a Shell mid-restart may for a moment.
+fn studio_answering(applies: bool, refuses: bool, message: &Value) -> Vec<Value> {
     let id = message["id"].as_str().unwrap_or_default();
     match message["type"].as_str() {
         Some("attach") => vec![relay::snapshot("7", json!([]), json!({}), vec![])],
@@ -162,6 +210,9 @@ fn studio_with(applies: bool, message: &Value) -> Vec<Value> {
                 (Some("get_snapshot"), _) => {
                     Ok(json!({"schema": SCHEMA, "sequence": 1, "state": {}}))
                 }
+                (Some("get_config"), _) if refuses => Err(
+                    json!({"code": "unsupported_method", "message": "get_config is not served"}),
+                ),
                 (Some("get_config"), Some("profiles")) => Ok(json!({
                     "store": "profiles", "scope": "global", "readOnly": false, "status": "ok",
                     "revision": "r1",
@@ -234,7 +285,7 @@ fn profiles(session: &Entity<SessionView>, cx: &mut VisualTestContext) -> Entity
 fn a_remote_tab_reads_its_machines_profiles_over_the_relay(cx: &mut TestAppContext) {
     let (view, cx) = remote_tab(cx);
     let mut played = Played::attach(&view, cx);
-    played.play(&view, cx, &studio);
+    played.play(&view, cx, &studio, connected(&view));
     view.read_with(cx, |view, _| {
         assert_eq!(view.config_support(), ConfigSupport::Rpc);
         assert!(view.profile_apply_supported());
@@ -245,7 +296,7 @@ fn a_remote_tab_reads_its_machines_profiles_over_the_relay(cx: &mut TestAppConte
     });
 
     let screen = profiles(&view, cx);
-    played.play(&view, cx, &studio);
+    played.play(&view, cx, &studio, listing(&screen));
     screen.read_with(cx, |screen, _| {
         assert!(screen.on_rpc());
         assert!(!screen.on_this_computers_files());
@@ -260,7 +311,11 @@ fn a_remote_tab_reads_its_machines_profiles_over_the_relay(cx: &mut TestAppConte
 
     // Use in this session is that machine's own apply, for its session.
     screen.update(cx, |screen, cx| screen.press_use_in_session(cx));
-    played.play(&view, cx, &studio);
+    played.play(&view, cx, &studio, |played, _| {
+        desktop_requests(played)
+            .iter()
+            .any(|document| document["method"] == "apply_profile")
+    });
     let applied: Vec<Value> = desktop_requests(&played)
         .into_iter()
         .filter(|document| document["method"] == "apply_profile")
@@ -294,11 +349,13 @@ fn make_default_on_a_remote_shell_without_apply_names_the_machine(cx: &mut TestA
     let (view, cx) = remote_tab(cx);
     let mut played = Played::attach(&view, cx);
     let studio = |message: &Value| studio_with(false, message);
-    played.play(&view, cx, &studio);
+    played.play(&view, cx, &studio, connected(&view));
     let screen = profiles(&view, cx);
-    played.play(&view, cx, &studio);
+    played.play(&view, cx, &studio, listing(&screen));
     screen.update(cx, |screen, cx| screen.press_make_default(cx));
-    played.play(&view, cx, &studio);
+    played.play(&view, cx, &studio, |_, cx| {
+        screen.read_with(cx, |screen, _| screen.status().is_some())
+    });
     screen.read_with(cx, |screen, _| {
         assert!(screen.on_rpc());
         assert!(!screen.on_this_computers_files());
@@ -338,4 +395,113 @@ fn profiles_of_a_remote_session_that_ended_name_the_machine(cx: &mut TestAppCont
         view.backend.status = BackendStatus::Exited(None)
     });
     names_the_machine(&view, cx);
+}
+
+/// [`MACHINE`]'s Profiles, read over the relay, then refused by its Shell
+/// for a moment (`unsupported_method`, as mid-restart): the screen says
+/// so, naming the machine. Returns the screen and the played Shell, which
+/// refuses while `refuses` is set (cleared on return).
+fn refused_once<'a>(
+    view: &Entity<SessionView>,
+    played: &mut Played,
+    refuses: &'a Cell<bool>,
+    cx: &mut VisualTestContext,
+) -> (Entity<ProfilesView>, impl Fn(&Value) -> Vec<Value> + 'a) {
+    let studio = move |message: &Value| studio_answering(true, refuses.get(), message);
+    played.play(view, cx, &studio, connected(view));
+    let screen = profiles(view, cx);
+    played.play(view, cx, &studio, listing(&screen));
+    refuses.set(true);
+    screen.update(cx, |screen, cx| screen.press_refresh(cx));
+    played.play(view, cx, &studio, failed(&screen));
+    screen.read_with(cx, |screen, _| {
+        assert!(!screen.on_rpc());
+        assert!(!screen.on_this_computers_files());
+        let error = screen.error().unwrap();
+        assert!(error.contains(MACHINE), "{error}");
+    });
+    refuses.set(false);
+    (screen, studio)
+}
+
+/// A refusal is not the end: Retry (or the header's refresh) decides again
+/// and reads the machine's profiles once its Shell serves them.
+#[gpui::test]
+fn remote_profiles_recover_on_refresh_after_a_transient_refusal(cx: &mut TestAppContext) {
+    let (view, cx) = remote_tab(cx);
+    let mut played = Played::attach(&view, cx);
+    let refuses = Cell::new(false);
+    let (screen, studio) = refused_once(&view, &mut played, &refuses, cx);
+    screen.update(cx, |screen, cx| screen.press_refresh(cx));
+    played.play(&view, cx, &studio, listing(&screen));
+    screen.read_with(cx, |screen, _| assert!(!screen.on_this_computers_files()));
+}
+
+/// After a refusal the screen follows the tab: its connection dropping is
+/// said as such (not as an old Gentle Shell), and once it is back and its
+/// Shell serves the config again, the screen reads it by itself.
+#[gpui::test]
+fn remote_profiles_follow_the_session_back_after_it_reconnects(cx: &mut TestAppContext) {
+    let (view, cx) = remote_tab(cx);
+    let mut played = Played::attach(&view, cx);
+    let refuses = Cell::new(false);
+    let (screen, studio) = refused_once(&view, &mut played, &refuses, cx);
+
+    view.update(cx, |view, cx| {
+        view.backend.status = BackendStatus::Exited(None);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    screen.read_with(cx, |screen, cx| {
+        let down = language::text(cx, "profiles.error.remote_down").replace("{machine}", MACHINE);
+        assert_eq!(screen.error(), Some(down.as_str()));
+    });
+
+    // Back: a fresh channel, probed again behind the session's snapshot.
+    let session = played.session.clone();
+    view.update(cx, |view, cx| {
+        view.backend.status = BackendStatus::Ready(Link::Remote(session));
+        view.desktop.reset();
+        cx.notify();
+    });
+    played
+        .session
+        .deliver(&relay::snapshot("7", json!([]), json!({}), vec![]));
+    played.play(&view, cx, &studio, listing(&screen));
+    screen.read_with(cx, |screen, _| assert!(!screen.on_this_computers_files()));
+}
+
+/// Use in this session on a remote tab whose Shell isn't serving its
+/// config says why, naming the machine, like Make default; nothing is
+/// sent to the session.
+#[gpui::test]
+fn use_in_session_on_a_remote_tab_off_rpc_names_the_machine(cx: &mut TestAppContext) {
+    let (view, cx) = remote_tab(cx);
+    let mut played = Played::attach(&view, cx);
+    let refuses = Cell::new(false);
+    let (screen, _) = refused_once(&view, &mut played, &refuses, cx);
+    let sent = played.sent.len();
+    screen.update(cx, |screen, cx| screen.press_use_in_session(cx));
+    cx.run_until_parked();
+    screen.read_with(cx, |screen, cx| {
+        let why =
+            language::text(cx, "profiles.error.remote_unserved").replace("{machine}", MACHINE);
+        assert_eq!(screen.status(), Some(why.as_str()));
+    });
+    assert!(played.host.try_recv().is_err(), "nothing sent");
+    assert_eq!(played.sent.len(), sent);
+}
+
+/// Export on a remote tab opens in the home folder: that machine's Gentle
+/// Shell folders aren't on this computer.
+#[gpui::test]
+fn export_on_a_remote_tab_opens_in_the_home_folder(cx: &mut TestAppContext) {
+    let (view, cx) = remote_tab(cx);
+    let mut played = Played::attach(&view, cx);
+    played.play(&view, cx, &studio, connected(&view));
+    let screen = profiles(&view, cx);
+    played.play(&view, cx, &studio, listing(&screen));
+    screen.read_with(cx, |screen, _| {
+        assert_eq!(screen.export_folder(), dirs::home_dir());
+    });
 }
