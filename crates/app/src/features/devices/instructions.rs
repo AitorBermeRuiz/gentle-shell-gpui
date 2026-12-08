@@ -28,7 +28,8 @@ use the Agent profile, apart from the user's sign-ins; `--profile shared` uses t
 click in a single-page app, `wait` for what you expect before reading the page. Run \
 `gentle-browser` alone for every command. If the user requests another browser validation tool, or \
 the integrated browser cannot meet the task's needs, use an available suitable alternative while \
-respecting user sessions and existing security boundaries. The project's own test suites \
+respecting user sessions and existing security boundaries. If no suitable tool is available, say so \
+instead of claiming the validation passed. The project's own test suites \
 (`npx playwright test`, Cypress) run as usual.
 - To check a desktop app you build (a GUI, an Electron or native app), use the `screen` tool or \
 `gentle-screen`: `gentle-screen launch -- <command>` starts it and prints its window, `screenshot \
