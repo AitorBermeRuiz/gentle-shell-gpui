@@ -1779,6 +1779,93 @@ mod launcher_tests {
         assert_eq!(tab_of(beside, &mut cx), tab_of(relay_pane, &mut cx));
     }
 
+    /// A shell of another machine, focused, points the docked Memory at that
+    /// machine's Engram for the shell's folder there (and Git and Files at
+    /// that folder), as its agent's pane does; on a machine whose server
+    /// doesn't read its Engram, Memory says why instead of reading this
+    /// computer's.
+    #[gpui_kit::test]
+    fn a_relay_terminal_keeps_memory_on_its_machine(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = Scratch(std::env::temp_dir().join(format!(
+            "gentle-relay-memory-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let (workspace, mut cx) =
+            drawn_workspace(cx, Space::new("app".into(), dir.0.clone()), 1280., 1.);
+        let docked = |engram: bool, cx: &mut VisualTestContext| {
+            let saved = SavedMachine {
+                name: "studio".into(),
+                host: "127.0.0.1".into(),
+                port: 1,
+                fingerprint: format!("SHA256:studio-{engram}"),
+            };
+            let hello = serde_json::json!({"type":"hello", "version":1,
+                "terminalSessions":true, "exec":true, "engram":engram, "files":true});
+            let (follower, _peer) = relay_pair();
+            let (desktop, _shell) = relay_pair();
+            cx.update(|window, cx| {
+                remote::load(Some(dir.0.join("s")), Some(dir.0.join("r")), false, cx);
+                remote::serve_machine(saved.clone(), follower, &hello, vec![], cx);
+                cx.set_global(remote::TestTerminalConnections::default());
+                remote::set_terminal_list(
+                    &saved.fingerprint,
+                    vec![TerminalInfo {
+                        terminal: "shell".into(),
+                        cwd: "/srv/box".into(),
+                    }],
+                    cx,
+                );
+                workspace.update(cx, |ws, cx| {
+                    ws.ensure_sidebar_memory(window, cx);
+                    let memory = ws.sidebar_memory.as_ref().unwrap().0.clone();
+                    memory.update(cx, |memory, _| memory.without_engram());
+                    let terminal = remote::RelayTerminal::for_test(desktop, "shell");
+                    let fingerprint = saved.fingerprint.clone();
+                    ws.show_relay_terminal(
+                        fingerprint,
+                        "studio".into(),
+                        terminal,
+                        None,
+                        window,
+                        cx,
+                    );
+                    ws.sync_docked(window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let there = remote::terminal_folder(&saved.fingerprint, "shell", cx).unwrap();
+                workspace.read_with(cx, |ws, cx| {
+                    let memory = ws.sidebar_memory.as_ref().unwrap().0.read(cx);
+                    let git = ws.focused_remote_git(cx);
+                    (
+                        there,
+                        memory.folder().clone(),
+                        memory.unavailable().map(str::to_string),
+                        git,
+                    )
+                })
+            })
+        };
+
+        let (there, folder, reason, git) = docked(true, &mut cx);
+        assert_eq!(there.path(), std::path::Path::new("/srv/box"));
+        assert!(there.is_remote());
+        assert_eq!(folder, there, "Memory reads the shell's machine");
+        assert_eq!(reason, None);
+        assert_eq!(git, Some(Ok(there)), "Git runs in the shell's folder there");
+
+        let (there, folder, reason, _) = docked(false, &mut cx);
+        assert!(
+            folder.is_remote(),
+            "never this computer's Engram: {folder:?}"
+        );
+        assert_ne!(folder, there);
+        assert!(reason.is_some_and(|reason| reason.contains("studio")));
+    }
+
     /// In a tab with panes of this computer and of other machines, the
     /// focused pane decides where a new terminal opens: with a terminal of
     /// this computer focused, here; with another machine's terminal

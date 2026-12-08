@@ -19,13 +19,17 @@ impl Workspace {
         cx: &App,
     ) -> Option<Result<crate::features::git::Folder, String>> {
         let pane = self.panes.get(&self.focused_pane()?)?;
-        // A diff or file of a machine's folder keeps Git on that machine,
-        // while it is still in the list: once removed, nothing asks it.
+        // A diff or file of a machine's folder, or a shell there, keeps Git
+        // on that machine while it is still in the list (once removed,
+        // nothing asks it) and its server runs git (a diff's always does).
         if let Some(folder) = pane.machine_folder(cx) {
-            let listed = folder.machine().is_some_and(|machine| {
-                crate::features::remote::offers_files(machine, cx).is_some()
-            });
-            return listed.then_some(Ok(folder));
+            let machine = folder.machine()?;
+            return match crate::features::remote::offers_exec(machine, cx)? {
+                true => Some(Ok(folder)),
+                false => Some(Err(crate::features::remote::conversation_only(
+                    machine.name(),
+                ))),
+            };
         }
         let at = pane.session.as_ref()?.read(cx).remote_session()?;
         Some(
@@ -61,7 +65,7 @@ impl Workspace {
     }
 
     /// Where the focused pane's Memory reads Engram on another machine: its
-    /// session's folder there, or for a diff or file of a machine's pane,
+    /// session's folder there, or for a diff, file or shell of a machine's pane,
     /// its tab's session's folder on that machine (else the folder it was
     /// opened from), as its Files do ([`Self::focused_remote_files`]), while
     /// that machine is in the list and its server reads its Engram; `None`

@@ -234,9 +234,15 @@ impl Pane {
     }
 
     /// The folder on another machine a diff pane reads
-    /// ([`Workspace::on_open_machine_diff`]) or a file pane was opened from
-    /// ([`Workspace::on_open_machine_file`]); `None` for every other pane.
+    /// ([`Workspace::on_open_machine_diff`]), a file pane was opened from
+    /// ([`Workspace::on_open_machine_file`]) or a shell of that machine runs
+    /// in (as the machine listed it); `None` for every other pane.
     fn machine_folder(&self, cx: &App) -> Option<crate::features::git::Folder> {
+        if let Some(view) = self.terminal_view() {
+            let view = view.read(cx);
+            let (machine, id) = view.relay_terminal()?;
+            return crate::features::remote::terminal_folder(machine, id, cx);
+        }
         let view = (self.item.kind == PaneKind::File)
             .then(|| {
                 self.item

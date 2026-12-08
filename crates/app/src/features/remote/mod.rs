@@ -46,9 +46,9 @@ pub use gentle_core::remote_machines::Machine as SavedMachine;
 pub(crate) use machines::set_terminal_list;
 pub use machines::{
     Machine, State as MachineState, add as add_machine, browse, close as close_session,
-    engram_folder, files_folder, follow, is_server, make_host, offers_engram, offers_files,
-    open_session, opening as opening_session, remove as remove_machine, rename as rename_machine,
-    serves, session_folder, start_here, this_machine,
+    engram_folder, files_folder, follow, is_server, make_host, offers_engram, offers_exec,
+    offers_files, open_session, opening as opening_session, remove as remove_machine,
+    rename as rename_machine, serves, session_folder, start_here, terminal_folder, this_machine,
 };
 pub(crate) use machines::{
     close_detached_terminal, refresh_terminals, terminal_ended, terminal_machine, terminal_target,

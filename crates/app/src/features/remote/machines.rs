@@ -1346,6 +1346,35 @@ pub fn offers_engram(runner: &Runner, cx: &App) -> Option<bool> {
     offers(runner, |machine| machine.engram, cx)
 }
 
+/// Whether the machine `runner` reaches is still in the list, as
+/// [`offers_files`] says it, and its server runs programs (git) for this app.
+pub fn offers_exec(runner: &Runner, cx: &App) -> Option<bool> {
+    offers(runner, |machine| machine.exec, cx)
+}
+
+/// The folder the shell `id` of the machine whose key is `fingerprint` runs
+/// in there, as that machine last listed its shells, while it is in the
+/// list; `None` otherwise (removed, or the shell not listed yet).
+pub fn terminal_folder(
+    fingerprint: &str,
+    id: &str,
+    cx: &App,
+) -> Option<crate::features::backend::Folder> {
+    let machine = cx
+        .try_global::<Remote>()?
+        .machines
+        .list
+        .iter()
+        .find(|machine| machine.saved.fingerprint == fingerprint)?;
+    let cwd = &machine
+        .terminals
+        .as_ref()?
+        .iter()
+        .find(|terminal| terminal.terminal == id)?
+        .cwd;
+    (!cwd.is_empty()).then(|| crate::features::backend::Folder::on(machine.runner.clone(), cwd))
+}
+
 /// What `can` says of the machine `runner` reaches while it is still in
 /// the list, that same machine; `None` once it was removed.
 fn offers(runner: &Runner, can: impl Fn(&Machine) -> bool, cx: &App) -> Option<bool> {

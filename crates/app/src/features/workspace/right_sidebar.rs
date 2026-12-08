@@ -210,9 +210,17 @@ impl Workspace {
                     .map(|machine| crate::features::remote::git_only(machine.name(), false, cx)),
                 (None, Some(Err(reason))) => Some(reason.clone()),
             };
+            // A shell of another machine whose folder isn't listed yet
+            // keeps what Memory shows: this computer's isn't that machine's.
+            let remote_shell = self
+                .focused_pane()
+                .and_then(|id| self.panes.get(&id))
+                .and_then(|pane| pane.terminal_view())
+                .is_some_and(|view| view.read(cx).is_remote());
             let folder = there.or_else(|| {
                 let shown = memory.read(cx).folder().is_remote();
-                (shown && remote.is_none()).then(|| crate::features::git::Folder::here(self.root()))
+                (shown && remote.is_none() && !remote_shell)
+                    .then(|| crate::features::git::Folder::here(self.root()))
             });
             memory.update(cx, |memory, cx| {
                 memory.set_unavailable(reason, cx);
