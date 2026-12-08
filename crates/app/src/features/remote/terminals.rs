@@ -31,6 +31,9 @@ const MAX_INPUT: usize = 16 * 1024;
 /// relay about a second. An open that fails this way still closes the
 /// shell the relay opens later ([`close_late_shell`]).
 const REPLY: Duration = Duration::from_secs(10);
+/// How long a timed-out open is still watched, to close the shell it
+/// opened if the relay answers late.
+const LATE: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct TerminalInfo {
@@ -285,7 +288,7 @@ async fn start_on(
     connection.send(&message)?;
     let Ok(reply) = reply(&connection, &message["id"], deadline).await else {
         if matches!(start, StartTerminal::Open { .. }) {
-            close_late_shell(connection);
+            close_late_shell(connection, message["id"].clone());
         }
         bail!("{silent}");
     };
@@ -371,14 +374,26 @@ fn answered(reply: Option<Value>, answer: &str) -> Result<Value> {
 /// relay's limit): keep `connection`, on a thread of its own, until the
 /// relay answers the open, and close the shell it opened. Ends with the
 /// connection, or once that shell is closed or the open refused.
-fn close_late_shell(connection: Connection) {
-    let _ = std::thread::Builder::new()
+fn close_late_shell(connection: Connection, open: Value) {
+    let spawned = std::thread::Builder::new()
         .name("remote-late-shell".into())
         .spawn(move || {
             smol::block_on(async {
-                let never = std::future::pending();
-                let Ok(Some(opened)) = reply(&connection, &json!("open"), never).await else {
-                    return;
+                // One bound for the whole cleanup, so a relay that never
+                // answers doesn't keep this thread and its connection.
+                let until = std::time::Instant::now() + LATE;
+                let left = || async move {
+                    smol::Timer::at(until).await;
+                };
+                let opened = match reply(&connection, &open, left()).await {
+                    Ok(Some(opened)) => opened,
+                    Ok(None) => return,
+                    Err(()) => {
+                        eprintln!(
+                            "remote terminal: no answer to a late open; a shell may be left there"
+                        );
+                        return;
+                    }
                 };
                 let Some(id) = opened["terminal"]
                     .as_str()
@@ -387,11 +402,16 @@ fn close_late_shell(connection: Connection) {
                     return;
                 };
                 let close = json!({"type": "terminal_close", "id": "close", "terminal": id});
-                if connection.send(&close).is_ok() {
-                    let _ = reply(&connection, &close["id"], std::future::pending()).await;
+                let closed = connection.send(&close).is_ok()
+                    && matches!(reply(&connection, &close["id"], left()).await, Ok(Some(_)));
+                if !closed {
+                    eprintln!("remote terminal: couldn't close the late shell {id}");
                 }
             })
         });
+    if let Err(why) = spawned {
+        eprintln!("remote terminal: couldn't watch a late open: {why}");
+    }
 }
 
 fn valid_id(id: &str) -> bool {
