@@ -61,6 +61,16 @@
 //!   [`EXEC_TIMEOUT_MS`], at most [`EXEC_MAX_TIMEOUT_MS`]) it is stopped,
 //!   with what it started, and so it is when the client's connection
 //!   closes (it left, or was revoked).
+//! - To a server whose `hello` says `"terminalSessions": true`
+//!   ([`super::plain::supports_terminal_sessions`]: a Linux or macOS one),
+//!   from the same clients `exec` is for, refused alike: terminals that
+//!   outlive the connection. `{"type":"terminal_open","id":"…","cwd":"/abs/folder","rows":24,"cols":80}`
+//!   starts the account's shell there (`cwd` may be `~`), answered
+//!   `terminal_opened` with its `terminal` id; `terminal_list` is answered
+//!   `terminals`; `terminal_attach`, `terminal_input` (`data` base64),
+//!   `terminal_resize` and `terminal_close` name the `terminal`. Its output
+//!   comes as `terminal_output` (base64 `data`) to the one client attached,
+//!   and `terminal_exit` when its shell ends.
 //! - To a server, from a client on its own machine only, its pairing host
 //!   (paired devices, a phone's way in): `{"type":"host"}` asks how it
 //!   stands and `{"type":"host","enabled":true,"address":"0.0.0.0","port":47470}`

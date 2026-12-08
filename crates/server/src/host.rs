@@ -24,8 +24,9 @@
 //! tailnet addresses and lets in whom the machine's Tailscale says the
 //! caller is, when [`crate::tailnet`]'s policy allows it. A client admitted
 //! as the machine's owner (this machine's programs, SSH, a paired device,
-//! the owner over the tailnet) may also run a program here ([`crate::exec`]);
-//! anyone else is refused. Made host
+//! the owner over the tailnet) may also run a program here ([`crate::exec`])
+//! and, on Unix, open a terminal here ([`crate::terminal`]); anyone else is
+//! refused both ([`Via::runs_programs`]). Made host
 //! (`make_host`), it keeps the owner's machine list ([`crate::role`]),
 //! keeps those machines connected ([`crate::hub`]) and, switched on
 //! (`--web`, or `web` from this machine), serves the phone on loopback
@@ -64,8 +65,6 @@ pub struct Options {
     pub web: Option<u16>,
     /// Serve the phone requests without `Tailscale-User-Login` too.
     pub web_local: bool,
-    /// Allow owner-only interactive terminals (Linux).
-    pub terminal_sessions: bool,
 }
 
 impl Options {
@@ -82,10 +81,6 @@ impl Options {
                 "--tailnet-allow-identified" => options.allow_identified = true,
                 "--web" => options.web = Some(web::DEFAULT_PORT),
                 "--web-local" => options.web_local = true,
-                "--terminal-sessions" if cfg!(target_os = "linux") => {
-                    options.terminal_sessions = true;
-                }
-                "--terminal-sessions" => bail!("--terminal-sessions is only available on Linux"),
                 other => {
                     if let Some(given) = other.strip_prefix("--tailnet=") {
                         options.tailnet = Some(port(other, given)?);
@@ -117,9 +112,6 @@ impl Options {
         }
         if self.web_local {
             args.push("--web-local".into());
-        }
-        if self.terminal_sessions {
-            args.push("--terminal-sessions".into());
         }
         args
     }
@@ -223,12 +215,8 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         role: Mutex::new(Role::load(&paths.dir)),
         instance: saved::new_id(),
         hub: Mutex::default(),
-        #[cfg(target_os = "linux")]
-        terminals: if options.terminal_sessions {
-            Some(crate::terminal::Terminals::start()?)
-        } else {
-            None
-        },
+        #[cfg(unix)]
+        terminals: crate::terminal::Terminals::start()?,
         web: Mutex::new(Web {
             switch: web_switch,
             local: options.web_local,
@@ -300,8 +288,13 @@ pub fn hello() -> Value {
     hello["server"] = json!(crate::VERSION);
     // `close` with `undo` keeps the agent that long (plain::closes_with_undo).
     hello["closeUndo"] = json!(true);
-    // It runs `exec` for the machine's owner (plain::runs_exec).
+    // It runs `exec` for the machine's owner (plain::runs_exec), and on
+    // Unix opens terminals for the same clients
+    // (plain::supports_terminal_sessions).
     hello["exec"] = json!(true);
+    if cfg!(unix) {
+        hello["terminalSessions"] = json!(true);
+    }
     hello["os"] = json!(std::env::consts::OS);
     hello
 }
@@ -351,8 +344,9 @@ struct Server {
     hub: Mutex<Option<Arc<Hub>>>,
     /// Phone access.
     web: Mutex<Web>,
-    #[cfg(target_os = "linux")]
-    terminals: Option<crate::terminal::Terminals>,
+    /// Terminals ([`crate::terminal`]), for whoever may run a program here.
+    #[cfg(unix)]
+    terminals: crate::terminal::Terminals,
 }
 
 /// Phone access: how it is switched, and while it serves, where.
@@ -412,6 +406,17 @@ enum Via {
 impl Via {
     fn is_owner(self) -> bool {
         matches!(self, Self::Local | Self::Tailnet { owner: true })
+    }
+
+    /// Whether it may run a program here (`exec`) or open a terminal: this
+    /// machine's own programs (SSH comes in as one), a device the owner
+    /// paired and confirmed, and the owner over the tailnet; not someone
+    /// let in only by `--tailnet-allow-identified`.
+    fn runs_programs(self) -> bool {
+        matches!(
+            self,
+            Self::Local | Self::Paired | Self::Tailnet { owner: true }
+        )
     }
 }
 
@@ -946,10 +951,6 @@ impl Server {
         hello["host"] = role["host"].clone();
         hello["hostMoved"] = role["hostMoved"].clone();
         hello["instance"] = json!(self.instance);
-        #[cfg(target_os = "linux")]
-        if via.is_owner() && self.terminals.is_some() {
-            hello["terminalSessions"] = json!(true);
-        }
         if connection.send(&hello).is_err() {
             return;
         }
@@ -982,10 +983,8 @@ impl Server {
                 break;
             }
         }
-        #[cfg(target_os = "linux")]
-        if let Some(terminals) = &self.terminals {
-            terminals.detach(number);
-        }
+        #[cfg(unix)]
+        self.terminals.detach(number);
         self.state
             .lock()
             .unwrap()
@@ -1237,10 +1236,8 @@ impl Server {
     /// command) wakes that loop again each time it checks whether the server
     /// is gone.
     fn stop(&self) {
-        #[cfg(target_os = "linux")]
-        if let Some(terminals) = &self.terminals {
-            terminals.stop();
-        }
+        #[cfg(unix)]
+        self.terminals.stop();
         // Before the local endpoint closes and `stop` (the command) returns,
         // so a server started next can listen on the same port.
         self.pairing.lock().unwrap().close();
@@ -1371,9 +1368,12 @@ impl Server {
             | DeviceMessage::TerminalInput { .. }
             | DeviceMessage::TerminalResize { .. }
             | DeviceMessage::TerminalClose { .. } => {
-                owner("use terminal sessions")?;
-                #[cfg(target_os = "linux")]
-                if let Some(terminals) = &self.terminals {
+                // A shell runs programs: whoever may `exec`, refused alike.
+                if !via().is_some_and(Via::runs_programs) {
+                    return Err(NOT_OWNER_EXEC.into());
+                }
+                #[cfg(unix)]
+                {
                     let connection = self
                         .state
                         .lock()
@@ -1381,8 +1381,9 @@ impl Server {
                         .client(number)
                         .map(|client| client.connection.clone())
                         .ok_or("terminal connection is closed")?;
-                    return terminals.act(number, &connection, message);
+                    self.terminals.act(number, &connection, message)
                 }
+                #[cfg(not(unix))]
                 Err("terminal sessions are unavailable".into())
             }
             DeviceMessage::Host { setting } => {
@@ -1551,16 +1552,14 @@ impl Server {
                 let phones = crate::push::Store::load(dir).list().len();
                 Ok(Some(wire::notify_status(&channels.status(phones))))
             }
-            // Running a program here is the owner's: this machine's own
-            // programs (SSH comes in as one), a device the owner paired and
-            // confirmed, and the owner over the tailnet; not someone let in
-            // only by `--tailnet-allow-identified`.
-            DeviceMessage::Exec { id, exec } => match via() {
-                Some(Via::Local | Via::Paired | Via::Tailnet { owner: true }) => {
+            // Running a program here is the owner's (`Via::runs_programs`).
+            DeviceMessage::Exec { id, exec } => {
+                if via().is_some_and(Via::runs_programs) {
                     Ok(self.exec(number, id, exec))
+                } else {
+                    Ok(Some(wire::exec_error(&id, NOT_OWNER_EXEC)))
                 }
-                _ => Ok(Some(wire::exec_error(&id, NOT_OWNER_EXEC))),
-            },
+            }
             // Sent on a thread of its own: a slow service holds up nothing
             // else this client asked for.
             DeviceMessage::NotifyTest { channel } => {
@@ -2307,9 +2306,13 @@ mod tests {
         assert!(folder("~root-nobody-here").is_err());
     }
 
-    #[cfg(target_os = "linux")]
+    /// Terminals are for whoever may run a program here (`exec`): this
+    /// machine's programs, a paired device, the owner over the tailnet;
+    /// someone let in only by `--tailnet-allow-identified` is refused as
+    /// `exec` refuses them. Every client's `hello` says the server has them.
+    #[cfg(unix)]
     #[test]
-    fn terminal_sessions_are_refused_to_paired_and_non_owner_connections() {
+    fn terminal_sessions_are_for_whoever_may_run_a_program_here() {
         let paths = Paths::in_dir(
             &std::env::temp_dir().join(format!("gss-terminal-via-{}", std::process::id())),
         );
@@ -2326,7 +2329,7 @@ mod tests {
             role: Mutex::new(Role::load(&paths.dir)),
             instance: "test".into(),
             hub: Mutex::default(),
-            terminals: Some(crate::terminal::Terminals::start().unwrap()),
+            terminals: crate::terminal::Terminals::start().unwrap(),
             web: Mutex::new(Web {
                 switch: tailnet::Switch::read(&paths.dir.join("web.json"), web::DEFAULT_PORT),
                 local: false,
@@ -2346,15 +2349,9 @@ mod tests {
             (client, hello, task)
         };
 
-        for (via, reason) in [
-            (Via::Paired, "a paired device may not use terminal sessions"),
-            (
-                Via::Tailnet { owner: false },
-                "only this machine's owner may use terminal sessions",
-            ),
-        ] {
-            let (client, hello, task) = join(via);
-            assert!(hello.get("terminalSessions").is_none(), "{hello}");
+        {
+            let (client, hello, task) = join(Via::Tailnet { owner: false });
+            assert_eq!(hello["terminalSessions"], true, "as `exec`: {hello}");
             for message in [
                 json!({"type":"terminal_list", "id":"list"}),
                 json!({"type":"terminal_open", "id":"open", "cwd":"/", "rows":24, "cols":80}),
@@ -2366,24 +2363,27 @@ mod tests {
                 client.send(&message).unwrap();
                 assert_eq!(
                     plain::first_message(&client, HELLO_DEADLINE).unwrap(),
-                    json!({"type":"error", "id":message["id"], "message":reason})
+                    json!({"type":"error", "id":message["id"], "message":NOT_OWNER_EXEC})
                 );
             }
             drop(client);
             task.join().unwrap();
         }
 
-        let (owner, hello, task) = join(Via::Tailnet { owner: true });
-        assert_eq!(hello["terminalSessions"], true);
-        owner
-            .send(&json!({"type":"terminal_list", "id":"list"}))
-            .unwrap();
-        assert_eq!(
-            plain::first_message(&owner, HELLO_DEADLINE).unwrap(),
-            json!({"type":"terminals", "id":"list", "terminals":[]})
-        );
-        drop(owner);
-        task.join().unwrap();
+        for via in [Via::Local, Via::Paired, Via::Tailnet { owner: true }] {
+            let (owner, hello, task) = join(via);
+            assert_eq!(hello["terminalSessions"], true);
+            owner
+                .send(&json!({"type":"terminal_list", "id":"list"}))
+                .unwrap();
+            assert_eq!(
+                plain::first_message(&owner, HELLO_DEADLINE).unwrap(),
+                json!({"type":"terminals", "id":"list", "terminals":[]}),
+                "{via:?}"
+            );
+            drop(owner);
+            task.join().unwrap();
+        }
     }
 
     #[test]

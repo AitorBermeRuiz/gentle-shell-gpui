@@ -74,8 +74,11 @@ fn request(client: &Connection, message: serde_json::Value) -> serde_json::Value
     receive(client)
 }
 
+/// Windows: the server has no terminals, says so in no `hello`, and
+/// answers every terminal request why.
+#[cfg(windows)]
 #[test]
-fn terminal_sessions_are_unavailable_by_default() {
+fn a_windows_server_has_no_terminal_sessions() {
     let state = State::new("term-off");
     let (client, hello) = relay_client(&state);
     assert!(hello.get("terminalSessions").is_none(), "{hello}");
@@ -99,7 +102,7 @@ fn terminal_sessions_are_unavailable_by_default() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn terminal_output_until(client: &Connection, terminal: &str, marker: &[u8]) -> Vec<u8> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
 
@@ -118,8 +121,8 @@ fn terminal_output_until(client: &Connection, terminal: &str, marker: &[u8]) -> 
     output
 }
 
-#[cfg(target_os = "linux")]
-fn terminal_child(client: &Connection, terminal: &str) -> PathBuf {
+#[cfg(unix)]
+fn terminal_child(client: &Connection, terminal: &str) -> u32 {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
 
     client.send(&json!({"type":"terminal_input", "id":"pid", "terminal":terminal, "data":STANDARD.encode("printf '\\nchild-%s-end\\n' \"$$\"\n")})).unwrap();
@@ -134,12 +137,22 @@ fn terminal_child(client: &Connection, terminal: &str) -> PathBuf {
                 .ok()
         })
         .expect("child PID");
-    let process = PathBuf::from(format!("/proc/{pid}"));
-    assert!(process.exists(), "shell did not start: {pid}");
-    process
+    assert!(alive(pid), "shell did not start: {pid}");
+    pid
 }
 
-#[cfg(target_os = "linux")]
+/// Whether process `pid` exists, a zombie not yet reaped included.
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    let pid = libc::pid_t::try_from(pid).unwrap();
+    // SAFETY: signal 0 only checks that the process exists.
+    let found = unsafe { libc::kill(pid, 0) } == 0;
+    found || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Unix (Linux and macOS): every server has terminals, with no option to
+/// switch them on, and its `hello` says so.
+#[cfg(unix)]
 #[test]
 fn terminal_sessions_survive_disconnect_and_end_on_close_exit_or_stop() {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -149,7 +162,6 @@ fn terminal_sessions_survive_disconnect_and_end_on_close_exit_or_stop() {
     std::fs::create_dir(&state.0).unwrap();
     let mut start = state.command("start");
     start
-        .arg("--terminal-sessions")
         .env("SHELL", "/bin/sh")
         .env("HOME", &state.0)
         .env_remove("ENV");
@@ -260,8 +272,8 @@ fn terminal_sessions_survive_disconnect_and_end_on_close_exit_or_stop() {
         assert_eq!(record["terminal"], terminal);
     }
     assert!(
-        !closed_child.exists(),
-        "shell was not reaped before terminal_closed: {closed_child:?}"
+        !alive(closed_child),
+        "shell was not reaped before terminal_closed: {closed_child}"
     );
     assert_eq!(list(&second), empty);
     assert_eq!(
@@ -287,8 +299,8 @@ fn terminal_sessions_survive_disconnect_and_end_on_close_exit_or_stop() {
     let stopped_child = terminal_child(&second, terminal);
     assert_eq!(state.output("stop").trim(), "stopped");
     assert!(
-        !stopped_child.exists(),
-        "shell was not reaped: {stopped_child:?}"
+        !alive(stopped_child),
+        "shell was not reaped: {stopped_child}"
     );
 }
 

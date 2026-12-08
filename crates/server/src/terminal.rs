@@ -1,5 +1,6 @@
-//! Linux PTYs owned by the relay. The pump never waits for a peer or a PTY;
-//! it services bounded batches so a busy shell doesn't starve other terminals.
+//! PTYs owned by the relay, on Unix (Linux and macOS), through POSIX calls
+//! only. The pump never waits for a peer or a PTY; it services bounded
+//! batches so a busy shell doesn't starve other terminals.
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, OsStr};
@@ -204,12 +205,14 @@ impl Terminal {
             .stdin(Stdio::from(slave.try_clone()?))
             .stdout(Stdio::from(slave.try_clone()?))
             .stderr(Stdio::from(slave));
-        // SAFETY: between fork and exec, the hook only makes Linux syscalls
+        // SAFETY: between fork and exec, the hook only makes syscalls
         // (setsid, ioctl) and reads errno on failure. No allocation, locks or
         // shared state. Command has already installed the slave as fd 0.
         unsafe {
             command.pre_exec(|| {
-                if libc::setsid() == -1 || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0) == -1
+                // TIOCSCTTY's type differs between systems (macOS: u32).
+                if libc::setsid() == -1
+                    || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0) == -1
                 {
                     return Err(io::Error::last_os_error());
                 }
@@ -332,9 +335,14 @@ fn tell_exit(connection: &Connection, terminal: &str) {
     let _ = connection.send(&json!({"type":"terminal_exit", "terminal":terminal}));
 }
 
+/// A PTY's two ends, by POSIX calls Linux and macOS share: the master from
+/// `posix_openpt`, the slave opened by the name `ptsname` gives. Called
+/// with the registry locked (`Terminals::act`), so no other thread uses
+/// `ptsname`'s static buffer meanwhile; nothing else in the server calls it.
 fn open_pty() -> io::Result<(File, File)> {
     // SAFETY: newly opened descriptors are transferred to exactly one File
-    // each, and open with CLOEXEC atomically (other relay threads can spawn).
+    // each, and open with CLOEXEC atomically (other relay threads can
+    // spawn). ptsname's result is copied before anything else can call it.
     unsafe {
         let master =
             libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_CLOEXEC);
@@ -345,9 +353,13 @@ fn open_pty() -> io::Result<(File, File)> {
         if libc::grantpt(master.as_raw_fd()) == -1 || libc::unlockpt(master.as_raw_fd()) == -1 {
             return Err(io::Error::last_os_error());
         }
-        let slave = libc::ioctl(
-            master.as_raw_fd(),
-            libc::TIOCGPTPEER,
+        let name = libc::ptsname(master.as_raw_fd());
+        if name.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let name = CStr::from_ptr(name).to_owned();
+        let slave = libc::open(
+            name.as_ptr(),
             libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
         );
         if slave == -1 {
@@ -365,7 +377,7 @@ fn resize(master: &File, rows: u16, cols: u16) -> io::Result<()> {
         ws_ypixel: 0,
     };
     // SAFETY: fd stays open and the ioctl reads one initialized winsize.
-    if unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size) } == -1 {
+    if unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ as _, &size) } == -1 {
         Err(io::Error::last_os_error())
     } else {
         Ok(())
