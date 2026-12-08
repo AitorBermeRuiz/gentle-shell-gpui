@@ -600,6 +600,7 @@ impl Workspace {
         machine: String,
         title: SharedString,
         connection: crate::features::remote::RelayTerminal,
+        beside: Option<PaneId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -668,9 +669,57 @@ impl Workspace {
             .push(subscription);
         if replace.is_some() {
             self.reveal_pane(id, window, cx);
-        } else {
-            self.push_pane_tab(id, window, cx);
+            return;
         }
+        // Beside a pane of the shown tab, along the side `tile` picks.
+        let beside = beside.filter(|pane| self.tab().is_some_and(|tab| tab.state.contains(pane)));
+        let axis = beside.and_then(|pane| {
+            match self
+                .pane_sizes(window)
+                .into_iter()
+                .find(|(id, ..)| *id == pane)
+            {
+                Some((_, w, h)) => tile_axis(w, h),
+                None => Some(SplitAxis::Horizontal),
+            }
+        });
+        match beside.zip(axis) {
+            Some((pane, axis)) => self.split_built_pane(pane, id, axis, false, window, cx),
+            None => self.push_pane_tab(id, window, cx),
+        }
+    }
+
+    /// A new terminal from the focused pane when it follows another
+    /// machine's session: on that machine, in the session's folder there,
+    /// when its server has terminals (`beside` it, else a tab of its own);
+    /// otherwise why the tab has none. Whether it was such a pane.
+    pub(super) fn open_remote_terminal(
+        &mut self,
+        beside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::features::remote::{self, StartTerminal};
+        let focused = self.focused_pane();
+        let Some(at) = focused
+            .and_then(|id| self.panes.get(&id))
+            .and_then(|pane| pane.session.as_ref())
+            .and_then(|session| session.read(cx).remote_session().cloned())
+        else {
+            return false;
+        };
+        match remote::terminal_folder(&at, cx) {
+            Some(cwd) => {
+                let (rows, cols) = crate::features::terminal::INITIAL_GRID;
+                let start = StartTerminal::Open { cwd, rows, cols };
+                let beside = focused.filter(|_| beside);
+                self.open_relay_terminal(&at.machine, start, beside, window, cx);
+            }
+            None => {
+                self.refuse_for_remote(None, window, cx);
+            }
+        }
+        true
     }
 
     pub(super) fn new_pane(
@@ -1210,7 +1259,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if kind == PaneKind::Terminal && self.refuse_for_remote(None, window, cx) {
+        if kind == PaneKind::Terminal && self.open_remote_terminal(true, window, cx) {
             return;
         }
         let cwd = self.active_cwd(cx);
@@ -2131,7 +2180,14 @@ mod tests {
             let (_peer, _) = listener.accept().unwrap();
             let connection = Connection::plain(Stream::Tcp(desktop), "relay".into()).unwrap();
             let terminal = RelayTerminal::for_test(connection, "shell");
-            ws.show_relay_terminal("relay".into(), "Remote shell".into(), terminal, window, cx);
+            ws.show_relay_terminal(
+                "relay".into(),
+                "Remote shell".into(),
+                terminal,
+                None,
+                window,
+                cx,
+            );
             let relay = ws.focused_pane().unwrap();
             let original_tab = ws.tab().unwrap().id;
             let original_view = ws.panes[&relay].item.view.entity_id();

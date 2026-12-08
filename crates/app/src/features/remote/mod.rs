@@ -47,7 +47,7 @@ pub(crate) use machines::set_terminal_list;
 pub use machines::{
     Machine, State as MachineState, add as add_machine, browse, close as close_session, follow,
     is_server, make_host, open_session, opening as opening_session, remove as remove_machine,
-    rename as rename_machine, serves, session_folder, start_here, this_machine,
+    rename as rename_machine, serves, session_folder, start_here, terminal_folder, this_machine,
 };
 pub(crate) use machines::{
     close_detached_terminal, refresh_terminals, terminal_ended, terminal_target,
@@ -106,8 +106,9 @@ pub fn conversation_only(machine: &str) -> String {
     )
 }
 
-/// Why a remote tab's Files, Terminal, Memory and Browser show nothing
-/// while its Git runs on `machine`, whose server runs it.
+/// Why a remote tab's Files, Memory and Browser show nothing while its Git
+/// runs on `machine`, whose server runs it (a new terminal says its own
+/// reason when that machine has none).
 pub fn git_only(machine: &str, cx: &App) -> String {
     crate::shared::language::text(cx, "remote.git_only").replace("{}", machine)
 }

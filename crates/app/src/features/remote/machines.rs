@@ -417,18 +417,40 @@ fn machine<'a>(fingerprint: &str, cx: &'a mut App) -> Option<&'a mut Machine> {
         .find(|machine| machine.saved.fingerprint == fingerprint)
 }
 
+/// Whether another machine's server opens terminals for this computer, as
+/// its `hello` says: over SSH, the tailnet or paired alike (it refuses a
+/// client that may not run programs there). This machine's own terminals
+/// are this computer's, not its server's.
 fn terminal_capability(saved: &Saved, hello: &Value) -> bool {
-    (saved.ssh().is_some() || saved.tailnet().is_some()) && plain::supports_terminal_sessions(hello)
+    !saved.is_this_machine() && plain::supports_terminal_sessions(hello)
 }
 
-/// The follower's capability is a UI hint; terminal requests recheck on a fresh connection.
-pub(crate) fn terminal_target(fingerprint: &str, cx: &App) -> Option<Saved> {
+/// Where a terminal of the machine whose key is `fingerprint` is opened:
+/// the machine, and this computer's key for a paired one. The follower's
+/// capability is a UI hint; terminal requests recheck on a fresh connection.
+pub(crate) fn terminal_target(fingerprint: &str, cx: &App) -> Option<(Saved, Option<Identity>)> {
+    let machines = &cx.try_global::<Remote>()?.machines;
+    machines
+        .list
+        .iter()
+        .find(|machine| machine.saved.fingerprint == fingerprint && machine.supports_terminals())
+        .map(|machine| (machine.saved.clone(), machines.identity.clone()))
+}
+
+/// The folder a terminal for a tab following `at` opens in: its session's
+/// folder there, when its machine's server has terminals and listed the
+/// folder; `None` otherwise, and the tab keeps its reason.
+pub fn terminal_folder(at: &SessionRef, cx: &App) -> Option<String> {
     cx.try_global::<Remote>()?
         .machines
         .list
         .iter()
-        .find(|machine| machine.saved.fingerprint == fingerprint && machine.supports_terminals())
-        .map(|machine| machine.saved.clone())
+        .find(|machine| machine.saved.fingerprint == at.machine && machine.supports_terminals())?
+        .sessions
+        .iter()
+        .find(|session| session.id == at.session)?
+        .cwd
+        .clone()
 }
 
 pub(crate) fn set_terminal_list(fingerprint: &str, terminals: Vec<TerminalInfo>, cx: &mut App) {
@@ -447,11 +469,13 @@ pub(crate) fn refresh_terminals(fingerprint: &str, cx: &mut App) {
     };
     current.terminal_refresh += 1;
     let revision = current.terminal_refresh;
-    let saved = current.saved.clone();
+    let Some(target) = terminal_target(fingerprint, cx) else {
+        return;
+    };
     let unavailable = language::text(cx, "workspace.machines.terminal_unavailable");
     cx.spawn(async move |cx| {
-        let fingerprint = saved.fingerprint.clone();
-        let Ok(terminals) = super::terminals::list_terminals(saved, unavailable, cx).await else {
+        let fingerprint = target.0.fingerprint.clone();
+        let Ok(terminals) = super::terminals::list_terminals(target, unavailable, cx).await else {
             return;
         };
         cx.update(|cx| {
@@ -483,11 +507,12 @@ pub(crate) fn close_detached_terminal(
     cx: &mut App,
 ) -> anyhow::Result<Task<anyhow::Result<()>>> {
     let unavailable = language::text(cx, "workspace.machines.terminal_unavailable");
-    let saved = terminal_target(fingerprint, cx).ok_or_else(|| anyhow::anyhow!("{unavailable}"))?;
+    let target =
+        terminal_target(fingerprint, cx).ok_or_else(|| anyhow::anyhow!("{unavailable}"))?;
     let id = id.to_owned();
     Ok(cx.spawn(async move |cx| {
-        let fingerprint = saved.fingerprint.clone();
-        let result = super::terminals::close_terminal(saved, &id, unavailable, cx).await;
+        let fingerprint = target.0.fingerprint.clone();
+        let result = super::terminals::close_terminal(target, &id, unavailable, cx).await;
         cx.update(|cx| {
             if result.is_ok() {
                 terminal_ended(&fingerprint, &id, cx);

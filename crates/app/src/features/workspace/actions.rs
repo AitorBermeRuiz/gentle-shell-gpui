@@ -58,7 +58,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.ask_for_workspace(window, cx) || self.refuse_for_remote(None, window, cx) {
+        if self.ask_for_workspace(window, cx) || self.open_remote_terminal(false, window, cx) {
             return;
         }
         let cwd = self.active_cwd(cx);

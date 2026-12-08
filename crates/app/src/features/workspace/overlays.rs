@@ -463,10 +463,14 @@ impl Workspace {
         }
     }
 
+    /// Open or attach a terminal of the machine whose key is `fingerprint`:
+    /// a tab of its own, or `beside` that pane (as a new pane tiles) when it
+    /// is still in the shown tab once the machine answers.
     pub(super) fn open_relay_terminal(
         &mut self,
         fingerprint: &str,
         start: crate::features::remote::StartTerminal,
+        beside: Option<PaneId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -488,10 +492,10 @@ impl Workspace {
             return;
         };
         let opening = matches!(start, StartTerminal::Open { .. });
-        let machine = target.fingerprint.clone();
+        let machine = target.0.fingerprint.clone();
         let title: SharedString = format!(
             "{} · {}",
-            target.name,
+            target.0.name,
             language::text(cx, "workspace.pane_kind.terminal")
         )
         .into();
@@ -511,7 +515,7 @@ impl Workspace {
                     if opening {
                         remote::refresh_terminals(&machine, cx);
                     }
-                    this.show_relay_terminal(machine, title, connection, window, cx);
+                    this.show_relay_terminal(machine, title, connection, beside, window, cx);
                 }
                 Err(why) => window.push_notification(Notification::warning(why.to_string()), cx),
             });

@@ -224,7 +224,13 @@ impl Workspace {
                                 .map(|info| (owner.to_owned(), info.terminal.clone()))
                         });
                         if let Some((owner, id)) = attach {
-                            this.open_relay_terminal(&owner, StartTerminal::Attach(id), window, cx);
+                            this.open_relay_terminal(
+                                &owner,
+                                StartTerminal::Attach(id),
+                                None,
+                                window,
+                                cx,
+                            );
                         } else {
                             this.reveal_pane(pane, window, cx);
                         }
@@ -580,9 +586,15 @@ impl Workspace {
                                                 move |_, window, cx| {
                                                     let (rows, cols) = INITIAL_GRID;
                                                     let _ = terminal.update(cx, |this, cx| {
+                                                        // In the account's home there.
                                                         this.open_relay_terminal(
                                                             &shell_machine,
-                                                            StartTerminal::Open { rows, cols },
+                                                            StartTerminal::Open {
+                                                                cwd: "~".into(),
+                                                                rows,
+                                                                cols,
+                                                            },
+                                                            None,
                                                             window,
                                                             cx,
                                                         )
@@ -679,6 +691,7 @@ impl Workspace {
             this.open_relay_terminal(
                 &fingerprint,
                 StartTerminal::Attach(info.terminal.clone()),
+                None,
                 window,
                 cx,
             );
@@ -953,6 +966,7 @@ mod launcher_tests {
                     machine.clone(),
                     "Relay shell".into(),
                     remote::RelayTerminal::for_test(shell, "shell"),
+                    None,
                     window,
                     cx,
                 );
@@ -1179,6 +1193,147 @@ mod launcher_tests {
         assert!(cx.debug_bounds("detached-relay-terminal").is_none());
     }
 
+    /// A remote tab's new terminal, as a tab or beside it, opens on its
+    /// machine in its session's folder when that machine's server has
+    /// terminals (a paired machine too); one without them keeps the tab's
+    /// reason and asks nothing of the machine.
+    #[gpui_kit::test]
+    fn a_remote_tabs_new_terminal_opens_on_its_machine_in_its_session_folder(
+        cx: &mut TestAppContext,
+    ) {
+        use super::super::super::{NewTerminalPane, NewTerminalTab, PaneId};
+        use pi_rpc::remote::relay::SessionInfo;
+        use remote::{OpenSession, SessionRef, TestTerminalConnections};
+        use serde_json::json;
+
+        cx.executor().allow_parking();
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-relay-remote-tab-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        std::fs::create_dir_all(&scratch.0).unwrap();
+        let (workspace, mut cx) =
+            drawn_workspace(cx, Space::new("app".into(), scratch.0.clone()), 1280., 1.);
+        // Paired: reached neither over SSH nor over the tailnet.
+        let paired = |name: &str| SavedMachine {
+            name: name.into(),
+            host: "127.0.0.1".into(),
+            port: 1,
+            fingerprint: format!("SHA256:{name}"),
+        };
+        let (studio, old) = (paired("studio"), paired("old"));
+        let mut app = SessionInfo::named("s1", "app");
+        app.cwd = Some("/home/me/app".into());
+        let with = json!({"type":"hello", "version":1, "exec":true, "terminalSessions":true});
+        let without = json!({"type":"hello", "version":1, "exec":true});
+        let (follower, _follower_peer) = relay_pair();
+        let (old_follower, _old_peer) = relay_pair();
+        cx.update(|_, cx| {
+            remote::load(
+                Some(scratch.0.join("settings.json")),
+                Some(scratch.0.join("remote")),
+                false,
+                cx,
+            );
+            remote::serve_machine(studio.clone(), follower, &with, vec![app.clone()], cx);
+            remote::serve_machine(old.clone(), old_follower, &without, vec![app.clone()], cx);
+            cx.set_global(TestTerminalConnections::default());
+        });
+        let open_tab = |saved: &SavedMachine, cx: &mut VisualTestContext| {
+            let at = SessionRef {
+                machine: saved.fingerprint.clone(),
+                machine_name: saved.name.clone(),
+                session: "s1".into(),
+                title: "app".into(),
+            };
+            cx.update(|window, cx| {
+                workspace.update(cx, |ws, cx| {
+                    ws.on_open_remote_session(&OpenSession(at), window, cx);
+                    ws.focused_pane().unwrap()
+                })
+            })
+        };
+        let queue = |cx: &mut VisualTestContext| {
+            let (desktop, relay) = relay_pair();
+            cx.update(|_, cx| {
+                cx.global_mut::<TestTerminalConnections>()
+                    .0
+                    .push_back((desktop, with.clone()));
+            });
+            relay
+        };
+        let opened = |relay: &Connection, terminal: &str, cx: &mut VisualTestContext| {
+            assert_eq!(
+                next_record(cx, relay),
+                json!({"type":"terminal_open", "id":"open", "cwd":"/home/me/app",
+                    "rows":24, "cols":80})
+            );
+            relay
+                .send(&json!({"type":"terminal_opened", "id":"open", "terminal":terminal}))
+                .unwrap();
+            let mut pane = None;
+            redraw_until(cx, |cx| {
+                pane = workspace.read_with(cx, |ws, cx| {
+                    ws.relay_terminal_pane(&studio.fingerprint, terminal, cx)
+                        .map(|(pane, _)| pane)
+                });
+                pane.is_some()
+            });
+            pane.unwrap()
+        };
+        let tab_of = |pane: PaneId, cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |ws, _| ws.pane_location(pane).unwrap())
+        };
+
+        let agent = open_tab(&studio, &mut cx);
+        let relay = queue(&mut cx);
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.on_new_terminal_tab(&NewTerminalTab, window, cx)
+            })
+        });
+        let tab = opened(&relay, "t1", &mut cx);
+        assert_ne!(
+            tab_of(tab, &mut cx),
+            tab_of(agent, &mut cx),
+            "a tab of its own"
+        );
+
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.reveal_pane(agent, window, cx)));
+        let relay = queue(&mut cx);
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.on_new_terminal_pane(&NewTerminalPane, window, cx)
+            })
+        });
+        let beside = opened(&relay, "t2", &mut cx);
+        assert_eq!(tab_of(beside, &mut cx), tab_of(agent, &mut cx), "beside it");
+
+        // A machine whose server has no terminals: the tab's reason, and
+        // nothing asked of it.
+        open_tab(&old, &mut cx);
+        let _unused = queue(&mut cx);
+        let (panes, shown) = cx.update(|window, cx| {
+            (
+                workspace.read(cx).panes.len(),
+                window.notifications(cx).len(),
+            )
+        });
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.on_new_terminal_tab(&NewTerminalTab, window, cx);
+                ws.on_new_terminal_pane(&NewTerminalPane, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(workspace.read(cx).panes.len(), panes);
+            assert_eq!(window.notifications(cx).len(), shown + 2);
+            assert_eq!(cx.global::<TestTerminalConnections>().0.len(), 1);
+        });
+    }
+
     #[gpui_kit::test]
     fn relay_terminal_lists_on_attachment_and_closes_without_attaching(cx: &mut TestAppContext) {
         use remote::TestTerminalConnections;
@@ -1341,6 +1496,7 @@ mod launcher_tests {
                     machine,
                     "Relay shell".into(),
                     remote::RelayTerminal::for_test(desktop, "shell"),
+                    None,
                     window,
                     cx,
                 );

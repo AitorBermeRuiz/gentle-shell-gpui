@@ -3576,7 +3576,7 @@
   "files.tree.tab.changes": "Cambios",
   "files.tree.tab.branches": "Ramas",
   "files.tree.tab.history": "Historial",
-  "remote.git_only": "El agente de esta pestaña se ejecuta en {}. Su Git (cambios, ramas, historial) se ejecuta allí; Archivos, Terminal, Memoria y Navegador muestran esta computadora, así que no están disponibles para ella.",
+  "remote.git_only": "El agente de esta pestaña se ejecuta en {}. Su Git (cambios, ramas, historial) se ejecuta allí; Archivos, Memoria y Navegador muestran esta computadora, así que no están disponibles para ella.",
   "remote.opens_later": "Abrir archivos y terminales de {} llegará en una versión posterior; por ahora esta computadora no puede abrir lo que hay allí.",
   "remote.here_only": "El agente de esta pestaña se ejecuta en {}. Esto lee esta computadora, así que no está disponible para ella; su conversación sí, y su Git está en la barra lateral (cambios, ramas, historial)."
 }

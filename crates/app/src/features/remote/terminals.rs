@@ -4,7 +4,7 @@ use std::cell::Cell;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use pi_rpc::remote::{Connection, plain};
+use pi_rpc::remote::{Connection, Identity, plain};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -30,9 +30,17 @@ pub(crate) struct TerminalInfo {
 }
 
 pub(crate) enum StartTerminal {
-    Open { rows: u16, cols: u16 },
+    /// A new shell in `cwd` there (`~`: the account's home).
+    Open {
+        cwd: String,
+        rows: u16,
+        cols: u16,
+    },
     Attach(String),
 }
+
+/// The machine a terminal opens on, and this computer's key for a paired one.
+pub(crate) type Target = (SavedMachine, Option<Identity>);
 
 #[derive(Debug)]
 pub(crate) enum TerminalRecord {
@@ -149,14 +157,11 @@ impl RelayTerminal {
     }
 }
 
-/// The saved target dictates SSH or tailnet; the new connection must also
-/// advertise the capability before receiving *any* terminal request.
-async fn connect(target: SavedMachine, unavailable: String) -> Result<Connection> {
-    ensure!(
-        target.ssh().is_some() || target.tailnet().is_some(),
-        "{unavailable}"
-    );
-    let (connection, hello) = on_own_thread(move || reach(&target, None)).await?;
+/// Reached as the machine was added (SSH, the tailnet, paired); the new
+/// connection must also advertise the capability before receiving *any*
+/// terminal request.
+async fn connect((target, identity): Target, unavailable: String) -> Result<Connection> {
+    let (connection, hello) = on_own_thread(move || reach(&target, identity.as_ref())).await?;
     eligible(connection, &hello, &unavailable)
 }
 
@@ -169,7 +174,7 @@ fn eligible(connection: Connection, hello: &Value, unavailable: &str) -> Result<
 // One-shot requests own their receiver; they never read
 // from the machine follower or an attached pane's connection.
 async fn connect_for_request(
-    target: SavedMachine,
+    target: Target,
     unavailable: String,
     _cx: &mut gpui_kit::AsyncApp,
 ) -> Result<Connection> {
@@ -187,7 +192,7 @@ async fn connect_for_request(
 }
 
 pub(super) async fn list_terminals(
-    target: SavedMachine,
+    target: Target,
     unavailable: String,
     cx: &mut gpui_kit::AsyncApp,
 ) -> Result<Vec<TerminalInfo>> {
@@ -209,7 +214,7 @@ pub(super) async fn list_terminals(
 }
 
 pub(super) async fn close_terminal(
-    target: SavedMachine,
+    target: Target,
     id: &str,
     unavailable: String,
     cx: &mut gpui_kit::AsyncApp,
@@ -230,7 +235,7 @@ pub(super) async fn close_terminal(
 }
 
 pub(crate) async fn start_terminal(
-    target: SavedMachine,
+    target: Target,
     start: StartTerminal,
     unavailable: String,
     cx: &mut gpui_kit::AsyncApp,
@@ -240,8 +245,8 @@ pub(crate) async fn start_terminal(
 
 async fn start_on(connection: Connection, start: StartTerminal) -> Result<RelayTerminal> {
     let (message, answer, size) = match &start {
-        StartTerminal::Open { rows, cols } => (
-            json!({"type": "terminal_open", "id": "open", "cwd": "~", "rows": rows, "cols": cols}),
+        StartTerminal::Open { cwd, rows, cols } => (
+            json!({"type": "terminal_open", "id": "open", "cwd": cwd, "rows": rows, "cols": cols}),
             "terminal_opened",
             Some((*rows, *cols)),
         ),
@@ -366,7 +371,14 @@ mod tests {
         let (desktop, relay) = pair();
         let incoming = relay.incoming();
         let (terminal, ()) = run(smol::future::zip(
-            start_on(desktop, StartTerminal::Open { rows: 24, cols: 80 }),
+            start_on(
+                desktop,
+                StartTerminal::Open {
+                    cwd: "~".into(),
+                    rows: 24,
+                    cols: 80,
+                },
+            ),
             async {
                 assert_eq!(
                     incoming.recv().await.unwrap(),
