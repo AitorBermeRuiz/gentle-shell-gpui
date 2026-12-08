@@ -226,7 +226,7 @@ fn compact_row(
         )
 }
 
-struct TaskTooltip(String);
+pub(in crate::features::session) struct TaskTooltip(pub(in crate::features::session) String);
 
 impl Render for TaskTooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

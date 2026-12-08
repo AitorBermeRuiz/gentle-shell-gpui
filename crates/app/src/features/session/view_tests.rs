@@ -6456,6 +6456,25 @@ fn a_tab_whose_folder_is_gone_offers_its_ways_out(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn task_panel_tooltip_only_for_clipped_title(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (_, control) = cx.add_window_view(|_, _| {
+        super::view::todo_styles::TaskTooltip("First line Second line".into())
+    });
+    let mut control_heights = Vec::new();
+    for rem in [12.8, 16., 24.] {
+        control.update(|window, _| window.set_rem_size(px(rem)));
+        control.run_until_parked();
+        control_heights.push(
+            control
+                .debug_bounds("todo-tooltip-text")
+                .unwrap()
+                .size
+                .height,
+        );
+    }
     let (view, cx) = tab(cx);
     cx.update(|_, cx| {
         super::todo_style::set_test_style(gentle_core::todo_view::TodoStyle::Panel, cx)
@@ -6475,11 +6494,19 @@ fn task_panel_tooltip_only_for_clipped_title(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
     };
-    for (rem, width) in [(12.8, 1200.), (16., 1600.), (24., 2000.)] {
+    for ((rem, width), control_height) in [(12.8, 1200.), (16., 1600.), (24., 2000.)]
+        .into_iter()
+        .zip(control_heights)
+    {
         cx.simulate_resize(gpui_kit::size(px(width), px(900.)));
         cx.update(|window, _| window.set_rem_size(px(rem)));
         for (title, clipped, tooltip) in [
             ("Short task", false, "todo-panel-task-tooltip:Short task"),
+            (
+                "First line Second line",
+                false,
+                "todo-panel-task-tooltip:First line Second line",
+            ),
             (
                 "This task title is much too long to fit inside the task panel and should be shown in full",
                 true,
@@ -6505,8 +6532,8 @@ fn task_panel_tooltip_only_for_clipped_title(cx: &mut TestAppContext) {
                     .debug_bounds("todo-tooltip-text")
                     .expect("tooltip text drawn");
                 assert!(
-                    text.size.height > before.size.height * 1.5,
-                    "explicit newline must produce two lines: {text:?} at {rem}"
+                    text.size.height > control_height * 1.5,
+                    "explicit newline must produce two lines: {text:?}, control height {control_height:?} at {rem}"
                 );
             }
             assert_eq!(cx.debug_bounds("todo-panel-task-title"), Some(before));
