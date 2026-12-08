@@ -656,6 +656,8 @@ impl SessionView {
             .tooltip(language::text(cx, "session.composer.attach_tooltip"))
             .disabled(!ready)
             .on_click(cx.listener(|this, _, window, cx| this.pick_attachments(window, cx)));
+        // The mic toggle beside attach, only on a Shell with the voice domain.
+        let voice = self.render_voice_button(cx);
         // The model, effort and plan chips every style keeps together.
         let controls = h_flex()
             .min_w_0()
@@ -763,6 +765,7 @@ impl SessionView {
                             .child(
                                 row()
                                     .child(attach)
+                                    .children(voice)
                                     .child(controls)
                                     .child(spacer())
                                     .children(ring)
@@ -794,6 +797,7 @@ impl SessionView {
                                 .bg(ui::border()),
                         )
                         .child(attach)
+                        .children(voice)
                         .child(spacer())
                         .children(ring)
                         .children(usage)
@@ -835,7 +839,7 @@ impl SessionView {
                                 .child("❀"),
                         )
                         .child(segment(div()).min_w_0().flex_shrink(1.).child(controls))
-                        .child(segment(div()).px_1().child(attach))
+                        .child(segment(div()).px_1().child(attach).children(voice))
                         .child(spacer())
                         .children(ring)
                         .children(usage.map(|usage| {
@@ -899,6 +903,7 @@ impl SessionView {
                         // text: each in a box as tall as one line with the
                         // text area's padding.
                         .child(on_text_line(attach))
+                        .children(voice.map(on_text_line))
                         .child(
                             v_flex()
                                 .flex_1()
@@ -939,6 +944,7 @@ impl SessionView {
                         row()
                             .px_0p5()
                             .child(attach)
+                            .children(voice)
                             .child(spacer())
                             .children(ring)
                             .children(usage)
@@ -960,6 +966,7 @@ impl SessionView {
             .children(self.render_slash_menu(cx))
             .children(self.render_dialog(cx))
             .children(self.render_review_confirm(cx))
+            .children(self.render_voice_confirm(cx))
             .child(self.render_activity(rem_size, window, cx))
             // Drawer: the task list rises from behind the input box, so the
             // sheet goes first and the box paints over its tucked-in edge.

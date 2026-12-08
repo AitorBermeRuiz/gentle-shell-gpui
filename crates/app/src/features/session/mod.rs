@@ -40,6 +40,7 @@ mod submit;
 pub mod thinking_view;
 pub mod todo_style;
 mod view;
+mod voice;
 pub use view::todo_styles::{TodoBrief, tab_ring};
 #[cfg(test)]
 mod view_tests;
@@ -51,7 +52,7 @@ pub(crate) use state::desktop::reads::{
     ReadFailure, ReadOutcome, ReadRequest, ReadSupport, ReadTicket,
 };
 
-actions!(session, [Abort, Stop, ToggleAgents]);
+actions!(session, [Abort, Stop, ToggleAgents, ToggleVoice]);
 
 pub const CONTEXT: &str = "GentleSession";
 
@@ -1171,6 +1172,9 @@ impl SessionView {
             true
         } else if !self.extension.dialogs.is_empty() {
             self.answer_dialog(UiAnswer::Cancelled, window, cx);
+            true
+        } else if self.voice_escape(cx) {
+            // A live recording closes before Esc would stop a turn.
             true
         } else if !self.slash_menu_open(cx) && self.genui.collapse_on_escape(window, cx) {
             // The `/` menu, open over an expanded surface, closes first.
