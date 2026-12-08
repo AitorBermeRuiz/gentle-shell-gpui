@@ -26,7 +26,7 @@ fn base_url() -> String {
     if let Ok(url) = std::env::var("ENGRAM_URL")
         && !url.trim().is_empty()
     {
-        return url.trim_end_matches('/').to_string();
+        return url.trim().trim_end_matches('/').to_string();
     }
     let port = std::env::var("ENGRAM_PORT")
         .ok()
@@ -48,9 +48,11 @@ fn get(folder: &Folder, read: &EngramRead, words: &Words) -> Result<Value, Strin
 }
 
 /// This computer's Engram's status and JSON body for `read` (`None` when
-/// the body isn't JSON).
+/// the body isn't JSON): straight there, never through a proxy the
+/// environment names, which would get the token.
 fn here(read: &EngramRead, words: &Words) -> Result<(u16, Option<Value>), String> {
     let agent: ureq::Agent = crate::shared::http::config()
+        .proxy(None)
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(8)))
@@ -133,4 +135,117 @@ pub(super) fn load(
 /// status points at that the loaded page doesn't hold.
 pub(super) fn observation(folder: &Folder, id: i64, words: &Words) -> Option<Observation> {
     serde_json::from_value(get(folder, &EngramRead::Observation { id }, words).ok()?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::sync::mpsc;
+
+    use crate::features::backend::Folder;
+
+    /// Set in the copy of the test binary a test reads Engram in, with the
+    /// environment it gives it.
+    const CHILD: &str = "GENTLE_TEST_ENGRAM_CHILD";
+
+    fn words() -> super::Words {
+        super::Words {
+            not_running: "not running".into(),
+            answered: "answered".into(),
+            without_json: "without JSON".into(),
+        }
+    }
+
+    /// A loopback listener recording each request's first line and
+    /// `Authorization` header, answering `{"project":"shop"}`. Its port, and
+    /// what it heard.
+    fn listening() -> (u16, mpsc::Receiver<(String, Option<String>)>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (heard, hearing) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let Some(Ok(first)) = lines.next() else {
+                    continue;
+                };
+                let mut auth = None;
+                for line in lines.map_while(Result::ok).take_while(|l| !l.is_empty()) {
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("authorization")
+                    {
+                        auth = Some(value.trim().to_string());
+                    }
+                }
+                let _ = heard.send((first, auth));
+                let body = r#"{"project":"shop"}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (port, hearing)
+    }
+
+    /// This computer's Engram is asked at `ENGRAM_URL` (trimmed as the
+    /// server trims it), with its token, and never through a proxy the
+    /// environment names, which would get the token.
+    #[test]
+    fn local_reads_go_to_engram_url_past_proxy_variables() {
+        if std::env::var_os(CHILD).is_some() {
+            let folder = Folder::here(std::env::temp_dir());
+            assert_eq!(
+                super::current_project(&folder, &words()),
+                Ok(Some("shop".to_string()))
+            );
+            return;
+        }
+        let (engram, heard) = listening();
+        let (proxy, proxied) = listening();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "features::memory::client::tests::local_reads_go_to_engram_url_past_proxy_variables",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("ENGRAM_URL", format!(" http://127.0.0.1:{engram}/ "))
+            .env("ENGRAM_HTTP_TOKEN", "secret");
+        for key in [
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+        ] {
+            child.env(key, format!("http://127.0.0.1:{proxy}"));
+        }
+        for key in ["NO_PROXY", "no_proxy"] {
+            child.env_remove(key);
+        }
+        let output = child.output().unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let (first, auth) = heard
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(first.starts_with("GET /project/current?cwd="), "{first}");
+        assert_eq!(auth.as_deref(), Some("Bearer secret"));
+        assert!(
+            proxied
+                .recv_timeout(std::time::Duration::from_millis(300))
+                .is_err(),
+            "the proxy was asked"
+        );
+    }
 }
