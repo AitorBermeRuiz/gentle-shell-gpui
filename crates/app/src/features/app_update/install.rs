@@ -423,7 +423,14 @@ mod tests {
             fs::read_to_string(server_beside(&exe)).unwrap(),
             "new server"
         );
-        assert_eq!(fs::read_dir(&installed).unwrap().count(), 2);
+        // No staged server is left behind (Windows also keeps the replaced
+        // program as `*.old`, removed on the next start).
+        let staged = fs::read_dir(&installed)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with('.'))
+            .collect::<Vec<_>>();
+        assert!(staged.is_empty(), "{staged:?}");
         fs::remove_dir_all(&installed).unwrap();
         fs::remove_dir_all(&payload).unwrap();
     }
