@@ -974,6 +974,9 @@ impl SessionView {
             .children(self.render_review_confirm(cx))
             .children(self.render_voice_confirm(cx))
             .child(self.render_activity(rem_size, window, cx))
+            // The live recognized text, quiet above the input while the mic
+            // is open; the draft itself is never touched.
+            .children(self.render_voice_live(cx))
             // Drawer: the task list rises from behind the input box, so the
             // sheet goes first and the box paints over its tucked-in edge.
             .child(

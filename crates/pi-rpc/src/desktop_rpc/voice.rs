@@ -4,7 +4,9 @@
 //! immediately, and the recording state, failures and the one-shot transcript
 //! travel in `voice_update`, so the serial Desktop session never blocks on
 //! capture or decode. `error` is always a code, never a raw message; this
-//! client passes codes through as strings and never interprets them.
+//! client passes codes through as strings and never interprets them. While
+//! the mic is open the event also carries the one-shot live `partial` (the
+//! full recognized text so far), which the composer shows above the input.
 
 use super::{DesktopRpcError, bool_field, string_field, text_field, u64_field};
 use serde_json::Value;
@@ -112,13 +114,16 @@ impl VoiceTranscript {
 }
 
 /// The decoded `voice_update` data: the `voice_status` shape plus the
-/// one-shot transcript when a decode finishes. Emitted on install progress
-/// (throttled), recording state changes, transcript delivery and errors; the
-/// recording-limit auto-stop delivers its transcript the same way.
+/// one-shot transcript when a decode finishes and the one-shot live partial
+/// while the mic is open (the full recognized text so far, replaced by each
+/// event). Emitted on install progress (throttled), recording state changes,
+/// partials, transcript delivery and errors; the recording-limit auto-stop
+/// delivers its transcript the same way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceUpdate {
     pub status: VoiceStatus,
     pub transcript: Option<VoiceTranscript>,
+    pub partial: Option<String>,
 }
 
 impl VoiceUpdate {
@@ -126,9 +131,16 @@ impl VoiceUpdate {
         let transcript = optional_object(data, "transcript")?
             .map(VoiceTranscript::from_data)
             .transpose()?;
+        let partial = text_field(data, "partial")?;
+        if partial.as_deref() == Some("") {
+            return Err(DesktopRpcError::MalformedPayload(
+                "partial must be a non-empty string".into(),
+            ));
+        }
         Ok(Self {
             status: VoiceStatus::from_data(data)?,
             transcript,
+            partial,
         })
     }
 }
