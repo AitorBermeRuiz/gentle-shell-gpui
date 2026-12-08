@@ -567,17 +567,29 @@ impl ChangesView {
         self.say_why_not_here(window, cx);
     }
 
-    /// Why a change of another machine's repository doesn't open here, as a
-    /// notification; nothing for a repository here.
-    fn say_why_not_here(&self, window: &mut Window, cx: &mut App) {
-        let machine = self
-            .repo
-            .as_ref()
-            .and_then(|repo| repo.as_ref()?.toplevel.machine());
-        if let Some(machine) = machine {
-            let reason = crate::features::remote::opens_later(machine.name(), cx);
-            window.push_notification(Notification::info(reason), cx);
+    /// The context menu's Open file: the change's file in the editor, or why
+    /// it can't open here.
+    fn open_file(&self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(top) = self.toplevel() else {
+            return;
+        };
+        if !self.say_why_not_here(window, cx) {
+            cx.emit(ChangesEvent::OpenFile(top.join(path)));
         }
+    }
+
+    /// Why a change of another machine's repository doesn't open here, as a
+    /// notification; whether it is one (nothing for a repository here).
+    fn say_why_not_here(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(top) = self.toplevel() else {
+            return false;
+        };
+        let Some(machine) = top.machine() else {
+            return false;
+        };
+        let reason = crate::features::remote::opens_later(machine.name(), cx);
+        window.push_notification(Notification::info(reason), cx);
+        true
     }
 
     fn click_entry(&mut self, path: &str, group: ChangeGroup, cx: &mut Context<Self>) {
@@ -1416,12 +1428,7 @@ impl ChangesView {
                 let open = {
                     let (weak, path) = (weak.clone(), entry.path.clone());
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        let _ = weak.update(cx, |this, cx| match this.toplevel() {
-                            Some(top) if !top.is_remote() => {
-                                cx.emit(ChangesEvent::OpenFile(top.join(&path)))
-                            }
-                            _ => this.say_why_not_here(window, cx),
-                        });
+                        let _ = weak.update(cx, |this, cx| this.open_file(&path, window, cx));
                     }
                 };
                 let discard = {
@@ -2102,9 +2109,47 @@ mod tests {
                 let before = window.notifications(cx).len();
                 view.open_entry("a.rs", ChangeGroup::Untracked, window, cx);
                 assert_eq!(window.notifications(cx).len(), before + 1);
+                // The context menu's Open file says why too.
+                view.open_file("a.rs", window, cx);
+                assert_eq!(window.notifications(cx).len(), before + 2);
             });
         });
         assert_eq!(opened.get(), 0);
+    }
+
+    /// The context menu's Open file opens a change of a repository here.
+    #[gpui::test]
+    fn open_file_opens_a_change_here(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir();
+        let (view, cx) =
+            cx.add_window_view(|window, cx| ChangesView::new(root.clone(), window, cx));
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = opened.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &super::ChangesEvent, _| {
+                if let super::ChangesEvent::OpenFile(path) = event {
+                    seen.borrow_mut().push(path.clone());
+                }
+            })
+            .detach();
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.visible = false;
+                view.apply(
+                    Some(Repo {
+                        toplevel: Folder::here(&root),
+                        tree: parse_status_v2("? a.rs\0"),
+                        repository: None,
+                        stashes: 0,
+                    }),
+                    cx,
+                );
+                view.open_file("a.rs", window, cx);
+            });
+        });
+        assert_eq!(*opened.borrow(), [root.join("a.rs")]);
     }
 
     #[gpui::test]

@@ -1135,6 +1135,5 @@ mod tests {
         assert_eq!(git, None);
         assert_eq!(reason, Some(remote::conversation_only(&name)));
         assert_eq!(refused, reason);
-        assert_eq!(reason, Some(remote::conversation_only(&name)));
     }
 }

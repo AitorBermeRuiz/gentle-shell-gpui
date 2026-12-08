@@ -20,11 +20,16 @@ const POLL: Duration = Duration::from_millis(20);
 /// back makes the answer `truncated`).
 const DRAIN_GRACE: Duration = Duration::from_millis(200);
 
+/// How long a program asked to stop (its time is up, or whoever asked left)
+/// has to exit on its own before it is killed: a `git commit` stopped
+/// mid-way removes its `index.lock` instead of leaving it behind.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
 /// Run `exec` and say how it ended; why not, in plain words, when its
 /// folder isn't one, its program isn't found or can't start, it ran past
 /// its time, or `gone` says whoever asked left (it is stopped then, with
-/// every process it started that stayed in its process group, or on
-/// Windows its job).
+/// every process it started that stayed in its process group, asked first
+/// and killed after [`STOP_GRACE`], or on Windows its job, killed).
 pub fn run(exec: &Exec, gone: impl Fn() -> bool) -> Result<ExecOutput, String> {
     let cwd = wire::resolve_folder(&exec.cwd, None)?;
     let program = &exec.argv[0];
@@ -55,12 +60,12 @@ pub fn run(exec: &Exec, gone: impl Fn() -> bool) -> Result<ExecOutput, String> {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if gone() => {
-                pi_rpc::kill_tree(&mut child);
+                pi_rpc::stop_tree(&mut child, STOP_GRACE);
                 return Err(format!("{program} was stopped: its client left"));
             }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(POLL),
             Ok(None) => {
-                pi_rpc::kill_tree(&mut child);
+                pi_rpc::stop_tree(&mut child, STOP_GRACE);
                 return Err(format!(
                     "{program} took longer than {} ms and was stopped",
                     exec.timeout().as_millis()

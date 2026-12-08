@@ -472,6 +472,64 @@ fn an_exec_stops_with_what_it_started_when_its_client_leaves() {
     stopped_soon(&project.join("child.pid"));
 }
 
+/// An exec whose client left is asked to stop (SIGTERM) before it is
+/// killed, so one in the middle of a change (a `git commit` holding
+/// `index.lock`) can clean up and exit.
+#[test]
+fn an_exec_whose_client_leaves_may_clean_up_before_it_stops() {
+    let scratch = Scratch::new("execterm");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let client = scratch.client();
+    client
+        .send(&exec(
+            "c1",
+            &project,
+            &[
+                "sh",
+                "-c",
+                "trap 'echo bye > cleaned; exit 0' TERM; echo $$ > sh.pid; \
+                 while :; do sleep 0.1; done",
+            ],
+            json!({"timeoutMs": 60_000}),
+        ))
+        .unwrap();
+    appears(&project.join("sh.pid"));
+    drop(client);
+    stopped_soon(&project.join("sh.pid"));
+    assert_eq!(
+        std::fs::read_to_string(project.join("cleaned")).unwrap(),
+        "bye\n"
+    );
+}
+
+/// One that ignores being asked is still stopped once a short grace ends.
+#[test]
+fn an_exec_that_ignores_being_asked_to_stop_is_killed() {
+    let scratch = Scratch::new("execdeaf");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let client = scratch.client();
+    let started = std::time::Instant::now();
+    client
+        .send(&exec(
+            "k1",
+            &project,
+            &[
+                "sh",
+                "-c",
+                "trap '' TERM; echo $$ > sh.pid; while :; do sleep 0.1; done",
+            ],
+            json!({"timeoutMs": 500}),
+        ))
+        .unwrap();
+    assert_eq!(
+        exec_answer(&client),
+        json!({"type": "exec_error", "id": "k1",
+            "error": "sh took longer than 500 ms and was stopped"})
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+    stopped_soon(&project.join("sh.pid"));
+}
+
 /// Output a process the program left running still holds open when it
 /// ended isn't all of it: the answer says so.
 #[test]

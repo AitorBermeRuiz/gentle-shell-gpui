@@ -602,6 +602,9 @@ impl HistoryView {
             let lfs = self.lfs;
             let ides = self.ides.clone();
             let root = self.toplevel.to_path_buf();
+            // Known now, so a click never opens another machine's path here,
+            // even once the view is gone.
+            let remote = self.toplevel.is_remote();
             ActionButton::new("git-more")
                 .ghost()
                 .xsmall()
@@ -668,10 +671,9 @@ impl HistoryView {
                             .icon(Icon::new(IconName::CodeXml))
                             .on_click(move |_, window, cx| {
                                 // An editor here can't open another machine's folder.
-                                let there = weak
-                                    .update(cx, |this, cx| this.say_why_not_here(window, cx))
-                                    .unwrap_or(false);
-                                if there {
+                                if remote {
+                                    let _ = weak
+                                        .update(cx, |this, cx| this.say_why_not_here(window, cx));
                                     return;
                                 }
                                 if let Err(err) = ides::open(&ide, &root) {

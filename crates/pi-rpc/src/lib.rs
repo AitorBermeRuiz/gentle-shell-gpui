@@ -619,6 +619,28 @@ pub fn kill_tree(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// Stop a child started in its own process group, letting it clean up: on
+/// Unix its group is asked to stop (SIGTERM) and given up to `grace` for the
+/// child to exit, then whatever is left is killed ([`kill_tree`]); on
+/// Windows it is killed at once.
+pub fn stop_tree(child: &mut Child, grace: Duration) {
+    // One that already exited was just reaped: its pid may be reused, so
+    // nothing is asked of it.
+    #[cfg(unix)]
+    if matches!(child.try_wait(), Ok(None))
+        && let Some(mut term) = signal("-TERM", &format!("-{}", child.id()))
+    {
+        let _ = term.wait();
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = grace;
+    kill_tree(child);
+}
+
 /// Start `kill <signal> -- <target>` (a negative target is a process
 /// group); the caller reaps it. Spawned rather than waited so app quit
 /// doesn't wait on it: it delivers the signal even after the app exits.
