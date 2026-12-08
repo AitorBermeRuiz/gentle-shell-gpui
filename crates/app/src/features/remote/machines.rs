@@ -1472,6 +1472,12 @@ pub(crate) fn run_over(fingerprint: &str, connection: Connection, cx: &mut App) 
     }
 }
 
+/// `at`'s folder on its machine, as that machine listed it; `None` when it
+/// didn't. Its past conversations (`/resume`) are that folder's there.
+pub fn session_cwd(at: &SessionRef, cx: &App) -> Option<std::path::PathBuf> {
+    listed_folder(at, |_| true, cx).map(|folder| folder.path().to_path_buf())
+}
+
 /// `at`'s folder on its machine, when the machine `can` and listed it.
 fn listed_folder(
     at: &SessionRef,

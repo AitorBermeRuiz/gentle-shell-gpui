@@ -614,7 +614,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(screen, Screen::Changes | Screen::Tower | Screen::Resume)
+        if matches!(screen, Screen::Changes | Screen::Tower)
             && self.refuse_for_remote(session.as_ref(), window, cx)
         {
             return;
@@ -862,17 +862,24 @@ impl Workspace {
     /// it; its backend is started (probe included) first. The screen browses
     /// that agent's folder, else the workspace's root: not the focused
     /// pane's own folder (a file's, a terminal's), where no conversation of
-    /// the project was recorded.
+    /// the project was recorded. A tab following another machine's session
+    /// browses that session's folder there, as its machine listed it
+    /// (nothing when it didn't), through its Shell only: no file of this
+    /// computer is its conversation.
     pub(super) fn open_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.refuse_for_remote(self.active_session().as_ref(), window, cx) {
-            return;
-        }
         self.start_active_session(window, cx);
         let session = self.active_session();
-        let cwd = session
+        let remote = session
             .as_ref()
-            .map_or_else(|| self.root(), |t| t.read(cx).cwd().clone());
-        let current = session.as_ref().and_then(|t| t.read(cx).session_file());
+            .and_then(|t| t.read(cx).remote_session().cloned());
+        let (cwd, current) = match (&session, remote) {
+            (Some(_), Some(at)) => (
+                crate::features::remote::session_cwd(&at, cx).unwrap_or_default(),
+                None,
+            ),
+            (Some(t), None) => (t.read(cx).cwd().clone(), t.read(cx).session_file()),
+            (None, _) => (self.root(), None),
+        };
         let open_tabs = self.open_conversations(cx);
         let view = cx.new(|cx| SessionsView::new(cwd, current, session, open_tabs, window, cx));
         let subscription = cx.subscribe_in(

@@ -4,6 +4,7 @@
 
 mod conversation_only;
 mod remote_profiles;
+mod remote_resume;
 
 // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
 use std::cell::RefCell;

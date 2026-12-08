@@ -52,7 +52,8 @@ pub use machines::{
     Machine, State as MachineState, add as add_machine, browse, close as close_session,
     engram_folder, engram_machines, files_folder, follow, is_server, make_host, offers_engram,
     offers_exec, offers_files, open_session, opening as opening_session, remove as remove_machine,
-    rename as rename_machine, serves, session_folder, start_here, terminal_folder, this_machine,
+    rename as rename_machine, serves, session_cwd, session_folder, start_here, terminal_folder,
+    this_machine,
 };
 pub(crate) use machines::{
     close_detached_terminal, login_target, refresh_terminals, terminal_ended, terminal_machine,
@@ -187,7 +188,7 @@ pub fn files_only(machine: &str, cx: &App) -> String {
 }
 
 /// Why a screen that reads this computer (a file, the review of changes,
-/// Memory, sessions, Tower) is refused for a remote tab whose Git
+/// Memory, Tower) is refused for a remote tab whose Git
 /// runs on `machine`: its conversation and that Git are what it has.
 pub fn here_only(machine: &str, cx: &App) -> String {
     crate::shared::language::text(cx, "remote.here_only").replace("{}", machine)
