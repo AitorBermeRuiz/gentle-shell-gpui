@@ -199,7 +199,7 @@ pub fn run(cwd: &Folder, args: &[&str]) -> Result<String, String> {
 }
 
 /// Why an action on another machine failed when its output came cut.
-const CUT: &str = "git's output from the machine was cut short, so it wasn't used";
+const CUT: &str = "git finished on the machine, but its output was cut short, so it wasn't used; don't run it again";
 
 /// Why an action on another machine failed when it ended with no exit code.
 const UNFINISHED: &str = "git didn't finish on the machine (it ran out of time or was stopped)";
@@ -478,7 +478,7 @@ mod tests {
             truncated: true,
         });
         let there = Folder::on(cut, "/work");
-        let said = "git's output from the machine was cut short, so it wasn't used";
+        let said = "git finished on the machine, but its output was cut short, so it wasn't used; don't run it again";
         assert_eq!(staged_diff(&there, 10_000), Err(said.to_string()));
         assert_eq!(run(&there, &["status"]), Err(said.to_string()));
 
