@@ -1126,6 +1126,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
+        let Some(reason) = self.remote_refusal(source, cx) else {
+            return false;
+        };
+        window.push_notification(Notification::info(reason), cx);
+        true
+    }
+
+    /// Why a screen that reads this computer is refused for `source` (else
+    /// the focused pane's agent) when it follows another machine's session;
+    /// `None` for an agent of this computer.
+    pub(super) fn remote_refusal(
+        &self,
+        source: Option<&Entity<SessionView>>,
+        cx: &App,
+    ) -> Option<String> {
         let session = match source {
             Some(session) => Some(session.clone()),
             None => self
@@ -1133,17 +1148,12 @@ impl Workspace {
                 .and_then(|id| self.panes.get(&id))
                 .and_then(|pane| pane.session.clone()),
         };
-        let Some(at) = session.and_then(|session| session.read(cx).remote_session().cloned())
-        else {
-            return false;
-        };
-        // Its machine may run its Git; nothing else these screens show.
-        let reason = match crate::features::remote::session_folder(&at, cx) {
-            Some(_) => crate::features::remote::git_only(&at.machine_name, cx),
+        let at = session.and_then(|session| session.read(cx).remote_session().cloned())?;
+        // Its machine may run its Git, which none of these screens is.
+        Some(match crate::features::remote::session_folder(&at, cx) {
+            Some(_) => crate::features::remote::here_only(&at.machine_name, cx),
             None => crate::features::remote::conversation_only(&at.machine_name),
-        };
-        window.push_notification(Notification::info(reason), cx);
-        true
+        })
     }
 
     /// Drop `moving` on `target` at `zone`: beside it on that side, or swap

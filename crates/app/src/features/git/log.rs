@@ -206,22 +206,23 @@ pub fn earlier(
     git(toplevel, &args).map(|raw| parse_log(&raw))
 }
 
-/// The command git stopped in, from what its directory holds: on another
-/// machine, as its `ls -A` lists it.
+/// The command git stopped in, from what its directory holds. On another
+/// machine, its git says, so it needs no other program there (a Windows
+/// server has no `ls`): a `*_HEAD` by whether it names a commit, a folder
+/// by whether git can work from inside it.
 pub fn in_progress(toplevel: &Folder) -> Option<InProgress> {
     let dir = git(toplevel, &["rev-parse", "--absolute-git-dir"])?;
     let dir = printed_path(toplevel, dir.trim());
-    if let Some(machine) = dir.machine() {
-        let listed = machine
-            .run(&pi_rpc::remote::relay::Exec {
-                cwd: dir.to_string_lossy().into_owned(),
-                argv: vec!["ls".into(), "-A".into()],
-                ..Default::default()
-            })
-            .ok()
-            .filter(|out| out.code == Some(0) && !out.truncated)?
-            .stdout;
-        return InProgress::detect(|name| listed.lines().any(|entry| entry == name));
+    if dir.is_remote() {
+        return InProgress::detect(|name| {
+            if name.ends_with("_HEAD") {
+                git(toplevel, &["rev-parse", "-q", "--verify", name]).is_some()
+            } else {
+                git(toplevel, &["rev-parse", "--git-path", name]).is_some_and(|path| {
+                    git(toplevel, &["-C", path.trim(), "rev-parse", "--git-dir"]).is_some()
+                })
+            }
+        });
     }
     InProgress::detect(|name| dir.join(name).exists())
 }

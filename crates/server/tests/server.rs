@@ -1772,6 +1772,52 @@ fn asked(client: &Connection) -> pi_rpc::remote::PairingRequest {
     }
 }
 
+/// Revoking a paired device stops the program it runs here, with what that
+/// started: its connection closes, as when it leaves.
+#[test]
+fn a_revoked_devices_exec_is_stopped_with_what_it_started() {
+    use pi_rpc::remote::{Identity, PairingLink};
+
+    let scratch = Scratch::new("execrevoke");
+    let client = scratch.client();
+    let setting = relay::HostSetting {
+        enabled: true,
+        address: "127.0.0.1".parse().unwrap(),
+        port: free_port(),
+    };
+    client.send(&relay::host(Some(&setting))).unwrap();
+    next(&client, "hosting");
+    client.send(&relay::pair("p1", "localhost")).unwrap();
+    let link = PairingLink::parse(next(&client, "pairing")["link"].as_str().unwrap()).unwrap();
+    let identity = Identity::load_or_create(&scratch.0.join("phone")).unwrap();
+    let (_shown, phone) = pairing_in_background(&link, "Phone", &identity);
+    let request = asked(&client);
+    client.send(&relay::confirm(&request.key)).unwrap();
+    let (phone, _) = phone
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    phone
+        .send(&exec(
+            "r1",
+            &project,
+            &[
+                "sh",
+                "-c",
+                "sleep 30 & echo $! > child.pid; echo $$ > sh.pid; wait",
+            ],
+            json!({"timeoutMs": 60_000}),
+        ))
+        .unwrap();
+    appears(&project.join("child.pid"));
+    appears(&project.join("sh.pid"));
+    client.send(&relay::revoke(&identity.public_key())).unwrap();
+    stopped_soon(&project.join("sh.pid"));
+    stopped_soon(&project.join("child.pid"));
+    drop(phone);
+}
+
 #[test]
 fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
     use pi_rpc::remote::{Identity, PairingLink};

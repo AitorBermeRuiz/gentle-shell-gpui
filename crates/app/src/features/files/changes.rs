@@ -18,6 +18,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -554,6 +555,31 @@ impl ChangesView {
         }
     }
 
+    /// A click or Enter on a change: its diff, or why it can't open here.
+    fn open_entry(
+        &mut self,
+        path: &str,
+        group: ChangeGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.click_entry(path, group, cx);
+        self.say_why_not_here(window, cx);
+    }
+
+    /// Why a change of another machine's repository doesn't open here, as a
+    /// notification; nothing for a repository here.
+    fn say_why_not_here(&self, window: &mut Window, cx: &mut App) {
+        let machine = self
+            .repo
+            .as_ref()
+            .and_then(|repo| repo.as_ref()?.toplevel.machine());
+        if let Some(machine) = machine {
+            let reason = crate::features::remote::opens_later(machine.name(), cx);
+            window.push_notification(Notification::info(reason), cx);
+        }
+    }
+
     fn click_entry(&mut self, path: &str, group: ChangeGroup, cx: &mut Context<Self>) {
         let Some(toplevel) = self.toplevel() else {
             return;
@@ -628,11 +654,11 @@ impl ChangesView {
         }
     }
 
-    fn open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
+    fn open_selected(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
         let Some((group, path)) = self.selected.clone() else {
             return;
         };
-        self.click_entry(&path, group, cx);
+        self.open_entry(&path, group, window, cx);
     }
 
     /// The entry on the highlighted row: the keys act only on what the list
@@ -1297,8 +1323,6 @@ impl ChangesView {
         };
         let path = entry.path.clone();
         let menu_entry = entry.clone();
-        // Another machine's file doesn't open here.
-        let remote = self.toplevel().is_some_and(|top| top.is_remote());
         h_flex()
             .id(SharedString::from(id))
             .group(ROW_GROUP)
@@ -1380,7 +1404,9 @@ impl ChangesView {
             .child(actions)
             .child(status_letter(badge))
             .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _, _, cx| this.click_entry(&path, group, cx)))
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.open_entry(&path, group, window, cx)),
+            )
             .context_menu(move |menu, _, cx| {
                 let entry = menu_entry.clone();
                 let deleted = match group {
@@ -1389,11 +1415,12 @@ impl ChangesView {
                 };
                 let open = {
                     let (weak, path) = (weak.clone(), entry.path.clone());
-                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        let _ = weak.update(cx, |this, cx| {
-                            if let Some(top) = this.toplevel().filter(|top| !top.is_remote()) {
-                                cx.emit(ChangesEvent::OpenFile(top.join(&path)));
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        let _ = weak.update(cx, |this, cx| match this.toplevel() {
+                            Some(top) if !top.is_remote() => {
+                                cx.emit(ChangesEvent::OpenFile(top.join(&path)))
                             }
+                            _ => this.say_why_not_here(window, cx),
                         });
                     }
                 };
@@ -1415,7 +1442,7 @@ impl ChangesView {
                 menu.item(
                     PopupMenuItem::new(language::text(cx, "files.changes.open_file"))
                         .icon(Icon::new(IconName::File))
-                        .disabled(deleted || remote)
+                        .disabled(deleted)
                         .on_click(open),
                 )
                 .item(
@@ -2023,6 +2050,61 @@ mod tests {
                 assert_eq!(view.location(cx), None);
             });
         });
+    }
+
+    /// A remote tab's change can't open here: the click says why, in a
+    /// notification, and nothing opens on this computer.
+    #[gpui::test]
+    fn a_remote_change_says_why_it_does_not_open_here(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        cx.update(gpui_kit::init);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (_theirs, _) = listener.accept().unwrap();
+        let connection =
+            pi_rpc::remote::Connection::plain(pi_rpc::remote::Stream::Tcp(ours), "studio".into());
+        let machine = crate::features::remote::Runner::over("studio", connection.unwrap());
+        let there = Folder::on(machine, "/home/me/app");
+        let root = std::env::temp_dir();
+        let (window, view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                    gpui_kit::AppContext::new(cx, |cx| ChangesView::new(root, window, cx))
+                })
+            })
+            .unwrap();
+        let cx = &mut gpui_kit::VisualTestContext::from_window(window, cx);
+        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = opened.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &super::ChangesEvent, _| {
+                if matches!(
+                    event,
+                    super::ChangesEvent::OpenDiff(_) | super::ChangesEvent::OpenFile(_)
+                ) {
+                    counted.set(counted.get() + 1);
+                }
+            })
+            .detach();
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.visible = false;
+                view.apply(
+                    Some(Repo {
+                        toplevel: there,
+                        tree: parse_status_v2("? a.rs\0"),
+                        repository: None,
+                        stashes: 0,
+                    }),
+                    cx,
+                );
+                let before = window.notifications(cx).len();
+                view.open_entry("a.rs", ChangeGroup::Untracked, window, cx);
+                assert_eq!(window.notifications(cx).len(), before + 1);
+            });
+        });
+        assert_eq!(opened.get(), 0);
     }
 
     #[gpui::test]

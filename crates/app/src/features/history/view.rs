@@ -600,13 +600,7 @@ impl HistoryView {
         let more = {
             let weak = weak.clone();
             let lfs = self.lfs;
-            // Editors and terminals here can't open another machine's folder.
-            let here = !self.toplevel.is_remote();
-            let ides = if here {
-                self.ides.clone()
-            } else {
-                Rc::default()
-            };
+            let ides = self.ides.clone();
             let root = self.toplevel.to_path_buf();
             ActionButton::new("git-more")
                 .ghost()
@@ -660,11 +654,11 @@ impl HistoryView {
                     menu = menu.separator().item(item(
                         "history.menu.open_terminal",
                         IconName::SquareTerminal,
-                        here,
+                        true,
                         |this, window, cx| this.open_terminal(window, cx),
                     ));
                     for ide in ides.iter() {
-                        let (ide, root) = (ide.clone(), root.clone());
+                        let (ide, root, weak) = (ide.clone(), root.clone(), weak.clone());
                         menu = menu.item(
                             PopupMenuItem::new(format!(
                                 "{} {}",
@@ -673,6 +667,13 @@ impl HistoryView {
                             ))
                             .icon(Icon::new(IconName::CodeXml))
                             .on_click(move |_, window, cx| {
+                                // An editor here can't open another machine's folder.
+                                let there = weak
+                                    .update(cx, |this, cx| this.say_why_not_here(window, cx))
+                                    .unwrap_or(false);
+                                if there {
+                                    return;
+                                }
                                 if let Err(err) = ides::open(&ide, &root) {
                                     window.push_notification(
                                         Notification::error(format!(
@@ -1363,8 +1364,6 @@ impl HistoryView {
         let current = history.and_then(|h| h.current.clone());
         let has_remote = history.is_some_and(|h| !h.remotes.is_empty());
         let commits = self.commits.clone();
-        // An agent here can't read another machine's repository.
-        let here = !self.toplevel.is_remote();
         move |menu, _, cx| {
             let commit = &commits[index];
             let hash = commit.hash.clone();
@@ -1534,7 +1533,7 @@ impl HistoryView {
             menu.separator().item(row(
                 language::text(cx, "history.menu.explain"),
                 IconName::Sparkles,
-                here,
+                true,
                 Rc::new(move |this, window, cx| this.explain(&s, &subj, window, cx)),
             ))
         }

@@ -6,6 +6,7 @@ use gentle_core::git::ops::{InProgress, PullMode, ResetMode, explain_prompt, rep
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use super::{HistoryView, Outcome};
@@ -396,9 +397,21 @@ impl HistoryView {
         .detach();
     }
 
+    /// Say, in a notification, why what would open on this computer (a
+    /// terminal, an agent, a diff, an editor) doesn't for another machine's
+    /// repository; whether it is one.
+    pub(super) fn say_why_not_here(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(machine) = self.toplevel.machine() else {
+            return false;
+        };
+        let reason = crate::features::remote::opens_later(machine.name(), cx);
+        window.push_notification(Notification::info(reason), cx);
+        true
+    }
+
     pub(super) fn explain(&self, short: &str, subject: &str, window: &mut Window, cx: &mut App) {
         // An agent here can't read another machine's repository.
-        if self.toplevel.is_remote() {
+        if self.say_why_not_here(window, cx) {
             return;
         }
         window.dispatch_action(
@@ -412,7 +425,7 @@ impl HistoryView {
 
     pub(super) fn open_terminal(&self, window: &mut Window, cx: &mut App) {
         // A terminal here would open in this computer's folder of that name.
-        if self.toplevel.is_remote() {
+        if self.say_why_not_here(window, cx) {
             return;
         }
         window.dispatch_action(
@@ -425,10 +438,10 @@ impl HistoryView {
 
     pub(super) fn open_file_diff(&self, path: String, window: &mut Window, cx: &mut App) {
         // The diff pane reads this computer's repository.
-        let Some(commit) = self
-            .selected_commit()
-            .filter(|_| !self.toplevel.is_remote())
-        else {
+        if self.say_why_not_here(window, cx) {
+            return;
+        }
+        let Some(commit) = self.selected_commit() else {
             return;
         };
         window.dispatch_action(

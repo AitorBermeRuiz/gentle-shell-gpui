@@ -361,6 +361,79 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.path());
     }
 
+    /// A merge, rebase or cherry-pick stopped midway on another machine is
+    /// found as it is here, asking that machine's git only (no other
+    /// program, which a Windows server may not have).
+    #[test]
+    fn a_command_stopped_midway_on_another_machine_is_found_with_git_alone() {
+        use gentle_core::git::ops::InProgress;
+        if pi_rpc::command("git").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = Folder::here(std::env::temp_dir().join(format!(
+            "gs-git-midway-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )));
+        std::fs::create_dir_all(dir.path()).unwrap();
+        let sh = |args: &[&str]| run(&dir, args);
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@example.com"],
+            &["config", "user.name", "T"],
+            &["config", "commit.gpgsign", "false"],
+        ] {
+            sh(args).unwrap();
+        }
+        let commit = |text: &str| {
+            std::fs::write(dir.join("a.txt"), text).unwrap();
+            sh(&["commit", "-q", "-am", text]).unwrap();
+        };
+        std::fs::write(dir.join("a.txt"), "base\n").unwrap();
+        sh(&["add", "a.txt"]).unwrap();
+        sh(&["commit", "-q", "-m", "base"]).unwrap();
+        sh(&["branch", "side"]).unwrap();
+        commit("main\n");
+        sh(&["switch", "-q", "side"]).unwrap();
+        commit("side\n");
+        let side = sh(&["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        sh(&["switch", "-q", "main"]).unwrap();
+        let (machine, heard) = played_machine(true);
+        let there = Folder::on(machine, dir.path());
+        let found = |what: Option<InProgress>| {
+            assert_eq!(log::in_progress(&dir), what, "here");
+            assert_eq!(log::in_progress(&there), what, "there");
+        };
+
+        found(None);
+        assert!(sh(&["cherry-pick", &side]).is_err());
+        found(Some(InProgress::CherryPick));
+        sh(&["cherry-pick", "--abort"]).unwrap();
+        assert!(sh(&["merge", "side"]).is_err());
+        found(Some(InProgress::Merge));
+        sh(&["merge", "--abort"]).unwrap();
+        assert!(sh(&["rebase", "side"]).is_err());
+        found(Some(InProgress::Rebase));
+        sh(&["rebase", "--abort"]).unwrap();
+        found(None);
+
+        let programs: Vec<serde_json::Value> = heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|exec| exec["argv"][0].clone())
+            .collect();
+        assert!(!programs.is_empty());
+        assert!(
+            programs.iter().all(|program| program == "git"),
+            "{programs:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir.path());
+    }
+
     /// A machine whose connection is gone runs nothing, and nothing runs
     /// here in its stead: the action fails saying why, a read finds nothing.
     #[test]

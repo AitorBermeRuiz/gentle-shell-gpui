@@ -99,6 +99,20 @@ pub fn git_only(machine: &str, cx: &App) -> String {
     crate::shared::language::text(cx, "remote.git_only").replace("{}", machine)
 }
 
+/// Why something of a remote tab's Git can't open on this computer (a
+/// file, a diff, a terminal, an editor, an agent here): opening files and
+/// terminals on `machine` comes in a later version.
+pub fn opens_later(machine: &str, cx: &App) -> String {
+    crate::shared::language::text(cx, "remote.opens_later").replace("{}", machine)
+}
+
+/// Why a screen that reads this computer (a terminal, a file, the review of
+/// changes, Memory, sessions, Tower) is refused for a remote tab whose Git
+/// runs on `machine`: its conversation and that Git are what it has.
+pub fn here_only(machine: &str, cx: &App) -> String {
+    crate::shared::language::text(cx, "remote.here_only").replace("{}", machine)
+}
+
 /// A loopback port for a test host, free when chosen. It comes from
 /// 20000-29999, which no system hands out for port 0 (the ephemeral ranges
 /// start at 32768 or 49152), so tests that bind port 0 in parallel can't

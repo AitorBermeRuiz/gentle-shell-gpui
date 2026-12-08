@@ -1099,16 +1099,19 @@ mod tests {
             });
             cx.run_until_parked();
             cx.update(|_, cx| {
-                let tree = workspace.read(cx).sidebar.clone().unwrap();
+                let ws = workspace.read(cx);
+                let refused = ws.remote_refusal(None, cx);
+                let tree = ws.sidebar.clone().unwrap();
                 let tree = tree.read(cx);
                 (
                     tree.unavailable().map(str::to_string),
                     tree.remote_git().map(|folder| folder.to_path_buf()),
+                    refused,
                     at.machine_name,
                 )
             })
         };
-        let (reason, git, name) = open(
+        let (reason, git, refused, name) = open(
             "new",
             serde_json::json!({"type": "hello", "version": 1, "exec": true}),
         );
@@ -1119,8 +1122,19 @@ mod tests {
                 && reason.contains("Git (Changes, Branches, history) runs there"),
             "{reason}"
         );
-        let (reason, git, name) = open("old", serde_json::json!({"type": "hello", "version": 1}));
+        // What its screens refuse reads this computer: its Git isn't refused.
+        let refused = refused.unwrap();
+        assert!(
+            refused.contains(&name)
+                && refused.contains("This reads this computer")
+                && !refused.contains("runs there"),
+            "{refused}"
+        );
+        let (reason, git, refused, name) =
+            open("old", serde_json::json!({"type": "hello", "version": 1}));
         assert_eq!(git, None);
+        assert_eq!(reason, Some(remote::conversation_only(&name)));
+        assert_eq!(refused, reason);
         assert_eq!(reason, Some(remote::conversation_only(&name)));
     }
 }

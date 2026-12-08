@@ -662,3 +662,52 @@ impl HistoryView {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::WindowExt as _;
+
+    use super::HistoryView;
+    use crate::features::git::Folder;
+
+    /// Another machine's repository, whose connection is already gone, so
+    /// its reads end at once.
+    fn gone_machine_repository() -> Folder {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        drop(listener.accept().unwrap());
+        let connection =
+            pi_rpc::remote::Connection::plain(pi_rpc::remote::Stream::Tcp(ours), "studio".into());
+        let machine = crate::features::remote::Runner::over("studio", connection.unwrap());
+        Folder::on(machine, "/home/me/app")
+    }
+
+    /// What would open here for another machine's repository (a terminal,
+    /// an agent, a commit's file diff, an editor) says why it doesn't, in a
+    /// notification.
+    #[gpui::test]
+    fn what_opens_here_says_why_not_for_another_machines_repository(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let there = gone_machine_repository();
+        let (window, view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                    gpui_kit::AppContext::new(cx, |cx| HistoryView::new_docked(there, window, cx))
+                })
+            })
+            .unwrap();
+        let cx = &mut gpui_kit::VisualTestContext::from_window(window, cx);
+        cx.update(|window, cx| {
+            let before = window.notifications(cx).len();
+            view.update(cx, |view, cx| {
+                view.open_terminal(window, cx);
+                view.explain("abc1234", "subject", window, cx);
+                view.open_file_diff("a.rs".into(), window, cx);
+                assert!(view.say_why_not_here(window, cx));
+            });
+            assert_eq!(window.notifications(cx).len(), before + 4);
+        });
+    }
+}
