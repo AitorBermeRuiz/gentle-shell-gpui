@@ -35,15 +35,26 @@ impl Workspace {
     }
 
     /// The folder on another machine the focused pane's Files list: its
-    /// session's folder there, or the folder a diff or file of that
-    /// machine's pane was opened from, while that machine is in the list
-    /// and its server reads files; `None` otherwise.
+    /// session's folder there, or for a diff or file of that machine's
+    /// pane, its tab's session's folder there (as the tab shows them: a
+    /// diff's repository root doesn't re-root them), else the folder it was
+    /// opened from, while that machine is in the list and its server reads
+    /// files; `None` otherwise.
     pub(super) fn focused_remote_files(&self, cx: &App) -> Option<crate::features::git::Folder> {
         let pane = self.panes.get(&self.focused_pane()?)?;
         if let Some(folder) = pane.machine_folder(cx) {
             let machine = folder.machine()?;
-            return (crate::features::remote::offers_files(machine, cx) == Some(true))
-                .then_some(folder);
+            if crate::features::remote::offers_files(machine, cx) != Some(true) {
+                return None;
+            }
+            let tabs = self
+                .shown_session()
+                .and_then(|session| {
+                    let at = session.read(cx).remote_session()?;
+                    crate::features::remote::files_folder(at, cx)
+                })
+                .filter(|tabs| tabs.machine().is_some_and(|there| there.is(machine)));
+            return Some(tabs.unwrap_or(folder));
         }
         let at = pane.session.as_ref()?.read(cx).remote_session()?;
         crate::features::remote::files_folder(at, cx)

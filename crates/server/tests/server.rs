@@ -1163,7 +1163,9 @@ fn a_folder_lists_as_the_apps_tree_lists_it() {
             .unwrap();
         let answer = fs_answer(&client);
         assert_eq!(answer["id"], id.as_str(), "{answer}");
-        let entries = relay::parse_fs_list_answer(&answer).unwrap().unwrap();
+        let listed = relay::parse_fs_list_answer(&answer).unwrap().unwrap();
+        assert!(!listed.truncated);
+        let entries = listed.entries;
         // The app's own listing of the same folder, entry for entry.
         let apps: Vec<relay::FsEntry> = relay::listing::list_dir(dir, show)
             .into_iter()
@@ -1269,6 +1271,143 @@ fn a_file_reads_up_to_its_limit_and_nothing_else_does() {
         );
     }
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn main() {}\n");
+}
+
+/// A path that isn't a regular file (a FIFO, a character device) is
+/// refused before it is opened, so a read never waits on it: the answer
+/// comes at once, `error`, and the next read is answered too.
+#[test]
+fn what_isnt_a_regular_file_is_refused_without_waiting_on_it() {
+    let scratch = Scratch::new("fsfifo");
+    let client = scratch.client();
+    let root = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let fifo = root.join("pipe");
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success());
+    let file = root.join("main.rs");
+    std::fs::write(&file, "fn main() {}\n").unwrap();
+    for (n, path) in [fifo.as_path(), Path::new("/dev/null")]
+        .into_iter()
+        .enumerate()
+    {
+        let id = format!("x{n}");
+        client
+            .send(&relay::fs_read(&id, path.to_str().unwrap(), 10))
+            .unwrap();
+        let answer = fs_answer(&client);
+        assert_eq!(
+            (&answer["type"], &answer["id"]),
+            (&json!("error"), &json!(id)),
+            "{path:?}: {answer}"
+        );
+        assert!(
+            answer["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("not a regular file")),
+            "{answer}"
+        );
+    }
+    client
+        .send(&relay::fs_read("ok", file.to_str().unwrap(), 10))
+        .unwrap();
+    let answer = fs_answer(&client);
+    assert_eq!(answer["type"], "fs_read_result", "{answer}");
+}
+
+/// A folder that is there but can't be read answers why (permission
+/// denied), never an empty listing that looks like an empty folder.
+#[test]
+fn an_unreadable_folder_says_why_instead_of_listing_nothing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new("fslocked");
+    let client = scratch.client();
+    let root = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let locked = root.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("secret.txt"), "x").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Whoever reads every folder anyway (root) has nothing to refuse.
+    let readable = std::fs::read_dir(&locked).is_ok();
+    let answer = (!readable).then(|| {
+        client
+            .send(&relay::fs_list("l", locked.to_str().unwrap(), false))
+            .unwrap();
+        fs_answer(&client)
+    });
+    // Readable again, so the scratch folder goes whatever the answer was.
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if let Some(answer) = answer {
+        assert_eq!(
+            (&answer["type"], &answer["id"]),
+            (&json!("error"), &json!("l")),
+            "{answer}"
+        );
+        assert!(
+            answer["message"]
+                .as_str()
+                .is_some_and(|m| m.contains(locked.to_str().unwrap())),
+            "{answer}"
+        );
+    }
+}
+
+/// A folder of more entries than `FOLDER_LIMIT` lists its first ones and
+/// says it was cut; one within it says it wasn't.
+#[test]
+fn a_folder_past_the_limit_says_it_was_cut() {
+    let scratch = Scratch::new("fsmany");
+    let client = scratch.client();
+    let root = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let many = root.join("many");
+    std::fs::create_dir_all(&many).unwrap();
+    for n in 0..=relay::FOLDER_LIMIT {
+        std::fs::write(many.join(format!("f{n:05}")), "").unwrap();
+    }
+    for (id, dir, count, cut) in [
+        ("many", &many, relay::FOLDER_LIMIT, true),
+        ("root", &root, 1, false),
+    ] {
+        client
+            .send(&relay::fs_list(id, dir.to_str().unwrap(), false))
+            .unwrap();
+        let answer = fs_answer(&client);
+        assert_eq!(answer["id"], id, "{answer}");
+        assert_eq!(answer["entries"].as_array().map(Vec::len), Some(count));
+        assert_eq!(answer["truncated"], cut, "{id}");
+    }
+}
+
+/// The largest read (`FS_READ_LIMIT`, 8 MiB) comes through whole, in one
+/// answer, within the time a client waits for one.
+#[test]
+fn the_largest_read_arrives_whole_in_time() {
+    use std::sync::Arc;
+    let scratch = Scratch::new("fsbig");
+    let client = Arc::new(scratch.client());
+    let root = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let file = root.join("big.bin");
+    let bytes: Vec<u8> = (0..relay::FS_READ_LIMIT as usize)
+        .map(|n| (n % 251) as u8)
+        .collect();
+    std::fs::write(&file, &bytes).unwrap();
+    let execs = Arc::new(pi_rpc::remote::Execs::default());
+    let (incoming, reading) = (client.incoming(), execs.clone());
+    let reader = std::thread::spawn(move || {
+        while let Ok(message) = incoming.recv_blocking() {
+            reading.deliver(&message);
+        }
+        reading.lost();
+    });
+    let started = std::time::Instant::now();
+    let read = execs
+        .read_file(&client, file.to_str().unwrap(), relay::FS_READ_LIMIT)
+        .expect("read within the answer margin");
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert_eq!((read.len, read.truncated), (relay::FS_READ_LIMIT, false));
+    assert!(read.data == bytes, "the bytes came back as they are");
+    drop(execs);
+    drop(client);
+    drop(reader);
 }
 
 #[test]

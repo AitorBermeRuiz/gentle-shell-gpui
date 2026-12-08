@@ -155,9 +155,10 @@ pub fn git_only(machine: &str, memory: bool, cx: &App) -> String {
     crate::shared::language::text(cx, key).replace("{}", machine)
 }
 
-/// Why something of a remote tab's Git can't open on this computer (a
-/// file, an editor, an agent here): it would open here,
-/// and opening `machine`'s files here comes in a later version.
+/// Why something of a remote tab's Git can't open on this computer (an
+/// editor or an agent here, or a file when `machine`'s server doesn't read
+/// its files): it would open here, where that machine's files aren't; its
+/// agent or a terminal there can.
 pub fn opens_later(machine: &str, cx: &App) -> String {
     crate::shared::language::text(cx, "remote.opens_later").replace("{}", machine)
 }
@@ -168,6 +169,13 @@ pub fn opens_later(machine: &str, cx: &App) -> String {
 /// changing it is the job of that tab's agent or a terminal there.
 pub fn read_only(machine: &str, cx: &App) -> String {
     crate::shared::language::text(cx, "remote.files_read_only").replace("{}", machine)
+}
+
+/// Why a remote tab's Git (Changes, Branches, history) shows nothing while
+/// its Files list `machine`'s folder there: that machine's server reads its
+/// files but doesn't run git for this app.
+pub fn files_only(machine: &str, cx: &App) -> String {
+    crate::shared::language::text(cx, "remote.files_only").replace("{}", machine)
 }
 
 /// Why a screen that reads this computer (a file, the review of changes,

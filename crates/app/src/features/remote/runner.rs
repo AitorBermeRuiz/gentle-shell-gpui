@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use pi_rpc::remote::relay::{EngramAnswer, EngramRead, Exec, ExecOutput, FsEntry, FsFile};
+use pi_rpc::remote::relay::{EngramAnswer, EngramRead, Exec, ExecOutput, FsFile, FsListing};
 use pi_rpc::remote::{Connection, Execs};
 
 /// A machine's way to run a program there, for work off the UI thread:
@@ -72,10 +72,10 @@ impl Runner {
     }
 
     /// List its folder `path` as the app's tree does (ignored entries only
-    /// with `show_ignored`) and wait, blocking, for the entries; why not,
-    /// in [`Self::run`]'s words. Ask only a machine whose server reads its
-    /// files (`machines.rs`).
-    pub fn list(&self, path: &Path, show_ignored: bool) -> Result<Vec<FsEntry>, String> {
+    /// with `show_ignored`) and wait, blocking, for the entries and whether
+    /// it has more; why not, in [`Self::run`]'s words. Ask only a machine
+    /// whose server reads its files (`machines.rs`).
+    pub fn list(&self, path: &Path, show_ignored: bool) -> Result<FsListing, String> {
         let (connection, execs) = self.link()?;
         execs
             .list_dir(&connection, &path.to_string_lossy(), show_ignored)

@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::Connection;
-use super::relay::{self as wire, EngramAnswer, EngramRead, Exec, ExecOutput, FsEntry, FsFile};
+use super::relay::{self as wire, EngramAnswer, EngramRead, Exec, ExecOutput, FsFile, FsListing};
 
 /// How long past an exec's own time its answer may take to arrive: its
 /// output on the way, up to two [`wire::EXEC_OUTPUT_LIMIT`] streams.
@@ -87,14 +87,14 @@ impl Execs {
 
     /// List the folder `path` of the machine `connection` reaches, as the
     /// app's tree does (ignored entries only with `show_ignored`), and wait,
-    /// blocking, up to [`ANSWER_MARGIN`] for its entries. An `Err` says why
-    /// there are none, as [`Self::run`]'s do.
+    /// blocking, up to [`ANSWER_MARGIN`] for its entries and whether it has
+    /// more. An `Err` says why there are none, as [`Self::run`]'s do.
     pub fn list_dir(
         &self,
         connection: &Connection,
         path: &str,
         show_ignored: bool,
-    ) -> Result<Vec<FsEntry>, String> {
+    ) -> Result<FsListing, String> {
         let answer = self.ask(
             connection,
             "fs",
@@ -197,7 +197,7 @@ impl Execs {
 mod tests {
     use super::*;
     use crate::remote::Stream;
-    use crate::remote::relay::{error, exec_error, exec_result};
+    use crate::remote::relay::{FsEntry, error, exec_error, exec_result};
     use serde_json::json;
     use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
@@ -419,7 +419,12 @@ mod tests {
                 .unwrap();
             server
         });
-        assert_eq!(execs.list_dir(&client, "/w", true).map(|e| e.len()), Ok(1));
+        assert_eq!(
+            execs
+                .list_dir(&client, "/w", true)
+                .map(|l| (l.entries.len(), l.truncated)),
+            Ok((1, false))
+        );
         assert_eq!(
             execs
                 .read_file(&client, "/w/f", 0)

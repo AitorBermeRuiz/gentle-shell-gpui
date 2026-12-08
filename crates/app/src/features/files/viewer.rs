@@ -846,21 +846,21 @@ impl FileView {
                     .background_executor()
                     .spawn(async move { stamp_there(&job_root, &job_path) })
                     .await;
-                let Ok(changed) = this.update(cx, |this, _| {
-                    stamp.is_some() && this.remote.as_ref().is_some_and(|r| r.stamp != stamp)
-                }) else {
+                let Ok(changed) = this.update(cx, |this, _| this.stale_there(stamp)) else {
                     break;
                 };
-                if !changed {
+                let (true, Some(stamp)) = (changed, stamp) else {
                     continue;
-                }
+                };
                 let (job_root, job_path) = (root.clone(), path.clone());
                 let read = cx
                     .background_executor()
                     .spawn(async move { read_there(&job_root, &job_path, asked) })
                     .await;
                 if this
-                    .update_in(cx, |this, window, cx| this.changed_there(read, window, cx))
+                    .update_in(cx, |this, window, cx| {
+                        this.changed_there(stamp, read, window, cx)
+                    })
                     .is_err()
                 {
                     break;
@@ -869,14 +869,26 @@ impl FileView {
         })
     }
 
-    /// Another machine's file changed there: show it as it is now. One that
-    /// can no longer be read or shown as text keeps what was shown.
+    /// Whether another machine's file shown here was written there since
+    /// it was last read: its `stamp` there differs (`None`: it couldn't be
+    /// read, so nothing is known).
+    fn stale_there(&self, stamp: Option<Stamp>) -> bool {
+        stamp.is_some() && self.remote.as_ref().is_some_and(|r| r.stamp != stamp)
+    }
+
+    /// Another machine's file changed there, to `stamp`: show it as it is
+    /// now. One that can no longer be read or shown as text keeps what was
+    /// shown, and isn't read again until it changes again.
     fn changed_there(
         &mut self,
+        stamp: Stamp,
         read: Result<(String, u64, Stamp), Notice>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(remote) = self.remote.as_mut() {
+            remote.stamp = Some(stamp);
+        }
         let (Body::Code(editor), Ok((text, size, stamp))) = (&self.body, read) else {
             return;
         };
@@ -3020,10 +3032,32 @@ Binary files a/logo.png and b/logo.png differ
         // Written there: shown as it is now.
         fs::write(here.join("src/main.rs"), "fn main() { two() }\n").unwrap();
         let (main, root_there) = (there.join("src/main.rs"), root.clone());
-        cx_main.update(|window, cx| {
-            let read = super::read_there(&root_there, &main, false);
-            view.update(cx, |view, cx| view.changed_there(read, window, cx))
-        });
+        let reread = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| {
+                let stamp = super::stamp_there(&root_there, &main).expect("its stamp there");
+                let read = super::read_there(&root_there, &main, false);
+                let failed = read.is_err();
+                view.update(cx, |view, cx| {
+                    assert!(view.stale_there(Some(stamp)), "written there");
+                    view.changed_there(stamp, read, window, cx);
+                    assert!(
+                        !view.stale_there(Some(stamp)),
+                        "not read again until it is written again"
+                    );
+                });
+                failed
+            })
+        };
+        assert!(!reread(cx_main));
+        assert_eq!(
+            text(&view, cx_main).as_deref(),
+            Some("fn main() { two() }\n")
+        );
+        // Written there as something it can't show: what it showed stays,
+        // and the next check doesn't read it whole again, nor any after
+        // it, until it is written again.
+        fs::write(here.join("src/main.rs"), [0u8, 1, 2, 3, 4, 5, 6, 7]).unwrap();
+        assert!(reread(cx_main), "a binary file isn't shown as text");
         assert_eq!(
             text(&view, cx_main).as_deref(),
             Some("fn main() { two() }\n")
@@ -3044,6 +3078,76 @@ Binary files a/logo.png and b/logo.png differ
         });
         assert!(!there.exists());
         let _ = fs::remove_dir_all(&here);
+    }
+
+    /// A file of this computer's at the same path as another machine's
+    /// (a decoy) is never read or written by that machine's file pane or
+    /// its diffs: the pane shows what the machine sent, Save writes neither
+    /// copy, and the diffs are what git prints there.
+    #[gpui::test]
+    fn a_decoy_here_at_the_machines_path_is_never_touched(cx: &mut gpui_kit::TestAppContext) {
+        use super::DiffFileStatus::{Added, Modified};
+        use crate::features::git::{self, Folder};
+
+        let Some(repo) = git::tests::stat_dirty_repo("viewer-decoy") else {
+            return;
+        };
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        // This computer's copy, at the very path the machine's files have.
+        let there = temp_dir("decoy");
+        let decoys = [("edit.txt", "decoy\n"), ("new.txt", "d1\nd2\nd3\n")];
+        for (name, text) in decoys {
+            fs::write(there.join(name), text).unwrap();
+        }
+        let stamps = |dir: &std::path::Path| -> Vec<(String, std::time::SystemTime)> {
+            ["edit.txt", "new.txt"]
+                .iter()
+                .map(|name| {
+                    let path = dir.join(name);
+                    (
+                        fs::read_to_string(&path).unwrap(),
+                        fs::metadata(&path).unwrap().modified().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        let (decoy_before, repo_before) = (stamps(&there), stamps(repo.path()));
+        let (machine, _) = git::tests::machine_at(&there, repo.path());
+        let root = Folder::on(machine, &there);
+
+        let file_root = root.clone();
+        let path = there.join("edit.txt");
+        let (view, cx_file) = cx.add_window_view(move |window, cx| {
+            super::FileView::machine_file(file_root, path, window, cx)
+        });
+        assert_eq!(
+            text(&view, cx_file).as_deref(),
+            Some("a\nc\nd\n"),
+            "the machine's"
+        );
+        cx_file.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                if let super::Body::Code(editor) = &view.body {
+                    let editor = editor.clone();
+                    super::replace_buffer(&editor, "edited here\n".into(), window, cx);
+                }
+                view.save(&super::Save, window, cx)
+            })
+        });
+        cx_file.run_until_parked();
+
+        for (path, change) in [("edit.txt", (Modified, 2, 1)), ("new.txt", (Added, 1, 0))] {
+            let root = root.clone();
+            let (view, cx_diff) = cx.add_window_view(move |window, cx| {
+                super::FileView::machine_diff(root, path.to_string(), None, window, cx)
+            });
+            assert_eq!(shown(&view, cx_diff), Ok(change), "{path}: git's there");
+        }
+        assert_eq!(stamps(&there), decoy_before, "the decoy, untouched");
+        assert_eq!(stamps(repo.path()), repo_before, "the machine's, unsaved");
+        let _ = fs::remove_dir_all(&there);
+        let _ = fs::remove_dir_all(repo.path());
     }
 
     /// A file here opens as before: read from this computer's disk,

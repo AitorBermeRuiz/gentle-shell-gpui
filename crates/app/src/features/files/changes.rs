@@ -581,12 +581,24 @@ impl ChangesView {
         }
     }
 
-    /// The context menu's Open file: the change's file in the editor, or why
-    /// it can't open here.
+    /// The context menu's Open file: the change's file in the editor; on
+    /// another machine whose server reads its files, read there, read-only,
+    /// as its Files open one; or why it can't open here.
     fn open_file(&self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(top) = self.toplevel() else {
             return;
         };
+        if top
+            .machine()
+            .is_some_and(|machine| crate::features::remote::offers_files(machine, cx) == Some(true))
+        {
+            let open = crate::features::remote::OpenFile {
+                path: top.join(path),
+                root: top,
+            };
+            window.dispatch_action(Box::new(open), cx);
+            return;
+        }
         if !self.say_why_not_here(window, cx) {
             cx.emit(ChangesEvent::OpenFile(top.join(path)));
         }
@@ -2145,6 +2157,118 @@ mod tests {
             commit: None,
         };
         assert_eq!(*asked.borrow(), [diff("a.rs"), diff("b.rs")]);
+    }
+
+    /// On a remote tab whose machine reads its files, the context menu's
+    /// Open file opens the change's file there, read-only, the way its
+    /// Files open one (`remote::OpenFile`), with nothing said; a machine
+    /// whose server doesn't read files says why instead.
+    #[gpui::test]
+    fn a_remote_changes_open_file_reads_it_there(cx: &mut gpui_kit::TestAppContext) {
+        use crate::features::remote::{self, OpenFile, SavedMachine, SessionRef};
+        use gentle_core::remote_machines::SshAddress;
+        use gpui_kit::component::WindowExt as _;
+        use pi_rpc::remote::relay::SessionInfo;
+        cx.update(gpui_kit::init);
+        let scratch = std::env::temp_dir().join(format!(
+            "gentle-changes-open-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let asked: std::rc::Rc<std::cell::RefCell<Vec<OpenFile>>> = Default::default();
+        let seen = asked.clone();
+        let (store, dir) = (scratch.join("settings.json"), scratch.join("remote"));
+        cx.update(|cx| {
+            cx.on_action(move |action: &OpenFile, _| seen.borrow_mut().push(action.clone()));
+            remote::load(Some(store), Some(dir), false, cx);
+        });
+        let mut pairs = Vec::new();
+        let mut folder = |host: &str, hello: serde_json::Value, cx: &mut gpui_kit::App| {
+            let saved = SavedMachine::over_ssh(&SshAddress::parse(&format!("me@{host}")).unwrap());
+            let at = SessionRef {
+                machine: saved.fingerprint.clone(),
+                machine_name: saved.name.clone(),
+                session: "far".into(),
+                title: "far".into(),
+            };
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            pairs.push(listener.accept().unwrap().0);
+            let connection =
+                pi_rpc::remote::Connection::plain(pi_rpc::remote::Stream::Tcp(ours), host.into());
+            let session = SessionInfo {
+                cwd: Some("/home/me/app".into()),
+                ..SessionInfo::named("far", "far")
+            };
+            remote::serve_machine(saved, connection.unwrap(), &hello, vec![session], cx);
+            remote::session_folder(&at, cx).unwrap()
+        };
+        let reads = cx.update(|cx| {
+            folder(
+                "reads",
+                serde_json::json!({"type": "hello", "version": 1, "exec": true, "files": true}),
+                cx,
+            )
+        });
+        let older = cx.update(|cx| {
+            folder(
+                "older",
+                serde_json::json!({"type": "hello", "version": 1, "exec": true}),
+                cx,
+            )
+        });
+        let root = std::env::temp_dir();
+        let (window, view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                    gpui_kit::AppContext::new(cx, |cx| ChangesView::new(root, window, cx))
+                })
+            })
+            .unwrap();
+        let cx = &mut gpui_kit::VisualTestContext::from_window(window, cx);
+        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = opened.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &super::ChangesEvent, _| {
+                if matches!(event, super::ChangesEvent::OpenFile(_)) {
+                    counted.set(counted.get() + 1);
+                }
+            })
+            .detach();
+        });
+        let open = |top: &Folder, cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| {
+                let before = window.notifications(cx).len();
+                view.update(cx, |view, cx| {
+                    view.visible = false;
+                    view.apply(
+                        Some(Repo {
+                            toplevel: top.clone(),
+                            tree: parse_status_v2("? src/a.rs\0"),
+                            repository: None,
+                            stashes: 0,
+                        }),
+                        cx,
+                    );
+                    view.open_file("src/a.rs", window, cx);
+                });
+                window.notifications(cx).len() - before
+            })
+        };
+        assert_eq!(open(&reads, cx), 0, "nothing to say");
+        cx.run_until_parked();
+        assert_eq!(
+            *asked.borrow(),
+            [OpenFile {
+                root: reads.clone(),
+                path: std::path::PathBuf::from("/home/me/app/src/a.rs"),
+            }]
+        );
+        assert_eq!(open(&older, cx), 1, "says why");
+        cx.run_until_parked();
+        assert_eq!(asked.borrow().len(), 1);
+        assert_eq!(opened.get(), 0, "never one of this computer's");
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     /// The context menu's Open file opens a change of a repository here.

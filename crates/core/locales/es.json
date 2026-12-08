@@ -1520,6 +1520,7 @@
   "files.ops.already_exists": "ya existe una entrada con ese nombre",
   "files.tree.empty": "Esta carpeta está vacía",
   "files.tree.loading": "Cargando…",
+  "files.tree.cut": "Se muestran las primeras {} entradas de esta carpeta",
   "files.tree.search": "Buscar archivos",
   "files.tree.change_folder": "Cambiar carpeta",
   "files.tree.new_file": "Archivo nuevo",
@@ -3583,9 +3584,10 @@
   "files.tree.tab.history": "Historial",
   "remote.git_only": "El agente de esta pestaña se ejecuta en {}. Su Git (cambios, ramas, historial) se ejecuta allí; Archivos, Memoria y Navegador muestran esta computadora, así que no están disponibles para ella.",
   "remote.git_and_memory": "El agente de esta pestaña se ejecuta en {}. Su Git (cambios, ramas, historial) se ejecuta allí y su Memoria se lee allí; Archivos y Navegador muestran esta computadora, así que no están disponibles para ella.",
-  "remote.opens_later": "Esto se abre en esta computadora, que aún no puede abrir los archivos de {}; abrirlos aquí llegará en una versión posterior.",
+  "remote.opens_later": "Esto se abre en esta computadora, y los archivos de {} no están aquí: usa el agente de esta pestaña o una terminal en {} para ello.",
   "remote.terminal_unoffered": "El servidor de {} no ofrece terminales, así que esta pestaña no puede abrir una allí.",
   "remote.terminal_offline": "No hay conexión con {}, así que esta pestaña no puede abrir una terminal allí hasta que la haya.",
   "remote.here_only": "El agente de esta pestaña se ejecuta en {}. Esto lee esta computadora, así que no está disponible para ella; su conversación sí, y su Git está en la barra lateral (cambios, ramas, historial).",
-  "remote.files_read_only": "Los archivos de {} son de solo lectura aquí. Edítalos, créalos, renómbralos, muévelos o elimínalos con el agente de esta pestaña o una terminal en {}."
+  "remote.files_read_only": "Los archivos de {} son de solo lectura aquí. Edítalos, créalos, renómbralos, muévelos o elimínalos con el agente de esta pestaña o una terminal en {}.",
+  "remote.files_only": "El agente de esta pestaña se ejecuta en {}. Sus Archivos muestran los de esa máquina, de solo lectura, pero su servidor no ejecuta Git para esta aplicación, así que cambios, ramas e historial no están disponibles para ella."
 }

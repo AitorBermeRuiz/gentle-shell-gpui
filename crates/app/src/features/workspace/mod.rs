@@ -1061,7 +1061,8 @@ impl Workspace {
     /// A tab following another machine's session whose server runs git
     /// shows its Changes and Branches there instead; its Files list its
     /// folder there, read-only, when that server reads files, and say why
-    /// they don't otherwise.
+    /// they don't otherwise. Files there without git there: Files list and
+    /// only Git says why it shows nothing.
     pub(super) fn sync_sidebar_cwd(&mut self, cx: &mut App) {
         let Some(sidebar) = self.sidebar.clone() else {
             return;
@@ -1078,7 +1079,13 @@ impl Workspace {
                 let reason = crate::features::remote::git_only(machine, memory, cx);
                 (Some(reason), Some(folder))
             }
-            Some(Err(reason)) => (Some(reason), None),
+            Some(Err(reason)) => match &files {
+                Some(folder) => {
+                    let machine = folder.machine().map_or("", |machine| machine.name());
+                    (Some(crate::features::remote::files_only(machine, cx)), None)
+                }
+                None => (Some(reason), None),
+            },
         };
         let remote_git = there.is_some();
         sidebar.update(cx, |tree, cx| {
