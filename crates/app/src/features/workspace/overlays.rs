@@ -1021,8 +1021,10 @@ impl Workspace {
                         tab.update(cx, |s, cx| s.run_prompt(text, cx));
                     }
                 }
+                // Read from this computer's files by Make default: never for
+                // another machine's session.
                 ProfilesEvent::SwitchOrchestrator { model, thinking } => {
-                    if let Some(tab) = tab {
+                    if let Some(tab) = tab.filter(|tab| !tab.read(cx).is_remote()) {
                         let ((provider, id), thinking) = (model.clone(), thinking.clone());
                         tab.update(cx, |s, cx| {
                             s.send_command(serde_json::json!({"type": "set_model", "provider": provider, "modelId": id}), cx);

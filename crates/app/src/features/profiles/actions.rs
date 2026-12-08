@@ -210,6 +210,11 @@ impl ProfilesView {
             });
             return;
         }
+        // Another machine's session only ever gets a model from its own
+        // store: never one read from this computer's files.
+        if self.machine.is_some() && !self.is_rpc() {
+            return;
+        }
         self.save_then(cx, move |this, saved, cx| {
             let orchestrator = this.draft.orchestrator();
             let model = orchestrator
@@ -268,6 +273,15 @@ impl ProfilesView {
                 }
                 this.shell_apply(ProfileApply::new(name, ProfileApplyMode::Default), cx);
             });
+            return;
+        }
+        // Make default without `apply_profile` writes the files and Pi's
+        // settings from here: never another machine's.
+        if let Some(machine) = &self.machine {
+            let text =
+                language::text(cx, "profiles.error.remote_no_apply").replace("{machine}", machine);
+            self.say(text, Tone::Bad);
+            cx.notify();
             return;
         }
         self.save_then(cx, move |this, saved, cx| {
@@ -462,7 +476,7 @@ impl ProfilesView {
     }
 
     pub(super) fn toggle_repo_pin(&mut self, cx: &mut Context<Self>) {
-        let (Some(name), Some(env)) = (self.selected.clone(), self.env.clone()) else {
+        let Some(name) = self.selected.clone() else {
             return;
         };
         if self.is_rpc() {
@@ -484,6 +498,9 @@ impl ProfilesView {
             });
             return;
         }
+        let Some(env) = self.env.clone() else {
+            return;
+        };
         self.save_then(cx, move |this, _, cx| {
             let shown = name.clone();
             this.run_io(
@@ -912,7 +929,17 @@ impl ProfilesView {
     }
 
     fn export_saved(&mut self, cx: &mut Context<Self>) {
-        let (Some(name), Some(env)) = (self.selected.clone(), self.env.clone()) else {
+        let Some(name) = self.selected.clone() else {
+            return;
+        };
+        // Gentle Shell's own export folder here; another machine's tab has
+        // none on this computer, so the home folder.
+        let Some(folder) = self
+            .env
+            .as_ref()
+            .map(|env| env.config_home.clone())
+            .or_else(dirs::home_dir)
+        else {
             return;
         };
         let Some(config) = self.file.get(&name) else {
@@ -934,7 +961,7 @@ impl ProfilesView {
         };
         // Gentle Shell's own export path by default, so `/gentle:profiles
         // import` in a terminal finds it.
-        let picked = cx.prompt_for_new_path(&env.config_home, Some(PROFILE_EXPORT_FILE));
+        let picked = cx.prompt_for_new_path(&folder, Some(PROFILE_EXPORT_FILE));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = picked.await else {
                 return;

@@ -360,6 +360,14 @@ sequenceDiagram
 - A `/gentle:desktop` prompt is refused inside `request`, in any spelling: Desktop requests go as `desktop`. A `/gentle-ui:event` prompt is tagged per attachment, so its outcome reaches only the client that sent it.
 - A host from before `desktop` answers "unknown message type"; the tab then says that machine's `gentle-shell-server` needs updating, and Profiles stays unavailable there.
 
+### Profiles on a remote tab
+
+Profiles on a tab of another machine shows and changes that machine's profiles only, through its Gentle Shell over this channel (`get_config`/`set_config`, `apply_profile`, `list_agent_definitions`): the list, Save, Make default, Use in this session, Use in this repo and Publish all act there, and the model picker offers that agent's models (its `get_available_models`). It never reads or writes this computer's `profiles.json`, routing, Pi settings, agent folders or Claude accounts for it, and never sends this computer's model to that session.
+
+When that machine's Gentle Shell can't serve its configuration (no Desktop extension, a gentle-pi without `get_config`, the channel failed, or the session's connection is down), the screen says so, naming the machine, and shows nothing else. An older Gentle Shell there without `apply_profile` can't Make default from here either: run `/gentle:profiles` in a terminal on that machine.
+
+The phone does the same: its Profiles sheet asks the session's own machine (`POST /api/desktop` goes through `hub.rs` to that machine's server and agent), says whose profiles they are when that machine isn't the host, and names it when it can't show them.
+
 ## Running a program there (`exec`)
 
 The base for git, Setup and Engram on another machine's sessions (#715): a client asks the server to run one program in a folder there and gets its exit code and output back. A remote tab's Git runs through it (Where to find it in the app, below); `pi_rpc::remote::Execs` is the client end.
