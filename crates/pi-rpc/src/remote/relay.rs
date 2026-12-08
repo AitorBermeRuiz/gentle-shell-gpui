@@ -47,6 +47,19 @@
 //! - `{"type":"browse","id":"…","path":"…"}`: list the host's folder `path`
 //!   (`~` or empty is the account's home); the host answers `folder` with
 //!   the device's `id`, so a device can pick where to `open`.
+//! - To a server whose `hello` says `"exec": true`
+//!   ([`super::plain::runs_exec`]), from the machine's owner only (its own
+//!   programs, SSH, a paired device, its owner over the tailnet):
+//!   `{"type":"exec","id":"…","cwd":"/abs/folder","argv":["git","status"],"env":{"NAME":"value"},"timeoutMs":30000}`
+//!   ([`Exec`]; `env` and `timeoutMs` optional): run `argv[0]`, found on
+//!   the login PATH the server starts agents with, directly (never through
+//!   a shell; on Windows a `.cmd` or `.bat` runs through `cmd.exe`, as Rust
+//!   starts batch files) with the rest as its arguments, in `cwd`, with `env` added.
+//!   The host answers `exec_result` or `exec_error` with the device's `id`;
+//!   each runs on its own, so several may be in flight while the
+//!   connection's other messages go on. Past `timeoutMs` (default
+//!   [`EXEC_TIMEOUT_MS`], at most [`EXEC_MAX_TIMEOUT_MS`]) it is stopped,
+//!   with what it started.
 //! - To a server, from a client on its own machine only, its pairing host
 //!   (paired devices, a phone's way in): `{"type":"host"}` asks how it
 //!   stands and `{"type":"host","enabled":true,"address":"0.0.0.0","port":47470}`
@@ -109,6 +122,14 @@
 //!   or ended unanswered (its timeout passed, or its run was aborted).
 //! - `{"type":"detached","session":"…","reason":"…"}`: on `detach`, when the
 //!   session closes or its backend stops, and when the host stops.
+//! - `{"type":"exec_result","id":"…","code":0,"stdout":"…","stderr":"…","truncated":false}`:
+//!   how exec `id` ended ([`ExecOutput`]): its exit code (`null` when a
+//!   signal ended it) and what it printed, read as UTF-8 with invalid bytes
+//!   replaced, each stream cut at [`EXEC_OUTPUT_LIMIT`] bytes as sent
+//!   (`truncated` says one was).
+//! - `{"type":"exec_error","id":"…","error":"…"}`: why exec `id` didn't run
+//!   or finish: its folder isn't one, its program isn't found or can't
+//!   start, it ran past its time, or this client isn't the machine's owner.
 //! - `{"type":"error","message":"…"}`, with the `session` and `id` of the
 //!   message it refuses when it has them; nothing changed.
 //! - `{"type":"machines","host":true,"hostMoved":null,"machines":[…]}`:
@@ -142,6 +163,25 @@ pub const MACHINES_LIMIT: usize = 256;
 /// The longest a server keeps a closed session's agent running so the
 /// close can be undone (`close` with `undo`).
 pub const MAX_UNDO_SECS: u64 = 600;
+
+/// The longest `exec` id.
+const EXEC_ID_LIMIT: usize = 64;
+
+/// The most arguments, the program included, an `exec` runs with.
+const EXEC_ARGS_LIMIT: usize = 4096;
+
+/// The most variables an `exec` adds.
+const EXEC_ENV_LIMIT: usize = 256;
+
+/// How long an `exec` may run when it doesn't say.
+pub const EXEC_TIMEOUT_MS: u64 = 30_000;
+
+/// The longest an `exec` may ask to run.
+pub const EXEC_MAX_TIMEOUT_MS: u64 = 600_000;
+
+/// The most of each stream an `exec_result` carries, in bytes as sent
+/// (JSON-escaped): both fit in one relay line with room to spare.
+pub const EXEC_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 
 /// How long a closed tab's session keeps running hidden in its server, so
 /// reopening the tab brings it back as it was.
@@ -346,6 +386,176 @@ pub enum DeviceMessage {
     NotifyTest {
         channel: NotifyChannel,
     },
+    /// Run a program on the server's machine.
+    Exec {
+        id: String,
+        exec: Exec,
+    },
+}
+
+/// A program to run on a server's machine (`exec`): `argv[0]` with the
+/// rest as its arguments, never through a shell (but for a Windows `.cmd`
+/// or `.bat`, which runs through `cmd.exe`), in `cwd` (absolute), with
+/// `env` added, for at most `timeout_ms` (else [`EXEC_TIMEOUT_MS`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Exec {
+    pub cwd: String,
+    pub argv: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub timeout_ms: Option<u64>,
+}
+
+impl Exec {
+    /// How long it may run.
+    pub fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.timeout_ms.unwrap_or(EXEC_TIMEOUT_MS))
+    }
+
+    /// `message`'s exec, checked: why not, otherwise.
+    fn parse(message: &Value) -> Result<Self, String> {
+        let no_nul = |text: &str| !text.contains('\0');
+        let cwd = match message["cwd"].as_str() {
+            Some(cwd)
+                if !cwd.is_empty()
+                    && cwd.len() <= PATH_LIMIT
+                    && no_nul(cwd)
+                    && Path::new(cwd).is_absolute() =>
+            {
+                cwd.to_string()
+            }
+            _ => {
+                return Err(format!(
+                    "cwd must be an absolute folder of 1 to {PATH_LIMIT} bytes"
+                ));
+            }
+        };
+        let argv: Option<Vec<String>> = message["argv"]
+            .as_array()
+            .filter(|argv| (1..=EXEC_ARGS_LIMIT).contains(&argv.len()))
+            .and_then(|argv| {
+                argv.iter()
+                    .map(|arg| arg.as_str().filter(|arg| no_nul(arg)).map(str::to_string))
+                    .collect()
+            })
+            .filter(|argv: &Vec<String>| !argv[0].is_empty());
+        let argv = argv.ok_or(format!(
+            "argv must be a list of 1 to {EXEC_ARGS_LIMIT} texts without NUL characters, the program first and not empty"
+        ))?;
+        let env = match message.get("env").filter(|env| !env.is_null()) {
+            None => Some(Vec::new()),
+            Some(Value::Object(env)) if env.len() <= EXEC_ENV_LIMIT => env
+                .iter()
+                .map(|(name, value)| {
+                    let name_ok = !name.is_empty() && !name.contains('=') && no_nul(name);
+                    match value.as_str() {
+                        Some(value) if name_ok && no_nul(value) => {
+                            Some((name.clone(), value.to_string()))
+                        }
+                        _ => None,
+                    }
+                })
+                .collect(),
+            Some(_) => None,
+        };
+        let env = env.ok_or(format!(
+            "env must be an object of up to {EXEC_ENV_LIMIT} variables: each name not empty and without = or NUL, each value text without NUL"
+        ))?;
+        let timeout_ms = match message.get("timeoutMs").filter(|t| !t.is_null()) {
+            None => None,
+            Some(ms) => Some(
+                ms.as_u64()
+                    .filter(|ms| (1..=EXEC_MAX_TIMEOUT_MS).contains(ms))
+                    .ok_or(format!(
+                        "timeoutMs must be a whole number of milliseconds from 1 to {EXEC_MAX_TIMEOUT_MS}"
+                    ))?,
+            ),
+        };
+        Ok(Self {
+            cwd,
+            argv,
+            env,
+            timeout_ms,
+        })
+    }
+}
+
+/// How an `exec` ended (`exec_result`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExecOutput {
+    /// Its exit code; `None` when a signal ended it.
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    /// A stream was longer than [`EXEC_OUTPUT_LIMIT`] and was cut.
+    pub truncated: bool,
+}
+
+/// `exec`, to a server: run `exec` there, answered under `id`.
+pub fn exec(id: &str, exec: &Exec) -> Value {
+    let mut message = json!({"type": "exec", "id": id, "cwd": exec.cwd, "argv": exec.argv});
+    if !exec.env.is_empty() {
+        let env: Map<String, Value> = exec
+            .env
+            .iter()
+            .map(|(name, value)| (name.clone(), json!(value)))
+            .collect();
+        message["env"] = Value::Object(env);
+    }
+    if let Some(ms) = exec.timeout_ms {
+        message["timeoutMs"] = json!(ms);
+    }
+    message
+}
+
+/// `exec_result`: how exec `id` ended.
+pub fn exec_result(id: &str, output: &ExecOutput) -> Value {
+    json!({"type": "exec_result", "id": id, "code": output.code, "stdout": output.stdout,
+        "stderr": output.stderr, "truncated": output.truncated})
+}
+
+/// `exec_error`: why exec `id` didn't run or finish.
+pub fn exec_error(id: &str, error: &str) -> Value {
+    json!({"type": "exec_error", "id": id, "error": error})
+}
+
+/// The id `message` answers and its outcome, when it answers an exec:
+/// `exec_result`, `exec_error`, or an `error` (a malformed exec, or a
+/// server from before exec) carrying an id. `None` for anything else.
+pub fn parse_exec_answer(message: &Value) -> Option<(String, Result<ExecOutput, String>)> {
+    let id = message["id"].as_str()?.to_string();
+    let outcome = match message["type"].as_str()? {
+        "exec_result" => {
+            let text = |field: &str| message[field].as_str().map(str::to_string);
+            let code = match &message["code"] {
+                Value::Null => Some(None),
+                code => code.as_i64().and_then(|c| i32::try_from(c).ok()).map(Some),
+            };
+            match (
+                code,
+                text("stdout"),
+                text("stderr"),
+                message["truncated"].as_bool(),
+            ) {
+                (Some(code), Some(stdout), Some(stderr), Some(truncated)) => Ok(ExecOutput {
+                    code,
+                    stdout,
+                    stderr,
+                    truncated,
+                }),
+                _ => Err("the server's answer was malformed".to_string()),
+            }
+        }
+        "exec_error" => Err(message["error"]
+            .as_str()
+            .unwrap_or("the server gave no reason")
+            .to_string()),
+        "error" => Err(message["message"]
+            .as_str()
+            .unwrap_or("the server gave no reason")
+            .to_string()),
+        _ => return None,
+    };
+    Some((id, outcome))
 }
 
 /// Whether a server's pairing host listens, and where.
@@ -687,6 +897,13 @@ impl DeviceMessage {
             "notify_test" => Self::NotifyTest {
                 channel: NotifyChannel::parse(message["channel"].as_str())
                     .ok_or("channel must be \"push\" or \"ntfy\"")?,
+            },
+            "exec" => Self::Exec {
+                id: match message["id"].as_str() {
+                    Some(id) if !id.is_empty() && id.len() <= EXEC_ID_LIMIT => id.to_string(),
+                    _ => return Err(format!("id must be text of 1 to {EXEC_ID_LIMIT} bytes")),
+                },
+                exec: Exec::parse(message)?,
             },
             other => return Err(format!("unknown message type {other:?}")),
         })
@@ -2204,5 +2421,171 @@ mod tests {
             {"title": "no id"},
         ]});
         assert_eq!(parse_sessions(&odd), [SessionInfo::named("c", "t")]);
+    }
+
+    /// An absolute folder on the system the tests run on.
+    const ROOT: &str = if cfg!(windows) { r"C:\work" } else { "/work" };
+
+    #[test]
+    fn an_exec_carries_its_folder_program_variables_and_time() {
+        let sent = Exec {
+            cwd: ROOT.into(),
+            argv: vec!["git".into(), "status".into(), "--short".into()],
+            env: vec![("GIT_PAGER".into(), "cat".into())],
+            timeout_ms: Some(5_000),
+        };
+        let message = exec("e1", &sent);
+        assert_eq!(
+            message,
+            json!({"type": "exec", "id": "e1", "cwd": ROOT,
+                "argv": ["git", "status", "--short"], "env": {"GIT_PAGER": "cat"},
+                "timeoutMs": 5_000})
+        );
+        let Ok(DeviceMessage::Exec { id, exec: parsed }) = DeviceMessage::parse(&message) else {
+            panic!("not an exec");
+        };
+        assert_eq!((id.as_str(), &parsed), ("e1", &sent));
+        assert_eq!(parsed.timeout(), std::time::Duration::from_secs(5));
+
+        // Variables and time may be left out: none added, the default time.
+        let bare = Exec {
+            cwd: ROOT.into(),
+            argv: vec!["ls".into()],
+            env: Vec::new(),
+            timeout_ms: None,
+        };
+        let message = exec("e2", &bare);
+        assert_eq!(
+            message,
+            json!({"type": "exec", "id": "e2", "cwd": ROOT, "argv": ["ls"]})
+        );
+        let Ok(DeviceMessage::Exec { exec: parsed, .. }) = DeviceMessage::parse(&message) else {
+            panic!("not an exec");
+        };
+        assert_eq!(parsed, bare);
+        assert_eq!(
+            parsed.timeout(),
+            std::time::Duration::from_millis(EXEC_TIMEOUT_MS)
+        );
+        let longest = json!({"type": "exec", "id": "x".repeat(64), "cwd": ROOT,
+            "argv": ["ls"], "timeoutMs": EXEC_MAX_TIMEOUT_MS});
+        assert!(DeviceMessage::parse(&longest).is_ok());
+    }
+
+    #[test]
+    fn an_exec_is_refused_unless_well_formed() {
+        let base = json!({"type": "exec", "id": "e1", "cwd": ROOT, "argv": ["ls"]});
+        let with = |field: &str, value: Value| {
+            let mut message = base.clone();
+            message[field] = value;
+            message
+        };
+        let id = "id must be text of 1 to 64 bytes";
+        let cwd = "cwd must be an absolute folder of 1 to 4096 bytes";
+        let argv = "argv must be a list of 1 to 4096 texts without NUL characters, the program first and not empty";
+        let env = "env must be an object of up to 256 variables: each name not empty and without = or NUL, each value text without NUL";
+        let timeout = "timeoutMs must be a whole number of milliseconds from 1 to 600000";
+        for (message, why) in [
+            (with("id", json!("")), id),
+            (with("id", json!("x".repeat(65))), id),
+            (with("id", json!(7)), id),
+            (with("cwd", json!("work")), cwd),
+            (with("cwd", json!("")), cwd),
+            (with("cwd", json!("~")), cwd),
+            (with("cwd", json!(format!("{ROOT}\0x"))), cwd),
+            (
+                with("cwd", json!(format!("{ROOT}{}", "x".repeat(4096)))),
+                cwd,
+            ),
+            (with("argv", json!([])), argv),
+            (with("argv", json!([""])), argv),
+            (with("argv", json!("ls -la")), argv),
+            (with("argv", json!(["ls", 3])), argv),
+            (with("argv", json!(["ls", "a\0b"])), argv),
+            (with("argv", json!(vec!["ls"; 4097])), argv),
+            (with("env", json!([["A", "b"]])), env),
+            (with("env", json!({"": "b"})), env),
+            (with("env", json!({"A=B": "c"})), env),
+            (with("env", json!({"A": 1})), env),
+            (with("env", json!({"A": "b\0"})), env),
+            (with("timeoutMs", json!(0)), timeout),
+            (with("timeoutMs", json!(600_001)), timeout),
+            (with("timeoutMs", json!(1.5)), timeout),
+            (with("timeoutMs", json!("30")), timeout),
+        ] {
+            assert_eq!(
+                DeviceMessage::parse(&message).err().as_deref(),
+                Some(why),
+                "{message}"
+            );
+        }
+        let many: serde_json::Map<String, Value> =
+            (0..257).map(|n| (format!("V{n}"), json!("x"))).collect();
+        assert_eq!(
+            DeviceMessage::parse(&with("env", Value::Object(many)))
+                .err()
+                .as_deref(),
+            Some(env)
+        );
+        // Left out, or null: none.
+        assert!(DeviceMessage::parse(&with("env", Value::Null)).is_ok());
+        assert!(DeviceMessage::parse(&with("timeoutMs", Value::Null)).is_ok());
+    }
+
+    #[test]
+    fn an_exec_answer_is_read_back_by_its_id() {
+        let output = ExecOutput {
+            code: Some(1),
+            stdout: "out".into(),
+            stderr: "err".into(),
+            truncated: true,
+        };
+        let sent = exec_result("e1", &output);
+        assert_eq!(
+            sent,
+            json!({"type": "exec_result", "id": "e1", "code": 1, "stdout": "out",
+                "stderr": "err", "truncated": true})
+        );
+        assert_eq!(parse_exec_answer(&sent), Some(("e1".into(), Ok(output))));
+        let killed = json!({"type": "exec_result", "id": "e2", "code": null,
+            "stdout": "", "stderr": "", "truncated": false});
+        assert_eq!(
+            parse_exec_answer(&killed),
+            Some((
+                "e2".into(),
+                Ok(ExecOutput {
+                    code: None,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    truncated: false,
+                })
+            ))
+        );
+
+        let failed = exec_error("e3", "program not found: gti");
+        assert_eq!(
+            failed,
+            json!({"type": "exec_error", "id": "e3", "error": "program not found: gti"})
+        );
+        assert_eq!(
+            parse_exec_answer(&failed),
+            Some(("e3".into(), Err("program not found: gti".into())))
+        );
+        // A server from before exec refuses it as an unknown message.
+        let older = error(
+            &exec("e4", &Exec::default()),
+            "unknown message type \"exec\"",
+        );
+        assert_eq!(
+            parse_exec_answer(&older),
+            Some(("e4".into(), Err("unknown message type \"exec\"".into())))
+        );
+        let odd = json!({"type": "exec_result", "id": "e5", "code": "0"});
+        assert_eq!(
+            parse_exec_answer(&odd),
+            Some(("e5".into(), Err("the server's answer was malformed".into())))
+        );
+        assert_eq!(parse_exec_answer(&json!({"type": "sessions"})), None);
+        assert_eq!(parse_exec_answer(&json!({"type": "exec_error"})), None);
     }
 }

@@ -1246,7 +1246,8 @@ pub fn follow(
 /// Connect to `target` the way it was added: over SSH, over the tailnet,
 /// as a paired host with its pinned key, or, for this machine, through the
 /// server program the app ships with. With its server's `hello` (a paired
-/// host's TLS one says nothing of it: null).
+/// host's comes over TLS from its pairing host, with the same capabilities
+/// and without the machine list's role).
 fn reach(target: &Saved, identity: Option<&Identity>) -> anyhow::Result<(Connection, Value)> {
     let server = if target.is_this_machine() {
         let (program, env) = super::this_machine_server()?;
@@ -1257,9 +1258,7 @@ fn reach(target: &Saved, identity: Option<&Identity>) -> anyhow::Result<(Connect
         pi_rpc::remote::tailnet::connect(&tailnet.host, tailnet.port)?
     } else {
         let identity = identity.ok_or_else(|| anyhow::anyhow!(NO_DIR))?;
-        let connection =
-            pi_rpc::remote::connect(&target.host, target.port, &target.fingerprint, identity)?;
-        return Ok((connection, Value::Null));
+        pi_rpc::remote::connect(&target.host, target.port, &target.fingerprint, identity)?
     };
     Ok(server)
 }
@@ -1393,7 +1392,6 @@ fn pair(link: &str, device: &str, cx: &mut App) {
             port: link.port,
             fingerprint: link.fingerprint,
         };
-        let paired = paired.map(|connection| (connection, Value::Null));
         cx.update(|cx| added(new, identity, paired, cx));
     });
     cx.global_mut::<Remote>().machines._adding = pairing;

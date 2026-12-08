@@ -78,6 +78,8 @@ impl Pairing {
             return Ok(host.clone());
         }
         let host = Host::open(&self.dir).map_err(|err| format!("{err:#}"))?;
+        // A paired device hears what the server does as its other clients do.
+        host.answer_hello_with(crate::host::hello());
         self.host = Some(host.clone());
         Ok(host)
     }

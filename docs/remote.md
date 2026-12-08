@@ -180,7 +180,7 @@ sequenceDiagram
   SSH->>Bridge: runs it as that account
   Bridge->>Server: connects to server.sock (starts the server if none answers)
   App->>Server: {"type":"hello","version":1}
-  Server-->>App: {"type":"hello","version":1,"server":"0.1.30","closeUndo":true}
+  Server-->>App: {"type":"hello","version":1,"server":"0.1.30","closeUndo":true,"exec":true}
   App->>Server: {"type":"list"}
   Server-->>App: {"type":"sessions","sessions":[…]}
 ```
@@ -257,7 +257,7 @@ flowchart LR
 
 ## Sessions
 
-A session is one agent: a `gentle-shell --mode rpc` the server started. A tab on this computer *follows* it: closing the tab ends its agent after a 5-minute undo window (⇧⌘T brings it back); **Leave running in background** only detaches. A paired machine's tab only detaches: the `hello` its pairing host answers doesn't say `"closeUndo": true`.
+A session is one agent: a `gentle-shell --mode rpc` the server started. A tab on this computer *follows* it: closing the tab ends its agent after a 5-minute undo window (⇧⌘T brings it back); **Leave running in background** only detaches. A paired machine's tab closes the same way: its pairing host answers `hello` with what the server does (`"closeUndo": true`, `"exec": true`), as SSH and tailnet clients hear it; a pairing host from before that says neither, and its tab only detaches.
 
 ```mermaid
 sequenceDiagram
@@ -333,6 +333,29 @@ sequenceDiagram
 - A `/gentle:desktop` prompt is refused inside `request`, in any spelling: Desktop requests go as `desktop`. A `/gentle-ui:event` prompt is tagged per attachment, so its outcome reaches only the client that sent it.
 - A host from before `desktop` answers "unknown message type"; the tab then says that machine's `gentle-shell-server` needs updating, and Profiles stays unavailable there.
 
+## Running a program there (`exec`)
+
+The base for git, Setup and Engram on another machine's sessions (#715): a client asks the server to run one program in a folder there and gets its exit code and output back. No screen of the app uses it yet; `pi_rpc::remote::Execs` is the client end.
+
+```mermaid
+sequenceDiagram
+  participant App as App (the machine's owner)
+  participant Server as gentle-shell-server
+  participant Git as git (child of the server)
+  App->>Server: {"type":"exec","id":"e1","cwd":"/home/me/app","argv":["git","status","--short"]}
+  Server->>Git: started directly in /home/me/app, PATH = the login PATH
+  App->>Server: {"type":"list"} (goes on meanwhile)
+  Server-->>App: {"type":"sessions",…}
+  Git-->>Server: exits 0, prints " M src/main.rs"
+  Server-->>App: {"type":"exec_result","id":"e1","code":0,"stdout":" M src/main.rs\n","stderr":"","truncated":false}
+```
+
+- **Who may.** Only a client the server admits as the machine's owner: this machine's programs and SSH (both at its local endpoint), a paired device (the owner confirmed it), and the owner over the tailnet. Someone let in only by `--tailnet-allow-identified` gets `{"type":"exec_error","id":"e1","error":"only this machine's owner may run commands on it"}`. Phone access has no way to it. It is what the owner can already do through an agent's `bash`, without the agent.
+- **How it runs.** `argv[0]` is found on the login PATH the server starts agents with and run directly, never through a shell (on Windows a `.cmd` or `.bat` runs through `cmd.exe`, as Rust starts batch files), with the rest as its arguments; `env` (optional) adds variables. Its stdin is empty. Several run at once, each on its own.
+- **Limits.** `timeoutMs` 1 to 600000, 30000 when left out: past it, the program and what it started are stopped and the answer is `exec_error` "<program> took longer than <ms> ms and was stopped". Each of stdout and stderr is cut at 8 MiB as sent, `truncated: true` saying so; output that isn't UTF-8 has its invalid bytes replaced.
+- **When it can't.** `exec_error` says why: the folder isn't there or isn't a folder, `program not found: <program>`, it couldn't start, it ran past its time, or the client isn't the owner. A malformed `exec` (a relative `cwd`, an empty `argv`…) gets `error` with its `id`, as any message does.
+- **Older servers.** The server's `hello` says `"exec": true`; one that doesn't answers `exec` with `error` "unknown message type".
+
 ## Where to find it in the app
 
 | Place | What it shows |
@@ -406,7 +429,7 @@ End of input (once the commands sent have their responses), and on Unix Ctrl+C o
 | What listens on the network? | Over SSH, only sshd. With `--tailnet`, the server on its Tailscale addresses only. Phone access listens on loopback only; `tailscale serve` puts it on the tailnet. With Remote access on, the server's pairing host, on the address and port set in that machine's app (it keeps listening after the app quits). |
 | Who can connect? | Phone access: the host's owner in Tailscale, through `tailscale serve` (its `Tailscale-User-Login`). SSH: whoever sshd admits. Tailscale: the machine's owner (by `tailscale whois`); with `--tailnet-allow-identified` anyone Tailscale identifies, who can read the machine list but not change it or the host. Pairing host: devices that paired with a one-time code, confirmed by the owner on that machine, and whose key it still lists; they can't change pairing, choose how an agent starts, or stop the server. |
 | Locally, on the server's machine? | Unix: a socket in a 0700 folder. Windows: `127.0.0.1` plus a 256-bit token in the account's `%LOCALAPPDATA%`, compared in constant time. |
-| What can a client do? | What the person could do at that machine's own app: run prompts, answer questions, open and close sessions, list folders. Nothing an account there couldn't. |
+| What can a client do? | What the person could do at that machine's own app: run prompts, answer questions, open and close sessions, list folders. The machine's owner (local, SSH, a paired device, the owner over the tailnet) may also run a program there directly (`exec`). Nothing an account there couldn't. |
 | Encryption | SSH, WireGuard (Tailscale), or TLS with a pinned key (pairing host). |
 
 More in [`security.md`](security.md).

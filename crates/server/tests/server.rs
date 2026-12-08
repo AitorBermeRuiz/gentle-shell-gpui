@@ -272,6 +272,271 @@ fn opening_a_folder_that_is_not_there_says_why() {
     );
 }
 
+/// `exec`, as a client sends it: `argv` in `cwd`, with `extra`'s fields
+/// (`env`, `timeoutMs`) added.
+fn exec(id: &str, cwd: &Path, argv: &[&str], extra: Value) -> Value {
+    let mut message = json!({"type": "exec", "id": id, "cwd": cwd, "argv": argv});
+    if let Value::Object(extra) = extra {
+        for (field, value) in extra {
+            message[field] = value;
+        }
+    }
+    message
+}
+
+/// The next answer to an exec (`exec_result`, `exec_error` or `error`).
+fn exec_answer(connection: &Connection) -> Value {
+    loop {
+        let message = plain::first_message(connection, Duration::from_secs(20))
+            .unwrap_or_else(|| panic!("no exec answer came"));
+        if matches!(
+            message["type"].as_str(),
+            Some("exec_result" | "exec_error" | "error")
+        ) {
+            return message;
+        }
+    }
+}
+
+#[test]
+fn exec_runs_a_program_in_a_folder_and_answers_its_code_and_output() {
+    let scratch = Scratch::new("exec");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    std::fs::write(project.join("readme.md"), "hi").unwrap();
+    let (client, hello) = scratch.client_greeted();
+    assert_eq!(hello["exec"], true, "{hello}");
+
+    // Found on the login PATH, run in the folder, with the variables given.
+    let script = "printf out; printf err >&2; printf \" %s \" \"$GREETING\"; pwd";
+    client
+        .send(&exec(
+            "e1",
+            &project,
+            &["sh", "-c", script],
+            json!({"env": {"GREETING": "hola"}}),
+        ))
+        .unwrap();
+    assert_eq!(
+        exec_answer(&client),
+        json!({"type": "exec_result", "id": "e1", "code": 0,
+            "stdout": format!("out hola {}\n", project.display()), "stderr": "err",
+            "truncated": false})
+    );
+
+    // A failing program's code; output that isn't UTF-8 comes lossy.
+    client
+        .send(&exec(
+            "e2",
+            &project,
+            &["sh", "-c", "printf 'a\\377b'; exit 3"],
+            json!({}),
+        ))
+        .unwrap();
+    assert_eq!(
+        exec_answer(&client),
+        json!({"type": "exec_result", "id": "e2", "code": 3,
+            "stdout": "a\u{FFFD}b", "stderr": "", "truncated": false})
+    );
+
+    // A folder that isn't there, or isn't a folder, and a program that
+    // isn't there: why, under the id.
+    let missing = Path::new("/definitely/not/here/gentle");
+    client
+        .send(&exec("e3", missing, &["sh"], json!({})))
+        .unwrap();
+    assert_eq!(
+        exec_answer(&client),
+        json!({"type": "exec_error", "id": "e3",
+            "error": "/definitely/not/here/gentle: No such file or directory (os error 2)"})
+    );
+    let file = project.join("readme.md");
+    client.send(&exec("e4", &file, &["sh"], json!({}))).unwrap();
+    assert_eq!(
+        exec_answer(&client),
+        json!({"type": "exec_error", "id": "e4",
+            "error": format!("{} is not a folder", file.display())})
+    );
+    client
+        .send(&exec(
+            "e5",
+            &project,
+            &["gentle-no-such-program"],
+            json!({}),
+        ))
+        .unwrap();
+    assert_eq!(
+        exec_answer(&client),
+        json!({"type": "exec_error", "id": "e5",
+            "error": "program not found: gentle-no-such-program"})
+    );
+
+    // A malformed one is refused as any message is, and runs nothing.
+    client
+        .send(&exec(
+            "e6",
+            Path::new("project"),
+            &["touch", "ran"],
+            json!({}),
+        ))
+        .unwrap();
+    assert_eq!(
+        exec_answer(&client),
+        json!({"type": "error", "id": "e6",
+            "message": "cwd must be an absolute folder of 1 to 4096 bytes"})
+    );
+    assert!(!project.join("ran").exists());
+}
+
+#[test]
+fn an_exec_past_its_time_is_stopped_with_what_it_started() {
+    let scratch = Scratch::new("exectime");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let client = scratch.client();
+    let started = std::time::Instant::now();
+    client
+        .send(&exec(
+            "t1",
+            &project,
+            &["sh", "-c", "sleep 30 & echo $! > child.pid; wait"],
+            json!({"timeoutMs": 500}),
+        ))
+        .unwrap();
+    assert_eq!(
+        exec_answer(&client),
+        json!({"type": "exec_error", "id": "t1",
+            "error": "sh took longer than 500 ms and was stopped"})
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+    // The process it started went with it.
+    let pid = std::fs::read_to_string(project.join("child.pid")).unwrap();
+    let alive = || {
+        Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while alive() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "sleep {pid} still runs"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn exec_output_past_its_limit_is_cut_and_says_so() {
+    let scratch = Scratch::new("execcap");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let client = scratch.client();
+    let script = "head -c 9000000 /dev/zero | tr '\\0' a; printf done >&2";
+    client
+        .send(&exec("c1", &project, &["sh", "-c", script], json!({})))
+        .unwrap();
+    let answer = exec_answer(&client);
+    assert_eq!(answer["type"], "exec_result", "{}", answer["type"]);
+    assert_eq!(answer["id"], "c1");
+    assert_eq!(answer["code"], 0);
+    assert_eq!(answer["stderr"], "done");
+    assert_eq!(answer["truncated"], true);
+    let stdout = answer["stdout"].as_str().unwrap();
+    assert_eq!(stdout.len(), 8 * 1024 * 1024);
+    assert!(stdout.bytes().all(|byte| byte == b'a'));
+}
+
+#[test]
+fn execs_run_side_by_side_while_the_connection_keeps_answering() {
+    let scratch = Scratch::new("execpar");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let client = scratch.client();
+    // The first waits for what the second does: run one after the other,
+    // the first would never end.
+    client
+        .send(&exec(
+            "w1",
+            &project,
+            &[
+                "sh",
+                "-c",
+                "while [ ! -f go ]; do sleep 0.05; done; echo one",
+            ],
+            json!({"timeoutMs": 15000}),
+        ))
+        .unwrap();
+    client.send(&json!({"type": "list"})).unwrap();
+    let first = plain::first_message(&client, Duration::from_secs(10)).expect("an answer");
+    assert_eq!(first, json!({"type": "sessions", "sessions": []}));
+    client
+        .send(&exec(
+            "w2",
+            &project,
+            &["sh", "-c", "touch go; echo two"],
+            json!({}),
+        ))
+        .unwrap();
+    let mut answers = [exec_answer(&client), exec_answer(&client)];
+    answers.sort_by_key(|answer| answer["id"].as_str().unwrap_or_default().to_string());
+    assert_eq!(
+        answers,
+        [
+            json!({"type": "exec_result", "id": "w1", "code": 0, "stdout": "one\n",
+                "stderr": "", "truncated": false}),
+            json!({"type": "exec_result", "id": "w2", "code": 0, "stdout": "two\n",
+                "stderr": "", "truncated": false}),
+        ]
+    );
+}
+
+/// Large exec answers to a client that pauses reading wait their turn
+/// instead of overflowing the connection's queue and closing it.
+#[test]
+fn large_exec_answers_to_a_slow_reader_keep_the_connection() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let scratch = Scratch::new("execslow");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let mut child = scratch
+        .command("stdio")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let script =
+        "head -c 8500000 /dev/zero | tr '\\0' a; head -c 8500000 /dev/zero | tr '\\0' b >&2";
+    writeln!(input, "{}", plain::hello()).unwrap();
+    for n in 0..8 {
+        let message = exec(
+            &format!("f{n}"),
+            &project,
+            &["sh", "-c", script],
+            json!({"timeoutMs": 120_000}),
+        );
+        writeln!(input, "{message}").unwrap();
+    }
+    std::thread::sleep(Duration::from_secs(5));
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut answered = 0;
+    while answered < 8 {
+        let line = lines.next().expect("the connection closed").unwrap();
+        if line.is_empty() {
+            continue;
+        }
+        let message: Value = serde_json::from_str(&line).expect("a whole line");
+        if message["type"] == "exec_result" {
+            assert_eq!(message["truncated"], true);
+            answered += 1;
+        }
+    }
+    writeln!(input, "{}", json!({"type": "list"})).unwrap();
+    let still_open = lines.any(|line| line.is_ok_and(|l| l.contains("\"sessions\"")));
+    assert!(still_open, "the connection closed after the answers");
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 #[test]
 fn stop_ends_the_server_and_its_sessions() {
     let scratch = Scratch::new("stop");
@@ -739,6 +1004,50 @@ fn only_the_owner_writes_the_machine_list_from_the_tailnet() {
     assert!(machines_of(&owner).machines.is_empty());
     owner.send(&relay::notify()).unwrap();
     assert!(relay::parse_notify_status(&next(&owner, "notify")).is_some());
+}
+
+/// `exec` runs for the machine's owner over the tailnet, and someone let in
+/// only by `--tailnet-allow-identified` is refused and runs nothing.
+#[test]
+fn exec_is_for_this_machines_owner_only_over_the_tailnet() {
+    let scratch = Scratch::new("texec");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let tailscale = stand_in_tailscale(&scratch);
+    tailnet_status(&scratch, json!(null));
+    let port = free_port();
+    let started = scratch
+        .command("start")
+        .arg(format!("--tailnet={port}"))
+        .arg("--tailnet-allow-identified")
+        .env("GENTLE_SHELL_TAILSCALE", &tailscale)
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+
+    tailnet_caller(&scratch, 8);
+    let (stranger, greeted) = dial_tailnet(port).unwrap();
+    assert!(greeted.unwrap().is_some());
+    stranger
+        .send(&exec("r1", &project, &["touch", "ran"], json!({})))
+        .unwrap();
+    assert_eq!(
+        exec_answer(&stranger),
+        json!({"type": "exec_error", "id": "r1",
+            "error": "only this machine's owner may run commands on it"})
+    );
+    assert!(!project.join("ran").exists());
+
+    tailnet_caller(&scratch, 7);
+    let (owner, greeted) = dial_tailnet(port).unwrap();
+    assert_eq!(greeted.unwrap().unwrap()["exec"], true);
+    owner
+        .send(&exec("r2", &project, &["sh", "-c", "echo mine"], json!({})))
+        .unwrap();
+    assert_eq!(
+        exec_answer(&owner),
+        json!({"type": "exec_result", "id": "r2", "code": 0, "stdout": "mine\n",
+            "stderr": "", "truncated": false})
+    );
 }
 
 /// ntfy is kept owner-only, its token never comes back, and a test that
@@ -1370,7 +1679,7 @@ fn pairing_in_background(
     identity: &pi_rpc::remote::Identity,
 ) -> (
     std::sync::mpsc::Receiver<String>,
-    std::sync::mpsc::Receiver<anyhow::Result<Connection>>,
+    std::sync::mpsc::Receiver<anyhow::Result<(Connection, Value)>>,
 ) {
     let (shown, code) = std::sync::mpsc::channel();
     let (done, outcome) = std::sync::mpsc::channel();
@@ -1434,10 +1743,18 @@ fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
     client
         .send(&relay::confirm(&identity.public_key()))
         .unwrap();
-    let phone = phone
+    let (phone, hello) = phone
         .recv_timeout(Duration::from_secs(10))
         .unwrap()
         .unwrap();
+    // Its hello says what the server does, as every other client's does;
+    // not the machine list's role, which a paired device may not read.
+    let paired_hello = json!({"type": "hello", "version": 1,
+        "server": env!("CARGO_PKG_VERSION"), "closeUndo": true, "exec": true,
+        "os": std::env::consts::OS});
+    assert_eq!(hello, paired_hello);
+    assert!(plain::runs_exec(&hello));
+    assert!(plain::closes_with_undo(&hello));
     // Told the new device, and no longer asked about it, in either order.
     let (mut devices, mut answered) = (Vec::new(), false);
     while devices.is_empty() || !answered {
@@ -1456,6 +1773,49 @@ fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
     // change the host, or stop the server.
     phone.send(&json!({"type": "list"})).unwrap();
     next(&phone, "sessions");
+    // Paired by the owner, it runs commands as the owner does.
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    phone
+        .send(&exec(
+            "x1",
+            &project,
+            &["sh", "-c", "echo paired"],
+            json!({}),
+        ))
+        .unwrap();
+    assert_eq!(
+        exec_answer(&phone),
+        json!({"type": "exec_result", "id": "x1", "code": 0, "stdout": "paired\n",
+            "stderr": "", "truncated": false})
+    );
+    // And it closes with undo as its hello says: the agent runs on hidden,
+    // and attaching again undoes the close.
+    phone
+        .send(&relay::open("po", project.to_str().unwrap()))
+        .unwrap();
+    let session = next(&phone, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    phone.send(&relay::close_undoable(&session, 60)).unwrap();
+    let hidden = listed_where(&phone, |l| l["sessions"][0]["closed"] == true);
+    assert_eq!(hidden["sessions"][0]["id"], session.as_str());
+    phone.send(&relay::attach(&session)).unwrap();
+    let (mut snapshot, mut shown) = (false, false);
+    while !(snapshot && shown) {
+        let message = plain::first_message(&phone, Duration::from_secs(10))
+            .unwrap_or_else(|| panic!("attached: {snapshot}, listed: {shown}"));
+        match message["type"].as_str() {
+            Some("snapshot") => snapshot = true,
+            Some("sessions") => {
+                let listed = &message["sessions"][0];
+                shown |= listed["id"] == session.as_str() && listed.get("closed").is_none();
+            }
+            _ => {}
+        }
+    }
+    phone.send(&relay::close(&session)).unwrap();
+    listed_where(&phone, |l| l["sessions"] == json!([]));
     for message in [
         relay::pair("p2", "localhost"),
         relay::host(None),
@@ -1536,8 +1896,9 @@ fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
     client.send(&relay::host(None)).unwrap();
     let hosting = relay::parse_hosting(&next(&client, "hosting")).unwrap();
     assert_eq!(hosting.listening.map(|a| a.port()), Some(setting.port));
-    let phone =
+    let (phone, hello) =
         pi_rpc::remote::connect("127.0.0.1", setting.port, &link.fingerprint, &identity).unwrap();
+    assert_eq!(hello, paired_hello);
 
     // Revoked, its connection closes.
     client.send(&relay::revoke(&identity.public_key())).unwrap();
