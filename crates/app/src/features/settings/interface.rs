@@ -7,7 +7,10 @@ use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::layout::{control, section_described, setting, switch};
+use gentle_core::appearance_preview::Grid;
+
+use super::layout::{control, section_described, setting, stacked, switch};
+use super::previews::{Choice, Group};
 use super::{SettingsEvent, SettingsView};
 use crate::features::workspaces::{
     LayoutPreset, LayoutProfile, LayoutProfiles, LayoutTool, TabLayout, ToolPlacement,
@@ -104,9 +107,15 @@ fn preview_rail(profile: &LayoutProfile, placement: ToolPlacement) -> Div {
         )
 }
 
+/// The preset cards' miniature height (px at 100 %).
+const PRESET_PREVIEW: f32 = 152.;
+
+/// The tabs and navigator choices' miniature height (px at 100 %).
+const CHOICE_PREVIEW: f32 = 112.;
+
 /// An intentionally schematic miniature of the workspace. It follows the
 /// same visibility rules as the window and uses only active theme tokens.
-fn layout_preview(profile: &LayoutProfile, cx: &App) -> Div {
+fn layout_preview(profile: &LayoutProfile, height: f32, cx: &App) -> Div {
     let horizontal = profile.horizontal_tabs();
     let vertical = profile.vertical_tabs();
     let navigation = profile.navigation_visible();
@@ -115,7 +124,7 @@ fn layout_preview(profile: &LayoutProfile, cx: &App) -> Div {
 
     v_flex()
         .w_full()
-        .h(rems(152. / 16.))
+        .h(rems(height / 16.))
         .min_w_0()
         .rounded_lg()
         .border_1()
@@ -363,7 +372,7 @@ fn preset_card(
         .on_click(cx.listener(move |this, _, _, cx| {
             this.edit_presentation(|p| p.active = preset, cx);
         }))
-        .child(layout_preview(profile, cx))
+        .child(layout_preview(profile, PRESET_PREVIEW, cx))
         .child(
             h_flex()
                 .px_1()
@@ -393,6 +402,20 @@ fn preset_card(
                 .child(description),
         )
 }
+
+/// Tabs: one presentation, horizontal or vertical. Switching orientation
+/// resets the navigator to the orientation's own (expanded when vertical).
+fn choose_tabs(p: &mut LayoutProfile, layout: TabLayout) {
+    if p.tab_layout != layout {
+        p.tab_layout = layout;
+        p.workspace_visible = layout == TabLayout::Vertical;
+    }
+    p.tabs_visible = true;
+    p.tabs_sidebar_hidden = false;
+}
+
+/// The tabs choices, in the order of their labels.
+const TAB_LAYOUTS: [TabLayout; 2] = [TabLayout::Horizontal, TabLayout::Vertical];
 
 fn visibility_row(
     id: &'static str,
@@ -448,6 +471,10 @@ impl SettingsView {
             language::text(cx, "settings.appearance.layout.choice_expanded"),
             language::text(cx, "settings.appearance.layout.choice_icon_rail"),
         ];
+        let tabs_title = language::text(cx, "settings.appearance.layout.tabs");
+        let tabs_hint: SharedString =
+            language::text(cx, "settings.appearance.layout.tabs_hint").into();
+        let columns = Grid::PAIR.columns(self.preview_fit());
 
         section_described(
             IconName::PanelLeft,
@@ -503,50 +530,101 @@ impl SettingsView {
             cx,
             "settings.appearance.layout.window_section",
         ))))
-        .child(setting(
-            language::text(cx, "settings.appearance.layout.tabs"),
-            Some(language::text(cx, "settings.appearance.layout.tabs_hint").into()),
-            ui::segmented(
-                "layout-tabs",
-                &tabs,
-                Some(tab_index),
-                cx.listener(|this, index: &usize, _, cx| {
-                    this.edit_presentation(
-                        |p| {
-                            let p = p.current_mut();
-                            let layout = if *index == 0 {
-                                TabLayout::Horizontal
-                            } else {
-                                TabLayout::Vertical
-                            };
-                            if p.tab_layout != layout {
-                                p.tab_layout = layout;
-                                p.workspace_visible = layout == TabLayout::Vertical;
+        .child(match columns {
+            Some(columns) => stacked(
+                tabs_title,
+                Some(tabs_hint),
+                self.choice_grid(
+                    Group::Tabs,
+                    columns,
+                    TAB_LAYOUTS
+                        .into_iter()
+                        .zip(tabs)
+                        .map(|(layout, label)| {
+                            let mut preview = profile.clone();
+                            choose_tabs(&mut preview, layout);
+                            Choice {
+                                label: label.into(),
+                                thumb: layout_preview(&preview, CHOICE_PREVIEW, cx)
+                                    .into_any_element(),
                             }
-                            p.tabs_visible = true;
-                            p.tabs_sidebar_hidden = false;
-                        },
-                        cx,
-                    );
-                }),
+                        })
+                        .collect(),
+                    tab_index,
+                    |index, this, cx| {
+                        this.edit_presentation(
+                            |p| choose_tabs(p.current_mut(), TAB_LAYOUTS[index]),
+                            cx,
+                        );
+                    },
+                    cx,
+                ),
             ),
-        ))
-        .when(profile.vertical_tabs(), |d| {
-            d.child(control(
-                language::text(cx, "settings.appearance.layout.navigator_style"),
-                false,
+            None => setting(
+                tabs_title,
+                Some(tabs_hint),
                 ui::segmented(
-                    "layout-navigator-style",
-                    &navigator,
-                    Some(usize::from(profile.navigation_compact())),
+                    "layout-tabs",
+                    &tabs,
+                    Some(tab_index),
                     cx.listener(|this, index: &usize, _, cx| {
                         this.edit_presentation(
-                            |p| p.current_mut().workspace_visible = *index == 0,
+                            |p| choose_tabs(p.current_mut(), TAB_LAYOUTS[*index]),
                             cx,
                         );
                     }),
                 ),
-            ))
+            ),
+        })
+        .when(profile.vertical_tabs(), |d| {
+            let title = language::text(cx, "settings.appearance.layout.navigator_style");
+            let selected = usize::from(profile.navigation_compact());
+            d.child(match columns {
+                Some(columns) => stacked(
+                    title,
+                    None,
+                    self.choice_grid(
+                        Group::Navigator,
+                        columns,
+                        navigator
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, label)| {
+                                let mut preview = profile.clone();
+                                preview.workspace_visible = index == 0;
+                                Choice {
+                                    label: label.into(),
+                                    thumb: layout_preview(&preview, CHOICE_PREVIEW, cx)
+                                        .into_any_element(),
+                                }
+                            })
+                            .collect(),
+                        selected,
+                        |index, this, cx| {
+                            this.edit_presentation(
+                                |p| p.current_mut().workspace_visible = index == 0,
+                                cx,
+                            );
+                        },
+                        cx,
+                    ),
+                ),
+                None => control(
+                    title,
+                    false,
+                    ui::segmented(
+                        "layout-navigator-style",
+                        &navigator,
+                        Some(selected),
+                        cx.listener(|this, index: &usize, _, cx| {
+                            this.edit_presentation(
+                                |p| p.current_mut().workspace_visible = *index == 0,
+                                cx,
+                            );
+                        }),
+                    ),
+                ),
+            })
         })
         .child(visibility_row(
             "layout-right-panel",
@@ -723,5 +801,35 @@ impl SettingsView {
                 )
             })
             .child(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::choose_tabs;
+    use crate::features::workspaces::{LayoutPreset, LayoutProfile, TabLayout};
+
+    #[test]
+    fn choosing_tabs_resets_the_navigator_only_when_the_orientation_changes() {
+        let mut profile = LayoutProfile::preset(LayoutPreset::Expanded);
+        profile.tab_layout = TabLayout::Vertical;
+        profile.workspace_visible = false; // the icon rail
+        profile.tabs_visible = false;
+        profile.tabs_sidebar_hidden = true;
+
+        choose_tabs(&mut profile, TabLayout::Vertical);
+        assert!(
+            !profile.workspace_visible,
+            "same orientation keeps the rail"
+        );
+        assert!(profile.tabs_visible && !profile.tabs_sidebar_hidden);
+
+        choose_tabs(&mut profile, TabLayout::Horizontal);
+        assert_eq!(profile.tab_layout, TabLayout::Horizontal);
+        assert!(!profile.workspace_visible);
+
+        choose_tabs(&mut profile, TabLayout::Vertical);
+        assert_eq!(profile.tab_layout, TabLayout::Vertical);
+        assert!(profile.workspace_visible, "vertical starts expanded");
     }
 }

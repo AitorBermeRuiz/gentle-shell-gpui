@@ -262,6 +262,8 @@ The composer comes in five input styles, in **Configuration → Appearance → C
 
 Beside it, **Conversation width** keeps the conversation and the composer in a centered **Reading** column (the default) or lets them take the **Full** pane, less a small margin: opening a side panel narrows them and closing it gives the room back; the text size stays the same. Saved as `chatWidth`.
 
+On **Configuration → Appearance → Workspace** these choices, the task list's looks below and the window's **Tabs** and **Navigator style** are drawn as small miniatures in the active theme, so you compare them without leaving Configuration: each input style as a composer at the foot of a conversation, each width and each task list in a miniature agent pane with the composer you use, tabs and navigator as a miniature window like the layout presets. The chosen one is raised and checked; a click applies another, and so does Enter or Space after the arrows move the focus through them (the focused tile shows a petal outline). The line under a group describes the option under the pointer or the focus, with **Click or Enter to apply** until it's chosen. The setting written is the same as before. In a narrower Configuration the grids first show fewer per row (5 → 3 input styles, 4 → 2 task lists), then turn back into the plain segmented controls, with a note to widen Configuration; widening brings the miniatures back, and nothing saved changes.
+
 <details>
 <summary><kbd>More</kbd> <strong>Slash commands, context and effort</strong></summary>
 

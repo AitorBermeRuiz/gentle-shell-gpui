@@ -1,0 +1,576 @@
+//! The miniatures Configuration › Appearance › Workspace draws on each
+//! choice: an agent pane (conversation, composer, task list) at a few px per
+//! em, in the active theme's tokens. Schematic on purpose: text is drawn as
+//! lines, so nothing here needs translating.
+
+use gentle_core::input_style::InputStyle;
+use gentle_core::todo_view::TodoStyle;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::shared::ui;
+
+/// The miniature's em, in px at 100 %: every length below is a multiple of
+/// it, so a miniature is the same drawing at any size.
+#[derive(Clone, Copy)]
+struct Em(f32);
+
+impl Em {
+    fn r(self, n: f32) -> Rems {
+        rems(self.0 * n / 16.)
+    }
+}
+
+/// What a pane miniature shows.
+#[derive(Clone, Copy)]
+pub(super) struct Look {
+    pub input: InputStyle,
+    pub todo: Option<TodoStyle>,
+    /// The conversation as a centered reading column.
+    pub reading: bool,
+}
+
+/// An input style's miniature: the end of a conversation over its composer.
+pub(super) fn input(style: InputStyle) -> Div {
+    pane(
+        Look {
+            input: style,
+            todo: None,
+            reading: false,
+        },
+        Em(7.),
+        rems(5.6),
+    )
+}
+
+/// A conversation width's miniature, with the composer in use.
+pub(super) fn width(input: InputStyle, reading: bool) -> Div {
+    pane(
+        Look {
+            input,
+            todo: None,
+            reading,
+        },
+        Em(6.),
+        rems(5.4),
+    )
+}
+
+/// A task list's miniature, in the composer and width in use.
+pub(super) fn task_list(input: InputStyle, todo: TodoStyle, reading: bool) -> Div {
+    pane(
+        Look {
+            input,
+            todo: Some(todo),
+            reading,
+        },
+        Em(6.),
+        rems(7.4),
+    )
+}
+
+/// A line standing for text: `width` ems long.
+fn bar(em: Em, width: f32, color: Hsla) -> Div {
+    div()
+        .flex_none()
+        .w(em.r(width))
+        .h(em.r(0.42))
+        .rounded_full()
+        .bg(color)
+}
+
+/// A line standing for text across a share of its row.
+fn text_line(em: Em, share: f32, color: Hsla) -> Div {
+    div()
+        .w(relative(share))
+        .h(em.r(0.42))
+        .rounded_full()
+        .bg(color)
+}
+
+fn ink() -> Hsla {
+    ui::fg().opacity(0.55)
+}
+
+fn quiet() -> Hsla {
+    ui::muted().opacity(0.55)
+}
+
+fn icon(em: Em, name: IconName, color: Hsla) -> Icon {
+    Icon::new(name).size(em.r(1.1)).text_color(color)
+}
+
+/// The task list's progress ring.
+fn ring(em: Em) -> impl IntoElement {
+    ui::progress_ring(0.4, ui::accent(), false, em.r(1.))
+}
+
+fn pane(look: Look, em: Em, height: Rems) -> Div {
+    let todo = look.todo;
+    let conversation = conversation(em, todo == Some(TodoStyle::Card))
+        .size_full()
+        .when(look.reading, |d| d.max_w(em.r(27.)));
+    h_flex()
+        .relative()
+        .w_full()
+        .h(height)
+        .items_stretch()
+        .overflow_hidden()
+        .rounded_lg()
+        .bg(ui::panel())
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .when(todo == Some(TodoStyle::Line), |d| d.child(line(em)))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .items_center()
+                        .child(conversation),
+                )
+                .child(dock(look, em)),
+        )
+        .when(todo == Some(TodoStyle::Panel), |d| d.child(panel(em)))
+        .when(todo == Some(TodoStyle::Island), |d| d.child(island(em)))
+        .when(todo == Some(TodoStyle::Corner), |d| d.child(corner(em)))
+}
+
+/// A question, a tool step, a code block and the answer, bottom-aligned
+/// like the real conversation.
+fn conversation(em: Em, task_card: bool) -> Div {
+    v_flex()
+        .justify_end()
+        .gap(em.r(0.55))
+        .px(em.r(1.))
+        .pt(em.r(1.))
+        .pb(em.r(0.6))
+        .overflow_hidden()
+        .child(
+            h_flex().w_full().justify_end().child(
+                v_flex()
+                    .w(relative(0.62))
+                    .gap(em.r(0.35))
+                    .px(em.r(0.7))
+                    .py(em.r(0.55))
+                    .rounded(em.r(0.7))
+                    .bg(ui::raised())
+                    .child(text_line(em, 1., ink()))
+                    .child(text_line(em, 0.6, ink())),
+            ),
+        )
+        .child(
+            h_flex()
+                .gap(em.r(0.4))
+                .child(icon(em, IconName::Check, ui::success()))
+                .child(bar(em, 9., quiet())),
+        )
+        .child(
+            v_flex()
+                .gap(em.r(0.4))
+                .px(em.r(0.7))
+                .py(em.r(0.55))
+                .rounded(em.r(0.5))
+                .bg(ui::well())
+                .child(
+                    h_flex()
+                        .gap(em.r(0.4))
+                        .child(bar(em, 1.6, ui::accent().opacity(0.8)))
+                        .child(bar(em, 5., ink())),
+                )
+                .child(
+                    h_flex()
+                        .pl(em.r(1.6))
+                        .gap(em.r(0.4))
+                        .child(bar(em, 1.6, ui::accent().opacity(0.8)))
+                        .child(bar(em, 6., ui::info().opacity(0.7))),
+                )
+                .child(bar(em, 0.6, ink())),
+        )
+        .child(
+            v_flex()
+                .gap(em.r(0.35))
+                .child(text_line(em, 0.92, ink()))
+                .child(text_line(em, 0.55, ink())),
+        )
+        .when(task_card, |d| d.child(task_card_view(em)))
+}
+
+/// The composer at the pane's foot, with what a task list puts there.
+fn dock(look: Look, em: Em) -> Div {
+    let flush = matches!(look.input, InputStyle::Bar | InputStyle::Prompt);
+    let todo = look.todo;
+    let mut inner = v_flex()
+        .relative()
+        .w_full()
+        .when(look.reading && !flush, |d| d.max_w(em.r(27.)))
+        .when(!flush, |d| d.px(em.r(1.)).pb(em.r(0.8)));
+    if todo == Some(TodoStyle::Board) {
+        inner = inner.child(div().when(flush, |d| d.px(em.r(1.))).child(board(em)));
+    }
+    inner = inner.child(composer(look.input, em, todo == Some(TodoStyle::Chip)));
+    if todo == Some(TodoStyle::Drawer) {
+        inner = inner.child(drawer(em));
+    }
+    h_flex().w_full().justify_center().child(inner)
+}
+
+fn send(em: Em) -> Div {
+    div()
+        .flex_none()
+        .size(em.r(1.9))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(ui::accent())
+        .child(icon(em, IconName::ArrowUp, ui::popover_bg()))
+}
+
+fn round(em: Em, name: IconName, filled: bool) -> Div {
+    div()
+        .flex_none()
+        .size(em.r(1.75))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .when(filled, |d| d.bg(ui::well()))
+        .child(icon(em, name, ui::muted()))
+}
+
+/// A model or effort chip: a short line on a pill (bare in Bar).
+fn chip(em: Em, width: f32, filled: bool) -> Div {
+    h_flex()
+        .flex_none()
+        .px(em.r(0.5))
+        .py(em.r(0.3))
+        .rounded_full()
+        .when(filled, |d| d.bg(ui::well()))
+        .child(bar(em, width, quiet()))
+}
+
+/// The task list's chip beside the model: its ring and count.
+fn task_chip(em: Em) -> Div {
+    h_flex()
+        .flex_none()
+        .gap(em.r(0.3))
+        .px(em.r(0.5))
+        .py(em.r(0.2))
+        .rounded_full()
+        .bg(ui::well())
+        .child(ring(em))
+        .child(bar(em, 1.2, quiet()))
+}
+
+fn composer(style: InputStyle, em: Em, task: bool) -> Div {
+    let row = || {
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .gap(em.r(0.4))
+            .mt(em.r(0.55))
+            .overflow_hidden()
+    };
+    match style {
+        InputStyle::Card => v_flex()
+            .w_full()
+            .child(
+                v_flex()
+                    .w_full()
+                    .px(em.r(0.8))
+                    .pt(em.r(0.7))
+                    .pb(em.r(0.6))
+                    .rounded(em.r(0.85))
+                    .bg(ui::surface())
+                    .border_1()
+                    .border_color(ui::border())
+                    .child(text_line(em, 0.7, ink()))
+                    .child(
+                        row()
+                            .child(round(em, IconName::Plus, false))
+                            .child(chip(em, 2.4, true))
+                            .child(chip(em, 1.2, true))
+                            .when(task, |d| d.child(task_chip(em)))
+                            .child(div().flex_1())
+                            .child(send(em)),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(em.r(0.45))
+                    .pl(em.r(0.3))
+                    .child(bar(em, 8., quiet())),
+            ),
+        InputStyle::Bar => v_flex()
+            .w_full()
+            .px(em.r(1.))
+            .pt(em.r(0.7))
+            .pb(em.r(0.55))
+            .border_t_1()
+            .border_color(ui::border())
+            .child(text_line(em, 0.7, ink()))
+            .child(
+                row()
+                    .child(round(em, IconName::Plus, false))
+                    .child(chip(em, 2.4, false))
+                    .child(chip(em, 1.2, false))
+                    .when(task, |d| d.child(task_chip(em)))
+                    .child(chip(em, 3., false))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(em.r(0.45))
+                            .py(em.r(0.1))
+                            .rounded(em.r(0.3))
+                            .bg(ui::well())
+                            .font_family(ui::mono())
+                            .text_size(em.r(0.8))
+                            .text_color(ui::muted())
+                            .child("↵"),
+                    ),
+            ),
+        InputStyle::Prompt => v_flex()
+            .w_full()
+            .child(
+                h_flex()
+                    .mx(em.r(1.))
+                    .mb(em.r(0.55))
+                    .gap(em.r(0.45))
+                    .px(em.r(0.7))
+                    .py(em.r(0.5))
+                    .rounded(em.r(0.45))
+                    .border_1()
+                    .border_color(ui::border())
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(ui::mono())
+                            .text_size(em.r(0.95))
+                            .text_color(ui::accent())
+                            .child("❯"),
+                    )
+                    .child(div().flex_1().min_w_0().child(text_line(em, 0.8, ink()))),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(em.r(1.2))
+                    .px(em.r(1.4))
+                    .py(em.r(0.45))
+                    .overflow_hidden()
+                    .bg(ui::well())
+                    .child(bar(em, 5., quiet()))
+                    .child(bar(em, 1.8, quiet()))
+                    .child(bar(em, 3.6, quiet()))
+                    .when(task, |d| d.child(bar(em, 2., ui::accent().opacity(0.7))))
+                    .child(div().flex_1())
+                    .child(bar(em, 2., quiet())),
+            ),
+        InputStyle::Pill => h_flex()
+            .w_full()
+            .gap(em.r(0.5))
+            .pl(em.r(0.4))
+            .pr(em.r(0.35))
+            .py(em.r(0.3))
+            .rounded_full()
+            .bg(ui::surface())
+            .border_1()
+            .border_color(ui::border())
+            .child(round(em, IconName::Plus, false))
+            .child(div().flex_1().min_w_0().child(text_line(em, 0.85, ink())))
+            .when(task, |d| d.child(task_chip(em)))
+            .child(send(em)),
+        InputStyle::Soft => v_flex()
+            .w_full()
+            .px(em.r(0.9))
+            .pt(em.r(0.8))
+            .pb(em.r(0.6))
+            .rounded(em.r(1.25))
+            .bg(ui::surface())
+            .child(text_line(em, 0.7, ink()))
+            .child(
+                row()
+                    .child(round(em, IconName::Plus, true))
+                    .child(round(em, IconName::Cpu, true))
+                    .when(task, |d| d.child(task_chip(em)))
+                    .child(div().flex_1())
+                    .child(send(em)),
+            ),
+    }
+}
+
+/// One task: its dot and a line, done (struck in `success`), current
+/// (`accent`) or waiting.
+fn task(em: Em, index: usize) -> Div {
+    const WIDTHS: [f32; 5] = [6., 7.5, 7., 4.5, 5.];
+    let (dot, fill, text) = match index {
+        0 | 1 => (ui::success(), Some(ui::success()), quiet()),
+        2 => (
+            ui::accent(),
+            Some(ui::accent().opacity(0.5)),
+            ui::fg().opacity(0.8),
+        ),
+        _ => (ui::muted(), None, ink()),
+    };
+    h_flex()
+        .gap(em.r(0.45))
+        .overflow_hidden()
+        .child(
+            div()
+                .flex_none()
+                .size(em.r(0.8))
+                .rounded_full()
+                .border_1()
+                .border_color(dot)
+                .when_some(fill, |d, fill| d.bg(fill)),
+        )
+        .child(bar(em, WIDTHS[index % WIDTHS.len()], text))
+}
+
+fn tasks(em: Em, count: usize) -> impl Iterator<Item = Div> {
+    (0..count).map(move |index| task(em, index))
+}
+
+fn header(em: Em) -> Div {
+    h_flex()
+        .gap(em.r(0.4))
+        .pb(em.r(0.15))
+        .child(ring(em))
+        .child(bar(em, 3., ink()))
+}
+
+/// A floating card's look: `surface` on a hairline.
+fn floating(em: Em, radius: f32) -> Div {
+    div()
+        .bg(ui::surface())
+        .border_1()
+        .border_color(ui::border())
+        .rounded(em.r(radius))
+}
+
+fn island(em: Em) -> Div {
+    h_flex()
+        .absolute()
+        .top(em.r(0.6))
+        .left_0()
+        .right_0()
+        .justify_center()
+        .child(
+            floating(em, 99.)
+                .flex()
+                .items_center()
+                .gap(em.r(0.45))
+                .px(em.r(0.8))
+                .py(em.r(0.3))
+                .child(ring(em))
+                .child(bar(em, 8., ink())),
+        )
+}
+
+fn line(em: Em) -> Div {
+    v_flex()
+        .w_full()
+        .flex_none()
+        .child(
+            div()
+                .w_full()
+                .h(em.r(0.25))
+                .bg(ui::well())
+                .child(div().w(relative(0.4)).h_full().bg(ui::accent())),
+        )
+        .child(
+            h_flex()
+                .gap(em.r(0.45))
+                .px(em.r(1.25))
+                .py(em.r(0.45))
+                .child(ring(em))
+                .child(bar(em, 8., ink()))
+                .child(bar(em, 1.4, quiet())),
+        )
+}
+
+fn corner(em: Em) -> Div {
+    floating(em, 0.6)
+        .absolute()
+        .top(em.r(0.6))
+        .right(em.r(0.6))
+        .flex()
+        .items_center()
+        .gap(em.r(0.35))
+        .px(em.r(0.55))
+        .py(em.r(0.3))
+        .child(ring(em))
+        .child(bar(em, 1.4, quiet()))
+}
+
+fn task_card_view(em: Em) -> Div {
+    floating(em, 0.7)
+        .flex()
+        .flex_col()
+        .gap(em.r(0.3))
+        .px(em.r(0.75))
+        .py(em.r(0.55))
+        .child(header(em))
+        .children(tasks(em, 5))
+}
+
+fn board(em: Em) -> Div {
+    floating(em, 0.7)
+        .flex()
+        .gap(em.r(1.))
+        .mb(em.r(0.55))
+        .px(em.r(0.75))
+        .py(em.r(0.55))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(em.r(0.3))
+                .child(header(em))
+                .children(tasks(em, 4)),
+        )
+        .child(
+            v_flex().flex_1().min_w_0().gap(em.r(0.35)).children(
+                (0..3).flat_map(move |_| [bar(em, 2.5, ui::faint()), bar(em, 4.5, quiet())]),
+            ),
+        )
+}
+
+fn drawer(em: Em) -> Div {
+    floating(em, 99.)
+        .absolute()
+        .right(em.r(1.7))
+        .top(em.r(-1.))
+        .size(em.r(2.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(ring(em))
+}
+
+fn panel(em: Em) -> Div {
+    v_flex()
+        .w(em.r(11.5))
+        .flex_none()
+        .h_full()
+        .gap(em.r(0.35))
+        .px(em.r(0.75))
+        .py(em.r(0.9))
+        .overflow_hidden()
+        .bg(ui::well())
+        .child(header(em))
+        .children(tasks(em, 5))
+        .children((0..2).flat_map(move |_| {
+            [
+                div().pt(em.r(0.4)).child(bar(em, 2.5, ui::faint())),
+                bar(em, 5., quiet()),
+            ]
+        }))
+}
