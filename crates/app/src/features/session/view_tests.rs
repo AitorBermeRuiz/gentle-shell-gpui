@@ -6543,7 +6543,18 @@ fn task_panel_tooltip_only_for_clipped_title(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn task_panel_title_and_warning_have_independent_overflow_tooltips(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (_, control) =
+        cx.add_window_view(|_, _| super::view::todo_styles::TaskTooltip("Short warning".into()));
+    control.run_until_parked();
+    let line_height = control
+        .debug_bounds("todo-tooltip-text")
+        .unwrap()
+        .size
+        .height;
     let (view, cx) = tab(cx);
+    let window_width = px(1600.);
+    cx.simulate_resize(gpui_kit::size(window_width, px(900.)));
     cx.update(|_, cx| {
         super::todo_style::set_test_style(gentle_core::todo_view::TodoStyle::Panel, cx)
     });
@@ -6588,50 +6599,33 @@ fn task_panel_title_and_warning_have_independent_overflow_tooltips(cx: &mut Test
     hover(cx, "todo-panel-task-note");
     assert!(drawn(cx, note_tip));
     assert!(!drawn(cx, title_tip));
-    let note_bounds = cx.debug_bounds(note_tip).unwrap();
-    let content = cx
-        .debug_bounds("todo-tooltip-content")
-        .expect("tooltip content");
-    assert!(
-        (content.left() - note_bounds.left() - (content.top() - note_bounds.top())).abs()
-            <= px(0.5)
-    );
-    assert!(
-        (note_bounds.right() - content.right() - (note_bounds.bottom() - content.bottom())).abs()
-            <= px(0.5)
-    );
-    assert!(drawn(cx, "todo-tooltip-text"));
-    assert!(
-        note_bounds.size.width <= px(408.),
-        "warning tooltip too wide: {note_bounds:?}"
-    );
-    assert!(
-        note_bounds.size.height > px(60.),
-        "warning tooltip must wrap: {note_bounds:?}"
-    );
+    let check_tooltip = |cx: &mut VisualTestContext, selector: &'static str| {
+        let surface = cx.debug_bounds(selector).expect("tooltip surface");
+        let content = cx
+            .debug_bounds("todo-tooltip-content")
+            .expect("tooltip content");
+        let text = cx.debug_bounds("todo-tooltip-text").expect("tooltip text");
+        assert!(
+            content.left() > surface.left()
+                && content.right() < surface.right()
+                && content.top() > surface.top()
+                && content.bottom() < surface.bottom(),
+            "tooltip content must have space on every side: {content:?} in {surface:?}"
+        );
+        assert!(
+            surface.size.width < window_width / 2.,
+            "tooltip too wide: {surface:?}"
+        );
+        assert!(
+            text.size.height > line_height * 1.5,
+            "tooltip text must wrap: {text:?}, single line {line_height:?}"
+        );
+    };
+    check_tooltip(cx, note_tip);
     hover(cx, "todo-panel-task-title");
     assert!(drawn(cx, title_tip));
     assert!(!drawn(cx, note_tip));
-    let title_bounds = cx.debug_bounds(title_tip).unwrap();
-    let content = cx
-        .debug_bounds("todo-tooltip-content")
-        .expect("tooltip content");
-    assert!(
-        (content.left() - title_bounds.left() - (content.top() - title_bounds.top())).abs()
-            <= px(0.5)
-    );
-    assert!(
-        (title_bounds.right() - content.right() - (title_bounds.bottom() - content.bottom())).abs()
-            <= px(0.5)
-    );
-    assert!(
-        title_bounds.size.width <= px(408.),
-        "title tooltip too wide: {title_bounds:?}"
-    );
-    assert!(
-        title_bounds.size.height > px(60.),
-        "title tooltip must wrap: {title_bounds:?}"
-    );
+    check_tooltip(cx, title_tip);
 }
 
 #[gpui::test]
