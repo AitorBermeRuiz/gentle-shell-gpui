@@ -4,8 +4,7 @@
 //! one line per second to `<data dir>/diagnostics/diagnostics-<UTC>.jsonl`:
 //! the app's own CPU and memory, the counters of
 //! [`crate::shared::diagnostics`] (frames by source line, renders, poll
-//! wakeups, the backdrop scene's JavaScript and paint per frame), every
-//! tab's backend with all the processes under it
+//! wakeups), every tab's backend with all the processes under it
 //! (subagents, jobs, tools), and how long each tab's backend took to start
 //! (its [`StartupClock`], and the login PATH read). Nothing leaves the
 //! machine; `--diagnostics-report [FILE]` ranks a recording.
@@ -242,7 +241,6 @@ pub fn stop_recording(cx: &mut App) {
 fn snapshot(seconds: f64, cx: &mut App) -> (AppSample, Vec<(u64, TabResources)>) {
     let [frames, renders, ticks] =
         crate::shared::diagnostics::take().map(|counts| model::rates(&counts, seconds));
-    let (scene_js_ms, backdrop_paint_ms) = crate::shared::diagnostics::take_timings();
     let theme = cx
         .try_global::<crate::shared::themes::Themes>()
         .map(|themes| themes.active_theme().name.clone())
@@ -260,8 +258,6 @@ fn snapshot(seconds: f64, cx: &mut App) -> (AppSample, Vec<(u64, TabResources)>)
         frames,
         renders,
         ticks,
-        scene_js_ms,
-        backdrop_paint_ms,
         login_path: pi_rpc::path_probe().map(|probe| LoginPath {
             at_ms: crate::shared::diagnostics::since_launch(probe.started),
             took_ms: probe.took.as_millis() as u64,

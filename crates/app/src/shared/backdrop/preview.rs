@@ -379,12 +379,11 @@ fn data_image(image: &gpui_kit::Image, x: f32, y: f32, w: f32, h: f32) -> Option
 
 /// An effect patch as an SVG `<image>` at (x, y, w, h).
 fn patch_image(patch: &Patch, x: f32, y: f32, w: f32, h: f32) -> Option<String> {
-    let mut rgba = patch.bgra().to_vec();
+    let mut rgba = patch.bgra.as_ref().clone();
     for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
-    let (width, height) = patch.size();
-    png_image(width, height, rgba, x, y, w, h)
+    png_image(patch.width, patch.height, rgba, x, y, w, h)
 }
 
 /// RGBA pixels as an SVG `<image>` at (x, y, w, h).

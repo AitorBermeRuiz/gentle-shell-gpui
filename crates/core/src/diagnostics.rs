@@ -78,16 +78,6 @@ pub struct AppSample {
     /// recordings older than it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_path: Option<LoginPath>,
-    /// Mean milliseconds of a scene's JavaScript per frame this second, on
-    /// the scene's thread; absent without a scene frame (and in recordings
-    /// older than it).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scene_js_ms: Option<f64>,
-    /// Mean milliseconds the main thread spent painting the backdrop's
-    /// scene frame (its shapes and effect patches) per paint this second;
-    /// absent without one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub backdrop_paint_ms: Option<f64>,
 }
 
 /// One read of the login PATH (the login shell; the registry on Windows),
@@ -390,8 +380,6 @@ pub fn report(recording: &str) -> String {
     let mut tabs: BTreeMap<u64, TabStats> = BTreeMap::new();
     let mut others: BTreeMap<String, (Stat, Stat)> = BTreeMap::new();
     let mut themes: BTreeMap<String, Stat> = BTreeMap::new();
-    // Per theme: a scene's JavaScript and the window's paint, ms per frame.
-    let mut scenes: BTreeMap<String, (Stat, Stat)> = BTreeMap::new();
     let mut header = None;
     // Keyed by start time, the latest sample of each (the most steps).
     let mut login_paths: BTreeMap<u64, LoginPath> = BTreeMap::new();
@@ -405,17 +393,10 @@ pub fn report(recording: &str) -> String {
             skipped += 1;
             continue;
         };
-        let theme = format!("{} ({})", sample.app.theme, sample.app.motion);
-        if sample.app.scene_js_ms.is_some() || sample.app.backdrop_paint_ms.is_some() {
-            let (js, paint) = scenes.entry(theme.clone()).or_default();
-            if let Some(ms) = sample.app.scene_js_ms {
-                js.add(ms);
-            }
-            if let Some(ms) = sample.app.backdrop_paint_ms {
-                paint.add(ms);
-            }
-        }
-        themes.entry(theme).or_default().add(sample.app.cpu.into());
+        themes
+            .entry(format!("{} ({})", sample.app.theme, sample.app.motion))
+            .or_default()
+            .add(sample.app.cpu.into());
         samples += 1;
         first = first.min(sample.t);
         last = last.max(sample.t);
@@ -510,24 +491,6 @@ pub fn report(recording: &str) -> String {
             stat.peak,
             stat.seen * 100 / samples
         ));
-    }
-    line(String::new());
-    line("Backdrop scene by theme (ms per frame: JavaScript, main-thread paint)".into());
-    if scenes.is_empty() {
-        line("  none".into());
-    }
-    let ms = |stat: &Stat| {
-        if stat.seen == 0 {
-            "-".to_string()
-        } else {
-            format!("{:.2} avg {:.2} peak", stat.average(stat.seen), stat.peak)
-        }
-    };
-    let mut ranked: Vec<_> = scenes.iter().collect();
-    let cost = |(js, paint): &(Stat, Stat)| js.average(js.seen) + paint.average(paint.seen);
-    ranked.sort_by(|a, b| cost(b.1).total_cmp(&cost(a.1)));
-    for (theme, (js, paint)) in ranked {
-        line(format!("  JS {}   paint {}   {theme}", ms(js), ms(paint)));
     }
     for (title, series, unit) in [
         ("Frames requested (per second)", &frames, "/s"),
@@ -924,43 +887,6 @@ mod tests {
             report.contains("\nBackend startup (ms; \"at\" counts from launch, steps from the tab's start)\n  not recorded\n"),
             "{report}"
         );
-    }
-
-    #[test]
-    fn report_ranks_backdrop_scene_costs_by_theme() {
-        let sample = |t: u64, theme: &str, js: Option<f64>, paint: Option<f64>| Sample {
-            t,
-            app: AppSample {
-                theme: theme.into(),
-                motion: "Smooth".into(),
-                scene_js_ms: js,
-                backdrop_paint_ms: paint,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let recording = [
-            sample(1_000, "Petals", Some(0.5), Some(0.25)),
-            sample(2_000, "Aurora", Some(1.), Some(0.5)),
-            sample(3_000, "Aurora", Some(2.), None),
-            // A second without scene frames counts in neither average.
-            sample(4_000, "Aurora", None, None),
-        ]
-        .map(|s| serde_json::to_string(&s).unwrap())
-        .join("\n");
-        let ranked = report(&recording);
-        let aurora = ranked
-            .find("  JS 1.50 avg 2.00 peak   paint 0.50 avg 0.50 peak   Aurora (Smooth)\n")
-            .expect(&ranked);
-        let petals = ranked
-            .find("  JS 0.50 avg 0.50 peak   paint 0.25 avg 0.25 peak   Petals (Smooth)\n")
-            .expect(&ranked);
-        assert!(aurora < petals, "costliest first:\n{ranked}");
-        // A recording from before these timings says so, and still parses.
-        let old = report(
-            r#"{"t":1000,"app":{"cpu":1.0,"rss_mb":1.0,"windows":1,"theme":"Aurora","motion":"Calm","frames":{},"renders":{},"ticks":{}},"tabs":[],"others":[]}"#,
-        );
-        assert!(old.contains("main-thread paint)\n  none\n"), "{old}");
     }
 
     fn crash(message: &str) -> Crash<'_> {

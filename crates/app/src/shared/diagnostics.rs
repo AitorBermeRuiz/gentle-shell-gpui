@@ -1,13 +1,11 @@
 //! The counters behind the resource diagnostics
 //! ([`crate::features::diagnostics`]): frames asked for and poll wakeups by
-//! source line, renders by view, the time the backdrop's scene takes (its
-//! JavaScript per frame, the window's paint of it), and the launch the
-//! startup steps count from. Off (the default), every hook is one relaxed
-//! load of a flag.
+//! source line, renders by view, and the launch the startup steps count
+//! from. Off (the default), every hook is one relaxed load of a flag.
 
 use std::collections::BTreeMap;
 use std::panic::Location;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
@@ -46,76 +44,8 @@ pub fn enabled() -> bool {
 pub fn set_enabled(on: bool) {
     if on {
         take();
-        take_timings();
     }
     ENABLED.store(on, Ordering::Relaxed);
-}
-
-/// Time spent on one kind of work since the last [`take_timings`], and how
-/// many frames it was spent on.
-struct Timing {
-    nanos: AtomicU64,
-    frames: AtomicU64,
-}
-
-impl Timing {
-    const fn new() -> Self {
-        Self {
-            nanos: AtomicU64::new(0),
-            frames: AtomicU64::new(0),
-        }
-    }
-
-    fn add(&self, started: Option<Instant>, frames: u64) {
-        if let Some(started) = started.filter(|_| enabled()) {
-            let nanos = started.elapsed().as_nanos() as u64;
-            self.nanos.fetch_add(nanos, Ordering::Relaxed);
-            self.frames.fetch_add(frames, Ordering::Relaxed);
-        }
-    }
-
-    /// Milliseconds per frame since the last call, to a hundredth, and
-    /// reset; `None` without a frame.
-    fn take(&self) -> Option<f64> {
-        let nanos = self.nanos.swap(0, Ordering::Relaxed);
-        let frames = self.frames.swap(0, Ordering::Relaxed);
-        (frames > 0).then(|| (nanos as f64 / frames as f64 / 1e4).round() / 100.)
-    }
-}
-
-static SCENE_JS: Timing = Timing::new();
-static BACKDROP_PAINT: Timing = Timing::new();
-
-/// The start of a timed piece of work while recording, for [`scene_js`],
-/// [`backdrop_paint`] and [`backdrop_patches`]; `None` (no clock read)
-/// otherwise.
-pub fn clock() -> Option<Instant> {
-    enabled().then(Instant::now)
-}
-
-/// Count one frame of a scene's JavaScript, on the scene's thread, started
-/// at `started`.
-pub fn scene_js(started: Option<Instant>) {
-    SCENE_JS.add(started, 1);
-}
-
-/// Count one paint of a scene's frame (its shapes) on the main thread,
-/// started at `started`.
-pub fn backdrop_paint(started: Option<Instant>) {
-    BACKDROP_PAINT.add(started, 1);
-}
-
-/// Add the paint of a frame's effect patches, started at `started`, to the
-/// paint of that frame ([`backdrop_paint`] counts it).
-pub fn backdrop_patches(started: Option<Instant>) {
-    BACKDROP_PAINT.add(started, 0);
-}
-
-/// The mean milliseconds per frame since the last call of a scene's
-/// JavaScript and of the main thread's paint of the backdrop's frame, and
-/// reset.
-pub fn take_timings() -> (Option<f64>, Option<f64>) {
-    (SCENE_JS.take(), BACKDROP_PAINT.take())
 }
 
 type Site = (&'static str, u32);

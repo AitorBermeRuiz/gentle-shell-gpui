@@ -262,10 +262,10 @@ struct Blurred {
 pub enum Motion {
     /// Up to 60 fps, in step with the display.
     Fluid,
-    /// Up to 24 fps, the default: on battery it eases to Calm ([`motion_now`]).
-    #[default]
+    /// Up to 24 fps.
     Smooth,
-    /// Up to 12 fps: about half the work of Smooth.
+    /// Up to 12 fps: about half the work of Smooth, and the default.
+    #[default]
     Calm,
     /// One still frame: no work while it shows.
     Still,
@@ -1261,9 +1261,9 @@ fn soften(picture: image::RgbaImage, blur: f32) -> image::RgbaImage {
 /// theme has no scene of its own.
 static STILL: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("SCENES.still = {};"));
 
-/// Paint `frame`'s effect patches over the picture drawn at `picture`. The
-/// scene's thread made them images; the previous frame's are dropped from
-/// GPUI's atlas once a new frame's show, so a moving effect doesn't fill it.
+/// Paint `frame`'s effect patches over the picture drawn at `picture`. Each
+/// frame's patches become images once; the previous frame's are dropped
+/// from GPUI's atlas, so a moving effect doesn't fill it.
 fn paint_patches(
     frame: &Arc<scene::Frame>,
     picture: Bounds<Pixels>,
@@ -1272,36 +1272,51 @@ fn paint_patches(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let clock = crate::shared::diagnostics::clock();
-    // Every patch is a new image, so the first one's id tells frames apart.
-    let key = frame.patches.first().map(|patch| patch.image.id.0);
-    let held = slot.read(cx).patches.as_ref().map(|(at, _)| *at);
-    if held != key {
-        let stale = slot.update(cx, |slot, _| {
-            let images = frame.patches.iter().map(|p| p.image.clone()).collect();
-            match key {
-                Some(key) => slot.patches.replace((key, images)),
-                None => slot.patches.take(),
-            }
-        });
-        for old in stale.into_iter().flat_map(|(_, old)| old) {
-            let _ = window.drop_image(old);
+    if frame.patches.is_empty() {
+        return;
+    }
+    let key = Arc::as_ptr(frame) as usize;
+    let (images, stale) = slot.update(cx, |slot, _| {
+        if let Some((at, images)) = &slot.patches
+            && *at == key
+        {
+            return (images.clone(), Vec::new());
         }
+        let images: Vec<Arc<RenderImage>> = frame
+            .patches
+            .iter()
+            .filter_map(|patch| {
+                let buffer = image::RgbaImage::from_raw(
+                    patch.width,
+                    patch.height,
+                    patch.bgra.as_ref().clone(),
+                )?;
+                Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+            })
+            .collect();
+        let stale = slot
+            .patches
+            .replace((key, images.clone()))
+            .map(|(_, old)| old)
+            .unwrap_or_default();
+        (images, stale)
+    });
+    for old in stale {
+        let _ = window.drop_image(old);
     }
     let (x, y) = (f32::from(picture.origin.x), f32::from(picture.origin.y));
     let (w, h) = (
         f32::from(picture.size.width),
         f32::from(picture.size.height),
     );
-    for patch in &frame.patches {
+    for (patch, image) in frame.patches.iter().zip(images) {
         let [u0, v0, u1, v1] = patch.rect;
         let at = Bounds::new(
             point(px(x + u0 * w), px(y + v0 * h)),
             gpui_kit::size(px((u1 - u0) * w), px((v1 - v0) * h)),
         );
-        let _ = window.paint_image(clip, at, Corners::default(), patch.image.clone(), 0, false);
+        let _ = window.paint_image(clip, at, Corners::default(), image, 0, false);
     }
-    crate::shared::diagnostics::backdrop_patches(clock);
 }
 
 /// The frame of an animated image (a GIF) to show now, by the wall clock,
@@ -1544,177 +1559,21 @@ fn glow_picture(rgb: u32, alpha: f64) -> Option<RenderImage> {
     Some(RenderImage::new(vec![image::Frame::new(buffer)]))
 }
 
-/// The x, y pairs of a path command's `count` points from `start`, or none
-/// when the command points outside `points`.
-fn command_points(points: &[f64], start: f64, count: f64) -> &[[f64; 2]] {
-    let pairs = points.as_chunks::<2>().0;
-    let (start, count) = (start as usize, count as usize);
-    pairs.get(start..start.saturating_add(count)).unwrap_or(&[])
-}
-
 /// The subpaths of a path command's `count` points from `start` (`kit.js`:
 /// each run of x, y pairs ends with a NaN pair, `1` when it closes), or
 /// nothing when the command points outside `points`.
 fn subpaths(points: &[f64], start: f64, count: f64) -> impl Iterator<Item = (&[[f64; 2]], bool)> {
-    command_points(points, start, count)
-        .split_inclusive(|p| p[0].is_nan())
+    let pairs = points.as_chunks::<2>().0;
+    let (start, count) = (start as usize, count as usize);
+    let run = pairs.get(start..start.saturating_add(count)).unwrap_or(&[]);
+    run.split_inclusive(|p| p[0].is_nan())
         .map(|run| match run.split_last() {
             Some((last, body)) if last[0].is_nan() => (body, last[1] != 0.),
             _ => (run, false),
         })
 }
 
-/// What a path command's tessellation depends on (not its color): the
-/// command, its stroke width (0 fills), where the frame is drawn and a hash
-/// of its points.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct PathKey {
-    op: u32,
-    width: u32,
-    origin: (u32, u32),
-    points: u64,
-    len: usize,
-}
-
-/// FxHash's step: a few cycles a number, where tessellating costs far more.
-fn fx(hash: u64, value: u64) -> u64 {
-    (hash.rotate_left(5) ^ value).wrapping_mul(0x517c_c1b7_2722_0a95)
-}
-
-impl PathKey {
-    fn new(op: u32, width: f32, origin: Point<Pixels>, points: &[[f64; 2]]) -> Self {
-        Self {
-            op,
-            width: width.to_bits(),
-            origin: (f32::from(origin.x).to_bits(), f32::from(origin.y).to_bits()),
-            points: points
-                .as_flattened()
-                .iter()
-                .fold(0, |hash, v| fx(hash, v.to_bits())),
-            len: points.len(),
-        }
-    }
-}
-
-/// Hashes a [`PathKey`] for the cache's map with [`fx`]: its points are
-/// hashed already, and the default hasher would cost about as much as a
-/// lookup saves for a scene whose shapes all move.
-#[derive(Default)]
-struct PathKeyHasher(u64);
-
-impl std::hash::Hasher for PathKeyHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for byte in bytes {
-            self.0 = fx(self.0, u64::from(*byte));
-        }
-    }
-
-    fn write_u32(&mut self, n: u32) {
-        self.0 = fx(self.0, n.into());
-    }
-
-    fn write_u64(&mut self, n: u64) {
-        self.0 = fx(self.0, n);
-    }
-
-    fn write_usize(&mut self, n: usize) {
-        self.0 = fx(self.0, n as u64);
-    }
-}
-
-/// The most path geometries a window keeps: guards a scene that draws a
-/// great many shapes, which then tessellates the rest each frame.
-const MAX_PATHS: usize = 4096;
-
-/// A window whose scene hasn't painted for this long loses its paths (it
-/// closed, or its scene stopped).
-const PATHS_IDLE: Duration = Duration::from_secs(30);
-
-/// The paths a window's scene painted in its last frame, built (tessellated)
-/// once: a shape that holds still is cloned frame after frame instead.
-struct PathCache {
-    /// Each geometry, with the paint that last drew it, and its path once
-    /// two paints in a row (or one, twice) drew it: a shape that moves every
-    /// frame is never copied into the cache.
-    paths:
-        HashMap<PathKey, (u64, Option<Path<Pixels>>), std::hash::BuildHasherDefault<PathKeyHasher>>,
-    /// Paints of the window's frame so far.
-    paint: u64,
-    painted: Instant,
-}
-
-impl PathCache {
-    fn new() -> Self {
-        Self {
-            paths: HashMap::default(),
-            paint: 0,
-            painted: Instant::now(),
-        }
-    }
-
-    /// The path of `key`: kept from the last paint, or built by `build`.
-    fn path(
-        &mut self,
-        key: PathKey,
-        build: impl FnOnce() -> Option<Path<Pixels>>,
-    ) -> Option<Path<Pixels>> {
-        let paint = self.paint;
-        let full = self.paths.len() >= MAX_PATHS;
-        match self.paths.entry(key) {
-            std::collections::hash_map::Entry::Occupied(mut seen) => {
-                let (used, kept) = seen.get_mut();
-                *used = paint;
-                if let Some(path) = kept {
-                    return Some(path.clone());
-                }
-                let path = build()?;
-                *kept = Some(path.clone());
-                Some(path)
-            }
-            std::collections::hash_map::Entry::Vacant(new) => {
-                if !full {
-                    new.insert((paint, None));
-                }
-                build()
-            }
-        }
-    }
-
-    /// Forget the geometries this paint didn't draw and start the next.
-    fn finish(&mut self) {
-        let paint = self.paint;
-        self.paths.retain(|_, (used, _)| *used == paint);
-        self.paint += 1;
-        self.painted = Instant::now();
-    }
-}
-
-thread_local! {
-    /// Each window's [`PathCache`].
-    static PATH_CACHE: std::cell::RefCell<HashMap<WindowId, PathCache>> = Default::default();
-}
-
-/// A line along an axis as the quad it strokes (butt ends, like the path
-/// it replaces), or `None` for a slanted or empty line.
-fn axis_line(x1: f64, y1: f64, x2: f64, y2: f64, width: f32) -> Option<[f32; 4]> {
-    let (x1, y1, x2, y2) = (x1 as f32, y1 as f32, x2 as f32, y2 as f32);
-    let half = width / 2.;
-    if y1 == y2 && x1 != x2 {
-        Some([x1.min(x2), y1 - half, (x2 - x1).abs(), width])
-    } else if x1 == x2 && y1 != y2 {
-        Some([x1 - half, y1.min(y2), width, (y2 - y1).abs()])
-    } else {
-        None
-    }
-}
-
-/// Paint a scene's frame (`kit.js` documents the commands). Paths keep
-/// their tessellation from the window's last paint while their geometry
-/// holds ([`PathCache`]).
+/// Paint a scene's frame (`kit.js` documents the commands).
 fn paint_frame(
     commands: &[f64],
     points: &[f64],
@@ -1722,7 +1581,6 @@ fn paint_frame(
     window: &mut Window,
     _: &mut App,
 ) {
-    let clock = crate::shared::diagnostics::clock();
     let family = ui::mono();
     GLYPH_FAMILY.with(|current| {
         if *current.borrow() != family {
@@ -1730,10 +1588,6 @@ fn paint_frame(
             *current.borrow_mut() = family.clone();
         }
     });
-    let id = window.window_handle().window_id();
-    let mut paths = PATH_CACHE
-        .with_borrow_mut(|caches| caches.remove(&id))
-        .unwrap_or_else(PathCache::new);
     let (ox, oy) = (f32::from(origin.x), f32::from(origin.y));
     let at = |x: f64, y: f64| point(px(ox + x as f32), px(oy + y as f32));
     for c in commands.as_chunks::<STRIDE>().0 {
@@ -1803,21 +1657,10 @@ fn paint_frame(
             }
             // line: x1, y1, x2, y2, width, color, alpha
             6 => {
-                let width = (c[5] as f32).max(0.5);
-                if let Some([x, y, w, h]) = axis_line(c[1], c[2], c[3], c[4], width) {
-                    let bounds = Bounds::new(point(px(ox + x), px(oy + y)), size(px(w), px(h)));
-                    window.paint_quad(fill(bounds, color(c[6], c[7])));
-                    continue;
-                }
-                let ends = [[c[1], c[2]], [c[3], c[4]]];
-                let key = PathKey::new(6, width, origin, &ends);
-                let path = paths.path(key, || {
-                    let mut path = PathBuilder::stroke(px(width));
-                    path.move_to(at(c[1], c[2]));
-                    path.line_to(at(c[3], c[4]));
-                    path.build().ok()
-                });
-                if let Some(path) = path {
+                let mut path = PathBuilder::stroke(px((c[5] as f32).max(0.5)));
+                path.move_to(at(c[1], c[2]));
+                path.line_to(at(c[3], c[4]));
+                if let Ok(path) = path.build() {
                     window.paint_path(path, color(c[6], c[7]));
                 }
             }
@@ -1829,34 +1672,25 @@ fn paint_frame(
                 if !gradient && c[5] < 0.005 {
                     continue;
                 }
-                let key = PathKey::new(
-                    c[0] as u32,
-                    width,
-                    origin,
-                    command_points(points, c[1], c[2]),
-                );
-                let path = paths.path(key, || {
-                    let mut path = if width > 0. {
-                        PathBuilder::stroke(px(width))
-                    } else {
-                        PathBuilder::fill()
-                    };
-                    for (run, closed) in subpaths(points, c[1], c[2]) {
-                        let [first, rest @ ..] = run else { continue };
-                        if rest.is_empty() {
-                            continue;
-                        }
-                        path.move_to(at(first[0], first[1]));
-                        for p in rest {
-                            path.line_to(at(p[0], p[1]));
-                        }
-                        if closed || width == 0. {
-                            path.close();
-                        }
+                let mut path = if width > 0. {
+                    PathBuilder::stroke(px(width))
+                } else {
+                    PathBuilder::fill()
+                };
+                for (run, closed) in subpaths(points, c[1], c[2]) {
+                    let [first, rest @ ..] = run else { continue };
+                    if rest.is_empty() {
+                        continue;
                     }
-                    path.build().ok()
-                });
-                let Some(path) = path else { continue };
+                    path.move_to(at(first[0], first[1]));
+                    for p in rest {
+                        path.line_to(at(p[0], p[1]));
+                    }
+                    if closed || width == 0. {
+                        path.close();
+                    }
+                }
+                let Ok(path) = path.build() else { continue };
                 if gradient {
                     window.paint_path(
                         path,
@@ -1873,83 +1707,14 @@ fn paint_frame(
             _ => {}
         }
     }
-    paths.finish();
-    PATH_CACHE.with_borrow_mut(|caches| {
-        caches.retain(|_, cache| cache.painted.elapsed() < PATHS_IDLE);
-        caches.insert(id, paths);
-    });
-    crate::shared::diagnostics::backdrop_paint(clock);
 }
 
 #[cfg(test)]
 mod tests {
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
     use super::{
-        Motion, PathCache, PathKey, Power, UNFOCUSED_KEY, axis_line, eased, lets_move,
-        read_animate_unfocused, scene_moves,
+        Motion, Power, UNFOCUSED_KEY, eased, lets_move, read_animate_unfocused, scene_moves,
     };
-    use gpui_kit::{PathBuilder, point, px};
-
-    #[test]
-    fn smooth_is_the_default_and_slows_to_calm_on_battery() {
-        assert_eq!(Motion::default(), Motion::Smooth);
-        assert_eq!(eased(Motion::default(), Power::Plugged), Motion::Smooth);
-        assert_eq!(eased(Motion::default(), Power::Battery), Motion::Calm);
-        assert_eq!(eased(Motion::default(), Power::Saving), Motion::Still);
-    }
-
-    #[test]
-    fn a_path_is_tessellated_again_only_when_its_geometry_changes() {
-        let origin = point(px(0.), px(0.));
-        let square = [[0., 0.], [10., 0.], [10., 10.], [0., 10.]];
-        let moved = [[1., 0.], [11., 0.], [11., 10.], [1., 10.]];
-        let mut cache = PathCache::new();
-        let builds = std::cell::Cell::new(0);
-        let paint = |cache: &mut PathCache, points: &[[f64; 2]]| {
-            let key = PathKey::new(7, 0., origin, points);
-            let path = cache.path(key, || {
-                builds.set(builds.get() + 1);
-                let mut path = PathBuilder::fill();
-                path.move_to(point(px(points[0][0] as f32), px(points[0][1] as f32)));
-                for p in &points[1..] {
-                    path.line_to(point(px(p[0] as f32), px(p[1] as f32)));
-                }
-                path.close();
-                path.build().ok()
-            });
-            assert!(path.is_some_and(|p| !p.vertices.is_empty()));
-            cache.finish();
-            builds.get()
-        };
-        // Built the first two paints (a shape that moves each frame is
-        // never copied into the cache), then reused while it holds still.
-        assert_eq!(paint(&mut cache, &square), 1);
-        assert_eq!(paint(&mut cache, &square), 2);
-        assert_eq!(paint(&mut cache, &square), 2);
-        assert_eq!(paint(&mut cache, &square), 2);
-        // Moved, it is built again; the old geometry leaves with that paint.
-        assert_eq!(paint(&mut cache, &moved), 3);
-        assert_eq!(cache.paths.len(), 1);
-        assert_eq!(paint(&mut cache, &square), 4);
-        // Another stroke width or place is another geometry.
-        let at = point(px(5.), px(0.));
-        assert_ne!(
-            PathKey::new(7, 0., origin, &square),
-            PathKey::new(7, 2., origin, &square)
-        );
-        assert_ne!(
-            PathKey::new(7, 0., origin, &square),
-            PathKey::new(7, 0., at, &square)
-        );
-    }
-
-    #[test]
-    fn a_line_along_an_axis_is_the_quad_its_stroke_covers() {
-        assert_eq!(axis_line(30., 5., 10., 5., 2.), Some([10., 4., 20., 2.]));
-        assert_eq!(axis_line(4., 0., 4., 8., 1.), Some([3.5, 0., 1., 8.]));
-        assert_eq!(axis_line(0., 0., 3., 4., 1.), None);
-        assert_eq!(axis_line(2., 2., 2., 2., 1.), None);
-    }
 
     #[test]
     fn a_window_behind_rests_motion_unless_the_person_keeps_it() {
