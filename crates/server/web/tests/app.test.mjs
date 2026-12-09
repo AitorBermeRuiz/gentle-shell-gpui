@@ -776,6 +776,121 @@ test('phone bot history shows each assignment’s state at a glance and opens an
   assert.ok(calls.every(([path, method]) => method !== 'POST' && !path.startsWith(runPath)), 'listing reads only the history');
 });
 
+// The Bots tab: every connected machine's bots with their latest assignment.
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+const assignment = (botId, n) => ({ id: `00000000000000c${n}`, botId, submissionId: `w${n}`, text: `Work ${n}`, state: 'queued' });
+function openOverview(t, fetch) {
+  fakeDom();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', (path, request) => {
+    calls.push([path, request?.method]);
+    return fetch(path, request);
+  });
+  t.after(() => { delete globalThis.document; delete globalThis.Node; });
+  const root = new FakeElement('div');
+  return { root, calls, view: app.botsOverview(root, botCatalog) };
+}
+const overviewRows = (root) => byTag(root, 'A').filter((a) => a.className === 'opt').map((a) => [a.getAttribute('href'), [
+  ...all(a).find((n) => n.className === 'ol').childNodes.map((n) => n.textContent),
+  all(a).find((n) => n.className === 'chip').textContent,
+]]);
+
+test('a Bots tab right after Inbox lists every connected machine’s bots with their latest state, only reading', async (t) => {
+  fakeDom();
+  t.after(() => { delete globalThis.document; delete globalThis.Node; });
+  const tabs = app.sectionLinks(botCatalog);
+  assert.deepEqual(tabs.map((a) => a.getAttribute('href')), ['#/all-bots', '#/machines', '#/stats', '#/settings']);
+  assert.equal(tabs[0].getAttribute('aria-label'), 'Bots');
+  assert.equal(tabs[0].className, 'iconbtn');
+
+  const { root, view, calls } = openOverview(t, async (path) => {
+    const url = new URL(path, 'https://phone.invalid/');
+    const { machine, botId } = Object.fromEntries(url.searchParams);
+    if (url.pathname === '/api/bots') {
+      if (machine === 'legacy') return answer({ error: 'private bots are not available on this connection' }, 501);
+      return answer({ machine, bots: machine === 'one' ? [{ id: thisBot, name: 'Notes' }] : [{ id: thatBot, name: 'Daily' }] });
+    }
+    assert.equal(url.pathname, '/api/bot-assignments');
+    if (botId === thisBot) return answer({ machine, botId, assignments: [assignment(botId, 1), assignment(botId, 2)], runs: {
+      '00000000000000c1': { state: 'queued', sessionId: null, sessionAvailable: false },
+      '00000000000000c2': { state: 'delivered', sessionId: '0000000000000010', sessionAvailable: true, activity: 'working' },
+    } });
+    return answer({ machine, botId, assignments: [] });
+  });
+  view.machines(null);
+  assert.match(root.textContent, /Loading bots…/);
+  view.machines(machinesForBots);
+  await settle();
+  assert.deepEqual(overviewRows(root), [
+    [`#/bots/one/${thisBot}`, ['Notes', 'One', 'Working']],
+    [`#/bots/ssh%3A%2F%2Ftwo/${thatBot}`, ['Daily', 'Two', 'No assignments yet.']],
+  ]);
+  assert.deepEqual(byTag(root, 'H2').map((h2) => h2.textContent), ['One', 'Two']);
+  assert.ok(calls.every(([path, method]) => method === undefined && !/run|daily/.test(path)), 'the tab only reads lists');
+  const before = calls.length;
+  view.machines(machinesForBots);
+  await settle();
+  assert.equal(calls.length, before, 'the same machines are not read again on every machines event');
+});
+
+test('a Bots tab row opens that bot’s screen with its machine and bot already chosen', async (t) => {
+  const href = `#/bots/ssh%3A%2F%2Ftwo/${thatBot}`;
+  assert.deepEqual(routeParts(href), ['bots', 'ssh://two', thatBot]);
+  const { root, selects: [machine, bot] } = (() => {
+    fakeDom();
+    t.mock.method(globalThis, 'fetch', async (path) => {
+      const url = new URL(path, 'https://phone.invalid/');
+      const { machine: id, botId } = Object.fromEntries(url.searchParams);
+      if (url.pathname === '/api/bots') return answer({ machine: id, bots: [{ id: thisBot, name: 'Notes' }, { id: thatBot, name: 'Daily' }] });
+      return answer({ machine: id, botId, assignments: [{ ...assignment(botId, 3), text: `History of ${id}` }] });
+    });
+    t.after(() => { delete globalThis.document; delete globalThis.Node; });
+    const root = new FakeElement('div');
+    const view = app.botsScreen(root, botCatalog, { machine: 'ssh://two', bot: thatBot });
+    view.machines(machinesForBots);
+    return { root, selects: byTag(root, 'SELECT') };
+  })();
+  await settle();
+  assert.equal(machine.value, 'ssh://two');
+  assert.equal(bot.value, thatBot);
+  assert.match(root.textContent, /History of ssh:\/\/two/);
+  assert.ok(byTag(root, 'FORM')[0].hidden === false, 'the new assignment form is shown');
+  await pickOption(machine, 'one');
+  assert.equal(bot.value, '', 'choosing another machine drops the preselection');
+});
+
+test('the Bots tab skips machines without private bots or out of reach, and says so when none has bots', async (t) => {
+  const { root, view, calls } = openOverview(t, async (path) => {
+    const url = new URL(path, 'https://phone.invalid/');
+    const machine = url.searchParams.get('machine');
+    if (machine === 'legacy') return answer({ error: 'private bots are not available on this connection' }, 501);
+    return answer({ machine, bots: [] });
+  });
+  view.machines(machinesForBots);
+  await settle();
+  assert.deepEqual(calls.map(([path]) => new URL(path, 'https://phone.invalid/').searchParams.get('machine')), ['one', 'ssh://two', 'legacy']);
+  assert.deepEqual(overviewRows(root), []);
+  assert.doesNotMatch(root.textContent, /Legacy|Off|not available|Couldn’t/);
+  assert.match(root.textContent, /No private bots yet/);
+  assert.match(root.textContent, /New bot/);
+});
+
+test('leaving the Bots tab ignores late replies and asks nothing more', async (t) => {
+  let late;
+  const { root, view, calls } = openOverview(t, (path) => {
+    assert.match(path, /^api\/bots\?/);
+    return new Promise((resolve) => { late = resolve; });
+  });
+  view.machines([machinesForBots[0]]);
+  assert.match(root.textContent, /Loading bots…/);
+  view.leave();
+  late(answer({ machine: 'one', bots: [{ id: thisBot, name: 'Notes' }] }));
+  await settle();
+  assert.equal(calls.length, 1, 'no history is read after leaving');
+  assert.doesNotMatch(root.textContent, /Notes/);
+  assert.match(root.textContent, /Loading bots…/);
+});
+
 const dailyPath = 'api/bot-daily';
 
 test('phone daily work shows, sets and turns off only the selected bot’s rule, ignoring late answers', async (t) => {

@@ -2066,6 +2066,8 @@
   "phone.bots.daily_unavailable": "Daily work is not available on this connection.",
   "phone.bots.daily_refused": "The server refused the change.",
   "phone.bots.daily_failed": "Couldn’t confirm daily work. Open it again to check.",
+  "phone.bots.overview_empty": "No private bots yet",
+  "phone.bots.overview_create": "Create one in Gentle Shell on a computer: choose New bot under a machine’s Bots.",
   "workspace.machines.section": "Machines",
   "workspace.machines.add": "Add a machine",
   "workspace.machines.new_session": "New session on this machine",

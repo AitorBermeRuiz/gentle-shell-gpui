@@ -349,8 +349,11 @@ function route() {
   const parts = routeParts(location.hash);
   if (parts[0] === 's' && parts.length === 3) view = conversation(parts[1], parts[2]);
   else if (parts[0] === 'machines') view = machinesScreen();
-  else if (parts[0] === 'bots' && botTexts) {
-    view = botsScreen(screen, botTexts);
+  else if (parts[0] === 'all-bots' && botTexts) {
+    view = botsOverview(screen, botTexts);
+    view.machines(state.machines);
+  } else if (parts[0] === 'bots' && botTexts) {
+    view = botsScreen(screen, botTexts, parts.length === 3 ? { machine: parts[1], bot: parts[2] } : null);
     view.machines(state.machines);
   } else if (parts[0] === 'settings') view = settingsScreen();
   else if (parts[0] === 'stats') view = statsScreen();
@@ -416,11 +419,7 @@ function inbox() {
   screen.replaceChildren(
     h('header', { class: 'topbar' },
       h('h1', { tabindex: '-1' }, 'Inbox'),
-      h('nav', { 'aria-label': 'Sections' },
-        inboxLink,
-        h('a', { class: 'iconbtn', href: '#/machines', 'aria-label': 'Machines and new session' }, icon('server')),
-        h('a', { class: 'iconbtn', href: '#/stats', 'aria-label': 'Stats and usage' }, icon('chart')),
-        h('a', { class: 'iconbtn', href: '#/settings', 'aria-label': 'Settings' }, icon('gear')))),
+      h('nav', { 'aria-label': 'Sections' }, inboxLink, sectionLinks(botTexts))),
     h('main', { 'aria-label': 'Sessions by state' }, notices, list),
   );
 
@@ -482,6 +481,16 @@ function inbox() {
   draw();
   const stopTick = every(30000, draw);
   return { machines: draw, leave: stopTick };
+}
+
+// The top bar's sections after Inbox; Bots needs the catalog's text.
+export function sectionLinks(texts) {
+  return [
+    texts && h('a', { class: 'iconbtn', href: '#/all-bots', 'aria-label': texts['bots.title'] }, icon('agents')),
+    h('a', { class: 'iconbtn', href: '#/machines', 'aria-label': 'Machines and new session' }, icon('server')),
+    h('a', { class: 'iconbtn', href: '#/stats', 'aria-label': 'Stats and usage' }, icon('chart')),
+    h('a', { class: 'iconbtn', href: '#/settings', 'aria-label': 'Settings' }, icon('gear')),
+  ].filter(Boolean);
 }
 
 function card({ machine, session }) {
@@ -2219,6 +2228,9 @@ const runLabel = (run) => run.state !== 'delivered'
   ? { queued: 'queued', notDelivered: 'not_delivered', unconfirmed: 'unconfirmed' }[run.state]
   : !run.sessionAvailable ? 'session_unavailable'
     : ['working', 'waiting', 'idle'].includes(run.activity) ? run.activity : 'delivered';
+// That label as a history row shows it; the catalog can be older than the script.
+const assignmentLabel = (texts, run) => (validRun(run) && texts[`bots.status.${runLabel(run)}`]) ||
+  texts['phone.bots.assignment_recorded'] || texts['phone.bots.queued'];
 
 function botReplyPanel(root, target, t, field) {
   const scope = JSON.stringify([target.machine, target.botId, target.assignmentId]);
@@ -2461,7 +2473,84 @@ function botDailyPanel(root, target, t, field) {
   return { load, close() { active = false; root.replaceChildren(); } };
 }
 
-export function botsScreen(root, texts) {
+// The Bots tab: each connected machine's bots and what their latest
+// assignment is doing. It only reads; a row opens that bot's screen.
+export function botsOverview(root, texts) {
+  const t = (name) => texts[`phone.bots.${name}`];
+  const asked = new Map(); // connected machine id -> {bots: null while reading, failed}
+  let machines = null;
+  let left = false;
+  const body = h('div', { class: 'scroll' });
+  root.replaceChildren(navbar(texts['bots.title']), h('main', {}, body));
+
+  async function read(machine) {
+    const entry = { bots: null, failed: false };
+    asked.set(machine.id, entry);
+    const id = encodeURIComponent(machine.id);
+    const current = () => !left && asked.get(machine.id) === entry;
+    try {
+      const data = await request(`api/bots?machine=${id}`);
+      if (!current()) return;
+      if (data?.machine !== machine.id || !Array.isArray(data.bots) ||
+          !data.bots.every((bot) => typeof bot?.id === 'string' && typeof bot.name === 'string')) throw new Error();
+      entry.bots = await Promise.all(data.bots.map(async (bot) => {
+        try {
+          const list = await request(`api/bot-assignments?machine=${id}&botId=${encodeURIComponent(bot.id)}`);
+          if (list?.machine !== machine.id || list.botId !== bot.id || !Array.isArray(list.assignments) ||
+              !list.assignments.every((item) => queuedFor(item, bot.id))) throw new Error();
+          const last = list.assignments.at(-1);
+          return { ...bot, label: last ? assignmentLabel(texts, list.runs?.[last.id]) : t('history_empty') };
+        } catch {
+          return { ...bot, label: t('history_failed') };
+        }
+      }));
+    } catch (error) {
+      // Without private bots (501) or gone (404), a machine is left out.
+      entry.bots = [];
+      entry.failed = error.status !== 501 && error.status !== 404;
+    }
+    if (current()) draw();
+  }
+
+  function draw() {
+    if (!machines) {
+      refill(body, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), texts['bots.loading']));
+      return;
+    }
+    const groups = machines.flatMap((machine) => {
+      const entry = asked.get(machine.id);
+      if (!entry?.failed && !entry?.bots?.length) return [];
+      return [h('h2', { class: 'label eyebrow' }, machine.name), entry.failed
+        ? h('p', { class: 'hint' }, texts['bots.list_failed'])
+        : h('ul', { class: 'opts' }, entry.bots.map((bot) => h('li', {}, h('a', {
+          class: 'opt', href: `#/bots/${encodeURIComponent(machine.id)}/${encodeURIComponent(bot.id)}`, 'data-key': key(machine.id, bot.id),
+        }, h('span', { class: 'oi' }, icon('agents')), h('span', { class: 'ol' }, h('b', {}, bot.name), h('span', {}, machine.name)),
+        h('span', { class: 'chip' }, bot.label)))))];
+    });
+    if ([...asked.values()].some((entry) => !entry.bots)) {
+      groups.push(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), texts['bots.loading']));
+    } else if (!groups.length) {
+      groups.push(h('div', { class: 'empty' }, h('h2', {}, t('overview_empty')), h('p', {}, t('overview_create'))));
+    }
+    refill(body, groups);
+  }
+
+  return {
+    machines(list) {
+      machines = list;
+      const connected = (list || []).filter((machine) => machine.status === 'connected');
+      for (const id of asked.keys()) if (!connected.some((machine) => machine.id === id)) asked.delete(id);
+      for (const machine of connected) if (!asked.has(machine.id)) read(machine);
+      draw();
+    },
+    leave() {
+      left = true;
+    },
+  };
+}
+
+// `wanted` {machine, bot}: the bot a Bots tab row opens, chosen once listed.
+export function botsScreen(root, texts, wanted = null) {
   const t = (name) => texts[`phone.bots.${name}`];
   const option = (value, label) => h('option', { value }, label);
   const field = (label, input) => h('label', { class: 'field' }, h('span', { class: 'flabel' }, label), input);
@@ -2477,8 +2566,14 @@ export function botsScreen(root, texts) {
   let closeRun;
   let closeDaily;
 
-  const machine = h('select', { onchange: () => loadBots(machine.value) });
-  const bot = h('select', { onchange: openBot });
+  const machine = h('select', { onchange: () => {
+    wanted = null;
+    return loadBots(machine.value);
+  } });
+  const bot = h('select', { onchange: () => {
+    wanted = null;
+    return openBot();
+  } });
   const catalog = h('p', { class: 'hint', role: 'status' });
   const listAgain = h('button', { type: 'button', class: 'btn sec small', onclick: () => loadBots(currentMachine) }, texts['bots.reload']);
   const text = h('textarea', { rows: 4, required: true, maxlength: 8192, oninput: drawControls });
@@ -2555,6 +2650,11 @@ export function botsScreen(root, texts) {
       append(bot, data.bots.map((entry) => option(entry.id, entry.name)));
       bot.disabled = !data.bots.length;
       catalog.textContent = data.bots.length ? '' : texts['bots.empty'];
+      if (wanted?.machine === id && data.bots.some((entry) => entry.id === wanted.bot)) {
+        bot.value = wanted.bot;
+        wanted = null;
+        return openBot();
+      }
     } catch (error) {
       if (left || seq !== load) return;
       catalog.textContent = readError(error, texts['bots.list_failed']);
@@ -2607,7 +2707,7 @@ export function botsScreen(root, texts) {
         const label = validRun(run) && texts[`bots.status.${runLabel(run)}`];
         const why = label ? [run.reason, !run.sessionAvailable && run.unavailableReason].filter((text) => typeof text === 'string') : [];
         const card = h('li', { class: 'kb-card' },
-          h('div', {}, h('span', { class: 'chip' }, label || t('assignment_recorded') || t('queued'))), h('p', { class: 'bot-work' }, item.text),
+          h('div', {}, h('span', { class: 'chip' }, assignmentLabel(texts, run))), h('p', { class: 'bot-work' }, item.text),
           why.map((text) => h('p', { class: 'hint' }, text)),
           label && run.sessionAvailable && h('a', { class: 'btn sec small', href: sessionHref(machineId, run.sessionId) }, t('run_open_session')));
         // The script can be newer than the catalog in a cached shell.
@@ -2718,6 +2818,10 @@ export function botsScreen(root, texts) {
         machine.value = selectedMachine() ? currentMachine : '';
       }
       machine.disabled = !machines.length;
+      if (wanted && !currentMachine && machines.some((item) => item.id === wanted.machine)) {
+        machine.value = wanted.machine;
+        return loadBots(wanted.machine);
+      }
       if (currentMachine && (machine.value !== currentMachine || reachable !== (selectedMachine()?.status === 'connected'))) {
         if (machine.value !== currentMachine) {
           loadBots('');
