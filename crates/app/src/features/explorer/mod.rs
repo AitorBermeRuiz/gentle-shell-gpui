@@ -26,7 +26,7 @@ use gpui_kit::*;
 
 use gentle_core::backend::Backend;
 use gentle_core::explorer::{
-    Entry, distro_crumbs, typed_parent, typed_path, typed_remote_path, visible,
+    Entry, distro_crumbs, local_crumbs, typed_parent, typed_path, typed_remote_path, visible,
 };
 
 use crate::shared::ui;
@@ -612,17 +612,10 @@ impl ExplorerView {
                     .into_iter()
                     .map(|crumb| (crumb.label, PathBuf::from(crumb.path)))
                     .collect(),
-                None => {
-                    let mut path = PathBuf::new();
-                    self.dir
-                        .components()
-                        .map(|component| {
-                            path.push(component);
-                            let label = component.as_os_str().to_string_lossy().into_owned();
-                            (label, path.clone())
-                        })
-                        .collect()
-                }
+                None => local_crumbs(&self.dir)
+                    .into_iter()
+                    .map(|crumb| (crumb.label, PathBuf::from(crumb.path)))
+                    .collect(),
             };
         let full = SharedString::from(self.display_path(&self.dir).display().to_string());
         let current = crumbs.pop().map(|(label, path)| {
