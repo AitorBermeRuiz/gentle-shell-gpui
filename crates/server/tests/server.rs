@@ -131,6 +131,255 @@ fn next(connection: &Connection, kind: &str) -> Value {
     }
 }
 
+fn bot_request(connection: &Connection, message: &Value) -> Value {
+    connection.send(message).unwrap();
+    plain::first_message(connection, Duration::from_secs(10)).unwrap()
+}
+
+fn bot_create(scratch: &Scratch, id: &str) -> Value {
+    relay::bot_create(
+        id,
+        &relay::BotSpec {
+            name: "Notes".into(),
+            instructions: " Summarize notes.\nKeep the links. ".into(),
+            cwd: scratch.project().join("project").to_str().unwrap().into(),
+        },
+    )
+}
+
+fn bot_list(connection: &Connection) -> Value {
+    let reply = bot_request(connection, &relay::bot_list("list"));
+    assert!(
+        matches!(
+            relay::parse_bot_reply(&reply, "list"),
+            Some(Ok(relay::BotReply::List(_)))
+        ),
+        "{reply}"
+    );
+    reply
+}
+
+fn created_bot(reply: &Value, request: &Value) -> Value {
+    let Some(Ok(relay::BotReply::Created(bot))) =
+        relay::parse_bot_reply(reply, request["id"].as_str().unwrap())
+    else {
+        panic!("{reply}");
+    };
+    let id = bot.id;
+    assert_eq!(id.len(), 16);
+    assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let mut definition = request["bot"].clone();
+    definition["id"] = json!(id);
+    definition["cwd"] = json!(dunce::canonicalize(definition["cwd"].as_str().unwrap()).unwrap());
+    assert_eq!(
+        *reply,
+        json!({"type": "bot_created", "id": request["id"], "bot": definition})
+    );
+    definition
+}
+
+#[test]
+fn private_bots_keep_concurrent_creates_on_their_machine_across_restart() {
+    let scratch = Scratch::new("bots-restart");
+    let (first, hello) = scratch.client_greeted();
+    assert_eq!(
+        bot_list(&first),
+        json!({"type": "bots", "id": "list", "bots": []})
+    );
+    assert!(relay::supports_bot_definitions(&hello));
+    let clients: Vec<_> = (0..8).map(|_| scratch.client()).collect();
+    let ready = std::sync::Barrier::new(clients.len());
+    let mut created = std::thread::scope(|scope| {
+        let replies: Vec<_> = clients
+            .iter()
+            .enumerate()
+            .map(|(i, client)| {
+                let request = bot_create(&scratch, &format!("create-{i}"));
+                let ready = &ready;
+                scope.spawn(move || {
+                    ready.wait();
+                    created_bot(&bot_request(client, &request), &request)
+                })
+            })
+            .collect();
+        replies
+            .into_iter()
+            .map(|reply| reply.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let before = bot_list(&first);
+    let mut listed = before["bots"].as_array().unwrap().clone();
+    created.sort_by_key(|bot| bot["id"].as_str().unwrap().to_string());
+    listed.sort_by_key(|bot| bot["id"].as_str().unwrap().to_string());
+    assert_eq!(listed, created);
+    assert!(listed.windows(2).all(|pair| pair[0]["id"] != pair[1]["id"]));
+
+    let stopped = scratch.command("stop").output().unwrap();
+    assert_eq!(stopped.status.code(), Some(0));
+    assert_eq!(stopped.stdout, b"stopped\n");
+    assert!(stopped.stderr.is_empty(), "{:?}", stopped.stderr);
+    drop((clients, first));
+
+    let (restarted, hello_again) = scratch.client_greeted();
+    assert_ne!(hello_again["instance"], hello["instance"]);
+    assert_eq!(bot_list(&restarted), before);
+    assert_eq!(
+        bot_request(&restarted, &json!({"type": "list"})),
+        json!({"type": "sessions", "sessions": []})
+    );
+    assert!(
+        !scratch
+            .project()
+            .join("project/conversation.jsonl")
+            .exists()
+    );
+}
+
+#[test]
+fn private_bots_reject_invalid_requests_without_changing_the_list() {
+    let scratch = Scratch::new("bots-invalid");
+    let connection = scratch.client();
+    let valid = bot_create(&scratch, "valid");
+    let definition = created_bot(&bot_request(&connection, &valid), &valid);
+    let before = json!({"type": "bots", "id": "list", "bots": [definition]});
+    let name_error = "name must be nonblank text of up to 128 bytes without control characters";
+    let instructions_error = "instructions must be nonblank text of up to 8192 bytes without NUL";
+    let cwd_error = "cwd must be text of 1 to 4096 bytes without NUL";
+    let folder_error = "cwd must name an existing folder on this machine";
+    let shape_error = "bot must contain only name, instructions and cwd";
+    for (field, value, reason) in [
+        ("name", json!(5), name_error),
+        ("name", json!("  "), name_error),
+        ("name", json!("Notes\n"), name_error),
+        ("name", json!("é".repeat(65)), name_error),
+        ("instructions", json!(null), instructions_error),
+        ("instructions", json!("\n"), instructions_error),
+        ("instructions", json!("x".repeat(8193)), instructions_error),
+        ("instructions", json!("x\0y"), instructions_error),
+        ("cwd", json!(false), cwd_error),
+        ("cwd", json!("x".repeat(4097)), cwd_error),
+        ("cwd", json!("x\0y"), cwd_error),
+        ("cwd", json!("project"), folder_error),
+        (
+            "cwd",
+            json!(scratch.project().join("missing")),
+            folder_error,
+        ),
+        (
+            "cwd",
+            json!(scratch.project().join("gentle-shell")),
+            folder_error,
+        ),
+        ("id", json!("provided"), shape_error),
+        ("launch", json!({}), shape_error),
+        ("skills", json!([]), shape_error),
+    ] {
+        let mut invalid = bot_create(&scratch, "invalid");
+        invalid["bot"][field] = value;
+        assert_eq!(
+            bot_request(&connection, &invalid),
+            json!({"type": "error", "id": "invalid", "message": reason})
+        );
+        assert_eq!(bot_list(&connection), before);
+    }
+    for id in [Value::Null, json!(""), json!("x".repeat(257))] {
+        assert_eq!(
+            bot_request(&connection, &json!({"type": "bot_list", "id": id})),
+            json!({"type": "error", "message": "id must be text of 1 to 256 bytes"})
+        );
+    }
+    assert_eq!(bot_list(&connection), before);
+}
+
+#[test]
+fn private_bots_bound_the_catalog_without_dropping_definitions() {
+    let scratch = Scratch::new("bots-limit");
+    let connection = scratch.client();
+    let mut create = bot_create(&scratch, &"x".repeat(256));
+    create["bot"]["name"] = json!("é".repeat(64));
+    create["bot"]["instructions"] = json!("x".repeat(8192));
+    let definitions: Vec<_> = (0..128)
+        .map(|_| created_bot(&bot_request(&connection, &create), &create))
+        .collect();
+    assert_eq!(
+        bot_request(&connection, &create),
+        json!({"type": "error", "id": create["id"], "message": "at most 128 private bots can be stored"})
+    );
+    assert_eq!(
+        bot_list(&connection),
+        json!({"type": "bots", "id": "list", "bots": definitions})
+    );
+}
+
+#[test]
+fn private_bots_refuse_corrupt_state_and_do_not_acknowledge_failed_saves() {
+    let scratch = Scratch::new("bots-storage");
+    let connection = scratch.client();
+    let path = scratch.project().join("state/bots.json");
+    let create = bot_create(&scratch, "create");
+    let refused = |request: &Value, reason: &str| {
+        assert_eq!(
+            bot_request(&connection, request),
+            json!({"type": "error", "id": request["id"], "message": reason})
+        );
+    };
+
+    std::fs::create_dir(&path).unwrap();
+    let list = json!({"type": "bot_list", "id": "list"});
+    refused(&list, "could not read private bots");
+    refused(&create, "could not read private bots");
+    assert!(path.is_dir());
+    std::fs::remove_dir(&path).unwrap();
+
+    for broken in ["{not json", r#"[{"id":"invalid","name":"Notes"}]"#] {
+        std::fs::write(&path, broken).unwrap();
+        refused(&list, "private bot storage is invalid");
+        refused(&create, "private bot storage is invalid");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+    }
+    std::fs::remove_file(&path).unwrap();
+
+    let definition = created_bot(&bot_request(&connection, &create), &create);
+    // An open relay connection stays usable while its state folder is
+    // temporarily unavailable. Restore the folder even if no reply comes.
+    let state = path.parent().unwrap();
+    let parked = scratch.project().join("parked-state");
+    std::fs::rename(state, &parked).unwrap();
+    let answer = connection
+        .send(&create)
+        .ok()
+        .and_then(|()| plain::first_message(&connection, Duration::from_secs(10)));
+    std::fs::rename(&parked, state).unwrap();
+    assert_eq!(
+        answer,
+        Some(json!({"type": "error", "id": create["id"], "message": "could not save private bot"}))
+    );
+    assert_eq!(
+        bot_list(&connection),
+        json!({"type": "bots", "id": "list", "bots": [definition]})
+    );
+}
+
+#[test]
+fn private_bots_do_not_reuse_an_existing_staging_file() {
+    let scratch = Scratch::new("bots-sentinel");
+    let connection = scratch.client();
+    let create = bot_create(&scratch, "first");
+    let definition = created_bot(&bot_request(&connection, &create), &create);
+
+    // Model a leftover from the earlier writer, not the current temp name.
+    let leftover = scratch.project().join("state/bots.json.tmp");
+    let sentinel = b"A regular file already here.\n";
+    std::fs::write(&leftover, sentinel).unwrap();
+    let create = bot_create(&scratch, "second");
+    let second = created_bot(&bot_request(&connection, &create), &create);
+    assert_eq!(std::fs::read(&leftover).unwrap(), sentinel);
+    assert_eq!(
+        bot_list(&connection),
+        json!({"type": "bots", "id": "list", "bots": [definition, second]})
+    );
+}
+
 #[test]
 fn a_session_started_over_stdio_outlives_its_client_and_answers_the_next() {
     let scratch = Scratch::new("life");

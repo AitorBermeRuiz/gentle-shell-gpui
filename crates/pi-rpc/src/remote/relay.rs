@@ -7,6 +7,13 @@
 //! A device sends:
 //!
 //! - `{"type":"list"}`: the host answers `sessions`.
+//! - To a headless server whose `hello` says `"botDefinitions": true`
+//!   ([`supports_bot_definitions`]), the machine's owner may send
+//!   `{"type":"bot_create","id":"…","bot":{"name":"…","instructions":"…","cwd":"…"}}`
+//!   or `{"type":"bot_list","id":"…"}`. The server answers `bot_created`
+//!   with one `bot`, or `bots` with an array of `bots`, respectively,
+//!   and echoes the request id. Each definition adds a separate server-issued
+//!   `id`. Neither request starts a session or submits an assignment.
 //! - `{"type":"attach","session":"…"}`: the host sends `snapshot`, then an
 //!   `event` for each record the session's backend writes, in order.
 //! - `{"type":"detach","session":"…"}`: the host answers `detached`.
@@ -391,6 +398,13 @@ impl Launch {
 #[derive(Debug, Clone)]
 pub enum DeviceMessage {
     List,
+    BotCreate {
+        id: String,
+        bot: BotSpec,
+    },
+    BotList {
+        id: String,
+    },
     Attach {
         session: String,
     },
@@ -550,6 +564,148 @@ pub enum DeviceMessage {
     LoginClose {
         id: String,
     },
+}
+
+const BOT_NAME_LIMIT: usize = 128;
+const BOT_INSTRUCTIONS_LIMIT: usize = 8192;
+/// Cap a machine's definition list so it fits in one relay reply.
+pub const BOT_LIMIT: usize = 128;
+/// A full list after JSON escaping (up to 6 bytes per input byte), with room
+/// for record keys and bot IDs. The server bounds reads of the stored array.
+pub const BOT_LIST_BYTES_LIMIT: usize =
+    BOT_LIMIT * (6 * (BOT_NAME_LIMIT + BOT_INSTRUCTIONS_LIMIT + PATH_LIMIT) + 128) + 2;
+
+/// The fields a client can set. Instructions are text, not permissions.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BotSpec {
+    pub name: String,
+    pub instructions: String,
+    pub cwd: String,
+}
+
+impl BotSpec {
+    fn parse(value: &Value) -> Result<Self, String> {
+        let text = |field: &str, limit: usize| {
+            value[field]
+                .as_str()
+                .filter(|text| !text.trim().is_empty() && text.len() <= limit)
+        };
+        Ok(Self {
+            name: text("name", BOT_NAME_LIMIT)
+                .filter(|name| !name.chars().any(char::is_control))
+                .ok_or(format!(
+                    "name must be nonblank text of up to {BOT_NAME_LIMIT} bytes without control characters"
+                ))?
+                .to_string(),
+            instructions: text("instructions", BOT_INSTRUCTIONS_LIMIT)
+                .filter(|instructions| !instructions.contains('\0'))
+                .ok_or(format!(
+                    "instructions must be nonblank text of up to {BOT_INSTRUCTIONS_LIMIT} bytes without NUL"
+                ))?
+                .to_string(),
+            cwd: bot_workspace(value["cwd"].as_str().unwrap_or_default())?,
+        })
+    }
+}
+
+/// Validate the workspace text, not the client's filesystem. The owning
+/// server resolves it and also checks that the resolved path fits.
+pub fn bot_workspace(cwd: &str) -> Result<String, String> {
+    if !cwd.trim().is_empty() && cwd.len() <= PATH_LIMIT && !cwd.contains('\0') {
+        Ok(cwd.to_string())
+    } else {
+        Err(format!(
+            "cwd must be text of 1 to {PATH_LIMIT} bytes without NUL"
+        ))
+    }
+}
+
+/// A definition on its owning server. Its id is not a request or session id.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BotDefinition {
+    pub id: String,
+    #[serde(flatten)]
+    pub spec: BotSpec,
+}
+
+impl BotDefinition {
+    fn parse(value: &Value) -> Option<Self> {
+        let id = value["id"].as_str()?;
+        if value.as_object()?.len() != 4
+            || id.len() != 16
+            || !id
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return None;
+        }
+        Some(Self {
+            id: id.into(),
+            spec: BotSpec::parse(value).ok()?,
+        })
+    }
+}
+
+/// Read a complete list, never a partial one: invalid or repeated records
+/// make the whole list invalid.
+pub fn parse_bot_definitions(value: &Value) -> Option<Vec<BotDefinition>> {
+    let list = value.as_array()?;
+    if list.len() > BOT_LIMIT {
+        return None;
+    }
+    let definitions = list
+        .iter()
+        .map(BotDefinition::parse)
+        .collect::<Option<Vec<_>>>()?;
+    let mut ids = std::collections::HashSet::with_capacity(definitions.len());
+    definitions
+        .iter()
+        .all(|bot| ids.insert(&bot.id))
+        .then_some(definitions)
+}
+
+/// Whether this server offers private definition requests on this connection.
+pub fn supports_bot_definitions(hello: &Value) -> bool {
+    hello["botDefinitions"] == true
+}
+
+pub fn bot_create(id: &str, bot: &BotSpec) -> Value {
+    json!({"type": "bot_create", "id": id, "bot": bot})
+}
+
+pub fn bot_list(id: &str) -> Value {
+    json!({"type": "bot_list", "id": id})
+}
+
+pub fn bot_created(id: &str, bot: &BotDefinition) -> Value {
+    json!({"type": "bot_created", "id": id, "bot": bot})
+}
+
+pub fn bots(id: &str, list: &[BotDefinition]) -> Value {
+    json!({"type": "bots", "id": id, "bots": list})
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BotReply {
+    Created(BotDefinition),
+    List(Vec<BotDefinition>),
+}
+
+/// The answer to request `id`, or `None` for another message.
+pub fn parse_bot_reply(message: &Value, id: &str) -> Option<Result<BotReply, String>> {
+    if message["id"].as_str() != Some(id) {
+        return None;
+    }
+    Some(match message["type"].as_str()? {
+        "bot_created" => BotDefinition::parse(&message["bot"])
+            .map(BotReply::Created)
+            .ok_or_else(|| "the server sent an invalid bot definition".into()),
+        "bots" => parse_bot_definitions(&message["bots"])
+            .map(BotReply::List)
+            .ok_or_else(|| "the server sent an invalid bot list".into()),
+        "error" => Err(refusal(message)),
+        _ => return None,
+    })
 }
 
 /// `login_open`, to a server: start its sign-in helper as `id`.
@@ -1370,6 +1526,34 @@ impl DeviceMessage {
         let kind = message["type"].as_str().ok_or("a message needs a type")?;
         Ok(match kind {
             "list" => Self::List,
+            "bot_create" => {
+                let id = id(message, "id")?;
+                if !message.as_object().is_some_and(|fields| fields.len() == 3)
+                    || message.get("bot").is_none()
+                {
+                    return Err("bot_create accepts only type, id and bot".into());
+                }
+                let bot = &message["bot"];
+                if !bot.as_object().is_some_and(|fields| {
+                    fields.len() == 3
+                        && ["name", "instructions", "cwd"]
+                            .iter()
+                            .all(|key| fields.contains_key(*key))
+                }) {
+                    return Err("bot must contain only name, instructions and cwd".into());
+                }
+                Self::BotCreate {
+                    id,
+                    bot: BotSpec::parse(bot)?,
+                }
+            }
+            "bot_list" => {
+                let id = id(message, "id")?;
+                if !message.as_object().is_some_and(|fields| fields.len() == 2) {
+                    return Err("bot_list accepts only type and id".into());
+                }
+                Self::BotList { id }
+            }
             "attach" => Self::Attach {
                 session: id(message, "session")?,
             },
@@ -2354,9 +2538,16 @@ pub fn answer_to(session: &str, id: &str, answer: &UiAnswer) -> Value {
 }
 
 /// `error` for the device's `message`, refused for `reason`; it carries the
-/// message's `session` and `id` when they are text.
+/// message's `session` and `id` when they are text. Bot requests carry only
+/// a request id, echoed only if valid.
 pub fn error(message: &Value, reason: &str) -> Value {
     let mut error = json!({"type": "error", "message": reason});
+    if matches!(message["type"].as_str(), Some("bot_create" | "bot_list")) {
+        if let Ok(id) = id(message, "id") {
+            error["id"] = json!(id);
+        }
+        return error;
+    }
     for field in ["session", "id"] {
         if let Some(text) = message.get(field).filter(|value| value.is_string()) {
             error[field] = text.clone();

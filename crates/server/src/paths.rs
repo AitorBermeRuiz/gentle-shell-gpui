@@ -53,6 +53,11 @@ impl Paths {
         }
     }
 
+    /// The private bot definitions owned by this server.
+    pub fn bots(&self) -> PathBuf {
+        self.dir.join("bots.json")
+    }
+
     /// Create the folder, readable by its owner only. On Windows a folder
     /// in `%LOCALAPPDATA%` already is, by the profile's inherited access.
     pub fn create(&self) -> Result<()> {

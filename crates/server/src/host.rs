@@ -984,6 +984,9 @@ impl Server {
         hello["host"] = role["host"].clone();
         hello["hostMoved"] = role["hostMoved"].clone();
         hello["instance"] = json!(self.instance);
+        if via.is_owner() {
+            hello["botDefinitions"] = json!(true);
+        }
         if connection.send(&hello).is_err() {
             return;
         }
@@ -1401,6 +1404,27 @@ impl Server {
         };
         match message {
             DeviceMessage::List => Ok(Some(self.state.lock().unwrap().sessions())),
+            DeviceMessage::BotCreate { id, mut bot } => {
+                owner("create a private bot")?;
+                let cwd = folder(&bot.cwd)
+                    .map_err(|_| "cwd must name an existing folder on this machine")?;
+                bot.cwd = wire::bot_workspace(cwd.to_str().unwrap_or_default())?;
+                let created = {
+                    // Hold the server state lock across read and atomic save
+                    // so two clients can't each overwrite the other's create.
+                    let _state = self.state.lock().unwrap();
+                    crate::bots::create(&self.paths.bots(), bot)?
+                };
+                Ok(Some(wire::bot_created(&id, &created)))
+            }
+            DeviceMessage::BotList { id } => {
+                owner("list private bots")?;
+                let bots = {
+                    let _state = self.state.lock().unwrap();
+                    crate::bots::list(&self.paths.bots())?
+                };
+                Ok(Some(wire::bots(&id, &bots)))
+            }
             DeviceMessage::TerminalList { .. }
             | DeviceMessage::TerminalOpen { .. }
             | DeviceMessage::TerminalAttach { .. }
@@ -2477,6 +2501,58 @@ mod tests {
         let task = std::thread::spawn(move || server.admit(accepted, via, None));
         let hello = plain::greet(&client, HELLO_DEADLINE).unwrap().unwrap();
         (client, hello, task)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_bots_are_for_the_owner_not_every_session_client() {
+        let server = test_server("bots-via", None);
+        let list = json!({"type": "bot_list", "id": "list"});
+        let create = json!({"type": "bot_create", "id": "create", "bot": {
+            "name": "Notes", "instructions": "Summarize notes.",
+            "cwd": std::env::temp_dir(),
+        }});
+        for (via, refusal) in [
+            (Via::Paired, "a paired device may not"),
+            (
+                Via::Tailnet { owner: false },
+                "only this machine's owner may",
+            ),
+        ] {
+            let (client, hello, task) = join(&server, via);
+            for (request, action) in [
+                (&list, "list private bots"),
+                (&create, "create a private bot"),
+            ] {
+                client.send(request).unwrap();
+                assert_eq!(
+                    plain::first_message(&client, HELLO_DEADLINE).unwrap(),
+                    json!({"type": "error", "id": request["id"],
+                        "message": format!("{refusal} {action}")}),
+                    "{via:?}"
+                );
+            }
+            assert!(hello.get("botDefinitions").is_none());
+            client.send(&json!({"type": "list"})).unwrap();
+            assert_eq!(
+                plain::first_message(&client, HELLO_DEADLINE).unwrap(),
+                json!({"type": "sessions", "sessions": []})
+            );
+            drop(client);
+            task.join().unwrap();
+        }
+
+        for via in [Via::Local, Via::Tailnet { owner: true }] {
+            let (client, hello, task) = join(&server, via);
+            client.send(&list).unwrap();
+            assert_eq!(
+                plain::first_message(&client, HELLO_DEADLINE).unwrap(),
+                json!({"type": "bots", "id": "list", "bots": []})
+            );
+            assert_eq!(hello["botDefinitions"], true, "{via:?}");
+            drop(client);
+            task.join().unwrap();
+        }
     }
 
     /// Every terminal request, for a terminal nobody has.
