@@ -45,7 +45,12 @@ fn save_daily(path: &Path, daily: Option<(&BotDailyActivation, u64)>) -> Result<
         .map_err(|_| SAVE_ERROR.into())
 }
 
-// The host holds the assignment lock for all three entry points below.
+// The host holds the assignment lock for the entry points below.
+pub fn current(paths: &Paths, bot_id: &str) -> Result<Option<BotDailyActivation>, String> {
+    assignments::definition(paths, bot_id)?;
+    Ok(read_daily(&paths.bot_daily(bot_id))?.map(|(daily, _)| daily))
+}
+
 pub fn configure(
     paths: &Paths,
     bot_id: &str,

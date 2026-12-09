@@ -15,10 +15,12 @@
 //!   and echoes the request id. Each definition adds a separate server-issued
 //!   `id`. Neither request starts a session or submits an assignment.
 //! - With `"botActivations": true`, the owner may set a daily work rule with
-//!   `bot_activation_daily_set` (`id`, `botId`, `daily`) and admit a work
+//!   `bot_activation_daily_set` (`id`, `botId`, `daily`), read it back with
+//!   `bot_activation_daily_get` (`id`, `botId`); both answer
+//!   `bot_activation_daily`. It may admit a work
 //!   occurrence with `bot_activation_event` (`id`, `botId`, `workKey`,
 //!   `occurrenceId`, `text`). See the integrations docs for the shared
-//!   occurrence keys. Both only configure or queue work, never execute it.
+//!   occurrence keys. These only configure or queue work, never execute it.
 //! - With `"botAssignments": true` ([`supports_bot_assignments`]), the same
 //!   owner may send `{"type":"bot_assignment_submit","id":"…","botId":"…","submissionId":"…","text":"…"}`
 //!   or `{"type":"bot_assignment_list","id":"…","botId":"…"}`. The server
@@ -430,6 +432,10 @@ pub enum DeviceMessage {
         id: String,
         bot_id: String,
         daily: Option<BotDailyActivation>,
+    },
+    BotActivationDailyGet {
+        id: String,
+        bot_id: String,
     },
     BotActivationEvent {
         id: String,
@@ -1795,6 +1801,17 @@ impl DeviceMessage {
                     },
                 }
             }
+            "bot_activation_daily_get" => {
+                let request_id = id(message, "id")?;
+                let bot_id = private_bot_id(message)?;
+                if message.as_object().expect("message has a type").len() != 3 {
+                    return Err("bot_activation_daily_get accepts only type, id and botId".into());
+                }
+                Self::BotActivationDailyGet {
+                    id: request_id,
+                    bot_id,
+                }
+            }
             "bot_activation_event" => {
                 let request_id = id(message, "id")?;
                 let bot_id = private_bot_id(message)?;
@@ -2872,6 +2889,7 @@ pub fn error(message: &Value, reason: &str) -> Value {
             "bot_create"
                 | "bot_list"
                 | "bot_activation_daily_set"
+                | "bot_activation_daily_get"
                 | "bot_activation_event"
                 | "bot_assignment_submit"
                 | "bot_assignment_list"

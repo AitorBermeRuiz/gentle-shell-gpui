@@ -1556,6 +1556,16 @@ impl Server {
                     json!({"type":"bot_activation_daily", "id":id, "botId":bot_id, "daily":daily}),
                 ))
             }
+            DeviceMessage::BotActivationDailyGet { id, bot_id } => {
+                owner("read private bot activations")?;
+                let daily = {
+                    let _write = self.assignment_writes.lock().unwrap();
+                    activations::current(&self.paths, &bot_id)?
+                };
+                Ok(Some(
+                    json!({"type":"bot_activation_daily", "id":id, "botId":bot_id, "daily":daily}),
+                ))
+            }
             DeviceMessage::BotActivationEvent {
                 id,
                 bot_id,
@@ -3004,6 +3014,8 @@ mod tests {
             "botId":"1234567890abcdef", "daily":null});
         let event = json!({"type":"bot_activation_event", "id":"event", "botId":"1234567890abcdef",
             "workKey":"notes", "occurrenceId":"revision-3", "text":"Review the notes."});
+        let read = json!({"type":"bot_activation_daily_get", "id":"read",
+            "botId":"1234567890abcdef"});
         for (via, refusal) in [
             (Via::Paired, "a paired device may not"),
             (
@@ -3016,6 +3028,7 @@ mod tests {
             for (request, action) in [
                 (&daily, "configure private bot activations"),
                 (&event, "admit a private bot activation event"),
+                (&read, "read private bot activations"),
             ] {
                 client.send(request).unwrap();
                 assert_eq!(

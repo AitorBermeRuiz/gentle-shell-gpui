@@ -29,6 +29,10 @@
 //!   read delivery and session availability without starting anything.
 //! - `POST /api/bot-assignment-run` `{machine,botId,assignmentId}`: explicitly
 //!   start that assignment and return the same run status projection.
+//! - `GET /api/bot-daily?machine=<id>&botId=<id>`: `{machine,botId,daily}`,
+//!   the bot's daily rule (`{workKey,text}`) or `null`.
+//! - `POST /api/bot-daily` `{machine,botId,daily}`: set that rule, or turn it
+//!   off with `null`; the same answer.
 //!
 //! Who gets in ([`admit`]): only connections from this machine, naming it
 //! (`127.0.0.1`, `localhost`, `::1`) or its own MagicDNS name as the host,
@@ -805,6 +809,8 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("POST", "/api/bot-assignment-replies") => append_bot_assignment_reply(hub, &request),
         ("GET", "/api/bot-assignment-run") => bot_assignment_run(hub, &request),
         ("POST", "/api/bot-assignment-run") => start_bot_assignment(hub, &request),
+        ("GET", "/api/bot-daily") => bot_daily(hub, &request),
+        ("POST", "/api/bot-daily") => set_bot_daily(hub, &request),
         ("POST", "/api/open") => open(hub, &request),
         ("POST", "/api/desktop") => desktop(hub, &request),
         ("POST", "/api/approve") => approve(hub, &request),
@@ -815,7 +821,7 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
             _,
             "/api/events" | "/api/session" | "/api/browse" | "/api/bots" | "/api/bot-assignments",
         )
-        | (_, "/api/bot-assignment-replies" | "/api/bot-assignment-run")
+        | (_, "/api/bot-assignment-replies" | "/api/bot-assignment-run" | "/api/bot-daily")
         | (_, "/api/command" | "/api/answer" | "/api/open" | "/api/desktop")
         | (_, "/api/approve" | "/api/push" | "/api/close") => {
             Err((405, "that method is not served there".into()))
@@ -964,6 +970,28 @@ fn start_bot_assignment(hub: &Hub, request: &Request) -> Answer {
         true,
     )
     .or_else(failed)
+}
+
+fn bot_daily(hub: &Hub, request: &Request) -> Answer {
+    let machine = request
+        .query("machine")
+        .ok_or((400, "machine is required".into()))?;
+    let bot = request
+        .query("botId")
+        .ok_or((400, "botId is required".into()))?;
+    hub.bot_daily(machine, bot, None).or_else(failed)
+}
+
+fn set_bot_daily(hub: &Hub, request: &Request) -> Answer {
+    let body = body(request)?;
+    let Some(daily) = body
+        .get("daily")
+        .filter(|_| body.as_object().is_some_and(|fields| fields.len() == 3))
+    else {
+        return Err((400, "expected only machine, botId and daily".into()));
+    };
+    hub.bot_daily(text(&body, "machine")?, text(&body, "botId")?, Some(daily))
+        .or_else(failed)
 }
 
 fn command(hub: &Hub, request: &Request) -> Answer {

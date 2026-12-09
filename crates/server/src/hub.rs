@@ -220,6 +220,7 @@ struct Peer {
     bot_assignments: bool,
     bot_assignment_replies: bool,
     bot_assignment_runs: bool,
+    bot_activations: bool,
 }
 
 /// One machine the hub keeps connected.
@@ -272,6 +273,16 @@ impl Link {
                     self.pending.lock().unwrap().remove(id);
                     return Err(Failure::Unsupported(
                         "private bot runs are not available on this connection".into(),
+                    ));
+                }
+                if matches!(
+                    message["type"].as_str(),
+                    Some("bot_activation_daily_get" | "bot_activation_daily_set")
+                ) && !peer.bot_activations
+                {
+                    self.pending.lock().unwrap().remove(id);
+                    return Err(Failure::Unsupported(
+                        "private bot activations are not available on this connection".into(),
                     ));
                 }
                 let allowed = match message["type"].as_str() {
@@ -607,6 +618,31 @@ impl Hub {
             }
         }
         Ok(run)
+    }
+
+    /// Read the bot's daily rule, or replace it with `set` (`null` turns it off).
+    pub fn bot_daily(
+        &self,
+        machine: &str,
+        bot: &str,
+        set: Option<&Value>,
+    ) -> Result<Value, Failure> {
+        let id = self.next("bot-daily");
+        let request = match set {
+            Some(daily) => {
+                json!({"type": "bot_activation_daily_set", "id": id, "botId": bot, "daily": daily})
+            }
+            None => json!({"type": "bot_activation_daily_get", "id": id, "botId": bot}),
+        };
+        let reply = self.ask_bot(machine, &id, &request)?;
+        let daily = &reply["daily"];
+        if reply["type"] != "bot_activation_daily"
+            || reply["botId"] != bot
+            || !(daily.is_null() || wire::BotDailyActivation::parse(daily).is_ok())
+        {
+            return Err(bad_bot_reply());
+        }
+        Ok(json!({"machine": machine, "botId": bot, "daily": daily}))
     }
 
     fn ask_bot(&self, machine: &str, id: &str, message: &Value) -> Result<Value, Failure> {
@@ -963,6 +999,7 @@ fn keep(hub: &Weak<Hub>, link: &Arc<Link>, woken: &mpsc::Receiver<()>) {
                     bot_assignments: wire::supports_bot_assignments(&hello),
                     bot_assignment_replies: hello["botAssignmentReplies"] == true,
                     bot_assignment_runs: wire::supports_bot_assignment_runs(&hello),
+                    bot_activations: hello["botActivations"] == true,
                 });
                 if link.stopped.load(Ordering::SeqCst) {
                     link.connection.lock().unwrap().take();

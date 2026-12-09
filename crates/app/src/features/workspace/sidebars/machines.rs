@@ -3828,6 +3828,107 @@ mod launcher_tests {
     }
 
     #[cfg(unix)]
+    #[gpui_kit::test]
+    fn bots_daily_rule_reads_sets_and_turns_off_only_for_the_selected_bot(cx: &mut TestAppContext) {
+        use serde_json::json;
+
+        cx.executor().allow_parking();
+        let (workspace, mut cx) = drawn_workspace(
+            cx,
+            Space::new("app".into(), std::env::temp_dir()),
+            1280.,
+            1.,
+        );
+        cx.update(|_, cx| {
+            remote::load(None, None, false, cx);
+            workspace.update(cx, |ws, cx| ws.set_tab_layout(TabLayout::Vertical, cx));
+        });
+        let studio = SavedMachine::over_ssh(&SshAddress::parse("ssh://me@studio").unwrap());
+        let row = "bot-ssh://me@studio-0000000000000001";
+        let other_row = "bot-ssh://me@studio-0000000000000002";
+        let (placeholder, _peer) = bot_ipc();
+        let (desktop, relay) = bot_ipc();
+        let hello = json!({"botDefinitions": true, "botAssignments": true, "botActivations": true});
+        cx.update(|_, cx| {
+            remote::serve_machine(studio.clone(), placeholder, &hello, Vec::new(), cx);
+            remote::reconnect(&studio.fingerprint, Some(desktop), &hello, cx);
+        });
+        assignment_bots(&mut cx, &relay, row);
+        let answer = |request: &serde_json::Value, bot: &str, daily: serde_json::Value| {
+            relay
+                .send(&json!({"type": "bot_activation_daily", "id": request["id"],
+                    "botId": bot, "daily": daily}))
+                .unwrap();
+        };
+        let set = |request: &serde_json::Value, daily: serde_json::Value| {
+            assert_eq!(
+                *request,
+                json!({"type": "bot_activation_daily_set", "id": request["id"],
+                    "botId": ASSIGNMENT_BOT, "daily": daily})
+            );
+        };
+
+        assignment_click(&mut cx, row);
+        let read = next_bot_record(&mut cx, &relay, "bot_activation_daily_get");
+        assert_eq!(
+            read,
+            json!({"type": "bot_activation_daily_get", "id": read["id"], "botId": ASSIGNMENT_BOT})
+        );
+        redraw_until(&mut cx, |cx| cx.debug_bounds("bot-daily-loading").is_some());
+        assert!(cx.debug_bounds("bot-daily-hint").is_some());
+        assert!(cx.debug_bounds("bot-daily-save").is_none());
+        answer(&read, OTHER_ASSIGNMENT_BOT, json!(null));
+        let rule = json!({"workKey": "nightly-key", "text": "Review the notes."});
+        answer(&read, ASSIGNMENT_BOT, rule.clone());
+        redraw_until(&mut cx, |cx| cx.debug_bounds("bot-daily-on").is_some());
+        assignment_click(&mut cx, "bot-daily-save");
+        let saved = next_bot_record(&mut cx, &relay, "bot_activation_daily_set");
+        set(&saved, rule.clone());
+        answer(&saved, ASSIGNMENT_BOT, rule);
+        redraw_until(&mut cx, |cx| cx.debug_bounds("bot-daily-pending").is_none());
+
+        assignment_click(&mut cx, "bot-daily-turn-off");
+        let off = next_bot_record(&mut cx, &relay, "bot_activation_daily_set");
+        set(&off, json!(null));
+        redraw_until(&mut cx, |cx| cx.debug_bounds("bot-daily-pending").is_some());
+        assignment_click(&mut cx, "bots-close");
+        assignment_click(&mut cx, other_row);
+        let other = next_bot_record(&mut cx, &relay, "bot_activation_daily_get");
+        assert_eq!(other["botId"], OTHER_ASSIGNMENT_BOT);
+        answer(&off, ASSIGNMENT_BOT, json!(null));
+        redraw_until(&mut cx, |cx| cx.debug_bounds("bot-daily-loading").is_some());
+        assert!(cx.debug_bounds("bot-daily-none").is_none());
+        answer(
+            &other,
+            OTHER_ASSIGNMENT_BOT,
+            json!({"workKey": "daily", "text": "Other bot's work."}),
+        );
+        redraw_until(&mut cx, |cx| cx.debug_bounds("bot-daily-on").is_some());
+
+        assignment_click(&mut cx, "bots-close");
+        assignment_click(&mut cx, row);
+        let read = next_bot_record(&mut cx, &relay, "bot_activation_daily_get");
+        assert_eq!(read["botId"], ASSIGNMENT_BOT);
+        answer(&read, ASSIGNMENT_BOT, json!(null));
+        redraw_until(&mut cx, |cx| cx.debug_bounds("bot-daily-none").is_some());
+        assert!(cx.debug_bounds("bot-daily-turn-off").is_none());
+        assignment_click(&mut cx, "bot-daily-editor");
+        cx.simulate_input("Check the inbox.");
+        assignment_click(&mut cx, "bot-daily-save");
+        let saved = next_bot_record(&mut cx, &relay, "bot_activation_daily_set");
+        set(
+            &saved,
+            json!({"workKey": "daily", "text": "Check the inbox."}),
+        );
+        relay
+            .send(&json!({"type": "error", "id": saved["id"],
+                "message": "could not save private bot daily activation"}))
+            .unwrap();
+        redraw_until(&mut cx, |cx| cx.debug_bounds("bot-daily-error").is_some());
+        assert!(cx.debug_bounds("bot-daily-none").is_some());
+    }
+
+    #[cfg(unix)]
     fn assertion_click(cx: &mut VisualTestContext, selector: &'static str) {
         assert!(
             cx.debug_bounds(selector).is_some(),
