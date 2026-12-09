@@ -31,7 +31,8 @@
 //! are reconnecting, and once it is back they attach again and get a fresh
 //! snapshot.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher as _, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -42,7 +43,8 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use pi_rpc::Incoming;
 use pi_rpc::remote::relay::{
-    self as wire, BotDefinition, BotReply, BotSpec, MachineList, SessionInfo,
+    self as wire, BOT_ASSIGNMENT_LIMIT, BOT_ASSIGNMENT_REPLY_LIMIT, BotAssignment,
+    BotAssignmentReply, BotDefinition, BotReply, BotSpec, DeviceMessage, MachineList, SessionInfo,
 };
 use pi_rpc::remote::{Connection, Execs, Identity, PairingLink, RemoteSession, plain};
 use serde_json::{Value, json};
@@ -101,6 +103,10 @@ pub struct Machine {
     close_undo: bool,
     terminal_sessions: bool,
     pub(crate) bots: BotInventory,
+    assignments_supported: bool,
+    assignments: HashMap<String, AssignmentInbox<BotAssignment>>,
+    replies_supported: bool,
+    assignment_replies: HashMap<String, HashMap<String, AssignmentInbox<BotAssignmentReply>>>,
     /// Live shells reported by the relay since the machine attached.
     pub(crate) terminals: Option<Vec<TerminalInfo>>,
     /// Why its terminals couldn't be listed the last time, until a listing works.
@@ -322,6 +328,97 @@ pub(crate) struct BotInventory {
     )>,
 }
 
+pub(crate) struct AssignmentInbox<T> {
+    pub(crate) history: AssignmentHistory,
+    pub(crate) records: Vec<T>,
+    pub(crate) attempt: Option<AssignmentAttempt>,
+    pub(crate) rejected: Option<String>,
+}
+
+impl<T> Default for AssignmentInbox<T> {
+    fn default() -> Self {
+        Self {
+            history: AssignmentHistory::Unread,
+            records: Vec::new(),
+            attempt: None,
+            rejected: None,
+        }
+    }
+}
+
+impl<T> AssignmentInbox<T> {
+    fn reset_connection(&mut self) {
+        self.history = AssignmentHistory::Unread;
+        self.records.clear();
+        if let Some(attempt) = &mut self.attempt {
+            attempt.request = None;
+        }
+    }
+
+    fn expire(&mut self, id: &str) -> bool {
+        if matches!(&self.history, AssignmentHistory::Loading(request) if request == id) {
+            self.history = AssignmentHistory::Failed;
+        } else if let Some(attempt) = &mut self.attempt
+            && attempt.request.as_deref() == Some(id)
+        {
+            attempt.request = None;
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn refused(&mut self) {
+        let Some(attempt) = &mut self.attempt else {
+            return;
+        };
+        if attempt.retry {
+            // A refusal of the retry can't disprove an earlier save.
+            attempt.request = None;
+        } else {
+            self.rejected = self.attempt.take().map(|attempt| attempt.text);
+        }
+    }
+
+    fn listed(&mut self, records: Vec<T>, matches: impl Fn(&AssignmentAttempt, &T) -> bool) {
+        if self
+            .attempt
+            .as_ref()
+            .is_some_and(|attempt| records.iter().any(|record| matches(attempt, record)))
+        {
+            self.attempt = None;
+        }
+        self.records = records;
+        self.history = AssignmentHistory::Ready;
+    }
+}
+
+#[derive(Default)]
+pub(crate) enum AssignmentHistory {
+    #[default]
+    Unread,
+    Loading(String),
+    Ready,
+    Failed,
+}
+
+pub(crate) struct AssignmentAttempt {
+    submission_id: String,
+    pub(crate) text: String,
+    request: Option<String>,
+    retry: bool,
+}
+
+impl AssignmentAttempt {
+    pub(crate) fn is_pending(&self) -> bool {
+        self.request.is_some()
+    }
+
+    fn matches(&self, assignment: &BotAssignment) -> bool {
+        self.submission_id == assignment.submission_id && self.text == assignment.text
+    }
+}
+
 pub(crate) enum BotCreateError {
     Unavailable,
     Busy,
@@ -333,6 +430,39 @@ pub(crate) enum BotCreateError {
 impl Machine {
     pub(crate) fn bots_online(&self) -> bool {
         self.bots.supported && self.state == State::Connected && self.connection.is_some()
+    }
+
+    pub(crate) fn assignments_online(&self) -> bool {
+        self.bots_online() && self.assignments_supported
+    }
+
+    pub(crate) fn assignments(&self, bot: &str) -> Option<&AssignmentInbox<BotAssignment>> {
+        self.assignments.get(bot)
+    }
+
+    pub(crate) fn assignment_replies_online(&self) -> bool {
+        self.assignments_online() && self.replies_supported
+    }
+
+    pub(crate) fn assignment_replies(
+        &self,
+        bot: &str,
+        assignment: &str,
+    ) -> Option<&AssignmentInbox<BotAssignmentReply>> {
+        self.assignment_replies.get(bot)?.get(assignment)
+    }
+
+    fn reset_assignment_connection(&mut self) {
+        for state in self.assignments.values_mut() {
+            state.reset_connection();
+        }
+        for state in self
+            .assignment_replies
+            .values_mut()
+            .flat_map(HashMap::values_mut)
+        {
+            state.reset_connection();
+        }
     }
 
     pub(crate) fn supports_terminals(&self) -> bool {
@@ -395,9 +525,10 @@ impl Machine {
                     Ok((connection, hello)) => {
                         let connection = Arc::new(connection);
                         let incoming = connection.incoming();
+                        let source = Arc::downgrade(&connection);
                         let execs =
                             cx.update(|cx| attached(&target.fingerprint, connection, &hello, cx));
-                        serve(&target.fingerprint, incoming, &execs, cx).await
+                        serve(&target.fingerprint, &source, incoming, &execs, cx).await
                     }
                     Err(error) => failure(&error, &target, false),
                 };
@@ -414,6 +545,10 @@ impl Machine {
             close_undo: false,
             terminal_sessions: false,
             bots: BotInventory::default(),
+            assignments_supported: false,
+            assignments: HashMap::new(),
+            replies_supported: false,
+            assignment_replies: HashMap::new(),
             terminals: None,
             terminals_error: None,
             terminal_refresh: 0,
@@ -577,6 +712,394 @@ fn receive_bot_reply(fingerprint: &str, message: &Value, cx: &mut App) -> bool {
     }
     cx.refresh_windows();
     true
+}
+
+fn assignment_machine<'a>(
+    fingerprint: &str,
+    bot: &str,
+    cx: &'a mut App,
+) -> Option<&'a mut Machine> {
+    machine(fingerprint, cx).filter(|m| {
+        m.assignments_online()
+            && m.bots
+                .listed
+                .as_ref()
+                .is_some_and(|bots| bots.iter().any(|b| b.id == bot))
+    })
+}
+
+pub(crate) fn refresh_assignments(fingerprint: &str, bot: &str, cx: &mut App) {
+    let Some(machine) = assignment_machine(fingerprint, bot, cx) else {
+        return;
+    };
+    let state = machine.assignments.entry(bot.to_owned()).or_default();
+    if let Some(id) = read_intake(machine.connection.as_ref().unwrap(), state, bot, None) {
+        assignment_deadline(fingerprint, bot, None, id, cx);
+    }
+    cx.refresh_windows();
+}
+
+fn read_intake<T>(
+    connection: &Connection,
+    state: &mut AssignmentInbox<T>,
+    bot: &str,
+    assignment: Option<&str>,
+) -> Option<String> {
+    if matches!(state.history, AssignmentHistory::Loading(_)) {
+        return None;
+    }
+    let id = bot_request_id();
+    let request = match assignment {
+        Some(assignment) => {
+            json!({"type": "bot_assignment_reply_list", "id": id, "botId": bot, "assignmentId": assignment})
+        }
+        None => json!({"type": "bot_assignment_list", "id": id, "botId": bot}),
+    };
+    if connection.send(&request).is_err() {
+        state.history = AssignmentHistory::Failed;
+        return None;
+    }
+    state.history = AssignmentHistory::Loading(id.clone());
+    Some(id)
+}
+
+/// `text` is supplied only for new work. Retrying an uncertain submission
+/// uses the exact text and submission id already associated with that bot.
+pub(crate) fn submit_assignment(
+    fingerprint: &str,
+    bot: &str,
+    text: Option<&str>,
+    cx: &mut App,
+) -> Result<(), &'static str> {
+    let machine = assignment_machine(fingerprint, bot, cx).ok_or("bots.assignments.unavailable")?;
+    let state = machine.assignments.entry(bot.to_owned()).or_default();
+    let id = write_intake(machine.connection.as_ref().unwrap(), state, bot, None, text)?;
+    assignment_deadline(fingerprint, bot, None, id, cx);
+    cx.refresh_windows();
+    Ok(())
+}
+
+fn write_intake<T>(
+    connection: &Connection,
+    state: &mut AssignmentInbox<T>,
+    bot: &str,
+    assignment: Option<&str>,
+    text: Option<&str>,
+) -> Result<String, &'static str> {
+    let id = bot_request_id();
+    let (submission_id, text) = match (text, &state.attempt) {
+        (Some(text), None) => {
+            // Durable ids must not reset with the wire request counter (or
+            // collide with another desktop's counter).
+            let nonce = RandomState::new().hash_one(&id);
+            (format!("desktop-{nonce:016x}-{id}"), text)
+        }
+        (None, Some(attempt)) if attempt.request.is_none() => {
+            (attempt.submission_id.clone(), attempt.text.as_str())
+        }
+        _ => {
+            return Err(if assignment.is_some() {
+                "bots.replies.unconfirmed"
+            } else {
+                "bots.assignments.unconfirmed"
+            });
+        }
+    };
+    let request = match assignment {
+        Some(assignment) => json!({"type": "bot_assignment_reply_append", "id": id, "botId": bot,
+            "assignmentId": assignment, "replyId": submission_id, "text": text}),
+        None => json!({"type": "bot_assignment_submit", "id": id, "botId": bot,
+            "submissionId": submission_id, "text": text}),
+    };
+    DeviceMessage::parse(&request).map_err(|_| "bots.assignments.invalid")?;
+    connection.send(&request).map_err(|_| "bots.not_sent")?;
+    state.attempt = Some(AssignmentAttempt {
+        submission_id,
+        text: text.to_owned(),
+        request: Some(id.clone()),
+        retry: state.attempt.is_some(),
+    });
+    state.rejected = None;
+    Ok(id)
+}
+
+fn reply_machine<'a>(
+    fingerprint: &str,
+    bot: &str,
+    assignment: &str,
+    cx: &'a mut App,
+) -> Option<&'a mut Machine> {
+    assignment_machine(fingerprint, bot, cx).filter(|m| {
+        m.assignment_replies_online()
+            && m.assignments(bot)
+                .is_some_and(|state| state.records.iter().any(|record| record.id == assignment))
+    })
+}
+
+pub(crate) fn refresh_assignment_replies(
+    fingerprint: &str,
+    bot: &str,
+    assignment: &str,
+    cx: &mut App,
+) {
+    let Some(machine) = reply_machine(fingerprint, bot, assignment, cx) else {
+        return;
+    };
+    let state = machine
+        .assignment_replies
+        .entry(bot.to_owned())
+        .or_default()
+        .entry(assignment.to_owned())
+        .or_default();
+    if let Some(id) = read_intake(
+        machine.connection.as_ref().unwrap(),
+        state,
+        bot,
+        Some(assignment),
+    ) {
+        assignment_deadline(fingerprint, bot, Some(assignment), id, cx);
+    }
+    cx.refresh_windows();
+}
+
+pub(crate) fn append_assignment_reply(
+    fingerprint: &str,
+    bot: &str,
+    assignment: &str,
+    text: Option<&str>,
+    cx: &mut App,
+) -> Result<(), &'static str> {
+    let machine =
+        reply_machine(fingerprint, bot, assignment, cx).ok_or("bots.replies.unavailable")?;
+    let state = machine
+        .assignment_replies
+        .entry(bot.to_owned())
+        .or_default()
+        .entry(assignment.to_owned())
+        .or_default();
+    let id = write_intake(
+        machine.connection.as_ref().unwrap(),
+        state,
+        bot,
+        Some(assignment),
+        text,
+    )?;
+    assignment_deadline(fingerprint, bot, Some(assignment), id, cx);
+    cx.refresh_windows();
+    Ok(())
+}
+
+pub(crate) fn start_new_assignment(fingerprint: &str, bot: &str, cx: &mut App) {
+    if let Some(state) = machine(fingerprint, cx).and_then(|m| m.assignments.get_mut(bot))
+        && state
+            .attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.request.is_none())
+    {
+        state.attempt = None;
+        cx.refresh_windows();
+    }
+}
+
+fn assignment_deadline(
+    fingerprint: &str,
+    bot: &str,
+    assignment: Option<&str>,
+    id: String,
+    cx: &mut App,
+) {
+    let (fingerprint, bot, assignment) = (
+        fingerprint.to_owned(),
+        bot.to_owned(),
+        assignment.map(str::to_owned),
+    );
+    let deadline = cx.background_executor().timer(Duration::from_secs(10));
+    cx.spawn(async move |cx| {
+        deadline.await;
+        cx.update(|cx| {
+            let Some(machine) = machine(&fingerprint, cx) else {
+                return;
+            };
+            let expired = match assignment {
+                Some(assignment) => machine
+                    .assignment_replies
+                    .get_mut(&bot)
+                    .and_then(|rows| rows.get_mut(&assignment))
+                    .is_some_and(|state| state.expire(&id)),
+                None => machine
+                    .assignments
+                    .get_mut(&bot)
+                    .is_some_and(|state| state.expire(&id)),
+            };
+            if expired {
+                cx.refresh_windows();
+            }
+        });
+    })
+    .detach();
+}
+
+fn receive_assignment_reply(fingerprint: &str, message: &Value, cx: &mut App) -> bool {
+    let Some(id) = message["id"].as_str() else {
+        return false;
+    };
+    let Some(machine) = machine(fingerprint, cx).filter(|m| m.assignments_online()) else {
+        return false;
+    };
+    let kind = message["type"].as_str().unwrap_or_default();
+    let refused = kind == "error" && message["message"].is_string();
+    for (bot, state) in &mut machine.assignments {
+        if matches!(&state.history, AssignmentHistory::Loading(request) if request == id) {
+            if refused {
+                state.history = AssignmentHistory::Failed;
+            } else if kind == "bot_assignments" && message["botId"].as_str() == Some(bot) {
+                let Some(records) = assignment_records(&message["assignments"], bot) else {
+                    return false;
+                };
+                state.listed(records, AssignmentAttempt::matches);
+            } else {
+                return false;
+            }
+        } else if let Some(attempt) = &mut state.attempt
+            && attempt.request.as_deref() == Some(id)
+        {
+            if refused {
+                state.refused();
+            } else if kind == "bot_assignment_submitted" {
+                let Ok(record) =
+                    serde_json::from_value::<BotAssignment>(message["assignment"].clone())
+                else {
+                    return false;
+                };
+                if !record.valid_for(bot) || !attempt.matches(&record) {
+                    return false;
+                }
+                if let Some(previous) = state.records.iter_mut().find(|r| r.id == record.id) {
+                    *previous = record;
+                } else {
+                    state.records.push(record);
+                }
+                state.attempt = None;
+                // An older read cannot overwrite this acknowledgement. Read
+                // the server's ordered history, including other clients' work.
+                state.history = AssignmentHistory::Unread;
+                let bot = bot.clone();
+                refresh_assignments(fingerprint, &bot, cx);
+                return true;
+            } else {
+                return false;
+            }
+        } else {
+            continue;
+        }
+        cx.refresh_windows();
+        return true;
+    }
+    false
+}
+
+fn receive_scoped_replies(fingerprint: &str, message: &Value, cx: &mut App) -> bool {
+    let Some(id) = message["id"].as_str() else {
+        return false;
+    };
+    let Some(machine) = machine(fingerprint, cx).filter(|m| m.assignment_replies_online()) else {
+        return false;
+    };
+    let kind = message["type"].as_str().unwrap_or_default();
+    let refused = kind == "error" && message["message"].is_string();
+    for (bot, inboxes) in &mut machine.assignment_replies {
+        for (assignment, state) in inboxes {
+            if matches!(&state.history, AssignmentHistory::Loading(request) if request == id) {
+                if refused {
+                    state.history = AssignmentHistory::Failed;
+                } else if kind == "bot_assignment_replies"
+                    && message["botId"].as_str() == Some(bot)
+                    && message["assignmentId"].as_str() == Some(assignment)
+                {
+                    let Some(records) =
+                        assignment_reply_records(&message["replies"], bot, assignment)
+                    else {
+                        return false;
+                    };
+                    state.listed(records, matches_reply);
+                } else {
+                    return false;
+                }
+            } else if let Some(attempt) = &state.attempt
+                && attempt.request.as_deref() == Some(id)
+            {
+                if refused {
+                    state.refused();
+                } else if kind == "bot_assignment_reply_appended" {
+                    let Ok(reply) =
+                        serde_json::from_value::<BotAssignmentReply>(message["reply"].clone())
+                    else {
+                        return false;
+                    };
+                    if !reply.valid_for(bot)
+                        || reply.assignment_id != *assignment
+                        || !matches_reply(attempt, &reply)
+                    {
+                        return false;
+                    }
+                    state.attempt = None;
+                    // Only the list supplies display order (there may be writes
+                    // from other clients between this read and our append).
+                    state.history = AssignmentHistory::Unread;
+                    let (bot, assignment) = (bot.clone(), assignment.clone());
+                    refresh_assignment_replies(fingerprint, &bot, &assignment, cx);
+                    return true;
+                } else {
+                    return false;
+                }
+            } else {
+                continue;
+            }
+            cx.refresh_windows();
+            return true;
+        }
+    }
+    false
+}
+
+fn matches_reply(attempt: &AssignmentAttempt, reply: &BotAssignmentReply) -> bool {
+    attempt.submission_id == reply.reply_id && attempt.text == reply.text
+}
+
+fn assignment_reply_records(
+    value: &Value,
+    bot: &str,
+    assignment: &str,
+) -> Option<Vec<BotAssignmentReply>> {
+    if value.as_array()?.len() > BOT_ASSIGNMENT_REPLY_LIMIT {
+        return None;
+    }
+    let records: Vec<BotAssignmentReply> = serde_json::from_value(value.clone()).ok()?;
+    let mut ids = HashSet::new();
+    records
+        .iter()
+        .all(|record| {
+            record.valid_for(bot)
+                && record.assignment_id == assignment
+                && ids.insert(&record.reply_id)
+        })
+        .then_some(records)
+}
+
+fn assignment_records(value: &Value, bot: &str) -> Option<Vec<BotAssignment>> {
+    if value.as_array()?.len() > BOT_ASSIGNMENT_LIMIT {
+        return None;
+    }
+    let records: Vec<BotAssignment> = serde_json::from_value(value.clone()).ok()?;
+    let (mut ids, mut submissions) = (HashSet::new(), HashSet::new());
+    records
+        .iter()
+        .all(|record| {
+            record.valid_for(bot)
+                && ids.insert(&record.id)
+                && submissions.insert(&record.submission_id)
+        })
+        .then_some(records)
 }
 
 /// Where a terminal of the machine whose key is `fingerprint` is opened:
@@ -927,6 +1450,7 @@ fn set_state(fingerprint: &str, state: State, cx: &mut App) {
 /// they reconnect. What the machine shows next: refused, or connecting.
 async fn serve(
     fingerprint: &str,
+    source: &Weak<Connection>,
     incoming: async_channel::Receiver<Value>,
     execs: &Execs,
     cx: &mut AsyncApp,
@@ -942,12 +1466,52 @@ async fn serve(
             let reason = message["reason"].as_str().unwrap_or("no reason");
             refused = Some(refused_by_host(reason));
         } else {
-            cx.update(|cx| route(fingerprint, &message, cx));
+            cx.update(|cx| {
+                let kind = message["type"].as_str();
+                let assignment =
+                    matches!(kind, Some("bot_assignments" | "bot_assignment_submitted"));
+                let replies = matches!(
+                    kind,
+                    Some("bot_assignment_replies" | "bot_assignment_reply_appended")
+                );
+                let error = kind == Some("error");
+                if (assignment || replies || error)
+                    && is_current_connection(fingerprint, source, cx)
+                {
+                    if (assignment || error) && receive_assignment_reply(fingerprint, &message, cx)
+                    {
+                        return;
+                    }
+                    if (replies || error) && receive_scoped_replies(fingerprint, &message, cx) {
+                        return;
+                    }
+                }
+                if !assignment && !replies {
+                    route(fingerprint, &message, cx);
+                }
+            });
         }
     }
     execs.lost();
-    cx.update(|cx| lost(fingerprint, cx));
+    cx.update(|cx| {
+        if is_current_connection(fingerprint, source, cx) {
+            lost(fingerprint, cx);
+        }
+    });
     refused.unwrap_or(State::Connecting)
+}
+
+fn is_current_connection(fingerprint: &str, source: &Weak<Connection>, cx: &App) -> bool {
+    cx.try_global::<Remote>()
+        .and_then(|remote| {
+            remote
+                .machines
+                .list
+                .iter()
+                .find(|m| m.saved.fingerprint == fingerprint)
+        })
+        .and_then(|m| m.connection.as_ref())
+        .is_some_and(|connection| std::ptr::eq(source.as_ptr(), Arc::as_ptr(connection)))
 }
 
 /// `connection` to the machine is up, its server's `hello` saying how it
@@ -998,6 +1562,9 @@ fn attached(
         supported: machine.saved.is_server() && wire::supports_bot_definitions(hello),
         ..BotInventory::default()
     };
+    machine.assignments_supported = wire::supports_bot_assignments(hello);
+    machine.replies_supported = hello["botAssignmentReplies"] == true;
+    machine.reset_assignment_connection();
     machine.state = State::Connected;
     machine.last_seen = None;
     refresh_bots(fingerprint, cx);
@@ -1563,6 +2130,7 @@ fn lost(fingerprint: &str, cx: &mut App) {
     machine.bots.listing = None;
     // Dropping the sender means the outcome is unknown, not that the write failed.
     machine.bots.creating = None;
+    machine.reset_assignment_connection();
     machine.runner.connect(None);
     machine.terminal_sessions = false;
     machine.terminals = None;
@@ -1638,6 +2206,10 @@ fn unreached(saved: Saved, state: State) -> Machine {
         close_undo: false,
         terminal_sessions: false,
         bots: BotInventory::default(),
+        assignments_supported: false,
+        assignments: HashMap::new(),
+        replies_supported: false,
+        assignment_replies: HashMap::new(),
         terminals: None,
         terminals_error: None,
         terminal_refresh: 0,
@@ -1894,10 +2466,11 @@ pub(crate) fn reconnect(
     if let Some(connection) = connection {
         let connection = Arc::new(connection);
         let incoming = connection.incoming();
+        let source = Arc::downgrade(&connection);
         let execs = attached(fingerprint, connection, hello, cx);
         let target = fingerprint.to_string();
         let reading = cx.spawn(async move |cx| {
-            serve(&target, incoming, &execs, cx).await;
+            serve(&target, &source, incoming, &execs, cx).await;
         });
         if let Some(machine) = machine(fingerprint, cx) {
             machine._follow = reading;
