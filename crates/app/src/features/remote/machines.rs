@@ -104,6 +104,9 @@ pub struct Machine {
     pub(crate) terminals_error: Option<String>,
     /// Orders inventory requests made on the same follower connection.
     terminal_refresh: u64,
+    /// When its shells' folders were last asked for, and whether one wrote
+    /// since ([`follow_shell_folders`]).
+    shell_folders: ShellFolders,
     /// The system its server runs on, as its `hello` said.
     os: Option<String>,
     /// Its server said in its `hello` that it runs `exec` for the machine's
@@ -386,6 +389,7 @@ impl Machine {
             terminals: None,
             terminals_error: None,
             terminal_refresh: 0,
+            shell_folders: ShellFolders::default(),
             os: None,
             exec: false,
             engram: false,
@@ -521,8 +525,10 @@ pub(crate) fn set_terminal_list(fingerprint: &str, terminals: Vec<TerminalInfo>,
 
 /// Ask the machine whose key is `fingerprint` for its terminals, once: a
 /// listing that fails is logged and shown under the machine (kept until
-/// one works), never asked again by itself.
+/// one works); only [`follow_shell_folders`] asks again, while a focused
+/// shell of it writes.
 pub(crate) fn refresh_terminals(fingerprint: &str, cx: &mut App) {
+    let now = cx.background_executor().now();
     let Some(current) = machine(fingerprint, cx).filter(|m| m.supports_terminals()) else {
         return;
     };
@@ -531,7 +537,15 @@ pub(crate) fn refresh_terminals(fingerprint: &str, cx: &mut App) {
     };
     current.terminal_refresh += 1;
     let revision = current.terminal_refresh;
+    current.shell_folders.asked = Some(now);
+    current.shell_folders.wrote = false;
     let Some(target) = terminal_target(fingerprint, cx) else {
+        return;
+    };
+    let Some(epoch) = machine(fingerprint, cx).map(|current| {
+        current.shell_folders.listing += 1;
+        current.shell_folders.epoch
+    }) else {
         return;
     };
     let unavailable = language::text(cx, "workspace.machines.terminal_unavailable");
@@ -542,6 +556,18 @@ pub(crate) fn refresh_terminals(fingerprint: &str, cx: &mut App) {
             eprintln!("gentle-shell-gpui: could not list the terminals of {name}: {why:#}");
         }
         cx.update(|cx| {
+            // Counted for this Machine only: not one removed and added again.
+            let wrote = machine(&fingerprint, cx)
+                .filter(|current| current.shell_folders.epoch == epoch)
+                .is_some_and(|current| {
+                    let folders = &mut current.shell_folders;
+                    folders.listing = folders.listing.saturating_sub(1);
+                    folders.listing == 0 && folders.wrote
+                });
+            // A shell that wrote meanwhile asks again on the next draw.
+            if wrote {
+                cx.refresh_windows();
+            }
             let Some(current) = machine(&fingerprint, cx).filter(|m| {
                 m.terminal_refresh == revision
                     && m.connection
@@ -551,12 +577,152 @@ pub(crate) fn refresh_terminals(fingerprint: &str, cx: &mut App) {
                 return;
             };
             match listed {
-                Ok(terminals) => set_terminal_list(&fingerprint, terminals, cx),
+                Ok(terminals) => {
+                    let same = current
+                        .terminals
+                        .as_ref()
+                        .is_some_and(|before| same_folders(before, &terminals));
+                    current.shell_folders.backed_off(same);
+                    set_terminal_list(&fingerprint, terminals, cx);
+                }
                 Err(why) => {
                     current.terminals_error = Some(format!("{why:#}"));
                     cx.refresh_windows();
                 }
             }
+        });
+    })
+    .detach();
+}
+
+/// How long after a machine was asked for its shells (and their folders)
+/// a focused shell of it that wrote asks again, at first.
+const SHELL_FOLDERS_EVERY: Duration = Duration::from_secs(1);
+/// The longest that wait grows to while its listings keep giving the same
+/// folders (a shell writing on: `tail -f`, a build).
+const SHELL_FOLDERS_MOST: Duration = Duration::from_secs(30);
+
+/// Numbers each [`Machine`]'s [`ShellFolders`].
+static SHELL_FOLDERS_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// When a machine was last asked for its shells, whether one of them wrote
+/// since (a `cd` prints its prompt: a shell that wrote nothing is still
+/// where it was listed), whether an ask waits for its time, how many
+/// listings of it are still unanswered, and how long it waits between asks.
+struct ShellFolders {
+    /// This [`Machine`]'s own number: a listing asked of one since removed
+    /// never counts for one added again.
+    epoch: u64,
+    asked: Option<std::time::Instant>,
+    wrote: bool,
+    due: bool,
+    /// Numbers the waits for an ask, so one [`shell_focused`] cut short
+    /// does nothing once it is up.
+    timer: u64,
+    listing: usize,
+    /// [`SHELL_FOLDERS_EVERY`], doubled for each listing that gave the same
+    /// folders, up to [`SHELL_FOLDERS_MOST`]; back to the first once one
+    /// gives another folder or a shell of it gains focus.
+    every: Duration,
+}
+
+impl Default for ShellFolders {
+    fn default() -> Self {
+        Self {
+            epoch: SHELL_FOLDERS_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            asked: None,
+            wrote: false,
+            due: false,
+            timer: 0,
+            listing: 0,
+            every: SHELL_FOLDERS_EVERY,
+        }
+    }
+}
+
+impl ShellFolders {
+    /// A listing answered: the same folders as before (`same`) wait twice
+    /// as long next time, others the shortest.
+    fn backed_off(&mut self, same: bool) {
+        self.every = if same {
+            (self.every * 2).min(SHELL_FOLDERS_MOST)
+        } else {
+            SHELL_FOLDERS_EVERY
+        };
+    }
+}
+
+/// Whether two listings give the same shells in the same folders.
+fn same_folders(before: &[TerminalInfo], after: &[TerminalInfo]) -> bool {
+    before.len() == after.len()
+        && before
+            .iter()
+            .zip(after)
+            .all(|(a, b)| a.terminal == b.terminal && a.cwd == b.cwd)
+}
+
+/// A shell of the machine whose key is `fingerprint` gained focus: its
+/// next ask waits the shortest again ([`follow_shell_folders`]), a longer
+/// wait already started included.
+pub(crate) fn shell_focused(fingerprint: &str, cx: &mut App) {
+    if let Some(machine) = machine(fingerprint, cx) {
+        let folders = &mut machine.shell_folders;
+        folders.every = SHELL_FOLDERS_EVERY;
+        folders.due = false;
+        folders.timer += 1;
+    }
+}
+
+/// A shell of the machine whose key is `fingerprint` wrote: it may have
+/// moved ([`follow_shell_folders`]).
+pub(crate) fn shell_wrote(fingerprint: &str, cx: &mut App) {
+    if let Some(machine) = machine(fingerprint, cx) {
+        machine.shell_folders.wrote = true;
+    }
+}
+
+/// A shell of the machine whose key is `fingerprint` is focused: ask it
+/// for its shells again ([`refresh_terminals`]), so the folders the docked
+/// Files, Git and Memory follow are where those shells are now, once one
+/// wrote since the last ask; at most once every [`SHELL_FOLDERS_EVERY`]
+/// (longer while its listings keep giving the same folders, see
+/// [`ShellFolders::every`]), the ask waiting for its time rather than
+/// being lost, and never while
+/// a listing of it is unanswered (each has a connection of its own and may
+/// wait 10 s on a slow machine): its answer redraws, which asks again.
+/// Never otherwise: no polling.
+pub(crate) fn follow_shell_folders(fingerprint: &str, cx: &mut App) {
+    let now = cx.background_executor().now();
+    let Some(current) = machine(fingerprint, cx) else {
+        return;
+    };
+    let folders = &mut current.shell_folders;
+    if !folders.wrote || folders.due || folders.listing > 0 {
+        return;
+    }
+    let wait = folders.asked.map_or(Duration::ZERO, |asked| {
+        folders
+            .every
+            .saturating_sub(now.saturating_duration_since(asked))
+    });
+    if wait.is_zero() {
+        refresh_terminals(fingerprint, cx);
+        return;
+    }
+    folders.due = true;
+    folders.timer += 1;
+    let timer = folders.timer;
+    let fingerprint = fingerprint.to_owned();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(wait).await;
+        cx.update(|cx| {
+            let Some(machine) =
+                machine(&fingerprint, cx).filter(|machine| machine.shell_folders.timer == timer)
+            else {
+                return;
+            };
+            machine.shell_folders.due = false;
+            follow_shell_folders(&fingerprint, cx);
         });
     })
     .detach();
@@ -1326,6 +1492,7 @@ fn unreached(saved: Saved, state: State) -> Machine {
         terminals: None,
         terminals_error: None,
         terminal_refresh: 0,
+        shell_folders: ShellFolders::default(),
         os: None,
         exec: false,
         engram: false,

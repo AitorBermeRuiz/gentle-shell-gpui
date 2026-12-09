@@ -1109,6 +1109,16 @@ mod launcher_tests {
         redraw_until(&mut cx, |cx| {
             workspace.read_with(cx, |ws, _| ws.pane_title(pane) == "Shell replay")
         });
+        // The focused shell wrote: its machine is asked where its shells are now.
+        assert_eq!(
+            next_record(&mut cx, &list),
+            json!({"type":"terminal_list", "id":"list"})
+        );
+        list.send(&json!({"type":"terminals", "id":"list", "terminals":[
+            {"terminal":"shell", "cwd":"/home/me"}
+        ]}))
+        .unwrap();
+        let list = queue(&mut cx);
 
         // Drop just the shell socket: the Desktop pane and relay shell stay alive.
         drop(shell_peer);
@@ -1865,6 +1875,264 @@ mod launcher_tests {
         );
         assert_ne!(folder, there);
         assert!(reason.is_some_and(|reason| reason.contains("studio")));
+    }
+
+    /// A shell of another machine, focused, that `cd`s there: once it
+    /// writes (a `cd` prints its prompt), that machine is asked for its
+    /// shells' folders again and the docked Git and Memory follow the one
+    /// it reports. Never while it writes nothing or a listing is unanswered,
+    /// and at most once a second (the last ask kept for when the second is
+    /// up).
+    #[gpui_kit::test]
+    fn a_relay_terminal_after_cd_moves_git_and_memory_there(cx: &mut TestAppContext) {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use serde_json::json;
+
+        cx.executor().allow_parking();
+        let dir = Scratch(std::env::temp_dir().join(format!(
+            "gentle-relay-cd-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let (workspace, mut cx) =
+            drawn_workspace(cx, Space::new("app".into(), dir.0.clone()), 1280., 1.);
+        let saved = SavedMachine {
+            name: "studio".into(),
+            host: "127.0.0.1".into(),
+            port: 1,
+            fingerprint: "SHA256:studio-cd".into(),
+        };
+        let hello = json!({"type":"hello", "version":1,
+            "terminalSessions":true, "exec":true, "engram":true, "files":true});
+        let (follower, _peer) = relay_pair();
+        let (desktop, shell) = relay_pair();
+        cx.update(|window, cx| {
+            remote::load(Some(dir.0.join("s")), Some(dir.0.join("r")), false, cx);
+            remote::serve_machine(saved.clone(), follower, &hello, vec![], cx);
+            cx.set_global(remote::TestTerminalConnections::default());
+            remote::set_terminal_list(
+                &saved.fingerprint,
+                vec![TerminalInfo {
+                    terminal: "shell".into(),
+                    cwd: "/srv/box".into(),
+                }],
+                cx,
+            );
+            workspace.update(cx, |ws, cx| {
+                ws.ensure_sidebar_memory(window, cx);
+                let memory = ws.sidebar_memory.as_ref().unwrap().0.clone();
+                memory.update(cx, |memory, _| memory.without_engram());
+                let terminal = remote::RelayTerminal::for_test(desktop, "shell");
+                let fingerprint = saved.fingerprint.clone();
+                ws.show_relay_terminal(fingerprint, "studio".into(), terminal, None, window, cx);
+            });
+        });
+        let pane = workspace.read_with(&cx, |ws, _| ws.focused_pane().unwrap());
+        let queued = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.global::<remote::TestTerminalConnections>().0.len())
+        };
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        let relay = queue_terminal(&mut cx, &hello);
+        draw(&mut cx);
+        draw(&mut cx);
+        assert_eq!(queued(&mut cx), 1, "asked while the shell wrote nothing");
+
+        let write = |text: &str| {
+            let data = STANDARD.encode(text);
+            shell
+                .send(&json!({"type":"terminal_output", "terminal":"shell", "data":data}))
+                .unwrap();
+        };
+        write("cd app\r\n$ ");
+        let incoming = relay.incoming();
+        let mut asked = None;
+        redraw_until(&mut cx, |_| {
+            asked = incoming.try_recv().ok();
+            asked.is_some()
+        });
+        assert_eq!(asked, Some(json!({"type":"terminal_list", "id":"list"})));
+        // Written once its output is read: its title is set with it.
+        let wrote = |title: &str, cx: &mut VisualTestContext| {
+            write(&format!("x\x1b]0;{title}\x07"));
+            redraw_until(cx, |cx| {
+                workspace.read_with(cx, |ws, _| ws.pane_title(pane) == title)
+            });
+            for _ in 0..5 {
+                draw(cx);
+            }
+        };
+
+        // Unanswered, it is never asked again, past the second too.
+        let second = queue_terminal(&mut cx, &hello);
+        cx.executor().advance_clock(Duration::from_secs(2));
+        wrote("busy", &mut cx);
+        assert_eq!(
+            queued(&mut cx),
+            1,
+            "asked again while a listing was unanswered"
+        );
+        relay
+            .send(&json!({"type":"terminals", "id":"list",
+                "terminals":[{"terminal":"shell", "cwd":"/srv/box/app"}]}))
+            .unwrap();
+        let at = |path: &str, cx: &mut VisualTestContext| {
+            let path = std::path::Path::new(path).to_path_buf();
+            cx.update(|window, cx| {
+                workspace.update(cx, |ws, cx| {
+                    ws.sync_docked(window, cx);
+                    let git = ws.focused_remote_git(cx).and_then(Result::ok);
+                    let memory = ws.sidebar_memory.as_ref().unwrap().0.read(cx);
+                    git.is_some_and(|git| git.is_remote() && git.path() == path)
+                        && memory.folder().is_remote()
+                        && memory.folder().path() == path
+                })
+            })
+        };
+        redraw_until(&mut cx, |cx| at("/srv/box/app", cx));
+        // Answered, what it wrote meanwhile is asked for.
+        assert_eq!(
+            next_record(&mut cx, &second),
+            json!({"type":"terminal_list", "id":"list"})
+        );
+        second
+            .send(&json!({"type":"terminals", "id":"list",
+                "terminals":[{"terminal":"shell", "cwd":"/srv/box/lib"}]}))
+            .unwrap();
+        redraw_until(&mut cx, |cx| at("/srv/box/lib", cx));
+
+        // Within the second, a new `cd` waits for it, then is asked for.
+        let relay = queue_terminal(&mut cx, &hello);
+        write("cd src\r\n$ ");
+        wrote("src", &mut cx);
+        assert_eq!(queued(&mut cx), 1, "asked again within the second");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert_eq!(
+            next_record(&mut cx, &relay),
+            json!({"type":"terminal_list", "id":"list"})
+        );
+        relay
+            .send(&json!({"type":"terminals", "id":"list",
+                "terminals":[{"terminal":"shell", "cwd":"/srv/box/app/src"}]}))
+            .unwrap();
+        redraw_until(&mut cx, |cx| at("/srv/box/app/src", cx));
+    }
+
+    /// A focused shell of another machine that keeps writing in the same
+    /// folder (`tail -f`, a build) has that machine asked less and less
+    /// often: each listing that gives the same folders doubles the wait
+    /// (1 s, 2 s, 4 s…, on the app's clock); one that gives another folder,
+    /// or the shell gaining focus, brings it back to a second.
+    #[gpui_kit::test]
+    fn a_relay_shell_that_keeps_writing_is_asked_less_often(cx: &mut TestAppContext) {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use serde_json::json;
+
+        cx.executor().allow_parking();
+        let dir = Scratch(std::env::temp_dir().join(format!(
+            "gentle-relay-backoff-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let (workspace, mut cx) =
+            drawn_workspace(cx, Space::new("app".into(), dir.0.clone()), 1280., 1.);
+        let saved = SavedMachine {
+            name: "studio".into(),
+            host: "127.0.0.1".into(),
+            port: 1,
+            fingerprint: "SHA256:studio-backoff".into(),
+        };
+        let hello = json!({"type":"hello", "version":1, "terminalSessions":true, "exec":true});
+        let (follower, _peer) = relay_pair();
+        let (desktop, shell) = relay_pair();
+        cx.update(|window, cx| {
+            remote::load(Some(dir.0.join("s")), Some(dir.0.join("r")), false, cx);
+            remote::serve_machine(saved.clone(), follower, &hello, vec![], cx);
+            cx.set_global(remote::TestTerminalConnections::default());
+            remote::set_terminal_list(
+                &saved.fingerprint,
+                vec![TerminalInfo {
+                    terminal: "shell".into(),
+                    cwd: "/srv/box".into(),
+                }],
+                cx,
+            );
+            workspace.update(cx, |ws, cx| {
+                let terminal = remote::RelayTerminal::for_test(desktop, "shell");
+                let fingerprint = saved.fingerprint.clone();
+                ws.show_relay_terminal(fingerprint, "studio".into(), terminal, None, window, cx);
+            });
+        });
+        let pane = workspace.read_with(&cx, |ws, _| ws.focused_pane().unwrap());
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        let queued = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.global::<remote::TestTerminalConnections>().0.len())
+        };
+        // Written once its output is read (its title is set with it).
+        let wrote = |title: &str, cx: &mut VisualTestContext| {
+            let data = STANDARD.encode(format!("x\x1b]0;{title}\x07"));
+            shell
+                .send(&json!({"type":"terminal_output", "terminal":"shell", "data":data}))
+                .unwrap();
+            redraw_until(cx, |cx| {
+                workspace.read_with(cx, |ws, _| ws.pane_title(pane) == title)
+            });
+            draw(cx);
+        };
+        // The listing asked on `relay`, answered with the shell in `cwd`.
+        let answer = |relay: &Connection, cwd: &str, cx: &mut VisualTestContext| {
+            assert_eq!(
+                next_record(cx, relay),
+                json!({"type":"terminal_list", "id":"list"})
+            );
+            relay
+                .send(&json!({"type":"terminals", "id":"list",
+                    "terminals":[{"terminal":"shell", "cwd":cwd}]}))
+                .unwrap();
+            redraw_until(cx, |_| relay.incoming().is_closed());
+            draw(cx);
+        };
+        // Written right after the last answer: nothing is asked until
+        // `wait` seconds are up, then it is (0: at once).
+        let asked_after = |wait: u64, title: &str, cx: &mut VisualTestContext| {
+            let relay = queue_terminal(cx, &hello);
+            wrote(title, cx);
+            if wait > 0 {
+                cx.executor().advance_clock(Duration::from_secs(wait - 1));
+                draw(cx);
+                assert_eq!(queued(cx), 1, "{title}: asked before {wait} s");
+                cx.executor().advance_clock(Duration::from_secs(1));
+            }
+            relay
+        };
+
+        let relay = asked_after(0, "first", &mut cx);
+        answer(&relay, "/srv/box", &mut cx);
+        let relay = asked_after(2, "same once", &mut cx);
+        answer(&relay, "/srv/box", &mut cx);
+        let relay = asked_after(4, "same twice", &mut cx);
+        answer(&relay, "/srv/box/app", &mut cx);
+        let relay = asked_after(1, "moved", &mut cx);
+        answer(&relay, "/srv/box/app", &mut cx);
+
+        // Two seconds now, unless the shell gains focus: then one.
+        let relay = queue_terminal(&mut cx, &hello);
+        wrote("focused", &mut cx);
+        cx.update(|window, _| window.activate_window());
+        draw(&mut cx);
+        draw(&mut cx);
+        assert_eq!(queued(&mut cx), 1, "asked on focus without a wait");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        answer(&relay, "/srv/box/app", &mut cx);
     }
 
     /// In a tab with panes of this computer and of other machines, the

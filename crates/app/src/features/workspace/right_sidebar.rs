@@ -230,6 +230,7 @@ impl Workspace {
     /// Memory's picker overrides that while the tab it was picked in is
     /// shown (and that machine still reads its Engram).
     pub(super) fn sync_docked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_focused_shell(cx);
         let remote = self.focused_remote_git(cx);
         let tab = self.tab().map(|tab| tab.id);
         let picked = self.sidebar_memory.as_ref().and_then(|(memory, _)| {

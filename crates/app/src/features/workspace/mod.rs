@@ -1076,6 +1076,7 @@ impl Workspace {
     /// they don't otherwise. Files there without git there: Files list and
     /// only Git says why it shows nothing.
     pub(super) fn sync_sidebar_cwd(&mut self, cx: &mut App) {
+        self.follow_focused_shell(cx);
         let Some(sidebar) = self.sidebar.clone() else {
             return;
         };
@@ -1114,6 +1115,23 @@ impl Workspace {
         }
         self.sidebar_cwd = Some(cwd.clone());
         sidebar.update(cx, |tree, cx| tree.follow_cwd(cwd, cx));
+    }
+
+    /// A focused shell of another machine: ask that machine where its
+    /// shells are now once one wrote (a `cd`), at most once a second
+    /// ([`crate::features::remote::follow_shell_folders`]); the answer
+    /// redraws, and the docked panels follow. A shell of this computer needs
+    /// nothing here: it reads its folder when it writes or gains focus, and
+    /// its pane syncs the docked panels then ([`Self::pane_cwd`]).
+    fn follow_focused_shell(&self, cx: &mut App) {
+        let machine = self
+            .focused_pane()
+            .and_then(|id| self.panes.get(&id))
+            .and_then(Pane::terminal_view)
+            .and_then(|view| view.read(cx).relay_machine().map(str::to_owned));
+        if let Some(machine) = machine {
+            crate::features::remote::follow_shell_folders(&machine, cx);
+        }
     }
 
     /// The shown workspace's root folder; the launch folder (where the

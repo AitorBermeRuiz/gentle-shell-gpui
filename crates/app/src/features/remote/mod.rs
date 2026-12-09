@@ -56,8 +56,8 @@ pub use machines::{
     this_machine,
 };
 pub(crate) use machines::{
-    close_detached_terminal, login_target, refresh_terminals, terminal_ended, terminal_machine,
-    terminal_target,
+    close_detached_terminal, follow_shell_folders, login_target, refresh_terminals, shell_focused,
+    shell_wrote, terminal_ended, terminal_machine, terminal_target,
 };
 #[cfg(test)]
 pub(crate) use machines::{reconnect, serve_machine};
