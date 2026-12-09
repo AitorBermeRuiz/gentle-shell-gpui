@@ -2766,6 +2766,103 @@ mod tests {
         });
     }
 
+    /// A diff of another machine's repository (a remote tab's change or
+    /// commit file) opens as a read-only pane whose content came through
+    /// that machine's execs. No path of this computer's keys it, so it never
+    /// stands for a file here: it isn't saved (to come back as one), and
+    /// splitting it opens nothing. While it is focused, the sidebar's Git
+    /// stays on that machine.
+    #[gpui_kit::test]
+    fn a_remote_diff_opens_as_a_pane_of_that_machines_repository(cx: &mut TestAppContext) {
+        use super::super::super::SplitAxis;
+        use crate::features::files::FileView;
+        use crate::features::git::{self, Folder};
+
+        let Some(repo) = git::tests::stat_dirty_repo("remote-diff-pane") else {
+            return;
+        };
+        cx.executor().allow_parking();
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-remote-diff-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let root = scratch.0.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let (workspace, mut cx) =
+            drawn_workspace(cx, Space::new("app".into(), root.clone()), 1280., 1.);
+        cx.update(|window, cx| {
+            crate::features::files::init(cx);
+            let tree = gpui_kit::AppContext::new(cx, |cx| {
+                crate::features::files::FileTreeView::new(root.clone(), window, cx)
+            });
+            workspace.update(cx, |ws, cx| ws.set_sidebar(tree, window, cx));
+        });
+        let there =
+            std::path::PathBuf::from(format!("/gs-pane-nowhere-{}/app", std::process::id()));
+        let (machine, heard) = git::tests::machine_at(&there, repo.path());
+        let folder = Folder::on(machine, &there);
+        let before = workspace.read_with(&cx, |ws, _| ws.panes.len());
+
+        let open = remote::OpenDiff {
+            root: folder.clone(),
+            path: "edit.txt".into(),
+            commit: None,
+        };
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| ws.on_open_machine_diff(&open, window, cx))
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        let pane = workspace.read_with(&cx, |ws, cx| {
+            assert_eq!(ws.panes.len(), before + 1);
+            let id = ws.focused_pane().unwrap();
+            let pane = &ws.panes[&id];
+            assert_eq!(pane.item.kind, PaneKind::File);
+            assert_eq!(pane.path, None, "keyed by a path of this computer's");
+            let view = pane.item.view.clone().downcast::<FileView>().unwrap();
+            assert_eq!(view.read(cx).machine_folder(), Some(&folder));
+            assert_eq!(ws.pane_title(id), "edit.txt · diff");
+            assert!(ws.saved_pane(id, cx).is_none(), "saved to reopen here");
+            assert_eq!(ws.focused_remote_git(cx), Some(Ok(folder.clone())));
+            let tree = ws.sidebar.clone().unwrap();
+            assert_eq!(tree.read(cx).remote_git(), Some(&folder));
+            id
+        });
+        let asked: Vec<_> = heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| e["argv"].clone())
+            .collect();
+        assert!(
+            asked.contains(&serde_json::json!([
+                "git",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "HEAD",
+                "--",
+                "edit.txt"
+            ])),
+            "{asked:?}"
+        );
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.split(SplitAxis::Horizontal, None, false, window, cx)
+            })
+        });
+        workspace.read_with(&cx, |ws, _| {
+            assert_eq!(ws.panes.len(), before + 1, "split into a pane here");
+            assert_eq!(ws.focused_pane(), Some(pane));
+        });
+        let _ = std::fs::remove_dir_all(repo.path());
+    }
+
     /// A tab following a session of a machine whose server runs exec shows
     /// that machine's Git in the sidebar (its Files say why they don't);
     /// one whose server doesn't keeps the whole sidebar conversation-only,

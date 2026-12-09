@@ -682,25 +682,35 @@ mod tests {
         Folder::on(machine, "/home/me/app")
     }
 
-    /// What would open here for another machine's repository (an agent, a
-    /// commit's file diff, an editor) says why it doesn't, in a
-    /// notification; its terminal is asked of that machine, in the
-    /// repository's folder there.
+    /// What would open here for another machine's repository (an agent, an
+    /// editor) says why it doesn't, in a notification; its terminal is asked
+    /// of that machine, in the repository's folder there, and a commit's
+    /// file opens its diff read there, against the commit's first parent.
     #[gpui::test]
     fn what_opens_here_says_why_not_for_another_machines_repository(
         cx: &mut gpui_kit::TestAppContext,
     ) {
-        use crate::features::remote::OpenTerminal;
+        use crate::features::remote::{OpenDiff, OpenTerminal};
+        use crate::shared::pane::OpenCommitDiff;
         use std::cell::RefCell;
         use std::rc::Rc;
 
         cx.update(gpui_kit::init);
         let asked: Rc<RefCell<Vec<OpenTerminal>>> = Rc::default();
         let seen = asked.clone();
+        let diffs: Rc<RefCell<Vec<OpenDiff>>> = Rc::default();
+        let seen_diffs = diffs.clone();
+        let here: Rc<RefCell<Vec<OpenCommitDiff>>> = Rc::default();
+        let seen_here = here.clone();
         cx.update(|cx| {
             cx.on_action(move |action: &OpenTerminal, _| seen.borrow_mut().push(action.clone()));
+            cx.on_action(move |action: &OpenDiff, _| seen_diffs.borrow_mut().push(action.clone()));
+            cx.on_action(move |action: &OpenCommitDiff, _| {
+                seen_here.borrow_mut().push(action.clone())
+            });
         });
         let there = gone_machine_repository();
+        let repository = there.clone();
         let (window, view) = cx
             .update(|cx| {
                 gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
@@ -712,14 +722,36 @@ mod tests {
         cx.update(|window, cx| {
             let before = window.notifications(cx).len();
             view.update(cx, |view, cx| {
+                view.commits = Rc::new(vec![gentle_core::git::log::Commit {
+                    hash: "abc1234def".into(),
+                    parents: vec!["0123456789".into()],
+                    author: "T".into(),
+                    email: "t@example.com".into(),
+                    time: 0,
+                    head: true,
+                    refs: Vec::new(),
+                    subject: "subject".into(),
+                    coauthors: Vec::new(),
+                    stat: None,
+                }]);
+                view.selected = Some("abc1234def".into());
                 view.open_terminal(window, cx);
                 view.explain("abc1234", "subject", window, cx);
-                view.open_file_diff("a.rs".into(), window, cx);
+                view.open_file_diff("src/a.rs".into(), window, cx);
                 assert!(view.say_why_not_here(window, cx));
             });
-            assert_eq!(window.notifications(cx).len(), before + 3);
+            assert_eq!(window.notifications(cx).len(), before + 2);
         });
         cx.run_until_parked();
+        assert_eq!(
+            *diffs.borrow(),
+            [OpenDiff {
+                root: repository,
+                path: "src/a.rs".into(),
+                commit: Some(("abc1234def".into(), Some("0123456789".into()))),
+            }]
+        );
+        assert!(here.borrow().is_empty(), "a diff of this computer's");
         assert_eq!(
             *asked.borrow(),
             [OpenTerminal {

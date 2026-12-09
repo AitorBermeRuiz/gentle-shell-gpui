@@ -60,6 +60,59 @@ fn git(cwd: &Folder, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Why a read on another machine shows nothing ([`read`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unread {
+    /// Its output came cut on the way (over the exec's output limit).
+    Cut,
+    /// The machine couldn't run it (not connected, the connection lost)
+    /// or it ended with no exit code; why, in words.
+    Machine(String),
+}
+
+/// [`git`] for a pane that says why a read on another machine failed:
+/// git's output, `None` when git itself failed; on this computer exactly
+/// as [`git`] reads it.
+pub fn read(cwd: &Folder, args: &[&str]) -> Result<Option<String>, Unread> {
+    if cwd.is_remote() {
+        read_there(cwd, args, &[0])
+    } else {
+        Ok(git(cwd, args))
+    }
+}
+
+/// The patch adding `path` (relative to `cwd`, a repository on another
+/// machine) whole as a new file, as git prints it there (`git diff
+/// --no-index` against the empty file): its content is that machine's,
+/// never read from this computer's disk. `None` when git couldn't read it.
+pub fn new_file_patch(cwd: &Folder, path: &str) -> Result<Option<String>, Unread> {
+    let args = [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--",
+        "/dev/null",
+        path,
+    ];
+    // It exits 1 when the two differ, which a new file always does but an
+    // empty one.
+    read_there(cwd, &args, &[0, 1])
+}
+
+/// `args` read on the machine `cwd` is on: git's output when it exited
+/// with one of `codes`, `None` with another.
+fn read_there(cwd: &Folder, args: &[&str], codes: &[i32]) -> Result<Option<String>, Unread> {
+    let out = on_machine(cwd, &[], args, None).map_err(Unread::Machine)?;
+    if out.truncated {
+        return Err(Unread::Cut);
+    }
+    match out.code {
+        Some(code) => Ok(codes.contains(&code).then_some(out.stdout)),
+        None => Err(Unread::Machine(UNFINISHED.to_string())),
+    }
+}
+
 /// `args` for `git` in `cwd`, on the other machine it is on, with `env`
 /// set, for at most `timeout_ms` (the exec default when `None`).
 fn on_machine(
@@ -215,7 +268,7 @@ fn failure(stdout: &str, stderr: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
 
@@ -225,7 +278,7 @@ mod tests {
     /// that refreshes the index rewrites `.git/index`), `edit.txt` edited
     /// (one line added, one replaced: 2 added, 1 removed) and `new.txt`
     /// untracked (one line). `None` without git.
-    pub(super) fn stat_dirty_repo(test: &str) -> Option<Folder> {
+    pub(crate) fn stat_dirty_repo(test: &str) -> Option<Folder> {
         pi_rpc::command("git").arg("--version").output().ok()?;
         let dir = Folder::here(std::env::temp_dir().join(format!(
             "gs-git-{test}-{}-{}",
@@ -260,13 +313,30 @@ mod tests {
 
     /// What another machine's server was asked to run: each exec's folder,
     /// argv, variables and time.
-    type Heard = std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>;
+    pub(crate) type Heard = std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>;
 
     /// Another machine, played over 127.0.0.1: its server runs each exec
     /// it is sent as `gentle-shell-server` would (the program directly, in
     /// the folder, with the variables) and answers how it ended; what it
     /// was asked comes in `Heard`. `up: false` drops its end at once.
     fn played_machine(up: bool) -> (crate::features::remote::Runner, Heard) {
+        play(up, None)
+    }
+
+    /// [`played_machine`] whose folder `there` (and every folder under it)
+    /// is `here` on this computer: a path there isn't one here, so what it
+    /// runs comes only through its execs.
+    pub(crate) fn machine_at(
+        there: &Path,
+        here: &Path,
+    ) -> (crate::features::remote::Runner, Heard) {
+        play(true, Some((there.to_path_buf(), here.to_path_buf())))
+    }
+
+    fn play(
+        up: bool,
+        folder: Option<(PathBuf, PathBuf)>,
+    ) -> (crate::features::remote::Runner, Heard) {
         use pi_rpc::remote::relay::{self as wire, ExecOutput};
         use pi_rpc::remote::{Connection, Stream};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -287,7 +357,13 @@ mod tests {
                     let mut command = std::process::Command::new(&argv[0]);
                     command
                         .args(&argv[1..])
-                        .current_dir(text(&exec["cwd"]))
+                        .current_dir(match &folder {
+                            Some((there, here)) => {
+                                let cwd = PathBuf::from(text(&exec["cwd"]));
+                                here.join(cwd.strip_prefix(there).unwrap())
+                            }
+                            None => PathBuf::from(text(&exec["cwd"])),
+                        })
                         .stdin(Stdio::null());
                     if let Some(env) = exec["env"].as_object() {
                         command.envs(env.iter().map(|(k, v)| (k, text(v))));

@@ -629,6 +629,36 @@ impl Workspace {
         self.place_preview(id, window, cx);
     }
 
+    /// A remote tab's change or commit file: its diff, read on its machine,
+    /// placed like a preview. Keyed by no path of this computer's (its path
+    /// there isn't one here), so it is never taken for a file here.
+    pub(super) fn on_open_machine_diff(
+        &mut self,
+        action: &crate::features::remote::OpenDiff,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| {
+            crate::features::files::FileView::machine_diff(
+                action.root.clone(),
+                action.path.clone(),
+                action.commit.clone(),
+                window,
+                cx,
+            )
+        });
+        let title_view = view.clone();
+        let item = PaneItem {
+            kind: PaneKind::File,
+            focus: view.focus_handle(cx),
+            view: view.into(),
+            title: Rc::new(move |cx: &App| title_view.read(cx).title()),
+            unsaved: None,
+        };
+        let id = self.register_built_pane(item, self.root(), None, cx);
+        self.place_preview(id, window, cx);
+    }
+
     /// A new agent tab in `cwd` that starts with `prompt` (Explain with the
     /// agent, in the Git pane).
     pub(super) fn on_ask_agent(

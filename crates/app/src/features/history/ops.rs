@@ -398,8 +398,8 @@ impl HistoryView {
     }
 
     /// Say, in a notification, why what would open on this computer (an
-    /// agent, a diff, an editor) doesn't for another machine's repository;
-    /// whether it is one.
+    /// agent, an editor) doesn't for another machine's repository; whether
+    /// it is one.
     pub(super) fn say_why_not_here(&self, window: &mut Window, cx: &mut App) -> bool {
         let Some(machine) = self.toplevel.machine() else {
             return false;
@@ -443,13 +443,19 @@ impl HistoryView {
     }
 
     pub(super) fn open_file_diff(&self, path: String, window: &mut Window, cx: &mut App) {
-        // The diff pane reads this computer's repository.
-        if self.say_why_not_here(window, cx) {
-            return;
-        }
         let Some(commit) = self.selected_commit() else {
             return;
         };
+        // Another machine's repository: its diff is read there.
+        if self.toplevel.is_remote() {
+            let open = crate::features::remote::OpenDiff {
+                root: self.toplevel.clone(),
+                path,
+                commit: Some((commit.hash.clone(), commit.parents.first().cloned())),
+            };
+            window.dispatch_action(Box::new(open), cx);
+            return;
+        }
         window.dispatch_action(
             Box::new(OpenCommitDiff {
                 root: self.toplevel.to_path_buf(),

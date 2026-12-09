@@ -19,6 +19,10 @@ impl Workspace {
         cx: &App,
     ) -> Option<Result<crate::features::git::Folder, String>> {
         let pane = self.panes.get(&self.focused_pane()?)?;
+        // A diff of a machine's repository keeps Git on that machine.
+        if let Some(folder) = pane.machine_diff(cx) {
+            return Some(Ok(folder));
+        }
         let at = pane.session.as_ref()?.read(cx).remote_session()?;
         Some(
             crate::features::remote::session_folder(at, cx)
@@ -112,11 +116,13 @@ impl Workspace {
     pub(super) fn saved_pane(&self, id: PaneId, cx: &App) -> Option<SavedPane> {
         let pane = self.panes.get(&id)?;
         // A browser stage lives only here; a relay shell is the relay's
-        // to keep. Neither becomes a saved pane (including close/undo).
+        // to keep, and another machine's diff that machine's to read. None
+        // becomes a saved pane (including close/undo).
         if pane.item.kind == PaneKind::Browser
             || pane
                 .terminal_view()
                 .is_some_and(|view| view.read(cx).is_remote())
+            || pane.machine_diff(cx).is_some()
         {
             return None;
         }
