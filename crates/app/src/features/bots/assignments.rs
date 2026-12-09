@@ -3,6 +3,7 @@
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
+use pi_rpc::remote::relay::Activity;
 
 use super::{BotsView, Event, machine};
 use crate::features::remote::{
@@ -319,32 +320,38 @@ fn render_run(
             }
             Some(AssignmentRun::Confirmed(run)) => {
                 queued = run.state == AssignmentDelivery::Queued;
+                // One label: a delivered run says what its live session does
+                // now. Idle only says it rests, not that the work succeeded.
                 let (tag, key) = match run.state {
-                    AssignmentDelivery::Queued => ("queued", "bots.assignments.queued"),
-                    AssignmentDelivery::NotDelivered => ("not-delivered", "bots.run.not_delivered"),
-                    AssignmentDelivery::Unconfirmed => {
-                        ("delivery-unconfirmed", "bots.run.delivery_unconfirmed")
+                    AssignmentDelivery::Queued => ("queued", "bots.status.queued"),
+                    AssignmentDelivery::NotDelivered => {
+                        ("not-delivered", "bots.status.not_delivered")
                     }
-                    AssignmentDelivery::Delivered => ("delivered", "bots.run.delivered"),
+                    AssignmentDelivery::Unconfirmed => {
+                        ("delivery-unconfirmed", "bots.status.unconfirmed")
+                    }
+                    AssignmentDelivery::Delivered if !run.session_available => {
+                        ("session-unavailable", "bots.status.session_unavailable")
+                    }
+                    AssignmentDelivery::Delivered => {
+                        match owner.assignment_activity(bot, assignment) {
+                            Some(Activity::Working) => ("working", "bots.status.working"),
+                            Some(Activity::Waiting) => ("waiting", "bots.status.waiting"),
+                            Some(Activity::Idle) => ("idle", "bots.status.idle"),
+                            _ => ("delivered", "bots.status.delivered"),
+                        }
+                    }
                 };
                 status = status.child(run_label(tag, key, cx));
+                let unavailable = (!queued && !run.session_available)
+                    .then_some(run.unavailable_reason.as_ref())
+                    .flatten();
                 status = status.children(
                     run.reason
                         .iter()
+                        .chain(unavailable)
                         .map(|reason| div().whitespace_normal().child(reason.clone())),
                 );
-                if !queued && !run.session_available {
-                    status = status.child(run_label(
-                        "session-unavailable",
-                        "bots.run.session_unavailable",
-                        cx,
-                    ));
-                    status = status.children(
-                        run.unavailable_reason
-                            .iter()
-                            .map(|reason| div().whitespace_normal().child(reason.clone())),
-                    );
-                }
             }
             None => {}
         }

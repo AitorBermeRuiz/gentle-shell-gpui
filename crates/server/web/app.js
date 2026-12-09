@@ -2206,6 +2206,19 @@ const replyDrafts = new Map();
 const newSubmissionId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
 const queuedFor = (item, bot) => item?.botId === bot && item.state === 'queued' &&
   typeof item.id === 'string' && typeof item.submissionId === 'string' && typeof item.text === 'string';
+const runStates = {
+  queued: 'run_queued', notDelivered: 'run_not_delivered',
+  unconfirmed: 'run_unconfirmed', delivered: 'run_delivered',
+};
+// A run as the server reports it: a status read, or a history row's summary.
+const validRun = (run) => Object.hasOwn(runStates, run?.state) && typeof run.sessionAvailable === 'boolean' &&
+  (run.sessionId === null ? !run.sessionAvailable : typeof run.sessionId === 'string' && /^[0-9a-f]{16}$/.test(run.sessionId));
+// A row's one short label: a delivered run says what its live session does
+// now; idle only says it rests, never that the work succeeded.
+const runLabel = (run) => run.state !== 'delivered'
+  ? { queued: 'queued', notDelivered: 'not_delivered', unconfirmed: 'unconfirmed' }[run.state]
+  : !run.sessionAvailable ? 'session_unavailable'
+    : ['working', 'waiting', 'idle'].includes(run.activity) ? run.activity : 'delivered';
 
 function botReplyPanel(root, target, t, field) {
   const scope = JSON.stringify([target.machine, target.botId, target.assignmentId]);
@@ -2334,10 +2347,6 @@ function botReplyPanel(root, target, t, field) {
 function botRunPanel(root, target, t) {
   const path = 'api/bot-assignment-run';
   const statusPath = `${path}?${new URLSearchParams(target)}`;
-  const states = {
-    queued: 'run_queued', notDelivered: 'run_not_delivered',
-    unconfirmed: 'run_unconfirmed', delivered: 'run_delivered',
-  };
   let active = true;
   let busy = false;
   let run;
@@ -2357,10 +2366,9 @@ function botRunPanel(root, target, t) {
       const data = await (start ? request(path, target) : request(statusPath));
       if (!active) return;
       if (data?.machine !== target.machine || data.botId !== target.botId || data.assignmentId !== target.assignmentId ||
-          !Object.hasOwn(states, data.state) || typeof data.sessionAvailable !== 'boolean' ||
-          (data.sessionId === null ? data.sessionAvailable : typeof data.sessionId !== 'string' || !/^[0-9a-f]{16}$/.test(data.sessionId))) throw new Error();
+          !validRun(data)) throw new Error();
       run = data;
-      note.replaceChildren(h('p', {}, t(states[data.state])),
+      note.replaceChildren(h('p', {}, t(runStates[data.state])),
         ...(typeof data.reason === 'string' ? [h('p', {}, data.reason)] : []),
         ...(data.sessionId !== null && !data.sessionAvailable ? [h('p', {}, t('run_session_unavailable'))] : []),
         ...(typeof data.unavailableReason === 'string' ? [h('p', {}, data.unavailableReason)] : []));
@@ -2594,8 +2602,14 @@ export function botsScreen(root, texts) {
         notice.textContent = t('confirmed');
       }
       append(history, data.assignments.map((item) => {
+        // Servers before run summaries send none; the catalog can be older too.
+        const run = data.runs?.[item.id];
+        const label = validRun(run) && texts[`bots.status.${runLabel(run)}`];
+        const why = label ? [run.reason, !run.sessionAvailable && run.unavailableReason].filter((text) => typeof text === 'string') : [];
         const card = h('li', { class: 'kb-card' },
-          h('div', {}, h('span', { class: 'chip' }, t('assignment_recorded') || t('queued'))), h('p', { class: 'bot-work' }, item.text));
+          h('div', {}, h('span', { class: 'chip' }, label || t('assignment_recorded') || t('queued'))), h('p', { class: 'bot-work' }, item.text),
+          why.map((text) => h('p', { class: 'hint' }, text)),
+          label && run.sessionAvailable && h('a', { class: 'btn sec small', href: sessionHref(machineId, run.sessionId) }, t('run_open_session')));
         // The script can be newer than the catalog in a cached shell.
         if (t('run_status')) {
           const detail = h('div', { class: 'bot-history' });

@@ -207,6 +207,7 @@ fn localized_index(template: &[u8]) -> &[u8] {
                     serde_json::from_str(catalog).expect("valid interface catalog");
                 catalog.retain(|key, _| {
                     key.starts_with("phone.bots.")
+                        || key.starts_with("bots.status.")
                         || matches!(
                             key.as_str(),
                             "bots.title"

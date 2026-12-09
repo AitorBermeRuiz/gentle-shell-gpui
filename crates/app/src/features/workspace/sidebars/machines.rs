@@ -3641,7 +3641,8 @@ mod launcher_tests {
         redraw_until(&mut cx, |cx| {
             cx.debug_bounds("bot-run-session-unavailable").is_some()
         });
-        assert!(cx.debug_bounds("bot-run-delivered").is_some());
+        // One label per row: an unavailable session says only that.
+        assert!(cx.debug_bounds("bot-run-delivered").is_none());
         assert!(cx.debug_bounds(open_button).is_none());
         assert!(cx.debug_bounds(start_button).is_none());
         assignment_click(&mut cx, status_button);
@@ -3825,6 +3826,150 @@ mod launcher_tests {
             count
         );
         assert!(relay.incoming().try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn bots_list_shows_each_run_at_a_glance_and_ignores_a_late_list_after_a_switch(
+        cx: &mut TestAppContext,
+    ) {
+        use pi_rpc::remote::relay::{self as wire, Activity, AssignmentState, BotAssignment};
+        use serde_json::json;
+
+        cx.executor().allow_parking();
+        let (workspace, mut cx) = drawn_workspace(
+            cx,
+            Space::new("app".into(), std::env::temp_dir()),
+            1280.,
+            1.,
+        );
+        cx.update(|_, cx| {
+            remote::load(None, None, false, cx);
+            workspace.update(cx, |ws, cx| ws.set_tab_layout(TabLayout::Vertical, cx));
+        });
+        let local = SavedMachine::this_machine();
+        let studio = SavedMachine::over_ssh(&SshAddress::parse("ssh://me@studio").unwrap());
+        let local_row = "bot-local://this-machine-0000000000000001";
+        let other_bot_row = "bot-local://this-machine-0000000000000002";
+        let studio_row = "bot-ssh://me@studio-0000000000000001";
+        let local_relay = run_relay(&mut cx, &local, local_row);
+        let studio_relay = run_relay(&mut cx, &studio, studio_row);
+        let ids = [3, 4, 5, 6, 7, 8].map(|n| format!("000000000000000{n}"));
+        let open = [
+            "bot-run-open-0000000000000003",
+            "bot-run-open-0000000000000004",
+            "bot-run-open-0000000000000005",
+            "bot-run-open-0000000000000006",
+            "bot-run-open-0000000000000007",
+            "bot-run-open-0000000000000008",
+        ];
+        let list = |request: &serde_json::Value, bot: &str, runs: serde_json::Value| {
+            let records = ids.clone().map(|id| BotAssignment {
+                bot_id: bot.into(),
+                submission_id: format!("work-{id}"),
+                text: format!("Work {id}"),
+                state: AssignmentState::Queued,
+                id,
+            });
+            let mut reply = wire::bot_assignments(request["id"].as_str().unwrap(), bot, &records);
+            reply["runs"] = runs;
+            reply
+        };
+        let live =
+            |id: &str| json!({"state": "delivered", "sessionId": id, "sessionAvailable": true});
+
+        // A list asked for one bot answers after another bot opened.
+        assignment_click(&mut cx, local_row);
+        let stale = next_bot_record(&mut cx, &local_relay, "bot_assignment_list");
+        assignment_click(&mut cx, "bots-close");
+        assignment_click(&mut cx, other_bot_row);
+        let current = next_bot_record(&mut cx, &local_relay, "bot_assignment_list");
+        assert_eq!(current["botId"], OTHER_ASSIGNMENT_BOT);
+        let late = json!({ids[0].as_str(): live("0000000000000010")});
+        local_relay
+            .send(&list(&stale, ASSIGNMENT_BOT, late.clone()))
+            .unwrap();
+        let queued = json!({"state": "queued", "sessionId": null, "sessionAvailable": false});
+        local_relay
+            .send(&list(
+                &current,
+                OTHER_ASSIGNMENT_BOT,
+                json!({ids[0].as_str(): queued}),
+            ))
+            .unwrap();
+        redraw_until(&mut cx, |cx| cx.debug_bounds("bot-run-queued").is_some());
+        assert!(cx.debug_bounds("bot-run-start-0000000000000003").is_some());
+        assert!(cx.debug_bounds(open[0]).is_none());
+        assert!(cx.debug_bounds("bot-run-delivered").is_none());
+
+        // And one asked of another machine is never this machine's answer.
+        assignment_click(&mut cx, "bots-close");
+        assignment_click(&mut cx, studio_row);
+        let asked = next_bot_record(&mut cx, &studio_relay, "bot_assignment_list");
+        local_relay
+            .send(&list(&asked, ASSIGNMENT_BOT, late))
+            .unwrap();
+        let sessions = [
+            ("0000000000000011", Activity::Working),
+            ("0000000000000012", Activity::Waiting),
+            ("0000000000000013", Activity::Idle),
+        ]
+        .map(|(id, activity)| wire::SessionInfo {
+            activity: Some(activity),
+            ..wire::SessionInfo::named(id, "Notes")
+        });
+        studio_relay.send(&wire::sessions(&sessions)).unwrap();
+        let mut runs = serde_json::Map::new();
+        for (id, run) in ids.iter().zip([
+            live("0000000000000011"),
+            live("0000000000000012"),
+            live("0000000000000013"),
+            json!({"state": "notDelivered", "sessionId": null, "sessionAvailable": false,
+                "reason": "the bot workspace is unavailable"}),
+            json!({"state": "unconfirmed", "sessionId": "0000000000000014", "sessionAvailable": false}),
+            json!({"state": "delivered", "sessionId": "0000000000000015", "sessionAvailable": false,
+                "unavailableReason": "its saved conversation was retained"}),
+        ]) {
+            runs.insert(id.clone(), run);
+        }
+        studio_relay
+            .send(&list(&asked, ASSIGNMENT_BOT, runs.into()))
+            .unwrap();
+        redraw_until(&mut cx, |cx| cx.debug_bounds("bot-run-working").is_some());
+        for tag in [
+            "bot-run-waiting",
+            "bot-run-idle",
+            "bot-run-not-delivered",
+            "bot-run-delivery-unconfirmed",
+            "bot-run-session-unavailable",
+        ] {
+            assert!(cx.debug_bounds(tag).is_some(), "{tag}");
+        }
+        for tag in [
+            "bot-run-queued",
+            "bot-run-delivered",
+            "bot-run-start-0000000000000003",
+        ] {
+            assert!(cx.debug_bounds(tag).is_none(), "{tag}");
+        }
+        for (n, selector) in open.into_iter().enumerate() {
+            assert_eq!(cx.debug_bounds(selector).is_some(), n < 3, "{selector}");
+        }
+        assert!(cx.debug_bounds("bot-run-status-0000000000000008").is_some());
+        // Listing launched nothing: the only requests were the two lists.
+        assert!(studio_relay.incoming().try_recv().is_err());
+        assert!(local_relay.incoming().try_recv().is_err());
+
+        // The session's own row then moves it along: it is done working.
+        let mut rested = sessions.clone();
+        rested[0].activity = Some(Activity::Idle);
+        studio_relay.send(&wire::sessions(&rested)).unwrap();
+        redraw_until(&mut cx, |cx| cx.debug_bounds("bot-run-working").is_none());
+        assignment_click(&mut cx, open[0]);
+        assert_eq!(
+            next_bot_record(&mut cx, &studio_relay, "attach"),
+            wire::attach("0000000000000011")
+        );
     }
 
     #[cfg(unix)]

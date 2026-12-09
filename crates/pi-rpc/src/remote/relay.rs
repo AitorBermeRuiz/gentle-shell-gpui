@@ -28,6 +28,9 @@
 //!   `bot_assignments` (`botId` and its `assignments`). Within one bot,
 //!   a valid replay of `submissionId` returns the original assignment.
 //!   Intake only records the work as queued; neither operation runs it.
+//!   A server with `botAssignmentRuns` adds `runs` to `bot_assignments`:
+//!   each assignment's run, as `bot_assignment_status` reads it, plus the
+//!   live session's `activity`; listing still starts nothing.
 //! - With `"botAssignmentReplies": true`, the owner may append plain text to
 //!   an existing queued assignment with `bot_assignment_reply_append`
 //!   (`id`, `botId`, `assignmentId`, `replyId`, `text`) or read it with

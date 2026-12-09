@@ -572,6 +572,38 @@ fn note_background(background: &mut std::collections::BTreeSet<String>, details:
     }
 }
 
+/// An assignment's run as its owner sees it: the stored outcome, whether its
+/// session is live now or why it could not be brought back, and, while it
+/// is live, its activity as the sessions list reports it.
+fn run_summary(state: &State, run: Option<&Run>) -> (Value, Option<Activity>) {
+    let session_id = run.and_then(|run| run.session_id.as_deref());
+    let (outcome, reason) = run.map_or(("queued", None), |run| run.outcome.status());
+    let live = session_id.and_then(|id| {
+        state.sessions.iter().find(|session| {
+            session.id == id
+                && !session.closing
+                && session.ended.is_none()
+                && !session.process.ended()
+        })
+    });
+    let unavailable = session_id.and_then(|id| {
+        state
+            .parked_bots
+            .iter()
+            .find(|(saved, _)| saved.id == id)
+            .and_then(|(_, reason)| *reason)
+    });
+    let mut summary = json!({"state": outcome, "sessionId": session_id,
+        "sessionAvailable": live.is_some()});
+    if let Some(reason) = reason {
+        summary["reason"] = json!(reason);
+    }
+    if let Some(reason) = unavailable {
+        summary["unavailableReason"] = json!(reason);
+    }
+    (summary, live.map(|session| session.activity))
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1601,7 +1633,30 @@ impl Server {
                 owner("list private bot assignments")?;
                 let path = crate::assignments::history_path(&self.paths, &bot_id)?;
                 let assignments = crate::assignments::list(&path, &bot_id)?;
-                Ok(Some(wire::bot_assignments(&id, &bot_id, &assignments)))
+                // Only read: a run that can't be read is left out, not the list.
+                let runs: Vec<_> = {
+                    let _read = self.assignment_writes.lock().unwrap();
+                    assignments
+                        .iter()
+                        .filter_map(|record| {
+                            Some((&record.id, assignments::run(&path, &record.id).ok()?))
+                        })
+                        .collect()
+                };
+                let state = self.state.lock().unwrap();
+                let runs: serde_json::Map<_, _> = runs
+                    .into_iter()
+                    .map(|(id, run)| {
+                        let (mut summary, activity) = run_summary(&state, run.as_ref());
+                        if let Some(activity) = activity {
+                            summary["activity"] = json!(activity.as_str());
+                        }
+                        (id.clone(), summary)
+                    })
+                    .collect();
+                let mut reply = wire::bot_assignments(&id, &bot_id, &assignments);
+                reply["runs"] = runs.into();
+                Ok(Some(reply))
             }
             DeviceMessage::BotAssignmentRun {
                 id,
@@ -1615,35 +1670,11 @@ impl Server {
                     "read a private bot assignment run"
                 })?;
                 let run = self.assignment_run(&bot_id, &assignment_id, start)?;
-                let session_id = run.as_ref().and_then(|run| run.session_id.as_deref());
-                let (outcome, reason) = run
-                    .as_ref()
-                    .map_or(("queued", None), |run| run.outcome.status());
-                let state = self.state.lock().unwrap();
-                let available = session_id.is_some_and(|id| {
-                    state.sessions.iter().any(|session| {
-                        session.id == id
-                            && !session.closing
-                            && session.ended.is_none()
-                            && !session.process.ended()
-                    })
-                });
-                let unavailable = session_id.and_then(|id| {
-                    state
-                        .parked_bots
-                        .iter()
-                        .find(|(saved, _)| saved.id == id)
-                        .and_then(|(_, reason)| *reason)
-                });
-                let mut reply = json!({"type":"bot_assignment_run", "id": id, "botId": bot_id,
-                    "assignmentId": assignment_id, "state": outcome, "sessionId": session_id,
-                    "sessionAvailable": available});
-                if let Some(reason) = reason {
-                    reply["reason"] = json!(reason);
-                }
-                if let Some(reason) = unavailable {
-                    reply["unavailableReason"] = json!(reason);
-                }
+                let (mut reply, _) = run_summary(&self.state.lock().unwrap(), run.as_ref());
+                reply["type"] = json!("bot_assignment_run");
+                reply["id"] = json!(id);
+                reply["botId"] = json!(bot_id);
+                reply["assignmentId"] = json!(assignment_id);
                 Ok(Some(reply))
             }
             DeviceMessage::BotAssignmentReplyAppend { id, reply } => {
@@ -3188,7 +3219,8 @@ mod tests {
                     &json!({"type": "bot_assignment_list", "id": "history", "botId": bot})
                 ),
                 json!({"type": "bot_assignments", "id": "history", "botId": bot,
-                    "assignments": [assignment["assignment"]]})
+                    "assignments": [assignment["assignment"]], "runs": {assignment_id.as_str().unwrap():
+                    {"state": "queued", "sessionId": null, "sessionAvailable": false}}})
             );
         }
         assert_eq!(hello["botAssignmentReplies"], true);
