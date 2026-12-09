@@ -2,7 +2,9 @@
 //! reached (its local socket, SSH, the tailnet): each end sends `hello` in
 //! [`PROTOCOL_VERSION`] first; the server's adds its version,
 //! `"closeUndo": true` ([`closes_with_undo`]), `"exec": true` (it runs
-//! `exec` for the machine's owner, [`runs_exec`]), the system it runs on
+//! `exec` for the machine's owner, [`runs_exec`]), `"terminalSessions": true`
+//! (it opens terminals for the same clients, on Linux and macOS,
+//! [`supports_terminal_sessions`]), the system it runs on
 //! (`"os"`, [`server_os`]) and whether it keeps the machine list (`"host"`,
 //! [`is_host`]; with `"hostMoved"` where the host moved once it stepped
 //! down), and the id of this run of the server (`"instance"`, which a host
@@ -61,6 +63,13 @@ pub fn runs_exec(hello: &Value) -> bool {
     hello["exec"] == true
 }
 
+/// Whether the server whose `hello` this is opens terminals for the
+/// machine's owner (`"terminalSessions": true`: a Linux or macOS server);
+/// one that doesn't say so, older or on Windows, has none.
+pub fn supports_terminal_sessions(hello: &Value) -> bool {
+    hello["terminalSessions"] == true
+}
+
 /// The system the server whose `hello` this is runs on, as Rust names it
 /// (`"macos"`, `"linux"`, `"windows"`); `None` from one that doesn't say.
 pub fn server_os(hello: &Value) -> Option<&str> {
@@ -86,6 +95,37 @@ pub fn greet(connection: &Connection, deadline: Duration) -> Result<Option<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_sessions_require_an_explicit_true_in_v1_hello() {
+        assert_eq!(hello(), json!({"type": "hello", "version": 1}));
+        let mut reply = json!({
+            "type": "hello",
+            "version": 1,
+            "server": "test",
+            "os": "linux",
+            "host": true,
+            "hostMoved": null,
+            "closeUndo": true,
+            "instance": "test",
+        });
+        assert!(check_hello(&reply).is_ok());
+        assert!(!supports_terminal_sessions(&reply));
+        for (flag, supported) in [
+            (json!(false), false),
+            (json!(null), false),
+            (json!("true"), false),
+            (json!(1), false),
+            (json!(true), true),
+        ] {
+            reply["terminalSessions"] = flag;
+            assert!(check_hello(&reply).is_ok());
+            assert_eq!(supports_terminal_sessions(&reply), supported);
+            assert!(closes_with_undo(&reply));
+            assert!(is_host(&reply));
+            assert_eq!(server_os(&reply), Some("linux"));
+        }
+    }
 
     #[test]
     fn hello_is_checked_by_type_and_version() {

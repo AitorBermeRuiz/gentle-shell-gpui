@@ -1161,10 +1161,28 @@ fn exec_is_for_this_machines_owner_only_over_the_tailnet() {
             "error": "only this machine's owner may run commands on it"})
     );
     assert!(!project.join("ran").exists());
+    // A terminal is a program run here: refused the same way.
+    stranger
+        .send(&json!({"type": "terminal_open", "id": "t1", "cwd": project, "rows": 24, "cols": 80}))
+        .unwrap();
+    assert_eq!(
+        next(&stranger, "error"),
+        json!({"type": "error", "id": "t1",
+            "message": "only this machine's owner may run commands on it"})
+    );
+    stranger
+        .send(&json!({"type": "terminal_list", "id": "t2"}))
+        .unwrap();
+    assert_eq!(
+        next(&stranger, "error")["message"],
+        "only this machine's owner may run commands on it"
+    );
 
     tailnet_caller(&scratch, 7);
     let (owner, greeted) = dial_tailnet(port).unwrap();
-    assert_eq!(greeted.unwrap().unwrap()["exec"], true);
+    let greeted = greeted.unwrap().unwrap();
+    assert_eq!(greeted["exec"], true);
+    assert!(plain::supports_terminal_sessions(&greeted));
     owner
         .send(&exec("r2", &project, &["sh", "-c", "echo mine"], json!({})))
         .unwrap();
@@ -1172,6 +1190,14 @@ fn exec_is_for_this_machines_owner_only_over_the_tailnet() {
         exec_answer(&owner),
         json!({"type": "exec_result", "id": "r2", "code": 0, "stdout": "mine\n",
             "stderr": "", "truncated": false})
+    );
+    // Nothing the stranger asked for opened.
+    owner
+        .send(&json!({"type": "terminal_list", "id": "t3"}))
+        .unwrap();
+    assert_eq!(
+        next(&owner, "terminals"),
+        json!({"type": "terminals", "id": "t3", "terminals": []})
     );
 }
 
@@ -1922,9 +1948,10 @@ fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
     // not the machine list's role, which a paired device may not read.
     let paired_hello = json!({"type": "hello", "version": 1,
         "server": env!("CARGO_PKG_VERSION"), "closeUndo": true, "exec": true,
-        "os": std::env::consts::OS});
+        "terminalSessions": true, "os": std::env::consts::OS});
     assert_eq!(hello, paired_hello);
     assert!(plain::runs_exec(&hello));
+    assert!(plain::supports_terminal_sessions(&hello));
     assert!(plain::closes_with_undo(&hello));
     // Told the new device, and no longer asked about it, in either order.
     let (mut devices, mut answered) = (Vec::new(), false);
@@ -1959,6 +1986,26 @@ fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
         json!({"type": "exec_result", "id": "x1", "code": 0, "stdout": "paired\n",
             "stderr": "", "truncated": false})
     );
+    // And opens a terminal there, in the folder it names.
+    phone
+        .send(&json!({"type": "terminal_open", "id": "t1", "cwd": project, "rows": 24, "cols": 80}))
+        .unwrap();
+    let terminal = next(&phone, "terminal_opened")["terminal"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    phone
+        .send(&json!({"type": "terminal_list", "id": "t2"}))
+        .unwrap();
+    assert_eq!(
+        next(&phone, "terminals"),
+        json!({"type": "terminals", "id": "t2",
+            "terminals": [{"terminal": terminal, "cwd": project}]})
+    );
+    phone
+        .send(&json!({"type": "terminal_close", "id": "t3", "terminal": terminal}))
+        .unwrap();
+    next(&phone, "terminal_closed");
     // And it closes with undo as its hello says: the agent runs on hidden,
     // and attaching again undoes the close.
     phone
@@ -2814,6 +2861,59 @@ fn phone_access_has_no_way_to_run_a_program() {
     assert_eq!(exec_answer(&client)["id"], "p2");
     assert!(project.join("after").exists());
     assert!(!project.join("ran").exists());
+}
+
+/// Phone access has no way to a terminal either: no route, no Desktop
+/// method, and a terminal request sent as an agent command goes to the
+/// agent, never to the server's terminals.
+#[test]
+fn phone_access_has_no_way_to_open_a_terminal() {
+    let scratch = Scratch::new("webterm");
+    let port = free_port();
+    let started = scratch
+        .command("start")
+        .arg(format!("--web={port}"))
+        .arg("--web-local")
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = scratch.client();
+    client.send(&relay::make_host(&[])).unwrap();
+    let web = web_of(&client);
+    assert_eq!((web.on, web.error), (true, None));
+    let port = (port, web.prefix.as_str());
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    client
+        .send(&relay::open("o1", project.to_str().unwrap()))
+        .unwrap();
+    let session = next(&client, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let open = json!({"type": "terminal_open", "id": "p1", "cwd": project,
+        "rows": 24, "cols": 80});
+
+    for path in ["/api/terminal", "/api/terminal_open", "/api/terminals"] {
+        let (status, _) = http(port, "POST", path, None, Some(&open));
+        assert_eq!(status, 404, "{path}");
+    }
+    let body = json!({"machine": "this", "session": session, "command": open});
+    let (status, _) = http(port, "POST", "/api/command", None, Some(&body));
+    assert_eq!(status, 200, "goes to the agent, as any command");
+    for method in ["terminal_open", "terminal_list", "terminal_input"] {
+        let body = json!({"machine": "this", "session": session, "method": method,
+            "params": open});
+        let (status, _) = http(port, "POST", "/api/desktop", None, Some(&body));
+        assert_eq!(status, 403, "{method}");
+    }
+    // None of those opened one.
+    client
+        .send(&json!({"type": "terminal_list", "id": "l1"}))
+        .unwrap();
+    assert_eq!(
+        next(&client, "terminals"),
+        json!({"type": "terminals", "id": "l1", "terminals": []})
+    );
 }
 
 /// Through `tailscale serve`, only this machine's owner in Tailscale gets

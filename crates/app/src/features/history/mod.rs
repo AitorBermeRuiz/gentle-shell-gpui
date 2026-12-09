@@ -682,14 +682,24 @@ mod tests {
         Folder::on(machine, "/home/me/app")
     }
 
-    /// What would open here for another machine's repository (a terminal,
-    /// an agent, a commit's file diff, an editor) says why it doesn't, in a
-    /// notification.
+    /// What would open here for another machine's repository (an agent, a
+    /// commit's file diff, an editor) says why it doesn't, in a
+    /// notification; its terminal is asked of that machine, in the
+    /// repository's folder there.
     #[gpui::test]
     fn what_opens_here_says_why_not_for_another_machines_repository(
         cx: &mut gpui_kit::TestAppContext,
     ) {
+        use crate::features::remote::OpenTerminal;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
         cx.update(gpui_kit::init);
+        let asked: Rc<RefCell<Vec<OpenTerminal>>> = Rc::default();
+        let seen = asked.clone();
+        cx.update(|cx| {
+            cx.on_action(move |action: &OpenTerminal, _| seen.borrow_mut().push(action.clone()));
+        });
         let there = gone_machine_repository();
         let (window, view) = cx
             .update(|cx| {
@@ -707,7 +717,16 @@ mod tests {
                 view.open_file_diff("a.rs".into(), window, cx);
                 assert!(view.say_why_not_here(window, cx));
             });
-            assert_eq!(window.notifications(cx).len(), before + 4);
+            assert_eq!(window.notifications(cx).len(), before + 3);
         });
+        cx.run_until_parked();
+        assert_eq!(
+            *asked.borrow(),
+            [OpenTerminal {
+                machine: "studio".into(),
+                name: "studio".into(),
+                cwd: "/home/me/app".into(),
+            }]
+        );
     }
 }

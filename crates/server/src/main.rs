@@ -42,6 +42,8 @@ mod rpc;
 mod saved;
 mod service;
 mod tailnet;
+#[cfg(unix)]
+mod terminal;
 mod web;
 
 use std::process::ExitCode;

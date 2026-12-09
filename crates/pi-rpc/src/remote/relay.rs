@@ -61,6 +61,16 @@
 //!   [`EXEC_TIMEOUT_MS`], at most [`EXEC_MAX_TIMEOUT_MS`]) it is stopped,
 //!   with what it started, and so it is when the client's connection
 //!   closes (it left, or was revoked).
+//! - To a server whose `hello` says `"terminalSessions": true`
+//!   ([`super::plain::supports_terminal_sessions`]: a Linux or macOS one),
+//!   from the same clients `exec` is for, refused alike: terminals that
+//!   outlive the connection. `{"type":"terminal_open","id":"…","cwd":"/abs/folder","rows":24,"cols":80}`
+//!   starts the account's shell there (`cwd` may be `~`), answered
+//!   `terminal_opened` with its `terminal` id; `terminal_list` is answered
+//!   `terminals`; `terminal_attach`, `terminal_input` (`data` base64),
+//!   `terminal_resize` and `terminal_close` name the `terminal`. Its output
+//!   comes as `terminal_output` (base64 `data`) to the one client attached,
+//!   and `terminal_exit` when its shell ends.
 //! - To a server, from a client on its own machine only, its pairing host
 //!   (paired devices, a phone's way in): `{"type":"host"}` asks how it
 //!   stands and `{"type":"host","enabled":true,"address":"0.0.0.0","port":47470}`
@@ -340,6 +350,35 @@ pub enum DeviceMessage {
     Close {
         session: String,
         undo: Option<u64>,
+    },
+    TerminalList {
+        id: String,
+    },
+    TerminalOpen {
+        id: String,
+        cwd: String,
+        rows: u16,
+        cols: u16,
+    },
+    TerminalAttach {
+        id: String,
+        terminal: String,
+    },
+    /// `data` carries base64 text; the parser does not decode it.
+    TerminalInput {
+        id: String,
+        terminal: String,
+        data: String,
+    },
+    TerminalResize {
+        id: String,
+        terminal: String,
+        rows: u16,
+        cols: u16,
+    },
+    TerminalClose {
+        id: String,
+        terminal: String,
     },
     /// `None` asks how the pairing host stands.
     Host {
@@ -834,6 +873,37 @@ impl DeviceMessage {
                     ),
                 },
             },
+            "terminal_list" => Self::TerminalList {
+                id: id(message, "id")?,
+            },
+            "terminal_open" => Self::TerminalOpen {
+                id: id(message, "id")?,
+                cwd: cwd(message)?,
+                rows: terminal_dimension(message, "rows")?,
+                cols: terminal_dimension(message, "cols")?,
+            },
+            "terminal_attach" => Self::TerminalAttach {
+                id: id(message, "id")?,
+                terminal: id(message, "terminal")?,
+            },
+            "terminal_input" => Self::TerminalInput {
+                id: id(message, "id")?,
+                terminal: id(message, "terminal")?,
+                data: message["data"]
+                    .as_str()
+                    .ok_or("data must be text")?
+                    .to_string(),
+            },
+            "terminal_resize" => Self::TerminalResize {
+                id: id(message, "id")?,
+                terminal: id(message, "terminal")?,
+                rows: terminal_dimension(message, "rows")?,
+                cols: terminal_dimension(message, "cols")?,
+            },
+            "terminal_close" => Self::TerminalClose {
+                id: id(message, "id")?,
+                terminal: id(message, "terminal")?,
+            },
             "host" if message.get("enabled").is_none() => Self::Host { setting: None },
             "host" => Self::Host {
                 setting: Some(HostSetting::parse(message)?),
@@ -921,6 +991,14 @@ fn id(message: &Value, field: &str) -> Result<String, String> {
         Some(id) if !id.is_empty() && id.len() <= ID_LIMIT => Ok(id.to_string()),
         _ => Err(format!("{field} must be text of 1 to {ID_LIMIT} bytes")),
     }
+}
+
+fn terminal_dimension(message: &Value, field: &str) -> Result<u16, String> {
+    message[field]
+        .as_u64()
+        .and_then(|size| u16::try_from(size).ok())
+        .filter(|size| *size > 0)
+        .ok_or_else(|| format!("{field} must be a whole number from 1 to 65535"))
 }
 
 /// `message`'s `machines`: up to [`MACHINES_LIMIT`] machines as the app
@@ -2083,6 +2161,104 @@ mod tests {
                 "{message}"
             );
         }
+    }
+
+    #[test]
+    fn terminal_requests_accept_the_v1_wire_fields() {
+        assert!(matches!(
+            DeviceMessage::parse(&json!({"type": "terminal_list", "id": "req"})),
+            Ok(DeviceMessage::TerminalList { id }) if id == "req"
+        ));
+        assert!(matches!(
+            DeviceMessage::parse(
+                &json!({"type": "terminal_open", "id": "req", "cwd": "/work", "rows": 24, "cols": 80})
+            ),
+            Ok(DeviceMessage::TerminalOpen { id, cwd, rows: 24, cols: 80 })
+                if id == "req" && cwd == "/work"
+        ));
+        assert!(matches!(
+            DeviceMessage::parse(&json!({"type": "terminal_attach", "id": "req", "terminal": "term"})),
+            Ok(DeviceMessage::TerminalAttach { id, terminal }) if id == "req" && terminal == "term"
+        ));
+        for input in ["AAo=", "not base64"] {
+            assert!(matches!(
+                DeviceMessage::parse(
+                    &json!({"type": "terminal_input", "id": "req", "terminal": "term", "data": input})
+                ),
+                Ok(DeviceMessage::TerminalInput { id, terminal, data })
+                    if id == "req" && terminal == "term" && data == input
+            ));
+        }
+        assert!(matches!(
+            DeviceMessage::parse(
+                &json!({"type": "terminal_resize", "id": "req", "terminal": "term", "rows": 1, "cols": 65535})
+            ),
+            Ok(DeviceMessage::TerminalResize { id, terminal, rows: 1, cols: 65535 })
+                if id == "req" && terminal == "term"
+        ));
+        assert!(matches!(
+            DeviceMessage::parse(&json!({"type": "terminal_close", "id": "req", "terminal": "term"})),
+            Ok(DeviceMessage::TerminalClose { id, terminal }) if id == "req" && terminal == "term"
+        ));
+    }
+
+    #[test]
+    fn terminal_requests_reject_bad_fields_without_echoing_data() {
+        for (message, reason) in [
+            (
+                json!({"type": "terminal_list"}),
+                "id must be text of 1 to 256 bytes",
+            ),
+            (
+                json!({"type": "terminal_open", "id": "req", "cwd": " ", "rows": 24, "cols": 80}),
+                "cwd must be a folder of 1 to 4096 bytes",
+            ),
+            (
+                json!({"type": "terminal_attach", "id": "req", "session": "term"}),
+                "terminal must be text of 1 to 256 bytes",
+            ),
+            (
+                json!({"type": "terminal_input", "id": "req", "terminal": "term", "data": [1, 2]}),
+                "data must be text",
+            ),
+            (
+                json!({"type": "terminal_resize", "id": "req", "terminal": "term", "rows": 0, "cols": 80}),
+                "rows must be a whole number from 1 to 65535",
+            ),
+            (
+                json!({"type": "terminal_resize", "id": "req", "terminal": "term", "rows": 24.5, "cols": 80}),
+                "rows must be a whole number from 1 to 65535",
+            ),
+            (
+                json!({"type": "terminal_resize", "id": "req", "terminal": "term", "rows": 24, "cols": 65536}),
+                "cols must be a whole number from 1 to 65535",
+            ),
+            (
+                json!({"type": "terminal_close", "id": "req", "terminal": ""}),
+                "terminal must be text of 1 to 256 bytes",
+            ),
+        ] {
+            assert_eq!(
+                DeviceMessage::parse(&message).err().as_deref(),
+                Some(reason)
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_detach_is_not_a_request_and_agent_detach_still_parses() {
+        assert_eq!(
+            DeviceMessage::parse(
+                &json!({"type": "terminal_detach", "id": "req", "terminal": "term"})
+            )
+            .err()
+            .as_deref(),
+            Some("unknown message type \"terminal_detach\"")
+        );
+        assert!(matches!(
+            DeviceMessage::parse(&json!({"type": "detach", "session": "agent"})),
+            Ok(DeviceMessage::Detach { session }) if session == "agent"
+        ));
     }
 
     fn request(command: Value) -> Value {

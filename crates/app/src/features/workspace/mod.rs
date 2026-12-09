@@ -225,6 +225,12 @@ struct Pane {
 }
 
 impl Pane {
+    fn terminal_view(&self) -> Option<Entity<crate::features::terminal::TerminalView>> {
+        (self.item.kind == PaneKind::Terminal)
+            .then(|| self.item.view.clone().downcast().ok())
+            .flatten()
+    }
+
     /// Re-read the title and activity; whether any changed.
     fn sync_chrome(&mut self, cx: &App) -> bool {
         let title = (self.item.title)(cx);

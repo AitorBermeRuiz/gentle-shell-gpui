@@ -45,7 +45,7 @@ use pi_rpc::remote::relay::{self as wire, MachineList, SessionInfo};
 use pi_rpc::remote::{Connection, Execs, Identity, PairingLink, RemoteSession, plain};
 use serde_json::{Value, json};
 
-use super::{Remote, Runner, SessionRef};
+use super::{Remote, Runner, SessionRef, TerminalInfo};
 use crate::shared::language;
 
 /// The machine list, in the host's directory.
@@ -97,6 +97,13 @@ pub struct Machine {
     /// Its server said in its `hello` that a `close` with `undo` keeps the
     /// agent running that long; one that didn't stops it at once.
     close_undo: bool,
+    terminal_sessions: bool,
+    /// Live shells reported by the relay since the machine attached.
+    pub(crate) terminals: Option<Vec<TerminalInfo>>,
+    /// Why its terminals couldn't be listed the last time, until a listing works.
+    pub(crate) terminals_error: Option<String>,
+    /// Orders inventory requests made on the same follower connection.
+    terminal_refresh: u64,
     /// The system its server runs on, as its `hello` said.
     os: Option<String>,
     /// Its server said in its `hello` that it runs `exec` for the machine's
@@ -287,6 +294,10 @@ impl Machines {
 }
 
 impl Machine {
+    pub(crate) fn supports_terminals(&self) -> bool {
+        self.state == State::Connected && self.terminal_sessions
+    }
+
     /// Whether its row offers Make host.
     pub fn host_offer(&self) -> HostOffer {
         remote_machines::host_offer(&self.saved, self.os.as_deref())
@@ -360,6 +371,10 @@ impl Machine {
             sessions: Vec::new(),
             closed: Vec::new(),
             close_undo: false,
+            terminal_sessions: false,
+            terminals: None,
+            terminals_error: None,
+            terminal_refresh: 0,
             os: None,
             exec: false,
             runner,
@@ -405,11 +420,141 @@ fn machine<'a>(fingerprint: &str, cx: &'a mut App) -> Option<&'a mut Machine> {
         .find(|machine| machine.saved.fingerprint == fingerprint)
 }
 
+/// Whether another machine's server opens terminals for this computer, as
+/// its `hello` says: over SSH, the tailnet or paired alike (it refuses a
+/// client that may not run programs there). This machine's own terminals
+/// are this computer's, not its server's.
+fn terminal_capability(saved: &Saved, hello: &Value) -> bool {
+    !saved.is_this_machine() && plain::supports_terminal_sessions(hello)
+}
+
+/// Where a terminal of the machine whose key is `fingerprint` is opened:
+/// the machine, and this computer's key for a paired one. The follower's
+/// capability is a UI hint; terminal requests recheck on a fresh connection.
+pub(crate) fn terminal_target(fingerprint: &str, cx: &App) -> Option<(Saved, Option<Identity>)> {
+    let machines = &cx.try_global::<Remote>()?.machines;
+    machines
+        .list
+        .iter()
+        .find(|machine| machine.saved.fingerprint == fingerprint && machine.supports_terminals())
+        .map(|machine| (machine.saved.clone(), machines.identity.clone()))
+}
+
+/// The machine whose key is `fingerprint`, when its server opens
+/// terminals for this computer; else why a terminal can't open there, by
+/// its name (`name` once it isn't listed): it isn't connected, or its
+/// server doesn't offer terminals.
+pub(crate) fn terminal_machine<'a>(
+    fingerprint: &str,
+    name: &str,
+    cx: &'a App,
+) -> Result<&'a Machine, String> {
+    let machine = cx.try_global::<Remote>().and_then(|remote| {
+        remote
+            .machines
+            .list
+            .iter()
+            .find(|machine| machine.saved.fingerprint == fingerprint)
+    });
+    let why = match machine {
+        Some(machine) if machine.supports_terminals() => return Ok(machine),
+        Some(machine) if machine.state == State::Connected && machine.connection.is_some() => {
+            "remote.terminal_unoffered"
+        }
+        _ => "remote.terminal_offline",
+    };
+    let name = machine.map_or(name, |machine| machine.saved.name.as_str());
+    Err(language::text(cx, why).replace("{}", name))
+}
+
+pub(crate) fn set_terminal_list(fingerprint: &str, terminals: Vec<TerminalInfo>, cx: &mut App) {
+    if let Some(machine) = machine(fingerprint, cx) {
+        machine.terminals = Some(terminals);
+        machine.terminals_error = None;
+        cx.refresh_windows();
+    }
+}
+
+/// Ask the machine whose key is `fingerprint` for its terminals, once: a
+/// listing that fails is logged and shown under the machine (kept until
+/// one works), never asked again by itself.
+pub(crate) fn refresh_terminals(fingerprint: &str, cx: &mut App) {
+    let Some(current) = machine(fingerprint, cx).filter(|m| m.supports_terminals()) else {
+        return;
+    };
+    let Some(connection) = current.connection.as_ref().map(Arc::downgrade) else {
+        return;
+    };
+    current.terminal_refresh += 1;
+    let revision = current.terminal_refresh;
+    let Some(target) = terminal_target(fingerprint, cx) else {
+        return;
+    };
+    let unavailable = language::text(cx, "workspace.machines.terminal_unavailable");
+    cx.spawn(async move |cx| {
+        let (fingerprint, name) = (target.0.fingerprint.clone(), target.0.name.clone());
+        let listed = super::terminals::list_terminals(target, unavailable, cx).await;
+        if let Err(why) = &listed {
+            eprintln!("gentle-shell-gpui: could not list the terminals of {name}: {why:#}");
+        }
+        cx.update(|cx| {
+            let Some(current) = machine(&fingerprint, cx).filter(|m| {
+                m.terminal_refresh == revision
+                    && m.connection
+                        .as_ref()
+                        .is_some_and(|current| connection.ptr_eq(&Arc::downgrade(current)))
+            }) else {
+                return;
+            };
+            match listed {
+                Ok(terminals) => set_terminal_list(&fingerprint, terminals, cx),
+                Err(why) => {
+                    current.terminals_error = Some(format!("{why:#}"));
+                    cx.refresh_windows();
+                }
+            }
+        });
+    })
+    .detach();
+}
+
+pub(crate) fn terminal_ended(fingerprint: &str, id: &str, cx: &mut App) {
+    if let Some(terminals) = machine(fingerprint, cx).and_then(|m| m.terminals.as_mut()) {
+        terminals.retain(|info| info.terminal != id);
+        cx.refresh_windows();
+    }
+    refresh_terminals(fingerprint, cx);
+}
+
+/// Ends a shell without taking control or creating a pane.
+pub(crate) fn close_detached_terminal(
+    fingerprint: &str,
+    id: &str,
+    cx: &mut App,
+) -> anyhow::Result<Task<anyhow::Result<()>>> {
+    let unavailable = language::text(cx, "workspace.machines.terminal_unavailable");
+    let target =
+        terminal_target(fingerprint, cx).ok_or_else(|| anyhow::anyhow!("{unavailable}"))?;
+    let id = id.to_owned();
+    Ok(cx.spawn(async move |cx| {
+        let fingerprint = target.0.fingerprint.clone();
+        let result = super::terminals::close_terminal(target, &id, unavailable, cx).await;
+        cx.update(|cx| {
+            if result.is_ok() {
+                terminal_ended(&fingerprint, &id, cx);
+            } else {
+                refresh_terminals(&fingerprint, cx);
+            }
+        });
+        result
+    }))
+}
+
 /// Run `reach` (connecting or pairing) on a thread of its own and wait for
 /// it: it blocks, resolving the name without a bound and then for up to the
 /// handshake's deadline, and the shared background executor may have only
 /// two threads, which a few machines that are down would hold.
-async fn on_own_thread<T: Send + 'static>(
+pub(super) async fn on_own_thread<T: Send + 'static>(
     reach: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
 ) -> anyhow::Result<T> {
     let (done, result) = async_channel::bounded(1);
@@ -502,8 +647,10 @@ fn attached(
     }
     machine.connection = Some(connection);
     machine.close_undo = close_undo;
+    machine.terminal_sessions = terminal_capability(&machine.saved, hello);
     machine.state = State::Connected;
     machine.last_seen = None;
+    refresh_terminals(fingerprint, cx);
     cx.refresh_windows();
     execs
 }
@@ -1056,6 +1203,9 @@ fn lost(fingerprint: &str, cx: &mut App) {
     };
     machine.connection = None;
     machine.runner.connect(None);
+    machine.terminal_sessions = false;
+    machine.terminals = None;
+    machine.terminals_error = None;
     machine.listed = false;
     // Its sessions stay, as last seen: from the first loss, not each retry.
     if machine.last_seen.is_none() && !machine.sessions.is_empty() {
@@ -1116,7 +1266,7 @@ pub(crate) fn set_this_machine(state: State, cx: &mut App) {
 }
 
 /// `saved` in `state`, never reached.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 fn unreached(saved: Saved, state: State) -> Machine {
     let runner = Runner::new(&saved.fingerprint, &saved.name);
     Machine {
@@ -1125,6 +1275,10 @@ fn unreached(saved: Saved, state: State) -> Machine {
         sessions: Vec::new(),
         closed: Vec::new(),
         close_undo: false,
+        terminal_sessions: false,
+        terminals: None,
+        terminals_error: None,
+        terminal_refresh: 0,
         os: None,
         exec: false,
         runner,
@@ -1204,7 +1358,7 @@ pub(crate) fn serve_this_machine(connection: Connection, sessions: Vec<SessionIn
 /// Add `saved` to the list, connected over `connection` after its server's
 /// `hello` and having listed `sessions`: what a tab following one of them
 /// asks goes there.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn serve_machine(
     saved: Saved,
     connection: Connection,
@@ -1215,6 +1369,7 @@ pub(crate) fn serve_machine(
     let mut machine = unreached(saved, State::Connected);
     machine.connection = Some(Arc::new(connection));
     machine.close_undo = plain::closes_with_undo(hello);
+    machine.terminal_sessions = terminal_capability(&machine.saved, hello);
     machine.os = plain::server_os(hello).map(str::to_string);
     machine.exec = plain::runs_exec(hello);
     machine.list(sessions);
@@ -1224,7 +1379,7 @@ pub(crate) fn serve_machine(
 /// The machine whose key is `fingerprint` loses its connection, and with
 /// `connection` has it back after its server's `hello`, read as the
 /// machine's own loop reads it until it ends.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn reconnect(
     fingerprint: &str,
     connection: Option<Connection>,
@@ -1328,7 +1483,10 @@ pub fn follow(
 /// server program the app ships with. With its server's `hello` (a paired
 /// host's comes over TLS from its pairing host, with the same capabilities
 /// and without the machine list's role).
-fn reach(target: &Saved, identity: Option<&Identity>) -> anyhow::Result<(Connection, Value)> {
+pub(super) fn reach(
+    target: &Saved,
+    identity: Option<&Identity>,
+) -> anyhow::Result<(Connection, Value)> {
     let server = if target.is_this_machine() {
         let (program, env) = super::this_machine_server()?;
         pi_rpc::remote::local::connect(&program, &env, env!("CARGO_PKG_VERSION"))?

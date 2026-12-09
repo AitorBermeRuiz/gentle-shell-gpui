@@ -37,18 +37,31 @@ use crate::shared::{data_dir, qr::Qr, themes};
 
 mod machines;
 mod runner;
+mod terminals;
 #[cfg(test)]
 mod tests;
 
 pub use gentle_core::remote_machines::Machine as SavedMachine;
+#[cfg(test)]
+pub(crate) use machines::set_terminal_list;
 pub use machines::{
     Machine, State as MachineState, add as add_machine, browse, close as close_session, follow,
     is_server, make_host, open_session, opening as opening_session, remove as remove_machine,
     rename as rename_machine, serves, session_folder, start_here, this_machine,
 };
+pub(crate) use machines::{
+    close_detached_terminal, refresh_terminals, terminal_ended, terminal_machine, terminal_target,
+};
+#[cfg(test)]
+pub(crate) use machines::{reconnect, serve_machine};
 #[cfg(all(test, unix))]
-pub(crate) use machines::{serve_machine, serve_this_machine, set_this_machine};
+pub(crate) use machines::{serve_this_machine, set_this_machine};
 pub use runner::Runner;
+#[cfg(test)]
+pub(crate) use terminals::TestTerminalConnections;
+pub(crate) use terminals::{
+    RelayTerminal, StartTerminal, TerminalInfo, TerminalRecord, start_terminal,
+};
 
 /// One of a machine's sessions, as a tab follows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +85,17 @@ pub struct OpenSession(pub SessionRef);
 #[action(namespace = remote, no_json)]
 pub struct BrowseMachine(pub String);
 
+/// Open a terminal on the machine whose key is `machine` (`name` once it
+/// isn't listed), in `cwd` there, beside the focused pane; or say why it
+/// can't ([`terminal_machine`]).
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = remote, no_json)]
+pub struct OpenTerminal {
+    pub machine: String,
+    pub name: String,
+    pub cwd: String,
+}
+
 /// The color a session status of `tone` is drawn in.
 pub fn status_color(tone: gentle_core::remote_machines::Tone) -> gpui_kit::Hsla {
     use crate::shared::ui;
@@ -84,30 +108,32 @@ pub fn status_color(tone: gentle_core::remote_machines::Tone) -> gpui_kit::Hsla 
     }
 }
 
-/// Why a remote tab's Files, Git, Terminal and Browser show nothing: they
-/// read this computer, and its agent runs on `machine`.
+/// Why a remote tab's Files, Git and Browser show nothing: they read this
+/// computer, and its agent runs on `machine` (a new terminal opens there,
+/// or says why not: [`terminal_machine`]).
 pub fn conversation_only(machine: &str) -> String {
     format!(
-        "This tab's agent runs on {machine}. Files, Git, Terminal and Browser show this \
+        "This tab's agent runs on {machine}. Files, Git and Browser show this \
          computer, so they aren't available for it; its conversation is."
     )
 }
 
-/// Why a remote tab's Files, Terminal, Memory and Browser show nothing
-/// while its Git runs on `machine`, whose server runs it.
+/// Why a remote tab's Files, Memory and Browser show nothing while its Git
+/// runs on `machine`, whose server runs it (a new terminal opens there, or
+/// says why not: [`terminal_machine`]).
 pub fn git_only(machine: &str, cx: &App) -> String {
     crate::shared::language::text(cx, "remote.git_only").replace("{}", machine)
 }
 
 /// Why something of a remote tab's Git can't open on this computer (a
-/// file, a diff, a terminal, an editor, an agent here): opening files and
-/// terminals on `machine` comes in a later version.
+/// file, a diff, an editor, an agent here): it would open here,
+/// and opening `machine`'s files here comes in a later version.
 pub fn opens_later(machine: &str, cx: &App) -> String {
     crate::shared::language::text(cx, "remote.opens_later").replace("{}", machine)
 }
 
-/// Why a screen that reads this computer (a terminal, a file, the review of
-/// changes, Memory, sessions, Tower) is refused for a remote tab whose Git
+/// Why a screen that reads this computer (a file, the review of changes,
+/// Memory, sessions, Tower) is refused for a remote tab whose Git
 /// runs on `machine`: its conversation and that Git are what it has.
 pub fn here_only(machine: &str, cx: &App) -> String {
     crate::shared::language::text(cx, "remote.here_only").replace("{}", machine)
