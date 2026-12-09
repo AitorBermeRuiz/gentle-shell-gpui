@@ -33,8 +33,10 @@ pub fn list_dir(dir: &Path, show_ignored: bool) -> Vec<Entry> {
         .git_exclude(true)
         .git_global(true)
         .ignore(true)
-        // Honor `.gitignore` even before `git init`.
-        .require_git(false)
+        // Inside a repository, parent ignore files stop at its root, as git's
+        // do (a parent's `*` doesn't hide a nested repository); outside any,
+        // `.gitignore` is still honored before `git init`.
+        .require_git(inside_repository(dir))
         .follow_links(false)
         .build();
     // Symlinks to folders expand like folders.
@@ -67,6 +69,10 @@ pub fn list_dir(dir: &Path, show_ignored: bool) -> Vec<Entry> {
     };
     entries.sort_by(compare);
     entries
+}
+
+fn inside_repository(dir: &Path) -> bool {
+    dir.ancestors().any(|folder| folder.join(".git").exists())
 }
 
 fn entry(path: PathBuf, is_dir: bool, ignored: bool) -> Option<Entry> {
@@ -182,6 +188,54 @@ mod tests {
                 ("debug.log".into(), true),
                 ("main.rs".into(), false),
             ]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_parent_gitignore_stops_at_a_nested_repository() {
+        // Git stops at a repository's root: an enclosing repository that
+        // ignores everything (`*`) doesn't hide what's inside a nested one.
+        let dir = temp_dir("nested");
+        fs::write(dir.join(".gitignore"), "*\n").unwrap();
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        let project = dir.join("project");
+        fs::create_dir_all(project.join(".git")).unwrap();
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::write(project.join("README.md"), "x").unwrap();
+        fs::write(project.join(".gitignore"), "*.log\n").unwrap();
+        fs::write(project.join("debug.log"), "x").unwrap();
+
+        assert_eq!(
+            names(&project),
+            vec![
+                ("src".into(), true, false),
+                (".gitignore".into(), false, true),
+                ("README.md".into(), false, false),
+            ]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn gitignore_applies_before_git_init() {
+        let dir = temp_dir("no-git");
+        fs::write(dir.join(".gitignore"), "*.log\n").unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("debug.log"), "x").unwrap();
+        fs::write(dir.join("src/trace.log"), "x").unwrap();
+        fs::write(dir.join("src/lib.rs"), "x").unwrap();
+
+        assert_eq!(
+            names(&dir),
+            vec![
+                ("src".into(), true, false),
+                (".gitignore".into(), false, true),
+            ]
+        );
+        assert_eq!(
+            names(&dir.join("src")),
+            vec![("lib.rs".into(), false, false)]
         );
         fs::remove_dir_all(&dir).unwrap();
     }

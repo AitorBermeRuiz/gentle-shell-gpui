@@ -272,9 +272,8 @@ impl FileView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let rel = path.strip_prefix(root.path()).unwrap_or(&path);
         let mut this = Self {
-            crumbs: crumbs(&rel.to_string_lossy().replace('\\', "/")),
+            crumbs: crumbs(&relative_text(&root, &path)),
             meta: Meta {
                 language: content_language(&path).1,
                 ..Meta::default()
@@ -555,8 +554,7 @@ impl FileView {
         } else {
             root.join(path)
         };
-        let rel = abs.strip_prefix(root.path()).unwrap_or(&abs).to_path_buf();
-        let rel_text = rel.to_string_lossy().replace('\\', "/");
+        let rel_text = relative_text(&root, &abs);
         let crumbs = crumbs(&rel_text);
         let short = commit
             .as_ref()
@@ -1922,6 +1920,18 @@ fn text_of(bytes: Vec<u8>) -> Result<(String, u64), Notice> {
         .map_err(|_| binary())
 }
 
+/// `path` relative to `root`, with `/` (all of it outside `root`): on
+/// another machine, as a path there reads, where a `\` is part of a name.
+fn relative_text(root: &Folder, path: &Path) -> String {
+    if root.is_remote() {
+        let path = path.to_string_lossy();
+        return gentle_core::remote_path::relative(&path, &root.to_string_lossy())
+            .map_or_else(|| path.to_string(), str::to_string);
+    }
+    let rel = path.strip_prefix(root.path()).unwrap_or(path);
+    rel.to_string_lossy().replace('\\', "/")
+}
+
 /// Another machine's file `path` as text with its size and stamp, read
 /// there through `root`'s machine, or the reason it can't be shown, as
 /// [`read_text`] gives it. It reads at most [`FS_READ_LIMIT`]: past that
@@ -3004,7 +3014,7 @@ Binary files a/logo.png and b/logo.png differ
             })
         }
 
-        let (view, cx_main) = open(&root, there.join("src/main.rs"), cx);
+        let (view, cx_main) = open(&root, root.join("src/main.rs"), cx);
         assert_eq!(text(&view, cx_main).as_deref(), Some("fn main() {}\n"));
         view.read_with(cx_main, |view, _| {
             assert!(view.edit.is_none(), "no edits to keep");
@@ -3018,7 +3028,7 @@ Binary files a/logo.png and b/logo.png differ
             (&read["type"], &read["path"], &read["limit"]),
             (
                 &serde_json::json!("fs_read"),
-                &serde_json::json!(there.join("src/main.rs").to_string_lossy()),
+                &serde_json::json!(root.join("src/main.rs").to_string_lossy()),
                 &serde_json::json!(FS_READ_LIMIT)
             )
         );
@@ -3031,7 +3041,7 @@ Binary files a/logo.png and b/logo.png differ
         );
         // Written there: shown as it is now.
         fs::write(here.join("src/main.rs"), "fn main() { two() }\n").unwrap();
-        let (main, root_there) = (there.join("src/main.rs"), root.clone());
+        let (main, root_there) = (root.join("src/main.rs"), root.clone());
         let reread = |cx: &mut gpui_kit::VisualTestContext| {
             cx.update(|window, cx| {
                 let stamp = super::stamp_there(&root_there, &main).expect("its stamp there");
@@ -3063,13 +3073,13 @@ Binary files a/logo.png and b/logo.png differ
             Some("fn main() { two() }\n")
         );
 
-        let (blob, cx_blob) = open(&root, there.join("blob.bin"), cx);
+        let (blob, cx_blob) = open(&root, root.join("blob.bin"), cx);
         assert_eq!(
             notice(&blob, cx_blob).map(|n| n.0),
             Some("Binary file".to_string())
         );
 
-        let (notes, cx_notes) = open(&root, there.join("notes.md"), cx);
+        let (notes, cx_notes) = open(&root, root.join("notes.md"), cx);
         assert!(text(&notes, cx_notes).is_some());
         notes.read_with(cx_notes, |view, _| {
             let md = view.markdown.as_ref().expect("rendered");

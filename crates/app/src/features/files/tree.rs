@@ -508,7 +508,11 @@ impl FileTreeView {
         };
         if let Some(there) = &folder {
             listing.root = there.to_path_buf();
-            listing.name = file_name(there.path()).into();
+            let path = there.to_string_lossy();
+            listing.name = gentle_core::remote_path::file_name(&path)
+                .unwrap_or(&path)
+                .to_string()
+                .into();
         }
         std::mem::swap(&mut self.root, &mut listing.root);
         std::mem::swap(&mut self.name, &mut listing.name);
@@ -843,11 +847,13 @@ impl FileTreeView {
                 .map(|dir| {
                     let listing = match machine {
                         Some(machine) => machine.list(&dir, show_ignored).map(|listing| {
+                            // A path there, joined as that machine reads it.
+                            let at = Folder::on(machine.clone(), &dir);
                             let entries = listing
                                 .entries
                                 .into_iter()
                                 .map(|e| Entry {
-                                    path: dir.join(&e.name),
+                                    path: at.join(&e.name),
                                     name: e.name,
                                     is_dir: e.is_dir,
                                     hidden: e.hidden,
@@ -1012,9 +1018,32 @@ impl FileTreeView {
     /// The listed entry at `path`, wherever it is loaded.
     fn entry(&self, path: &Path) -> Option<&Entry> {
         self.children
-            .get(path.parent()?)?
+            .get(&self.parent(path)?)?
             .iter()
             .find(|e| e.path == path)
+    }
+
+    /// The folder `path` is in: of another machine's, as a path there reads
+    /// (a `\` is part of a name there).
+    fn parent(&self, path: &Path) -> Option<PathBuf> {
+        match &self.there {
+            Some(_) => gentle_core::remote_path::parent(&path.to_string_lossy()).map(PathBuf::from),
+            None => path.parent().map(Path::to_path_buf),
+        }
+    }
+
+    /// `path` relative to the root, with `/`: of another machine's, as a
+    /// path there reads.
+    fn relative_path(&self, path: &Path) -> String {
+        if self.there.is_none() {
+            return ops::relative_path(&self.root, path);
+        }
+        let path = path.to_string_lossy();
+        match gentle_core::remote_path::relative(&path, &self.root.to_string_lossy()) {
+            Some("") => ".".into(),
+            Some(rel) => rel.to_string(),
+            None => path.into_owned(),
+        }
     }
 
     /// What actions apply to: the selected entry, else the root folder.
@@ -1090,7 +1119,7 @@ impl FileTreeView {
         };
         if is_dir && self.expanded.contains(&path) {
             self.toggle_dir(&path, cx);
-        } else if let Some(ix) = path.parent().and_then(|p| self.row_index(p)) {
+        } else if let Some(ix) = self.parent(&path).and_then(|p| self.row_index(&p)) {
             self.select_row(ix, cx);
         }
     }
@@ -1222,7 +1251,7 @@ impl FileTreeView {
 
     fn insert_path(&mut self, _: &InsertPath, _: &mut Window, cx: &mut Context<Self>) {
         let (path, is_dir) = self.target();
-        let mut text = ops::relative_path(&self.root, &path);
+        let mut text = self.relative_path(&path);
         if is_dir {
             text.push('/');
         }
@@ -1236,9 +1265,7 @@ impl FileTreeView {
 
     fn copy_relative_path(&mut self, _: &CopyRelativePath, _: &mut Window, cx: &mut Context<Self>) {
         let (path, _) = self.target();
-        cx.write_to_clipboard(ClipboardItem::new_string(ops::relative_path(
-            &self.root, &path,
-        )));
+        cx.write_to_clipboard(ClipboardItem::new_string(self.relative_path(&path)));
     }
 
     fn reveal(&mut self, _: &RevealInFinder, window: &mut Window, cx: &mut Context<Self>) {
@@ -3011,11 +3038,11 @@ mod remote_tests {
         tree.update(cx, |tree, cx| tree.follow_files(Some(folder.clone()), cx));
         let listed: Vec<PathBuf> = pi_rpc::remote::relay::listing::list_dir(&here, false)
             .into_iter()
-            .map(|entry| there.join(entry.name))
+            .map(|entry| folder.join(entry.name))
             .collect();
         assert_eq!(rows(&tree, cx), listed);
-        assert!(listed.contains(&there.join("main.rs")));
-        assert!(!listed.contains(&there.join("debug.log")), "ignored there");
+        assert!(listed.contains(&folder.join("main.rs")));
+        assert!(!listed.contains(&folder.join("debug.log")), "ignored there");
         let lists = || -> Vec<serde_json::Value> {
             heard
                 .lock()
@@ -3027,14 +3054,14 @@ mod remote_tests {
         };
         assert_eq!(lists()[0], there.to_string_lossy().as_ref());
         // A folder opens with its listing there.
-        cx.update(|_, cx| tree.update(cx, |tree, cx| tree.toggle_dir(&there.join("src"), cx)));
-        assert!(rows(&tree, cx).contains(&there.join("src/lib.rs")));
-        assert!(lists().contains(&serde_json::json!(there.join("src").to_string_lossy())));
+        cx.update(|_, cx| tree.update(cx, |tree, cx| tree.toggle_dir(&folder.join("src"), cx)));
+        assert!(rows(&tree, cx).contains(&folder.join("src/lib.rs")));
+        assert!(lists().contains(&serde_json::json!(folder.join("src").to_string_lossy())));
 
         // A file opens read on its machine.
         cx.update(|window, cx| {
             tree.update(cx, |tree, cx| {
-                let entry = tree.entry(&there.join("main.rs")).unwrap().clone();
+                let entry = tree.entry(&folder.join("main.rs")).unwrap().clone();
                 tree.click_entry(&entry, 1, window, cx);
             })
         });
@@ -3043,7 +3070,7 @@ mod remote_tests {
             *asked.borrow(),
             [OpenFile {
                 root: folder.clone(),
-                path: there.join("main.rs"),
+                path: folder.join("main.rs"),
             }]
         );
 
@@ -3078,7 +3105,7 @@ mod remote_tests {
             let toasts = cx.update(|window, cx| window.notifications(cx).len());
             cx.update(|window, cx| {
                 tree.update(cx, |tree, cx| {
-                    tree.selected = Some(there.join("main.rs"));
+                    tree.selected = Some(folder.join("main.rs"));
                     act(tree, window, cx);
                     assert!(tree.editing.is_none() && tree.clipboard.is_none());
                 })
@@ -3214,6 +3241,86 @@ mod remote_tests {
             let _ = window.draw(cx);
         });
         cx.debug_bounds(selector).is_some()
+    }
+
+    /// A nested folder and file of another machine's are asked of it with
+    /// `/` between names, on every computer: an app on Windows following a
+    /// Linux machine asked for `/home/user/demo\docs` and
+    /// `/home/user/demo\README.md`, which aren't there.
+    #[gpui::test]
+    fn a_machines_nested_folder_and_file_are_asked_with_slashes(cx: &mut TestAppContext) {
+        let (here, local) = (scratch("slashes-there"), scratch("slashes-here"));
+        std::fs::create_dir_all(here.join("docs/guide")).unwrap();
+        std::fs::write(here.join("docs/guide/intro.md"), "# Intro\n").unwrap();
+        let there = format!("/gs-tree-slashes-{}/demo", std::process::id());
+        let (machine, heard) = git::tests::machine_at(Path::new(&there), &here);
+        let folder = Folder::on(machine, &there);
+        let asked: Rc<RefCell<Vec<OpenFile>>> = Rc::default();
+        let seen = asked.clone();
+        cx.update(|cx| {
+            cx.on_action(move |open: &OpenFile, _| seen.borrow_mut().push(open.clone()));
+        });
+        let (tree, cx) = open_tree(local.clone(), cx);
+        tree.update(cx, |tree, cx| tree.follow_files(Some(folder.clone()), cx));
+        let (docs, guide, intro) = (
+            format!("{there}/docs"),
+            format!("{there}/docs/guide"),
+            format!("{there}/docs/guide/intro.md"),
+        );
+        let shown = |cx: &mut VisualTestContext| -> Vec<String> {
+            rows(&tree, cx)
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(shown(cx), std::slice::from_ref(&docs));
+        // Opened as the tree shows them: each row's own path.
+        for dir in [&docs, &guide] {
+            let row = rows(&tree, cx)
+                .into_iter()
+                .find(|p| p.to_string_lossy() == **dir);
+            let row = row.expect("shown");
+            cx.update(|_, cx| tree.update(cx, |tree, cx| tree.toggle_dir(&row, cx)));
+        }
+        assert_eq!(shown(cx), [docs.clone(), guide.clone(), intro.clone()]);
+        let lists = listed(&heard);
+        for dir in [&there, &docs, &guide] {
+            assert!(lists.contains(dir), "{dir} in {lists:?}");
+        }
+
+        // The file opens read there, under the same path.
+        cx.update(|window, cx| {
+            tree.update(cx, |tree, cx| {
+                let row = tree.rows.last().map(|row| row.item.clone());
+                let Some(Item::Entry(entry)) = row else {
+                    panic!("the file's row");
+                };
+                let entry = tree
+                    .entry(&entry.path)
+                    .expect("found by its folder")
+                    .clone();
+                tree.click_entry(&entry, 1, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let open = asked.borrow().first().cloned().expect("opened");
+        assert_eq!(open.path.to_string_lossy(), intro);
+        let _view = cx.update(|window, cx| {
+            gpui_kit::AppContext::new(cx, |cx| {
+                crate::features::files::FileView::machine_file(open.root, open.path, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        let reads: Vec<serde_json::Value> = heard
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| m["type"] == "fs_read")
+            .map(|m| m["path"].clone())
+            .collect();
+        assert!(reads.contains(&serde_json::json!(intro)), "{reads:?}");
+        let _ = std::fs::remove_dir_all(&here);
+        let _ = std::fs::remove_dir_all(&local);
     }
 
     /// Another machine's folder is listed one round at a time: refreshes

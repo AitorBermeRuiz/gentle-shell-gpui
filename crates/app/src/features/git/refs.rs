@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use gentle_core::git::refs::{
     FolderContents, HeadInfo, REF_FORMAT, RefKind, RefsSnapshot, Worktree, other_worktrees,
     parse_folder_contents, parse_left_right, parse_refs, parse_stashes, parse_submodules,
-    parse_worktrees, worktree_path,
+    parse_worktrees, worktree_path, worktree_path_there,
 };
 use gentle_core::git::repo::containing_worktree;
 use gentle_core::git::status::parse_status_v2;
@@ -184,8 +184,12 @@ pub fn add_worktree(toplevel: &Folder, branch: &str, new: bool) -> Result<PathBu
         .and_then(|trees| trees.into_iter().next())
         .map_or_else(|| toplevel.to_path_buf(), |main| main.path);
     // Another machine's folders aren't this computer's to look at: a taken
-    // name there is git's to refuse.
-    let path = worktree_path(&main, branch, |p| !toplevel.is_remote() && p.exists());
+    // name there is git's to refuse. Its paths join with `/`.
+    let path = if toplevel.is_remote() {
+        PathBuf::from(worktree_path_there(&main.to_string_lossy(), branch))
+    } else {
+        worktree_path(&main, branch, |p| p.exists())
+    };
     let folder = there(toplevel, &path);
     let args: Vec<&str> = if new {
         vec!["worktree", "add", "-b", branch, "--", &folder]
