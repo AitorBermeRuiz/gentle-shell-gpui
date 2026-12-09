@@ -54,9 +54,9 @@ pub(crate) use machines::{
     close_detached_terminal, refresh_terminals, terminal_ended, terminal_machine, terminal_target,
 };
 #[cfg(test)]
-pub(crate) use machines::{reconnect, run_over, serve_machine};
+pub(crate) use machines::{reconnect, serve_machine};
 #[cfg(all(test, unix))]
-pub(crate) use machines::{serve_this_machine, set_this_machine};
+pub(crate) use machines::{run_over, serve_this_machine, set_this_machine};
 pub use runner::Runner;
 #[cfg(test)]
 pub(crate) use terminals::TestTerminalConnections;

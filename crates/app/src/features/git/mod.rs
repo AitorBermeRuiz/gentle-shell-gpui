@@ -336,6 +336,7 @@ pub(crate) mod tests {
 
     /// [`machine_at`]'s connection, for a machine of the list to run over
     /// (`remote::run_over`).
+    #[cfg(unix)]
     pub(crate) fn connection_at(there: &Path, here: &Path) -> (pi_rpc::remote::Connection, Heard) {
         played(true, Some((there.to_path_buf(), here.to_path_buf())))
     }
