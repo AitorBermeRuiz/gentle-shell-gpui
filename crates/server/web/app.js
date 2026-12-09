@@ -2345,7 +2345,8 @@ export function botsScreen(root, texts) {
       return;
     }
     const attempt = previous ?? {
-      machine: currentMachine, botId: currentBot, submissionId: crypto.randomUUID(), text: draft,
+      machine: currentMachine, botId: currentBot, text: draft,
+      submissionId: Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join(''),
     };
     attempt.sending = true;
     pendingBots.set(target, attempt);
