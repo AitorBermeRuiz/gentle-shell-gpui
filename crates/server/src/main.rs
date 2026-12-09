@@ -28,6 +28,7 @@
 //! gentle-shell-server version
 //! ```
 
+mod assignments;
 mod bots;
 mod bridge;
 mod engram;

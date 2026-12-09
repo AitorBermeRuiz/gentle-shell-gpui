@@ -14,6 +14,13 @@
 //!   with one `bot`, or `bots` with an array of `bots`, respectively,
 //!   and echoes the request id. Each definition adds a separate server-issued
 //!   `id`. Neither request starts a session or submits an assignment.
+//! - With `"botAssignments": true` ([`supports_bot_assignments`]), the same
+//!   owner may send `{"type":"bot_assignment_submit","id":"…","botId":"…","submissionId":"…","text":"…"}`
+//!   or `{"type":"bot_assignment_list","id":"…","botId":"…"}`. The server
+//!   echoes `id` in `bot_assignment_submitted` (one `assignment`) or
+//!   `bot_assignments` (`botId` and its `assignments`). Within one bot,
+//!   a valid replay of `submissionId` returns the original assignment.
+//!   Intake only records the work as queued; neither operation runs it.
 //! - `{"type":"attach","session":"…"}`: the host sends `snapshot`, then an
 //!   `event` for each record the session's backend writes, in order.
 //! - `{"type":"detach","session":"…"}`: the host answers `detached`.
@@ -405,6 +412,16 @@ pub enum DeviceMessage {
     BotList {
         id: String,
     },
+    BotAssignmentSubmit {
+        id: String,
+        bot_id: String,
+        submission_id: String,
+        text: String,
+    },
+    BotAssignmentList {
+        id: String,
+        bot_id: String,
+    },
     Attach {
         session: String,
     },
@@ -628,15 +645,17 @@ pub struct BotDefinition {
     pub spec: BotSpec,
 }
 
+fn saved_id(id: &str) -> bool {
+    id.len() == 16
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 impl BotDefinition {
     fn parse(value: &Value) -> Option<Self> {
         let id = value["id"].as_str()?;
-        if value.as_object()?.len() != 4
-            || id.len() != 16
-            || !id
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        {
+        if value.as_object()?.len() != 4 || !saved_id(id) {
             return None;
         }
         Some(Self {
@@ -706,6 +725,58 @@ pub fn parse_bot_reply(message: &Value, id: &str) -> Option<Result<BotReply, Str
         "error" => Err(refusal(message)),
         _ => return None,
     })
+}
+
+const ASSIGNMENT_TEXT_LIMIT: usize = 8192;
+/// A full history fits in one relay reply without evicting older work.
+pub const BOT_ASSIGNMENT_LIMIT: usize = 128;
+/// Bound storage reads, allowing for JSON escaping and record metadata.
+pub const BOT_ASSIGNMENT_BYTES_LIMIT: usize =
+    BOT_ASSIGNMENT_LIMIT * (6 * (ASSIGNMENT_TEXT_LIMIT + ID_LIMIT) + 128) + 2;
+
+fn valid_assignment_text(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= ASSIGNMENT_TEXT_LIMIT && !text.contains('\0')
+}
+
+/// Manual work recorded by a bot's owning server, separate from a session.
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct BotAssignment {
+    pub id: String,
+    pub bot_id: String,
+    pub submission_id: String,
+    pub text: String,
+    pub state: AssignmentState,
+}
+
+impl BotAssignment {
+    /// A record must be complete and belong to the bot whose history was read.
+    pub fn valid_for(&self, bot_id: &str) -> bool {
+        self.bot_id == bot_id
+            && saved_id(&self.id)
+            && !self.submission_id.is_empty()
+            && self.submission_id.len() <= ID_LIMIT
+            && valid_assignment_text(&self.text)
+    }
+}
+
+/// Intake records work but does not execute it.
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AssignmentState {
+    Queued,
+}
+
+pub fn supports_bot_assignments(hello: &Value) -> bool {
+    hello["botAssignments"] == true
+}
+
+pub fn bot_assignment_submitted(id: &str, assignment: &BotAssignment) -> Value {
+    json!({"type": "bot_assignment_submitted", "id": id, "assignment": assignment})
+}
+
+pub fn bot_assignments(id: &str, bot_id: &str, assignments: &[BotAssignment]) -> Value {
+    json!({"type": "bot_assignments", "id": id, "botId": bot_id, "assignments": assignments})
 }
 
 /// `login_open`, to a server: start its sign-in helper as `id`.
@@ -1553,6 +1624,40 @@ impl DeviceMessage {
                     return Err("bot_list accepts only type and id".into());
                 }
                 Self::BotList { id }
+            }
+            "bot_assignment_submit" | "bot_assignment_list" => {
+                let request_id = id(message, "id")?;
+                let bot_id = message["botId"]
+                    .as_str()
+                    .filter(|bot_id| saved_id(bot_id))
+                    .ok_or("botId must be a private bot id")?
+                    .to_string();
+                let fields = message.as_object().expect("message has a type");
+                if kind == "bot_assignment_submit" {
+                    if fields.len() != 5 {
+                        return Err("bot_assignment_submit accepts only type, id, botId, submissionId and text".into());
+                    }
+                    Self::BotAssignmentSubmit {
+                        id: request_id,
+                        bot_id,
+                        submission_id: id(message, "submissionId")?,
+                        text: message["text"]
+                            .as_str()
+                            .filter(|text| valid_assignment_text(text))
+                            .ok_or_else(|| format!(
+                                "text must be nonblank text of up to {ASSIGNMENT_TEXT_LIMIT} bytes without NUL"
+                            ))?
+                            .to_string(),
+                    }
+                } else {
+                    if fields.len() != 3 {
+                        return Err("bot_assignment_list accepts only type, id and botId".into());
+                    }
+                    Self::BotAssignmentList {
+                        id: request_id,
+                        bot_id,
+                    }
+                }
             }
             "attach" => Self::Attach {
                 session: id(message, "session")?,
@@ -2542,7 +2647,10 @@ pub fn answer_to(session: &str, id: &str, answer: &UiAnswer) -> Value {
 /// a request id, echoed only if valid.
 pub fn error(message: &Value, reason: &str) -> Value {
     let mut error = json!({"type": "error", "message": reason});
-    if matches!(message["type"].as_str(), Some("bot_create" | "bot_list")) {
+    if matches!(
+        message["type"].as_str(),
+        Some("bot_create" | "bot_list" | "bot_assignment_submit" | "bot_assignment_list")
+    ) {
         if let Ok(id) = id(message, "id") {
             error["id"] = json!(id);
         }

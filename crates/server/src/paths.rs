@@ -58,6 +58,11 @@ impl Paths {
         self.dir.join("bots.json")
     }
 
+    /// Private history for a validated server-issued bot id.
+    pub fn bot_assignments(&self, bot_id: &str) -> PathBuf {
+        self.dir.join(format!("bot-{bot_id}-assignments.json"))
+    }
+
     /// Create the folder, readable by its owner only. On Windows a folder
     /// in `%LOCALAPPDATA%` already is, by the profile's inherited access.
     pub fn create(&self) -> Result<()> {

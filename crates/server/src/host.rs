@@ -221,6 +221,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
     let server = Arc::new(Server {
         paths: paths.clone(),
         state: Mutex::default(),
+        assignment_writes: Mutex::default(),
         counter: AtomicU64::new(0),
         pairing: Mutex::new(Pairing::load(&paths.dir, hello(has_terminals))),
         tailnet: Mutex::new(Tailnet {
@@ -355,6 +356,8 @@ struct Server {
     /// Where it listens, to wake the accept loop when it stops.
     paths: Paths,
     state: Mutex<State>,
+    /// Serialize assignment read-modify-write without holding session state.
+    assignment_writes: Mutex<()>,
     /// Numbers clients and attachments; sessions have saved ids.
     counter: AtomicU64,
     /// Its pairing host, for devices that pair with a code.
@@ -986,6 +989,7 @@ impl Server {
         hello["instance"] = json!(self.instance);
         if via.is_owner() {
             hello["botDefinitions"] = json!(true);
+            hello["botAssignments"] = json!(true);
         }
         if connection.send(&hello).is_err() {
             return;
@@ -1424,6 +1428,26 @@ impl Server {
                     crate::bots::list(&self.paths.bots())?
                 };
                 Ok(Some(wire::bots(&id, &bots)))
+            }
+            DeviceMessage::BotAssignmentSubmit {
+                id,
+                bot_id,
+                submission_id,
+                text,
+            } => {
+                owner("submit a private bot assignment")?;
+                let path = crate::assignments::history_path(&self.paths, &bot_id)?;
+                let assignment = {
+                    let _write = self.assignment_writes.lock().unwrap();
+                    crate::assignments::submit(&path, bot_id, submission_id, text)?
+                };
+                Ok(Some(wire::bot_assignment_submitted(&id, &assignment)))
+            }
+            DeviceMessage::BotAssignmentList { id, bot_id } => {
+                owner("list private bot assignments")?;
+                let path = crate::assignments::history_path(&self.paths, &bot_id)?;
+                let assignments = crate::assignments::list(&path, &bot_id)?;
+                Ok(Some(wire::bot_assignments(&id, &bot_id, &assignments)))
             }
             DeviceMessage::TerminalList { .. }
             | DeviceMessage::TerminalOpen { .. }
@@ -2466,6 +2490,7 @@ mod tests {
             Paths::in_dir(&std::env::temp_dir().join(format!("gss-{name}-{}", std::process::id())));
         Arc::new(Server {
             state: Mutex::default(),
+            assignment_writes: Mutex::default(),
             counter: AtomicU64::default(),
             pairing: Mutex::new(Pairing::load(&paths.dir, hello(terminals.is_some()))),
             tailnet: Mutex::new(Tailnet {
@@ -2505,13 +2530,17 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn private_bots_are_for_the_owner_not_every_session_client() {
+    fn private_bots_and_assignments_are_for_the_owner_not_every_session_client() {
         let server = test_server("bots-via", None);
         let list = json!({"type": "bot_list", "id": "list"});
         let create = json!({"type": "bot_create", "id": "create", "bot": {
             "name": "Notes", "instructions": "Summarize notes.",
             "cwd": std::env::temp_dir(),
         }});
+        let assignment_list = json!({"type": "bot_assignment_list", "id": "history",
+            "botId": "1234567890abcdef"});
+        let submit = json!({"type": "bot_assignment_submit", "id": "submit",
+            "botId": "1234567890abcdef", "submissionId": "manual-1", "text": "Summarize notes."});
         for (via, refusal) in [
             (Via::Paired, "a paired device may not"),
             (
@@ -2523,6 +2552,8 @@ mod tests {
             for (request, action) in [
                 (&list, "list private bots"),
                 (&create, "create a private bot"),
+                (&assignment_list, "list private bot assignments"),
+                (&submit, "submit a private bot assignment"),
             ] {
                 client.send(request).unwrap();
                 assert_eq!(
@@ -2533,6 +2564,7 @@ mod tests {
                 );
             }
             assert!(hello.get("botDefinitions").is_none());
+            assert!(hello.get("botAssignments").is_none());
             client.send(&json!({"type": "list"})).unwrap();
             assert_eq!(
                 plain::first_message(&client, HELLO_DEADLINE).unwrap(),
@@ -2550,6 +2582,7 @@ mod tests {
                 json!({"type": "bots", "id": "list", "bots": []})
             );
             assert_eq!(hello["botDefinitions"], true, "{via:?}");
+            assert_eq!(hello["botAssignments"], true, "{via:?}");
             drop(client);
             task.join().unwrap();
         }
