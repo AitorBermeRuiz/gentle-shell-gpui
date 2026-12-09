@@ -1022,6 +1022,8 @@ impl Workspace {
             match event {
                 ProfilesEvent::Close => this.close_overlay(window, cx),
                 ProfilesEvent::Changed => {}
+                // The tab's machine's Sign in, or this computer's.
+                ProfilesEvent::SignIn => this.open_providers(window, cx),
                 ProfilesEvent::RunCommand(text) => {
                     if let Some(tab) = tab {
                         let text = text.clone();
@@ -1747,6 +1749,24 @@ mod tests {
                 "no connection was taken"
             );
             assert!(cx.debug_bounds("providers-machine-terminal").is_some());
+        }
+
+        /// Profiles' Sign in (an apply kept the session's model for want of
+        /// a sign-in there) opens the Sign in screen of the tab's machine.
+        #[gpui_kit::test]
+        fn profiles_sign_in_opens_the_tabs_machine(cx: &mut TestAppContext) {
+            let hello = json!({"type":"hello", "version":1, "exec":true});
+            let (workspace, mut cx, _dir, fingerprint) = studio(cx, "profiles", hello);
+            cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.open_profiles(window, cx)));
+            let profiles = workspace.read_with(&cx, |ws, _| match &ws.overlay {
+                Some((Overlay::Profiles(view), _)) => view.clone(),
+                _ => panic!("Profiles isn't shown"),
+            });
+            profiles.update(&mut cx, |view, cx| view.press_sign_in(cx));
+            cx.run_until_parked();
+            sign_in(&workspace, &mut cx).read_with(&cx, |view, _| {
+                assert_eq!(view.machine(), Some(fingerprint.as_str()));
+            });
         }
 
         /// A local tab's Sign in stays this computer's.
