@@ -365,22 +365,6 @@ pub(super) struct ExtensionUi {
     pub(super) widgets: BTreeMap<String, Vec<String>>,
     /// Rate-limit usage extensions reported, by window (`seven_day`).
     pub(super) rate_limits: BTreeMap<String, view::RateLimit>,
-    /// When each warning toast was last shown, to drop repeats.
-    pub(super) recent_toasts: HashMap<String, Instant>,
-}
-
-impl ExtensionUi {
-    /// False when the same message toasted within the last ten minutes.
-    pub(super) fn first_toast(&mut self, message: &str) -> bool {
-        const WINDOW: Duration = Duration::from_secs(600);
-        self.recent_toasts.retain(|_, at| at.elapsed() < WINDOW);
-        if self.recent_toasts.contains_key(message) {
-            return false;
-        }
-        self.recent_toasts
-            .insert(message.to_string(), Instant::now());
-        true
-    }
 }
 
 /// What the agent is doing besides the conversation: its phase, queued
@@ -4491,7 +4475,7 @@ mod tests {
     use super::desktop::subscription::{Report as SubscriptionReport, Subscription};
     use super::desktop::supervision::{Agents, Report as SupervisionReport};
     use super::desktop::{self, Desktop, Report, Step};
-    use super::{ExtensionUi, ModelInfo, TodoIsland};
+    use super::{ModelInfo, TodoIsland};
     use crate::features::browser::CanvasNotice;
     use crate::features::profiles::{
         ConfigChange, ConfigFailure, ConfigOutcome, ConfigSupport, ProfileApply,
@@ -4531,14 +4515,6 @@ mod tests {
         assert!(!todo.open);
         assert_eq!((todo.motion_from, todo.motion_to), (0.0, 0.0));
         assert!(todo.tasks.is_empty());
-    }
-
-    #[test]
-    fn repeated_toasts_show_once() {
-        let mut ui = ExtensionUi::default();
-        assert!(ui.first_toast("Usage is high"));
-        assert!(!ui.first_toast("Usage is high"));
-        assert!(ui.first_toast("Something else"));
     }
 
     // Gentle Desktop's channel: the records below are the wire documents the
