@@ -34,6 +34,24 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn open_bots(
+        &mut self,
+        target: String,
+        selected: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::features::bots::{BotsView, Close};
+
+        self.close_popups(window, cx);
+        crate::features::remote::refresh_bots(&target, cx);
+        let view = cx.new(|_| BotsView::new(target, selected));
+        let subscription = cx.subscribe_in(&view, window, |this, _, _: &Close, window, cx| {
+            this.close_overlay(window, cx);
+        });
+        self.show_overlay(Overlay::Bots(view), subscription, window, cx);
+    }
+
     /// Open the switcher on `category`; the same shortcut again closes it, the
     /// other one changes category.
     pub(super) fn open_palette(

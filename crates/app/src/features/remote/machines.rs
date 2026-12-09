@@ -41,7 +41,9 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use pi_rpc::Incoming;
-use pi_rpc::remote::relay::{self as wire, MachineList, SessionInfo};
+use pi_rpc::remote::relay::{
+    self as wire, BotDefinition, BotReply, BotSpec, MachineList, SessionInfo,
+};
 use pi_rpc::remote::{Connection, Execs, Identity, PairingLink, RemoteSession, plain};
 use serde_json::{Value, json};
 
@@ -98,6 +100,7 @@ pub struct Machine {
     /// agent running that long; one that didn't stops it at once.
     close_undo: bool,
     terminal_sessions: bool,
+    pub(crate) bots: BotInventory,
     /// Live shells reported by the relay since the machine attached.
     pub(crate) terminals: Option<Vec<TerminalInfo>>,
     /// Why its terminals couldn't be listed the last time, until a listing works.
@@ -307,7 +310,31 @@ impl Machines {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct BotInventory {
+    pub(crate) supported: bool,
+    pub(crate) listed: Option<Vec<BotDefinition>>,
+    pub(crate) list_failed: bool,
+    listing: Option<String>,
+    creating: Option<(
+        String,
+        async_channel::Sender<Result<String, BotCreateError>>,
+    )>,
+}
+
+pub(crate) enum BotCreateError {
+    Unavailable,
+    Busy,
+    NotSent,
+    Rejected(String),
+    Unconfirmed,
+}
+
 impl Machine {
+    pub(crate) fn bots_online(&self) -> bool {
+        self.bots.supported && self.state == State::Connected && self.connection.is_some()
+    }
+
     pub(crate) fn supports_terminals(&self) -> bool {
         self.state == State::Connected && self.terminal_sessions
     }
@@ -386,6 +413,7 @@ impl Machine {
             closed: Vec::new(),
             close_undo: false,
             terminal_sessions: false,
+            bots: BotInventory::default(),
             terminals: None,
             terminals_error: None,
             terminal_refresh: 0,
@@ -444,6 +472,111 @@ fn machine<'a>(fingerprint: &str, cx: &'a mut App) -> Option<&'a mut Machine> {
 /// are this computer's, not its server's.
 fn terminal_capability(saved: &Saved, hello: &Value) -> bool {
     !saved.is_this_machine() && plain::supports_terminal_sessions(hello)
+}
+
+/// Bot request ids are independent of session requests and never reused
+/// across machines or connections in this app process.
+fn bot_request_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    format!("bot-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+pub(crate) fn refresh_bots(fingerprint: &str, cx: &mut App) {
+    let Some(machine) = machine(fingerprint, cx) else {
+        return;
+    };
+    if !machine.bots_online() || machine.bots.listing.is_some() {
+        return;
+    }
+    let id = bot_request_id();
+    let sent = machine
+        .connection
+        .as_ref()
+        .unwrap()
+        .send(&wire::bot_list(&id))
+        .is_ok();
+    machine.bots.list_failed = !sent;
+    machine.bots.listing = sent.then_some(id);
+    cx.refresh_windows();
+}
+
+pub(crate) fn create_bot(
+    fingerprint: &str,
+    spec: &BotSpec,
+    cx: &mut App,
+) -> Result<async_channel::Receiver<Result<String, BotCreateError>>, BotCreateError> {
+    use BotCreateError::*;
+    let machine = machine(fingerprint, cx).ok_or(Unavailable)?;
+    if !machine.bots_online() || machine.bots.listed.is_none() {
+        return Err(Unavailable);
+    }
+    if machine.bots.creating.is_some() {
+        return Err(Busy);
+    }
+    let id = bot_request_id();
+    let (answer, replies) = async_channel::bounded(1);
+    machine
+        .connection
+        .as_ref()
+        .unwrap()
+        .send(&wire::bot_create(&id, spec))
+        .map_err(|_| NotSent)?;
+    machine.bots.creating = Some((id, answer));
+    Ok(replies)
+}
+
+fn receive_bot_reply(fingerprint: &str, message: &Value, cx: &mut App) -> bool {
+    let Some(machine) = machine(fingerprint, cx) else {
+        return false;
+    };
+    let bots = &mut machine.bots;
+    if let Some(reply) = bots
+        .listing
+        .as_deref()
+        .and_then(|id| wire::parse_bot_reply(message, id))
+    {
+        match reply {
+            Ok(BotReply::List(list)) => bots.listed = Some(list),
+            Ok(BotReply::Created(_)) => return false,
+            Err(_) => bots.list_failed = true,
+        }
+        bots.listing = None;
+    } else if let Some(reply) = bots
+        .creating
+        .as_ref()
+        .and_then(|(id, _)| wire::parse_bot_reply(message, id))
+    {
+        if matches!(reply, Ok(BotReply::List(_))) {
+            return false;
+        }
+        let (_, answer) = bots.creating.take().unwrap();
+        let outcome = match reply {
+            Ok(BotReply::Created(bot)) => {
+                let id = bot.id.clone();
+                let list = bots.listed.get_or_insert_with(Vec::new);
+                if let Some(existing) = list.iter_mut().find(|existing| existing.id == id) {
+                    *existing = bot;
+                } else {
+                    list.push(bot);
+                }
+                // A response to an earlier inventory read cannot replace the
+                // result of the create. Ask for the authoritative list again.
+                bots.listing = None;
+                refresh_bots(fingerprint, cx);
+                Ok(id)
+            }
+            Err(why) if message["type"] == "error" && message["message"].is_string() => {
+                Err(BotCreateError::Rejected(why))
+            }
+            _ => Err(BotCreateError::Unconfirmed),
+        };
+        let _ = answer.try_send(outcome);
+    } else {
+        return false;
+    }
+    cx.refresh_windows();
+    true
 }
 
 /// Where a terminal of the machine whose key is `fingerprint` is opened:
@@ -861,8 +994,13 @@ fn attached(
     machine.connection = Some(connection);
     machine.close_undo = close_undo;
     machine.terminal_sessions = terminal_capability(&machine.saved, hello);
+    machine.bots = BotInventory {
+        supported: machine.saved.is_server() && wire::supports_bot_definitions(hello),
+        ..BotInventory::default()
+    };
     machine.state = State::Connected;
     machine.last_seen = None;
+    refresh_bots(fingerprint, cx);
     refresh_terminals(fingerprint, cx);
     cx.refresh_windows();
     execs
@@ -874,6 +1012,13 @@ fn attached(
 pub(super) fn route(fingerprint: &str, message: &Value, cx: &mut App) {
     // What this machine's server says of its host.
     if fingerprint == remote_machines::THIS_MACHINE && super::heard_from_this_machine(message, cx) {
+        return;
+    }
+    if matches!(
+        message["type"].as_str(),
+        Some("bots" | "bot_created" | "error")
+    ) && receive_bot_reply(fingerprint, message, cx)
+    {
         return;
     }
     made_host(fingerprint, message, cx);
@@ -1415,6 +1560,9 @@ fn lost(fingerprint: &str, cx: &mut App) {
         return;
     };
     machine.connection = None;
+    machine.bots.listing = None;
+    // Dropping the sender means the outcome is unknown, not that the write failed.
+    machine.bots.creating = None;
     machine.runner.connect(None);
     machine.terminal_sessions = false;
     machine.terminals = None;
@@ -1489,6 +1637,7 @@ fn unreached(saved: Saved, state: State) -> Machine {
         closed: Vec::new(),
         close_undo: false,
         terminal_sessions: false,
+        bots: BotInventory::default(),
         terminals: None,
         terminals_error: None,
         terminal_refresh: 0,

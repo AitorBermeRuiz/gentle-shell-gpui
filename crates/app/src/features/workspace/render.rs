@@ -597,7 +597,7 @@ impl Render for Workspace {
                                             this.open_empty_area_menu(event.position, window, cx);
                                         }),
                                     )
-                                    .children(self.render_workspace_chip(cx))
+                                    .child(self.render_workspace_chip(cx))
                                     // New tabs sit at the sidebar's foot (Agent,
                                     // Terminal) and on each rail workspace's +.
                                     .when(vertical_tabs, |row| {
@@ -1018,6 +1018,7 @@ impl Render for Workspace {
             })
             .children(self.overlay.as_ref().map(|(overlay, _)| {
                 let (view, full_window) = match overlay {
+                    Overlay::Bots(view) => (view.clone().into_any_element(), false),
                     Overlay::Providers(view) => (view.clone().into_any_element(), false),
                     Overlay::Sessions(view) => (view.clone().into_any_element(), false),
                     Overlay::Fork(view) => (view.clone().into_any_element(), false),
@@ -1170,19 +1171,22 @@ pub(super) mod tests {
     use crate::features::workspaces::{SavedPane, SavedTab};
     use crate::shared::pane::{PaneKind, PaneTree};
 
-    /// A workspace drawn as its window's root, `width` px wide at `scale`
-    /// times the interface size.
+    /// The workspace view drawn as its window's root, `width` px wide at
+    /// `scale` times the interface size, with one saved workspace or none.
     pub(in crate::features::workspace) fn drawn_workspace(
         cx: &mut TestAppContext,
-        space: Space,
+        space: impl Into<Option<Space>>,
         width: f32,
         scale: f32,
     ) -> (Entity<Workspace>, VisualTestContext) {
         let slot: Rc<RefCell<Option<Entity<Workspace>>>> = Rc::default();
         let found = slot.clone();
-        with_workspace(cx, vec![space], 0, move |_, _, cx| {
-            *found.borrow_mut() = Some(cx.entity())
-        });
+        with_workspace(
+            cx,
+            space.into().into_iter().collect(),
+            0,
+            move |_, _, cx| *found.borrow_mut() = Some(cx.entity()),
+        );
         let workspace = slot.borrow_mut().take().unwrap();
         cx.update(|cx| {
             crate::shared::themes::init(cx);

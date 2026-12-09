@@ -183,6 +183,7 @@ pub enum SidebarFocus {
 
 /// A window-level screen drawn over the active tab.
 enum Overlay {
+    Bots(Entity<crate::features::bots::BotsView>),
     Providers(Entity<ProvidersView>),
     Sessions(Entity<SessionsView>),
     Fork(Entity<ForkView>),

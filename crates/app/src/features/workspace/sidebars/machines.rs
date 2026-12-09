@@ -69,6 +69,54 @@ impl Workspace {
 
     /// The Machines section, while another machine is saved; while
     /// searching, only the machines and sessions that match.
+    pub(super) fn bots_sidebar(
+        &self,
+        target: &str,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let machine = crate::features::bots::machine(target, cx);
+        if target != machines::THIS_MACHINE && !machine.is_some_and(|m| m.bots.supported) {
+            return None;
+        }
+        let names: Vec<_> = machine
+            .and_then(|m| m.bots.listed.as_ref())
+            .into_iter()
+            .flatten()
+            .filter(|bot| query.is_empty() || bot.spec.name.to_lowercase().contains(query))
+            .map(|bot| (bot.id.clone(), bot.spec.name.clone()))
+            .collect();
+        if !query.is_empty() && names.is_empty() {
+            return None;
+        }
+        let owner = target.to_owned();
+        let selector = format!("bots-section-{target}");
+        let mut group = v_flex().flex_none().pt_2().gap_px().child(
+            ui::option_row(SharedString::from(selector.clone()), false)
+                .debug_selector(move || selector)
+                .child(ui::section_label(language::text(cx, "bots.title")))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_bots(owner.clone(), None, window, cx);
+                })),
+        );
+        for (id, name) in names {
+            let selector = format!("bot-{target}-{id}");
+            let owner = target.to_owned();
+            let name: SharedString = name.into();
+            let tip = name.clone();
+            group = group.child(
+                ui::option_row(SharedString::from(selector.clone()), false)
+                    .debug_selector(move || selector)
+                    .child(div().ml_2().min_w_0().truncate().child(name))
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_bots(owner.clone(), Some(id.clone()), window, cx);
+                    })),
+            );
+        }
+        Some(group)
+    }
+
     pub(super) fn machines_section(&self, cx: &mut Context<Self>) -> Option<Div> {
         let state = remote::get(cx)?;
         let query = self.tab_search.read(cx).value().trim().to_lowercase();
@@ -130,7 +178,13 @@ impl Workspace {
                 (named
                     || !sessions.is_empty()
                     || !matching_open.is_empty()
-                    || !matching_detached.is_empty())
+                    || !matching_detached.is_empty()
+                    || machine
+                        .bots
+                        .listed
+                        .iter()
+                        .flatten()
+                        .any(|bot| found(&bot.spec.name)))
                 .then(|| {
                     (
                         machine.saved.clone(),
@@ -270,7 +324,9 @@ impl Workspace {
                         .debug_selector(|| "machine-terminals-error".into()),
                 );
             }
-            section = section.child(guide);
+            let bot_query = if found(&saved.name) { "" } else { &query };
+            section =
+                section.child(guide.children(self.bots_sidebar(&saved.fingerprint, bot_query, cx)));
         }
         Some(section)
     }
@@ -2516,6 +2572,371 @@ mod launcher_tests {
             })
         });
         assert_eq!(count(&mut cx), before + 1);
+    }
+
+    #[cfg(unix)]
+    fn bot_ipc() -> (Connection, Connection) {
+        let (desktop, relay) = std::os::unix::net::UnixStream::pair().unwrap();
+        (
+            Connection::plain(Stream::Unix(desktop), "relay".into()).unwrap(),
+            Connection::plain(Stream::Unix(relay), "desktop".into()).unwrap(),
+        )
+    }
+
+    #[cfg(unix)]
+    fn next_bot_record(
+        cx: &mut VisualTestContext,
+        relay: &Connection,
+        kind: &str,
+    ) -> serde_json::Value {
+        loop {
+            let record = next_record(cx, relay);
+            if record["type"] == kind {
+                return record;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn bots_sidebar_names_open_details_on_their_own_machine(cx: &mut TestAppContext) {
+        use pi_rpc::remote::relay as wire;
+        use serde_json::json;
+
+        cx.executor().allow_parking();
+        let (workspace, mut cx) = drawn_workspace(
+            cx,
+            Space::new("app".into(), std::env::temp_dir()),
+            1280.,
+            1.,
+        );
+        let local = SavedMachine::this_machine();
+        let studio = SavedMachine::over_ssh(&SshAddress::parse("ssh://me@studio").unwrap());
+        let mut paired = studio.clone();
+        paired.fingerprint = "paired-studio".into();
+        let hello = json!({"botDefinitions": true});
+        let attach = |saved: &SavedMachine, cx: &mut VisualTestContext| {
+            let (placeholder, _peer) = bot_ipc();
+            let (desktop, relay) = bot_ipc();
+            cx.update(|_, cx| {
+                remote::serve_machine(saved.clone(), placeholder, &hello, Vec::new(), cx);
+                remote::reconnect(&saved.fingerprint, Some(desktop), &hello, cx);
+            });
+            relay
+        };
+        cx.update(|_, cx| {
+            remote::load(None, None, false, cx);
+            workspace.update(cx, |ws, cx| ws.set_tab_layout(TabLayout::Vertical, cx));
+        });
+        let local_relay = attach(&local, &mut cx);
+        let studio_relay = attach(&studio, &mut cx);
+        let _paired_relay = attach(&paired, &mut cx);
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bots-section-local://this-machine")
+                .is_some()
+        });
+
+        let bot = |name: &str| wire::BotDefinition {
+            id: "0000000000000001".into(),
+            spec: wire::BotSpec {
+                name: name.into(),
+                instructions: "Review the notes".into(),
+                cwd: "/tmp/workspace".into(),
+            },
+        };
+        let local_list = next_bot_record(&mut cx, &local_relay, "bot_list");
+        let studio_list = next_bot_record(&mut cx, &studio_relay, "bot_list");
+        assert_ne!(local_list["id"], studio_list["id"]);
+        let id = |record: &serde_json::Value| record["id"].as_str().unwrap().to_string();
+        studio_relay
+            .send(&wire::bots(&id(&local_list), &[bot("Wrong machine")]))
+            .unwrap();
+        local_relay
+            .send(&wire::bots(&id(&local_list), &[bot("Local notes")]))
+            .unwrap();
+        let local_row = "bot-local://this-machine-0000000000000001";
+        let studio_row = "bot-ssh://me@studio-0000000000000001";
+        redraw_until(&mut cx, |cx| cx.debug_bounds(local_row).is_some());
+        assert!(cx.debug_bounds(studio_row).is_none());
+        assert!(cx.debug_bounds("bots-section-paired-studio").is_none());
+        studio_relay
+            .send(&wire::bots(&id(&studio_list), &[bot("Studio notes")]))
+            .unwrap();
+        redraw_until(&mut cx, |cx| cx.debug_bounds(studio_row).is_some());
+        let tabs = workspace.read_with(&cx, |ws, _| ws.spaces[0].tabs.len());
+        for (row, details) in [
+            (
+                local_row,
+                "bot-details-local://this-machine-0000000000000001",
+            ),
+            (studio_row, "bot-details-ssh://me@studio-0000000000000001"),
+        ] {
+            let at = cx.debug_bounds(row).unwrap().center();
+            cx.simulate_click(at, gpui_kit::Modifiers::none());
+            redraw_until(&mut cx, |cx| cx.debug_bounds(details).is_some());
+            assert_eq!(
+                workspace.read_with(&cx, |ws, _| ws.spaces[0].tabs.len()),
+                tabs
+            );
+            let close = cx.debug_bounds("bots-close").unwrap().center();
+            cx.simulate_click(close, gpui_kit::Modifiers::none());
+            redraw_until(&mut cx, |cx| cx.debug_bounds(details).is_none());
+        }
+        // Use the switcher's own keyboard navigation in both placements.
+        for (layout, compact, width, scale, keys, screen) in [
+            (
+                TabLayout::Horizontal,
+                false,
+                1280.,
+                0.8,
+                "down down down enter",
+                "bots-screen-local://this-machine",
+            ),
+            (
+                TabLayout::Vertical,
+                true,
+                720.,
+                1.5,
+                "down down down down down enter",
+                "bots-screen-ssh://me@studio",
+            ),
+        ] {
+            cx.simulate_resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(600.)));
+            cx.update(|window, cx| {
+                window.set_rem_size(gpui_kit::px(16. * scale));
+                workspace.update(cx, |ws, cx| {
+                    ws.set_tab_layout(layout, cx);
+                    ws.set_sidebar_compact(compact, cx);
+                })
+            });
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            let trigger = cx.debug_bounds("workspace-chip").unwrap().center();
+            cx.simulate_click(trigger, gpui_kit::Modifiers::none());
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            cx.simulate_keystrokes(keys);
+            redraw_until(&mut cx, |cx| cx.debug_bounds(screen).is_some());
+            assert_eq!(
+                workspace.read_with(&cx, |ws, _| (ws.tab_layout, ws.spaces[0].tabs.len())),
+                (layout, tabs)
+            );
+            let close = cx.debug_bounds("bots-close").unwrap();
+            assert!(close.right() <= gpui_kit::px(width));
+            cx.simulate_click(close.center(), gpui_kit::Modifiers::none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn bots_selector_is_clickable_without_workspaces(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, px, size};
+        use pi_rpc::remote::relay as wire;
+        use serde_json::json;
+
+        cx.executor().allow_parking();
+        let (workspace, mut cx) = drawn_workspace(cx, None::<Space>, 720., 1.);
+        cx.update(|_, cx| {
+            cx.set_reduce_motion(true);
+            remote::load(None, None, false, cx);
+        });
+        let studio = SavedMachine::over_ssh(&SshAddress::parse("ssh://me@studio").unwrap());
+        let mut relays = Vec::new();
+        for saved in [SavedMachine::this_machine(), studio] {
+            let (placeholder, _peer) = bot_ipc();
+            let (desktop, relay) = bot_ipc();
+            let hello = json!({"botDefinitions": true});
+            cx.update(|_, cx| {
+                remote::serve_machine(saved.clone(), placeholder, &hello, Vec::new(), cx);
+                remote::reconnect(&saved.fingerprint, Some(desktop), &hello, cx);
+            });
+            let request = next_bot_record(&mut cx, &relay, "bot_list");
+            let bot = wire::BotDefinition {
+                id: "0000000000000001".into(),
+                spec: wire::BotSpec {
+                    name: "Notes".into(),
+                    instructions: "Review the notes.".into(),
+                    cwd: "/tmp/workspace".into(),
+                },
+            };
+            relay
+                .send(&wire::bots(request["id"].as_str().unwrap(), &[bot]))
+                .unwrap();
+            redraw_until(&mut cx, |cx| {
+                cx.update(|_, cx| {
+                    crate::features::bots::machine(&saved.fingerprint, cx)
+                        .is_some_and(|machine| machine.bots.listed.is_some())
+                })
+            });
+            relays.push(relay);
+        }
+
+        for width in [720., 1280.] {
+            cx.simulate_resize(size(px(width), px(600.)));
+            for scale in [0.8, 1., 1.5] {
+                for (layout, compact) in
+                    [(TabLayout::Horizontal, false), (TabLayout::Vertical, true)]
+                {
+                    cx.update(|window, cx| {
+                        window.set_rem_size(px(16. * scale));
+                        workspace.update(cx, |ws, cx| {
+                            ws.set_tab_layout(layout, cx);
+                            ws.set_sidebar_compact(compact, cx);
+                        });
+                    });
+                    for (keys, screen) in [
+                        ("down down enter", "bots-screen-local://this-machine"),
+                        ("down down down down enter", "bots-screen-ssh://me@studio"),
+                    ] {
+                        cx.update(|window, cx| {
+                            let _ = window.draw(cx);
+                        });
+                        let trigger = cx.debug_bounds("workspace-chip").unwrap_or_else(|| {
+                            panic!("no visible workspace selector with zero workspaces: {layout:?}, compact={compact}, width={width}, scale={scale}");
+                        });
+                        assert!(trigger.left() >= px(0.) && trigger.right() <= px(width));
+                        cx.simulate_click(trigger.center(), Modifiers::none());
+                        cx.update(|window, cx| {
+                            let _ = window.draw(cx);
+                        });
+                        cx.simulate_keystrokes(keys);
+                        redraw_until(&mut cx, |cx| {
+                            cx.debug_bounds(screen).is_some()
+                                && cx.debug_bounds("bots-new").is_some()
+                        });
+                        workspace.read_with(&cx, |ws, _| {
+                            assert!(
+                                ws.spaces.is_empty() && ws.tab().is_none() && ws.panes.is_empty()
+                            );
+                        });
+                        let close = cx.debug_bounds("bots-close").unwrap().center();
+                        cx.simulate_click(close, Modifiers::none());
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn bots_create_uses_the_captured_machine_and_never_resends_on_reconnect(
+        cx: &mut TestAppContext,
+    ) {
+        use pi_rpc::remote::relay as wire;
+        use serde_json::json;
+
+        cx.executor().allow_parking();
+        let (workspace, mut cx) = drawn_workspace(
+            cx,
+            Space::new("app".into(), std::env::temp_dir()),
+            1280.,
+            1.,
+        );
+        let studio = SavedMachine::over_ssh(&SshAddress::parse("ssh://me@studio").unwrap());
+        let target = "ssh://me@studio";
+        let hello = json!({"botDefinitions": true});
+        let (placeholder, _peer) = bot_ipc();
+        let (desktop, relay) = bot_ipc();
+        cx.update(|_, cx| {
+            remote::load(None, None, false, cx);
+            remote::serve_machine(studio, placeholder, &hello, Vec::new(), cx);
+            remote::reconnect(target, Some(desktop), &hello, cx);
+            workspace.update(cx, |ws, cx| ws.set_tab_layout(TabLayout::Vertical, cx));
+        });
+        let click = |cx: &mut VisualTestContext, selector: &'static str| {
+            redraw_until(cx, |cx| cx.debug_bounds(selector).is_some());
+            let at = cx.debug_bounds(selector).unwrap().center();
+            cx.simulate_click(at, gpui_kit::Modifiers::none());
+        };
+        click(&mut cx, "bots-section-ssh://me@studio");
+        let list = next_bot_record(&mut cx, &relay, "bot_list");
+        relay
+            .send(&wire::bots(list["id"].as_str().unwrap(), &[]))
+            .unwrap();
+        let draft = |cx: &mut VisualTestContext, name: &str| {
+            click(cx, "bots-new");
+            for (field, value) in [
+                ("bots-name", name),
+                ("bots-cwd", "/tmp/workspace"),
+                ("bots-instructions", "Review the notes"),
+            ] {
+                click(cx, field);
+                cx.simulate_input(value);
+            }
+        };
+        draft(&mut cx, "Review");
+        click(&mut cx, "bots-save");
+        let request = next_bot_record(&mut cx, &relay, "bot_create");
+        let id = request["id"].as_str().unwrap();
+        assert_eq!(
+            request,
+            json!({"type":"bot_create", "id": id, "bot": {
+                "name": "Review", "cwd": "/tmp/workspace", "instructions": "Review the notes"
+            }})
+        );
+        relay.send(&json!({"type": "error", "id": id, "message": "cwd must name an existing folder on this machine"})).unwrap();
+        redraw_until(&mut cx, |cx| cx.debug_bounds("bots-create-error").is_some());
+        click(&mut cx, "bots-save");
+        let request = next_bot_record(&mut cx, &relay, "bot_create");
+        assert_ne!(request["id"], id);
+        assert_eq!(request["bot"]["name"], "Review");
+        let (desktop, after) = bot_ipc();
+        cx.update(|_, cx| remote::reconnect(target, Some(desktop), &hello, cx));
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bots-create-unconfirmed").is_some()
+        });
+        let list = next_bot_record(&mut cx, &after, "bot_list");
+        let bot = wire::BotDefinition {
+            id: "0000000000000001".into(),
+            spec: wire::BotSpec {
+                name: "Review".into(),
+                cwd: "/tmp/workspace".into(),
+                instructions: "Review the notes".into(),
+            },
+        };
+        after
+            .send(&wire::bot_created(request["id"].as_str().unwrap(), &bot))
+            .unwrap();
+        after
+            .send(&wire::bots(list["id"].as_str().unwrap(), &[bot]))
+            .unwrap();
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bot-ssh://me@studio-0000000000000001")
+                .is_some()
+        });
+        assert!(cx.debug_bounds("bots-create-unconfirmed").is_some());
+        assert!(cx.debug_bounds("bots-save").is_none());
+        assert!(
+            after.incoming().try_recv().is_err(),
+            "did not resend create"
+        );
+
+        click(&mut cx, "bots-back");
+        draft(&mut cx, "Follow-up");
+        click(&mut cx, "bots-save");
+        let create = next_bot_record(&mut cx, &after, "bot_create");
+        let created = wire::BotDefinition {
+            id: "0000000000000002".into(),
+            spec: wire::BotSpec {
+                name: "Follow-up".into(),
+                cwd: "/tmp/workspace".into(),
+                instructions: "Review the notes".into(),
+            },
+        };
+        assert_eq!(create["bot"], serde_json::to_value(&created.spec).unwrap());
+        after
+            .send(&wire::bot_created(create["id"].as_str().unwrap(), &created))
+            .unwrap();
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bot-details-ssh://me@studio-0000000000000002")
+                .is_some()
+        });
+        assert!(
+            cx.debug_bounds("bot-ssh://me@studio-0000000000000002")
+                .is_some()
+        );
     }
 
     fn relay_pair() -> (Connection, Connection) {
