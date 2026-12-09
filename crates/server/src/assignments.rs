@@ -82,11 +82,18 @@ pub fn list(path: &Path, bot_id: &str) -> Result<Vec<BotAssignment>, String> {
 
 /// The host serializes these read-modify-write operations. A replay neither
 /// writes the file nor looks at the text to identify the original work.
+///
+/// A full history makes room by dropping its oldest assignment that is not
+/// `running` (`running(assignment id, its run's session id)`, which the host
+/// answers) and whose delivery is not unconfirmed, with its replies and run
+/// record; its conversation stays in the account's sessions. With none to
+/// drop, the new work is refused.
 pub fn submit(
     path: &Path,
     bot_id: String,
     submission_id: String,
     text: String,
+    running: &dyn Fn(&str, Option<&str>) -> bool,
 ) -> Result<BotAssignment, String> {
     let mut assignments = list(path, &bot_id)?;
     if let Some(position) = assignments
@@ -95,11 +102,34 @@ pub fn submit(
     {
         return Ok(assignments.swap_remove(position));
     }
-    if assignments.len() == BOT_ASSIGNMENT_LIMIT {
-        return Err(format!(
-            "at most {BOT_ASSIGNMENT_LIMIT} assignments can be stored per private bot"
-        ));
-    }
+    let dropped = if assignments.len() == BOT_ASSIGNMENT_LIMIT {
+        let position = assignments
+            .iter()
+            .position(|assignment| match run(path, &assignment.id) {
+                Ok(None) => !running(&assignment.id, None),
+                Ok(Some(run)) => {
+                    !matches!(run.outcome, Outcome::Unconfirmed)
+                        && !running(&assignment.id, run.session_id.as_deref())
+                }
+                // Keep what can't be read rather than guess.
+                Err(_) => false,
+            })
+            .ok_or_else(|| {
+                format!("at most {BOT_ASSIGNMENT_LIMIT} assignments can be stored per private bot")
+            })?;
+        // Its replies go first: a reply left for an assignment no longer
+        // listed would make the reply storage invalid.
+        let id = assignments[position].id.clone();
+        let mut replies = read_replies(path, &bot_id, &id)?;
+        let count = replies.len();
+        replies.retain(|reply| reply.assignment_id != id);
+        if replies.len() != count {
+            save_replies(path, &replies)?;
+        }
+        Some(assignments.remove(position))
+    } else {
+        None
+    };
     let mut id = saved::new_id();
     while assignments.iter().any(|assignment| assignment.id == id) {
         id = saved::new_id();
@@ -113,6 +143,11 @@ pub fn submit(
     });
     let json = serde_json::to_string(&assignments).map_err(|_| SAVE_ERROR)?;
     saved::write_private(path, &json).map_err(|_| SAVE_ERROR)?;
+    if let Some(dropped) = dropped {
+        // Nothing reads the run of an unlisted assignment; one left behind
+        // by a failure here is harmless.
+        let _ = fs::remove_file(run_path(path, &dropped.id));
+    }
     Ok(assignments
         .pop()
         .expect("the new assignment was just added"))
@@ -263,13 +298,16 @@ pub fn append_reply(
     }) {
         return Ok(replies.swap_remove(position));
     }
+    // Full: the bot's oldest reply makes room.
     if replies.len() == BOT_ASSIGNMENT_REPLY_LIMIT {
-        return Err(format!(
-            "at most {BOT_ASSIGNMENT_REPLY_LIMIT} assignment replies can be stored per private bot"
-        ));
+        replies.remove(0);
     }
     replies.push(reply);
-    let json = serde_json::to_string(&replies).map_err(|_| REPLY_SAVE_ERROR)?;
-    saved::write_private(&reply_path(history), &json).map_err(|_| REPLY_SAVE_ERROR)?;
+    save_replies(history, &replies)?;
     Ok(replies.pop().expect("the new reply was just added"))
+}
+
+fn save_replies(history: &Path, replies: &[BotAssignmentReply]) -> Result<(), String> {
+    let json = serde_json::to_string(replies).map_err(|_| REPLY_SAVE_ERROR)?;
+    saved::write_private(&reply_path(history), &json).map_err(|_| REPLY_SAVE_ERROR.into())
 }
