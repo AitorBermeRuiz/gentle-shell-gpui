@@ -33,8 +33,11 @@ pub(crate) struct BotsView {
     assignments: assignments::Panel,
 }
 
-pub(crate) struct Close;
-impl EventEmitter<Close> for BotsView {}
+pub(crate) enum Event {
+    Close,
+    OpenSession(remote::SessionRef),
+}
+impl EventEmitter<Event> for BotsView {}
 
 impl BotsView {
     pub(crate) fn new(target: String, selected: Option<String>) -> Self {
@@ -198,7 +201,7 @@ impl Render for BotsView {
                     .icon(Icon::new(IconName::X))
                     .tooltip(language::text(cx, "bots.close"))
                     .debug_selector(|| "bots-close".into())
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
             );
         let mut assignment_actions = None;
         let action = if let Some(draft) = &self.draft {

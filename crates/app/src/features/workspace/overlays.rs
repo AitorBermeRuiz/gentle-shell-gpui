@@ -41,14 +41,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::features::bots::{BotsView, Close};
+        use crate::features::bots::{BotsView, Event};
 
         self.close_popups(window, cx);
         crate::features::remote::refresh_bots(&target, cx);
         let view = cx.new(|_| BotsView::new(target, selected));
-        let subscription = cx.subscribe_in(&view, window, |this, _, _: &Close, window, cx| {
-            this.close_overlay(window, cx);
-        });
+        let subscription =
+            cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+                Event::Close => this.close_overlay(window, cx),
+                Event::OpenSession(at) => this.open_relay_session(at.clone(), true, window, cx),
+            });
         self.show_overlay(Overlay::Bots(view), subscription, window, cx);
     }
 

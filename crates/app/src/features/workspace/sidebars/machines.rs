@@ -503,12 +503,10 @@ impl Workspace {
         let here = machine == gentle_core::remote_machines::THIS_MACHINE;
         self.panes.iter().find_map(|(id, pane)| {
             let view = pane.session.as_ref()?.read(cx);
-            let found = if here {
-                view.served() == Some(session)
-            } else {
-                view.remote_session()
-                    .is_some_and(|at| at.machine == machine && at.session == session)
-            };
+            let found = (here && view.served() == Some(session))
+                || view
+                    .remote_session()
+                    .is_some_and(|at| at.machine == machine && at.session == session);
             found.then_some(*id)
         })
     }
@@ -3113,6 +3111,8 @@ mod launcher_tests {
                 .send(&wire::bot_assignment_submitted(id, &saved))
                 .unwrap();
             redraw_until(&mut cx, |cx| cx.debug_bounds(saved_row).is_some());
+            assert!(cx.debug_bounds("bot-run-status-0000000000000003").is_none());
+            assert!(cx.debug_bounds("bot-run-start-0000000000000003").is_none());
             assert!(cx.debug_bounds("bot-assignment-0000000000000004").is_none());
             let refresh = next_bot_record(&mut cx, owner, "bot_assignment_list");
             let earlier = BotAssignment {
@@ -3580,6 +3580,320 @@ mod launcher_tests {
         assert!(cx.debug_bounds("bot-reply-editor").is_some());
         assert!(cx.debug_bounds("bot-reply-retry").is_none());
         assert!(cx.debug_bounds("bot-reply-notes").is_none());
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn bots_run_starts_explicitly_and_opens_only_the_available_session(cx: &mut TestAppContext) {
+        use pi_rpc::remote::relay as wire;
+        use serde_json::json;
+
+        cx.executor().allow_parking();
+        let (workspace, mut cx) = drawn_workspace(
+            cx,
+            Space::new("app".into(), std::env::temp_dir()),
+            840.,
+            1.5,
+        );
+        cx.update(|_, cx| {
+            remote::load(None, None, false, cx);
+            workspace.update(cx, |ws, cx| ws.set_tab_layout(TabLayout::Vertical, cx));
+        });
+        let studio = SavedMachine::over_ssh(&SshAddress::parse("ssh://me@studio").unwrap());
+        let row = "bot-ssh://me@studio-0000000000000001";
+        let assignment = "0000000000000003";
+        let status_button = "bot-run-status-0000000000000003";
+        let start_button = "bot-run-start-0000000000000003";
+        let open_button = "bot-run-open-0000000000000003";
+        let relay = run_relay(&mut cx, &studio, row);
+        open_run_row(&mut cx, &relay, row, ASSIGNMENT_BOT);
+        assert!(cx.debug_bounds(start_button).is_none());
+        assert!(cx.debug_bounds(open_button).is_none());
+        assert!(relay.incoming().try_recv().is_err());
+
+        assertion_click(&mut cx, status_button);
+        let status = next_record(&mut cx, &relay);
+        assert_eq!(
+            status,
+            json!({"type":"bot_assignment_status", "id": status["id"],
+            "botId": ASSIGNMENT_BOT, "assignmentId": assignment})
+        );
+        send_run(&relay, &status, "queued", None, false);
+        assignment_click(&mut cx, start_button);
+        let start = next_record(&mut cx, &relay);
+        assert_eq!(
+            start,
+            json!({"type":"bot_assignment_start", "id": start["id"],
+            "botId": ASSIGNMENT_BOT, "assignmentId": assignment})
+        );
+        assert_ne!(start["id"], status["id"]);
+        redraw_until(&mut cx, |cx| cx.debug_bounds("bot-run-pending").is_some());
+        assert!(cx.debug_bounds(start_button).is_none());
+        assert!(cx.debug_bounds(open_button).is_none());
+        assert!(relay.incoming().try_recv().is_err());
+
+        let session = "0000000000000004";
+        assertion_click(&mut cx, status_button);
+        let pending_status = next_record(&mut cx, &relay);
+        assert_eq!(pending_status["type"], "bot_assignment_status");
+        send_run(&relay, &start, "delivered", Some(session), true);
+        send_run(&relay, &pending_status, "delivered", Some(session), false);
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bot-run-session-unavailable").is_some()
+        });
+        assert!(cx.debug_bounds("bot-run-delivered").is_some());
+        assert!(cx.debug_bounds(open_button).is_none());
+        assert!(cx.debug_bounds(start_button).is_none());
+        assignment_click(&mut cx, status_button);
+        let status = next_record(&mut cx, &relay);
+        assert_eq!(status["type"], "bot_assignment_status");
+        send_run(&relay, &status, "delivered", Some(session), true);
+        redraw_until(&mut cx, |cx| cx.debug_bounds(open_button).is_some());
+        assert!(cx.debug_bounds("bot-run-delivered").is_some());
+        assert!(cx.debug_bounds("bot-run-delivery-unconfirmed").is_none());
+        assert!(cx.debug_bounds("bot-run-session-unavailable").is_none());
+        assert!(
+            relay.incoming().try_recv().is_err(),
+            "did not attach automatically"
+        );
+        assignment_click(&mut cx, open_button);
+        assert_eq!(
+            next_bot_record(&mut cx, &relay, "attach"),
+            wire::attach(session)
+        );
+        relay
+            .send(&wire::snapshot(
+                session,
+                json!([{"role":"user", "content":"Review the shared notes"}]),
+                json!({"isStreaming":false}),
+                Vec::new(),
+            ))
+            .unwrap();
+        relay
+            .send(&wire::event(
+                session,
+                json!({"type":"extension_ui_request", "id":"native-confirmation",
+            "method":"confirm", "title":"Continue?", "message":"Do you approve?"}),
+            ))
+            .unwrap();
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bots-close").is_none()
+                && workspace.read_with(cx, |ws, cx| {
+                    ws.active_session()
+                        .is_some_and(|tab| tab.read(cx).needs_you())
+                })
+        });
+        let incoming = relay.incoming();
+        assert!(
+            std::iter::from_fn(|| incoming.try_recv().ok())
+                .all(|record| record["type"] != "answer")
+        );
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn bots_run_replies_cannot_change_a_switched_bot_or_machine(cx: &mut TestAppContext) {
+        use serde_json::json;
+
+        cx.executor().allow_parking();
+        let (workspace, mut cx) = drawn_workspace(
+            cx,
+            Space::new("app".into(), std::env::temp_dir()),
+            1280.,
+            0.8,
+        );
+        cx.update(|_, cx| {
+            remote::load(None, None, false, cx);
+            workspace.update(cx, |ws, cx| ws.set_tab_layout(TabLayout::Vertical, cx));
+        });
+        let local = SavedMachine::this_machine();
+        let studio = SavedMachine::over_ssh(&SshAddress::parse("ssh://me@studio").unwrap());
+        let local_row = "bot-local://this-machine-0000000000000001";
+        let other_bot_row = "bot-local://this-machine-0000000000000002";
+        let studio_row = "bot-ssh://me@studio-0000000000000001";
+        let status_button = "bot-run-status-0000000000000003";
+        let local_relay = run_relay(&mut cx, &local, local_row);
+        let studio_relay = run_relay(&mut cx, &studio, studio_row);
+        open_run_row(&mut cx, &local_relay, local_row, ASSIGNMENT_BOT);
+        assertion_click(&mut cx, status_button);
+        let old = next_record(&mut cx, &local_relay);
+        send_run(&local_relay, &old, "queued", None, false);
+        assignment_click(&mut cx, "bot-run-start-0000000000000003");
+        let start = next_record(&mut cx, &local_relay);
+        assert_eq!(start["type"], "bot_assignment_start");
+        assignment_click(&mut cx, "bots-close");
+        open_run_row(&mut cx, &local_relay, other_bot_row, OTHER_ASSIGNMENT_BOT);
+        assignment_click(&mut cx, status_button);
+        let local_status = next_record(&mut cx, &local_relay);
+        assert_eq!(local_status["botId"], OTHER_ASSIGNMENT_BOT);
+        let session = "0000000000000004";
+        send_run(&local_relay, &start, "delivered", Some(session), true);
+        send_run(&local_relay, &local_status, "queued", None, false);
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bot-run-start-0000000000000003").is_some()
+        });
+        assert!(cx.debug_bounds("bot-run-open-0000000000000003").is_none());
+
+        assignment_click(&mut cx, "bots-close");
+        open_run_row(&mut cx, &studio_relay, studio_row, ASSIGNMENT_BOT);
+        assignment_click(&mut cx, status_button);
+        let studio_status = next_record(&mut cx, &studio_relay);
+        send_run(
+            &local_relay,
+            &studio_status,
+            "delivered",
+            Some(session),
+            true,
+        );
+        let mut wrong = studio_status.clone();
+        wrong["botId"] = json!(OTHER_ASSIGNMENT_BOT);
+        send_run(&studio_relay, &wrong, "delivered", Some(session), true);
+        wrong = studio_status.clone();
+        wrong["assignmentId"] = json!("0000000000000009");
+        send_run(&studio_relay, &wrong, "delivered", Some(session), true);
+        wrong = studio_status.clone();
+        wrong["id"] = old["id"].clone();
+        send_run(&studio_relay, &wrong, "delivered", Some(session), true);
+        send_run(&studio_relay, &studio_status, "notDelivered", None, false);
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bot-run-not-delivered").is_some()
+        });
+        assert!(cx.debug_bounds("bot-run-open-0000000000000003").is_none());
+        assignment_click(&mut cx, status_button);
+        let refused = next_record(&mut cx, &studio_relay);
+        assert_eq!(refused["type"], "bot_assignment_status");
+        studio_relay
+            .send(&json!({"type":"error", "id":refused["id"],
+            "message":"only this machine's owner may read a private bot assignment run"}))
+            .unwrap();
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bot-run-status-unconfirmed").is_some()
+        });
+        assert!(cx.debug_bounds("bot-run-start-0000000000000003").is_none());
+        assert!(cx.debug_bounds("bot-run-open-0000000000000003").is_none());
+        assert!(studio_relay.incoming().try_recv().is_err());
+        assert!(local_relay.incoming().try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn bots_run_local_session_open_is_attach_only_without_a_listed_session(
+        cx: &mut TestAppContext,
+    ) {
+        use pi_rpc::remote::relay as wire;
+
+        cx.executor().allow_parking();
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-bots-run-local-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        std::fs::create_dir(&scratch.0).unwrap();
+        // If a regression takes the new-local-agent path, a missing folder also
+        // stops it before backend or launcher setup can consult this computer.
+        let (workspace, mut cx) = drawn_workspace(
+            cx,
+            Space::new("app".into(), scratch.0.join("not-present")),
+            1280.,
+            1.,
+        );
+        cx.update(|_, cx| {
+            remote::load(None, None, false, cx);
+            workspace.update(cx, |ws, cx| ws.set_tab_layout(TabLayout::Vertical, cx));
+        });
+        let local = SavedMachine::this_machine();
+        let row = "bot-local://this-machine-0000000000000001";
+        let relay = run_relay(&mut cx, &local, row);
+        open_run_row(&mut cx, &relay, row, ASSIGNMENT_BOT);
+        assignment_click(&mut cx, "bot-run-status-0000000000000003");
+        let status = next_record(&mut cx, &relay);
+        assert_eq!(status["type"], "bot_assignment_status");
+        let session = "0000000000000004";
+        send_run(&relay, &status, "unconfirmed", Some(session), true);
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bot-run-delivery-unconfirmed").is_some()
+        });
+        assert!(cx.debug_bounds("bot-run-delivered").is_none());
+        assignment_click(&mut cx, "bot-run-open-0000000000000003");
+        assert_eq!(next_record(&mut cx, &relay), wire::attach(session));
+        let count = workspace.read_with(&cx, |ws, _| ws.spaces[0].tabs.len());
+        open_run_row(&mut cx, &relay, row, ASSIGNMENT_BOT);
+        assignment_click(&mut cx, "bot-run-open-0000000000000003");
+        redraw_until(&mut cx, |cx| cx.debug_bounds("bots-close").is_none());
+        assert_eq!(
+            workspace.read_with(&cx, |ws, _| ws.spaces[0].tabs.len()),
+            count
+        );
+        assert!(relay.incoming().try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    fn assertion_click(cx: &mut VisualTestContext, selector: &'static str) {
+        assert!(
+            cx.debug_bounds(selector).is_some(),
+            "missing run action {selector}"
+        );
+        assignment_click(cx, selector);
+    }
+
+    #[cfg(unix)]
+    fn run_relay(
+        cx: &mut VisualTestContext,
+        saved: &SavedMachine,
+        row: &'static str,
+    ) -> Connection {
+        use serde_json::json;
+        let (placeholder, _peer) = bot_ipc();
+        let (desktop, relay) = bot_ipc();
+        let hello =
+            json!({"botDefinitions": true, "botAssignments": true, "botAssignmentRuns": true});
+        cx.update(|_, cx| {
+            remote::serve_machine(saved.clone(), placeholder, &hello, Vec::new(), cx);
+            remote::reconnect(&saved.fingerprint, Some(desktop), &hello, cx);
+        });
+        assignment_bots(cx, &relay, row);
+        relay
+    }
+
+    #[cfg(unix)]
+    fn open_run_row(cx: &mut VisualTestContext, relay: &Connection, row: &'static str, bot: &str) {
+        use pi_rpc::remote::relay::{self as wire, AssignmentState, BotAssignment};
+        assignment_click(cx, row);
+        let list = next_bot_record(cx, relay, "bot_assignment_list");
+        assert_eq!(list["botId"], bot);
+        relay
+            .send(&wire::bot_assignments(
+                list["id"].as_str().unwrap(),
+                bot,
+                &[BotAssignment {
+                    id: "0000000000000003".into(),
+                    bot_id: bot.into(),
+                    submission_id: "notes-from-another-client".into(),
+                    text: "Review the shared notes".into(),
+                    state: AssignmentState::Queued,
+                }],
+            ))
+            .unwrap();
+        redraw_until(cx, |cx| {
+            cx.debug_bounds("bot-assignment-0000000000000003").is_some()
+        });
+    }
+
+    #[cfg(unix)]
+    fn send_run(
+        relay: &Connection,
+        request: &serde_json::Value,
+        state: &str,
+        session: Option<&str>,
+        available: bool,
+    ) {
+        relay
+            .send(
+                &serde_json::json!({"type": "bot_assignment_run", "id": request["id"],
+            "botId": request["botId"], "assignmentId": request["assignmentId"], "state": state,
+            "sessionId": session, "sessionAvailable": available}),
+            )
+            .unwrap();
     }
 
     fn relay_pair() -> (Connection, Connection) {

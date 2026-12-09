@@ -4,8 +4,10 @@ use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
-use super::{BotsView, machine};
-use crate::features::remote::{self, AssignmentHistory};
+use super::{BotsView, Event, machine};
+use crate::features::remote::{
+    self, AssignmentDelivery, AssignmentHistory, AssignmentRun, Machine,
+};
 use crate::shared::{button::ActionButton, language, ui};
 
 #[derive(Default)]
@@ -231,14 +233,14 @@ pub(super) fn render(
                 .bg(ui::well())
                 .gap_1()
                 .debug_selector(move || selector)
-                .child(
+                .children((!owner.assignment_runs_online()).then(|| {
                     div()
                         .text_xs()
                         .text_color(ui::muted())
-                        .child(language::text(cx, "bots.assignments.queued")),
-                )
+                        .child(language::text(cx, "bots.assignments.queued"))
+                }))
                 .child(div().whitespace_normal().child(record.text.clone()))
-                .children(reply),
+                .child(render_run(owner, bot, &record.id, reply, cx)),
         );
     }
 
@@ -285,6 +287,125 @@ pub(super) fn render(
         v_flex().min_w_0().gap_3().child(composer).child(list),
         actions,
     )
+}
+
+fn render_run(
+    owner: &Machine,
+    bot: &str,
+    assignment: &str,
+    reply: Option<ActionButton>,
+    cx: &Context<BotsView>,
+) -> Div {
+    let mut actions = h_flex().flex_wrap().gap_1();
+    let mut status = v_flex().min_w_0().gap_1();
+    if owner.assignment_runs_online() {
+        let run = owner.assignment_run(bot, assignment);
+        let mut queued = false;
+        match run {
+            Some(AssignmentRun::Pending(_)) => {
+                status = status.child(run_label("pending", "bots.run.pending", cx));
+            }
+            Some(AssignmentRun::Unconfirmed(reason)) => {
+                status = status.child(run_label(
+                    "status-unconfirmed",
+                    "bots.run.status_unconfirmed",
+                    cx,
+                ));
+                status = status.children(
+                    reason
+                        .iter()
+                        .map(|reason| div().whitespace_normal().child(reason.clone())),
+                );
+            }
+            Some(AssignmentRun::Confirmed(run)) => {
+                queued = run.state == AssignmentDelivery::Queued;
+                let (tag, key) = match run.state {
+                    AssignmentDelivery::Queued => ("queued", "bots.assignments.queued"),
+                    AssignmentDelivery::NotDelivered => ("not-delivered", "bots.run.not_delivered"),
+                    AssignmentDelivery::Unconfirmed => {
+                        ("delivery-unconfirmed", "bots.run.delivery_unconfirmed")
+                    }
+                    AssignmentDelivery::Delivered => ("delivered", "bots.run.delivered"),
+                };
+                status = status.child(run_label(tag, key, cx));
+                status = status.children(
+                    run.reason
+                        .iter()
+                        .map(|reason| div().whitespace_normal().child(reason.clone())),
+                );
+                if !queued && !run.session_available {
+                    status = status.child(run_label(
+                        "session-unavailable",
+                        "bots.run.session_unavailable",
+                        cx,
+                    ));
+                    status = status.children(
+                        run.unavailable_reason
+                            .iter()
+                            .map(|reason| div().whitespace_normal().child(reason.clone())),
+                    );
+                }
+            }
+            None => {}
+        }
+        for (start, id, key) in [
+            (true, "start", "bots.run.start"),
+            (false, "status", "bots.run.check_status"),
+        ] {
+            if start && !queued {
+                continue;
+            }
+            let (bot, assignment) = (bot.to_owned(), assignment.to_owned());
+            let selector = format!("bot-run-{id}-{assignment}");
+            actions = actions.child(
+                ActionButton::new(SharedString::from(selector.clone()))
+                    .secondary()
+                    .small()
+                    .label(language::text(cx, key))
+                    .debug_selector(move || selector)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if view.selected.as_deref() == Some(bot.as_str()) {
+                            remote::request_assignment_run(
+                                &view.target,
+                                &bot,
+                                &assignment,
+                                start,
+                                cx,
+                            );
+                        }
+                    })),
+            );
+        }
+        if owner.assignment_session(bot, assignment).is_some() {
+            let (bot, assignment) = (bot.to_owned(), assignment.to_owned());
+            let selector = format!("bot-run-open-{assignment}");
+            actions = actions.child(
+                ActionButton::new(SharedString::from(selector.clone()))
+                    .secondary()
+                    .small()
+                    .label(language::text(cx, "bots.run.open_session"))
+                    .debug_selector(move || selector)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if view.selected.as_deref() == Some(bot.as_str())
+                            && let Some(at) = machine(&view.target, cx)
+                                .and_then(|m| m.assignment_session(&bot, &assignment))
+                        {
+                            cx.emit(Event::OpenSession(at));
+                        }
+                    })),
+            );
+        }
+    }
+    status.child(actions.children(reply))
+}
+
+fn run_label(tag: &'static str, key: &'static str, cx: &App) -> Div {
+    div()
+        .text_xs()
+        .text_color(ui::muted())
+        .whitespace_normal()
+        .debug_selector(move || format!("bot-run-{tag}"))
+        .child(language::text(cx, key))
 }
 
 fn load_assignments(view: &mut BotsView, bot: &str, cx: &mut Context<BotsView>) {
