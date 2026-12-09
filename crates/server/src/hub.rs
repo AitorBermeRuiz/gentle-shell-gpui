@@ -476,7 +476,19 @@ impl Hub {
         }) {
             return Err(bad_bot_reply());
         }
-        Ok(json!({"machine": machine, "botId": bot, "assignments": records}))
+        let mut history = json!({"machine": machine, "botId": bot, "assignments": records});
+        // Older servers send no summaries; a malformed one is left out, not the list.
+        if let Some(runs) = reply["runs"].as_object() {
+            let runs: serde_json::Map<_, _> = records
+                .iter()
+                .filter_map(|record| {
+                    let run = run_summary(runs.get(&record.id)?)?;
+                    Some((record.id.clone(), Value::Object(run)))
+                })
+                .collect();
+            history["runs"] = runs.into();
+        }
+        Ok(history)
     }
 
     pub fn submit_bot_assignment(
@@ -589,35 +601,17 @@ impl Hub {
             &json!({"type": kind, "id": id, "botId": bot, "assignmentId": assignment}),
         )?;
         let invalid = || Failure::Unreachable("unexpected private bot run reply".into());
-        let session = match reply.get("sessionId") {
-            Some(Value::Null) => None,
-            Some(Value::String(id)) if wire::saved_id(id) => Some(id),
-            _ => return Err(invalid()),
-        };
-        let available = reply["sessionAvailable"].as_bool().ok_or_else(invalid)?;
-        let state = reply["state"].as_str().ok_or_else(invalid)?;
-        let well_formed = match state {
-            "queued" => session.is_none(),
-            "notDelivered" => reply["reason"].is_string(),
-            "unconfirmed" | "delivered" => session.is_some(),
-            _ => false,
-        };
+        let mut run = run_summary(&reply).ok_or_else(invalid)?;
         if reply["type"] != "bot_assignment_run"
             || reply["botId"] != bot
             || reply["assignmentId"] != assignment
-            || !well_formed
-            || (available && session.is_none())
         {
             return Err(invalid());
         }
-        let mut run = json!({"machine": machine, "botId": bot, "assignmentId": assignment,
-            "state": state, "sessionId": session, "sessionAvailable": available});
-        for field in ["reason", "unavailableReason"] {
-            if let Some(reason) = reply.get(field) {
-                run[field] = json!(reason.as_str().ok_or_else(invalid)?);
-            }
-        }
-        Ok(run)
+        run.insert("machine".into(), json!(machine));
+        run.insert("botId".into(), json!(bot));
+        run.insert("assignmentId".into(), json!(assignment));
+        Ok(Value::Object(run))
     }
 
     /// Read the bot's daily rule, or replace it with `set` (`null` turns it off).
@@ -934,6 +928,41 @@ fn wanted(machines: &[Value]) -> Vec<(String, String, Target)> {
         wanted.push((id.to_string(), name, target));
     }
     wanted
+}
+
+/// The fields of an assignment run a phone may see, when `run` is well formed:
+/// its state, session and availability, and why it was not delivered or its
+/// session can't come back; `activity` only when it names one.
+fn run_summary(run: &Value) -> Option<serde_json::Map<String, Value>> {
+    let session = match run.get("sessionId")? {
+        Value::Null => None,
+        Value::String(id) if wire::saved_id(id) => Some(id),
+        _ => return None,
+    };
+    let available = run["sessionAvailable"].as_bool()?;
+    let state = run["state"].as_str()?;
+    let well_formed = match state {
+        "queued" => session.is_none(),
+        "notDelivered" => run["reason"].is_string(),
+        "unconfirmed" | "delivered" => session.is_some(),
+        _ => false,
+    };
+    if !well_formed || (available && session.is_none()) {
+        return None;
+    }
+    let mut summary = serde_json::Map::new();
+    summary.insert("state".into(), json!(state));
+    summary.insert("sessionId".into(), json!(session));
+    summary.insert("sessionAvailable".into(), json!(available));
+    for field in ["reason", "unavailableReason"] {
+        if let Some(reason) = run.get(field) {
+            summary.insert(field.into(), json!(reason.as_str()?));
+        }
+    }
+    if let Some(activity) = run["activity"].as_str().and_then(Activity::parse) {
+        summary.insert("activity".into(), json!(activity.as_str()));
+    }
+    Some(summary)
 }
 
 fn parse_bot_assignment_reply(

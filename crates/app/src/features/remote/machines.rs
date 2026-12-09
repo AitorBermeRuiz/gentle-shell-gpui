@@ -526,6 +526,17 @@ impl Machine {
         })
     }
 
+    /// What the live session of an assignment's run does now, as this
+    /// machine's sessions list says.
+    pub(crate) fn assignment_activity(
+        &self,
+        bot: &str,
+        assignment: &str,
+    ) -> Option<wire::Activity> {
+        let session = self.assignment_session(bot, assignment)?.session;
+        self.sessions.iter().find(|row| row.id == session)?.activity
+    }
+
     pub(crate) fn assignment_replies_online(&self) -> bool {
         self.assignments_online() && self.replies_supported
     }
@@ -906,25 +917,9 @@ fn receive_assignment_run(fingerprint: &str, message: &Value, cx: &mut App) -> b
                     if message["botId"].as_str() == Some(bot)
                         && message["assignmentId"].as_str() == Some(assignment) =>
                 {
-                    let Ok(status) = serde_json::from_value::<AssignmentRunStatus>(message.clone())
-                    else {
+                    let Some(status) = run_status(message) else {
                         return false;
                     };
-                    if status
-                        .session_id
-                        .as_deref()
-                        .is_some_and(|id| !wire::saved_id(id))
-                        || (status.session_available && status.session_id.is_none())
-                        || match status.state {
-                            AssignmentDelivery::Queued => status.session_id.is_some(),
-                            AssignmentDelivery::Delivered | AssignmentDelivery::Unconfirmed => {
-                                status.session_id.is_none()
-                            }
-                            AssignmentDelivery::NotDelivered => false,
-                        }
-                    {
-                        return false;
-                    }
                     AssignmentRun::Confirmed(status)
                 }
                 _ => return false,
@@ -934,6 +929,25 @@ fn receive_assignment_run(fingerprint: &str, message: &Value, cx: &mut App) -> b
         }
     }
     false
+}
+
+/// A run as its server reports it, in a run answer or a list's summary;
+/// `None` when it is malformed.
+fn run_status(value: &Value) -> Option<AssignmentRunStatus> {
+    let status = serde_json::from_value::<AssignmentRunStatus>(value.clone()).ok()?;
+    let malformed = status
+        .session_id
+        .as_deref()
+        .is_some_and(|id| !wire::saved_id(id))
+        || (status.session_available && status.session_id.is_none())
+        || match status.state {
+            AssignmentDelivery::Queued => status.session_id.is_some(),
+            AssignmentDelivery::Delivered | AssignmentDelivery::Unconfirmed => {
+                status.session_id.is_none()
+            }
+            AssignmentDelivery::NotDelivered => false,
+        };
+    (!malformed).then_some(status)
 }
 
 /// Read the bot's daily rule (`set` is `None`), or change it: `Some(None)`
@@ -1238,6 +1252,18 @@ fn receive_assignment_reply(fingerprint: &str, message: &Value, cx: &mut App) ->
                     return false;
                 };
                 state.listed(records, AssignmentAttempt::matches);
+                // Each row's run, as a status read would give it, except for
+                // one still waiting for its own start or status answer.
+                if let Some(summaries) = message["runs"].as_object() {
+                    let runs = machine.assignment_runs.entry(bot.clone()).or_default();
+                    for record in &state.records {
+                        if let Some(status) = summaries.get(&record.id).and_then(run_status)
+                            && !matches!(runs.get(&record.id), Some(AssignmentRun::Pending(_)))
+                        {
+                            runs.insert(record.id.clone(), AssignmentRun::Confirmed(status));
+                        }
+                    }
+                }
             } else {
                 return false;
             }

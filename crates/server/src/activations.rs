@@ -76,6 +76,7 @@ fn queue(
     work_key: &str,
     occurrence_id: &str,
     text: String,
+    running: &dyn Fn(&str, Option<&str>) -> bool,
 ) -> Result<BotAssignment, String> {
     // The occurrence and assignment are one atomic record. This submission
     // key is shared by the daily pass and event intake, not derived from text.
@@ -84,6 +85,7 @@ fn queue(
         bot_id.to_owned(),
         format!("activation:{work_key}:{occurrence_id}"),
         text,
+        running,
     )?;
     // In particular, sync a replay as well: the previous process may have
     // stopped after rename and before syncing the directory.
@@ -97,9 +99,10 @@ pub fn admit_event(
     work_key: &str,
     occurrence_id: &str,
     text: String,
+    running: &dyn Fn(&str, Option<&str>) -> bool,
 ) -> Result<BotAssignment, String> {
     let history = assignments::history_path(paths, bot_id)?;
-    queue(&history, bot_id, work_key, occurrence_id, text)
+    queue(&history, bot_id, work_key, occurrence_id, text, running)
 }
 
 /// Reconcile a configured bot oldest first, adding each day's work to
@@ -111,6 +114,7 @@ pub fn reconcile(
     bot_id: &str,
     today: u64,
     queued: &mut Vec<BotAssignment>,
+    running: &dyn Fn(&str, Option<&str>) -> bool,
 ) -> Result<(), String> {
     let path = paths.bot_daily(bot_id);
     let Some((daily, next_day)) = read_daily(&path)? else {
@@ -124,6 +128,7 @@ pub fn reconcile(
             &daily.work_key,
             &format!("utc-{day}"),
             daily.text.clone(),
+            running,
         )?);
         save_daily(&path, Some((&daily, day + 1)))?;
     }

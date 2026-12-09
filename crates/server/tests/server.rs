@@ -465,9 +465,12 @@ fn submitted_assignment(client: &Connection, request: &Value) -> Value {
     assignment
 }
 
+/// The records only: each one's run summary has its own test.
 fn assert_assignment_list(client: &Connection, bot: &Value, assignments: &[Value]) {
+    let mut list = run_request(client, &assignment_list(bot));
+    list.as_object_mut().unwrap().remove("runs");
     assert_eq!(
-        run_request(client, &assignment_list(bot)),
+        list,
         json!({"type": "bot_assignments", "id": "history", "botId": bot, "assignments": assignments})
     );
 }
@@ -852,6 +855,77 @@ fn bot_run_never_replays_an_unacknowledged_prompt() {
     again.send(&json!({"type": "list"})).unwrap();
     assert_eq!(next(&again, "sessions")["sessions"][0]["id"], *session);
     assert_assignment_list(&again, &bot, &[assignment]);
+}
+
+#[test]
+fn bot_assignment_list_summarizes_each_run_without_starting_anything() {
+    let scratch = Scratch::new("br-list");
+    let project = scratch.0.join("project");
+    bot_launcher(&scratch);
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    let [delivered, refused, queued] = ["delivered", "refused", "queued"]
+        .map(|id| submitted_assignment(&client, &assignment_submit(&bot, id, id, "work")));
+    let started = run_request(&client, &bot_run("bot_assignment_start", &bot, &delivered));
+    assert_eq!(started["state"], "delivered", "{started}");
+    std::fs::write(project.join("wrong-home"), "").unwrap();
+    let reason = "the bot session did not report a conversation in this account's sessions folder";
+    let start = bot_run("bot_assignment_start", &bot, &refused);
+    assert_eq!(
+        run_request(&client, &start),
+        json!({"type":"error", "id":start["id"], "message":reason})
+    );
+    let refusal = run_request(&client, &bot_run("bot_assignment_status", &bot, &refused));
+    let launches = std::fs::read_to_string(project.join("bot-launches")).unwrap();
+    let prompts = std::fs::read_to_string(project.join("bot-prompts")).unwrap();
+    // The delivered session asks a question: the list says it needs a person.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let list = loop {
+        let list = run_request(&client, &assignment_list(&bot));
+        if list["runs"][delivered["id"].as_str().unwrap()]["activity"] == "waiting"
+            || std::time::Instant::now() > deadline
+        {
+            break list;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut runs = serde_json::Map::new();
+    for (assignment, run) in [
+        (
+            &delivered,
+            json!({"state": "delivered", "sessionId": started["sessionId"],
+                "sessionAvailable": true, "activity": "waiting"}),
+        ),
+        (
+            &refused,
+            json!({"state": "notDelivered", "sessionId": refusal["sessionId"],
+                "sessionAvailable": false, "reason": reason}),
+        ),
+        (
+            &queued,
+            json!({"state": "queued", "sessionId": null, "sessionAvailable": false}),
+        ),
+    ] {
+        runs.insert(assignment["id"].as_str().unwrap().into(), run);
+    }
+    assert_eq!(
+        list,
+        json!({"type": "bot_assignments", "id": "history", "botId": bot,
+            "assignments": [delivered, refused, queued], "runs": runs})
+    );
+    // Listing only reads: nothing launched, prompted or listed anew.
+    assert_eq!(
+        std::fs::read_to_string(project.join("bot-launches")).unwrap(),
+        launches
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("bot-prompts")).unwrap(),
+        prompts
+    );
+    client.send(&json!({"type": "list"})).unwrap();
+    let sessions = next(&client, "sessions")["sessions"].clone();
+    assert_eq!(sessions.as_array().unwrap().len(), 1, "{sessions}");
+    assert_eq!(sessions[0]["id"], started["sessionId"]);
 }
 
 fn activation_daily(bot: &Value, daily: Value) -> Value {
@@ -1357,13 +1431,206 @@ fn private_bot_assignments_reject_bad_requests_and_keep_a_bounded_history() {
             &assignment_submit(&bot, "submit", &format!("manual-{i}"), "More notes."),
         ));
     }
+    // Full: the oldest makes room for the newest, and a retry of a kept
+    // submission still returns its original.
     let over = assignment_submit(&bot, "over", "manual-128", "One more.");
-    assert_eq!(
-        bot_request(&client, &over),
-        json!({"type": "error", "id": "over", "message": "at most 128 assignments can be stored per private bot"})
-    );
-    assert_eq!(submitted_assignment(&client, &first), before[0]);
+    let newest = submitted_assignment(&client, &over);
+    let dropped = before.remove(0);
+    before.push(newest.clone());
     assert_assignment_list(&client, &bot, &before);
+    assert_eq!(submitted_assignment(&client, &over), newest);
+    assert_eq!(
+        submitted_assignment(
+            &client,
+            &assignment_submit(&bot, "submit", "manual-1", "More notes.")
+        ),
+        before[0]
+    );
+    // A dropped submission id is no longer known: retrying it is new work.
+    let again = submitted_assignment(&client, &first);
+    assert_ne!(again["id"], dropped["id"]);
+    before.remove(0);
+    before.push(again);
+    assert_assignment_list(&client, &bot, &before);
+}
+
+#[test]
+fn private_bot_assignments_rotate_out_the_oldest_unprotected_work_from_every_source() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let scratch = Scratch::new("assignments-rotate");
+    let project = scratch.0.join("project");
+    bot_launcher(&scratch);
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    let other = assignment_bot(&scratch, &client);
+    let state = dunce::canonicalize(scratch.0.join("state")).unwrap();
+    let bot_id = bot.as_str().unwrap().to_owned();
+    let run_file = |assignment: &Value| {
+        let id = assignment["id"].as_str().unwrap();
+        state.join(format!("bot-{bot_id}-assignments.{id}.run.json"))
+    };
+    let submit = |client: &Connection, bot: &Value, key: &str| {
+        submitted_assignment(client, &assignment_submit(bot, "submit", key, "Notes."))
+    };
+    let reply = |client: &Connection, bot: &Value, assignment: &Value| {
+        let request = assignment_reply_append(bot, &assignment["id"], "reply", "Later.");
+        appended_reply(client, &request, "Later.")
+    };
+    let start = |client: &Connection, assignment: &Value| {
+        run_request(client, &bot_run("bot_assignment_start", &bot, assignment))
+    };
+    let status = |client: &Connection, assignment: &Value| {
+        run_request(client, &bot_run("bot_assignment_status", &bot, assignment))
+    };
+
+    // Replies first: once sessions run, their announcements interleave, so
+    // later checks match answers by id.
+    let elsewhere = submit(&client, &other, "elsewhere");
+    let elsewhere_reply = reply(&client, &other, &elsewhere);
+    let live = submit(&client, &bot, "live");
+    let uncertain = submit(&client, &bot, "uncertain");
+    let finished = submit(&client, &bot, "finished");
+    reply(&client, &bot, &finished);
+    let queued = submit(&client, &bot, "queued");
+    let queued_reply = reply(&client, &bot, &queued);
+    // The two oldest are protected: one still runs, one may have its prompt.
+    assert_eq!(start(&client, &live)["state"], "delivered");
+    std::fs::write(project.join("lost-ack"), "").unwrap();
+    assert_eq!(start(&client, &uncertain)["state"], "unconfirmed");
+    std::fs::remove_file(project.join("lost-ack")).unwrap();
+    // The next ones are not: a refused start and queued work.
+    std::fs::write(project.join("wrong-home"), "").unwrap();
+    assert_eq!(start(&client, &finished)["type"], "error");
+    std::fs::remove_file(project.join("wrong-home")).unwrap();
+    assert!(run_file(&finished).is_file());
+    let mut kept = vec![
+        live.clone(),
+        uncertain.clone(),
+        finished.clone(),
+        queued.clone(),
+    ];
+    for i in kept.len()..128 {
+        kept.push(submit(&client, &bot, &format!("manual-{i}")));
+    }
+    let live_status = status(&client, &live);
+    let uncertain_status = status(&client, &uncertain);
+    let replies = |client: &Connection, bot: &Value, assignment: &Value| {
+        run_request(client, &assignment_reply_list(bot, &assignment["id"]))
+    };
+    let gone = json!({"type": "error", "id": "replies",
+        "message": "private bot assignment not found"});
+
+    // A manual submission drops the oldest unprotected work with its
+    // reply and its run record.
+    let manual = submit(&client, &bot, "past-cap");
+    kept.remove(2);
+    kept.push(manual.clone());
+    assert_assignment_list(&client, &bot, &kept);
+    assert!(!run_file(&finished).exists());
+    assert_eq!(replies(&client, &bot, &finished), gone);
+    assert_eq!(
+        replies(&client, &bot, &queued)["replies"],
+        json!([queued_reply])
+    );
+    assert_eq!(submit(&client, &bot, "past-cap"), manual);
+    let retried = submit(&client, &bot, "finished");
+    assert_ne!(retried["id"], finished["id"]);
+    kept.remove(2);
+    kept.push(retried);
+    assert_assignment_list(&client, &bot, &kept);
+    assert_eq!(replies(&client, &bot, &queued), gone);
+
+    // So does an event.
+    let event = activated_assignment(
+        &client,
+        &activation_event(&bot, "inventory", "revision-1", "Check inventory."),
+    );
+    kept.remove(2);
+    kept.push(event);
+    assert_assignment_list(&client, &bot, &kept);
+
+    // And the daily catch-up after a synthetic outage.
+    let daily = json!({"workKey":"notes", "text":"Review the daily notes."});
+    assert_eq!(
+        run_request(&client, &activation_daily(&bot, daily.clone()))["daily"],
+        daily
+    );
+    let today = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 86_400;
+    drop(client);
+    assert!(scratch.command("stop").output().unwrap().status.success());
+    let checkpoint = state.join(format!("bot-{bot_id}-daily.json"));
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&checkpoint).unwrap()).unwrap();
+    record["nextDay"] = json!(today - 2);
+    std::fs::write(&checkpoint, record.to_string()).unwrap();
+    let client = scratch.client();
+    let history = run_request(&client, &assignment_list(&bot));
+    let listed = history["assignments"].as_array().unwrap();
+    assert_eq!(listed.len(), 128, "{history}");
+    let days = listed
+        .iter()
+        .filter(|assignment| {
+            assignment["submissionId"]
+                .as_str()
+                .unwrap()
+                .starts_with("activation:notes:utc-")
+        })
+        .count();
+    assert!((3..=4).contains(&days), "{history}");
+    assert_eq!(listed[..2], kept[..2]);
+    assert_eq!(listed[2..128 - days], kept[2 + days..]);
+    assert_eq!(status(&client, &live), live_status);
+    assert_eq!(
+        status(&client, &uncertain)["state"],
+        uncertain_status["state"]
+    );
+    assert_eq!(
+        status(&client, &uncertain)["sessionId"],
+        uncertain_status["sessionId"]
+    );
+
+    // Another bot keeps its work and its replies.
+    assert_assignment_list(&client, &other, std::slice::from_ref(&elsewhere));
+    assert_eq!(
+        replies(&client, &other, &elsewhere)["replies"],
+        json!([elsewhere_reply])
+    );
+}
+
+#[test]
+fn private_bot_assignments_refuse_new_work_while_every_stored_one_is_protected() {
+    let scratch = Scratch::new("assignments-full");
+    let project = scratch.0.join("project");
+    bot_launcher(&scratch);
+    std::fs::write(project.join("lost-ack"), "").unwrap();
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    let mut stored = Vec::new();
+    for i in 0..128 {
+        let assignment = submitted_assignment(
+            &client,
+            &assignment_submit(&bot, "submit", &format!("manual-{i}"), "Notes."),
+        );
+        let run = run_request(&client, &bot_run("bot_assignment_start", &bot, &assignment));
+        assert_eq!(run["state"], "unconfirmed", "{run}");
+        stored.push(assignment);
+    }
+    // The sessions they started are announced too: match the answer by id.
+    let full = "at most 128 assignments can be stored per private bot";
+    for request in [
+        assignment_submit(&bot, "over", "over", "One more."),
+        activation_event(&bot, "inventory", "revision-1", "Check."),
+    ] {
+        assert_eq!(
+            run_request(&client, &request),
+            json!({"type": "error", "id": request["id"], "message": full})
+        );
+    }
+    assert_assignment_list(&client, &bot, &stored);
 }
 
 #[test]
@@ -1619,7 +1886,7 @@ fn private_bot_replies_stay_with_their_bot_and_assignment() {
 }
 
 #[test]
-fn private_bot_replies_validate_requests_and_bound_storage_without_evicting() {
+fn private_bot_replies_validate_requests_and_rotate_out_the_oldest_when_full() {
     let scratch = Scratch::new("replies-limit");
     let client = scratch.client();
     let bot = assignment_bot(&scratch, &client);
@@ -1678,15 +1945,26 @@ fn private_bot_replies_validate_requests_and_bound_storage_without_evicting() {
         let request = assignment_reply_append(&bot, id, &format!("reply-{i}"), "Notes.");
         replies.push(appended_reply(&client, &request, "Notes."));
     }
+    // Full: the bot's oldest reply makes room; a kept retry is unchanged and
+    // a retry of the dropped one is recorded again.
     let over = assignment_reply_append(&bot, &second["id"], "extra", "One more.");
-    assert_bot_refusal(
-        &client,
-        &over,
-        "at most 128 assignment replies can be stored per private bot",
+    let extra = appended_reply(&client, &over, "One more.");
+    replies.remove(0);
+    assert_eq!(appended_reply(&client, &over, "One more."), extra);
+    assert_eq!(
+        appended_reply(
+            &client,
+            &assignment_reply_append(&bot, id, "reply-1", "Other."),
+            "Notes."
+        ),
+        replies[0]
     );
-    assert_eq!(appended_reply(&client, &initial, &text), replies[0]);
     assert_assignment_replies(&client, &bot, id, &replies);
-    assert_assignment_replies(&client, &bot, &second["id"], &[]);
+    assert_assignment_replies(&client, &bot, &second["id"], &[extra]);
+    let again = appended_reply(&client, &initial, &text);
+    replies.remove(0);
+    replies.push(again);
+    assert_assignment_replies(&client, &bot, id, &replies);
     assert_assignment_list(&client, &bot, &[first, second]);
 }
 
@@ -5706,7 +5984,7 @@ fn phone_private_bot_intake_is_owner_only_and_only_records_queued_work() {
     let history = format!("{assignments}?machine=this&botId={}", bot.as_str().unwrap());
     let empty = (
         200,
-        json!({"machine": "this", "botId": bot, "assignments": []}),
+        json!({"machine": "this", "botId": bot, "assignments": [], "runs": {}}),
     );
     let payload = json!({"machine": "this", "botId": bot, "submissionId": "phone-1", "text": "Notes for later."});
     let get = |path| http(phone, "GET", path, owner, None);
@@ -5820,12 +6098,17 @@ fn phone_private_bot_intake_is_owner_only_and_only_records_queued_work() {
     let (status, second) = submit(&deliberate);
     assert_eq!(status, 200);
     assert_ne!(second["assignment"]["id"], assignment["id"]);
+    let queued = json!({"state": "queued", "sessionId": null, "sessionAvailable": false});
+    let mut runs = serde_json::Map::new();
+    for record in [&assignment, &second["assignment"]] {
+        runs.insert(record["id"].as_str().unwrap().into(), queued.clone());
+    }
     assert_eq!(
         get(&history),
         (
             200,
             json!({"machine": "this", "botId": bot,
-        "assignments": [assignment, second["assignment"]]})
+        "assignments": [assignment, second["assignment"]], "runs": runs})
         )
     );
     assert_assignment_list(&client, &bot, &[assignment, second["assignment"].clone()]);
@@ -5955,6 +6238,22 @@ fn phone_private_bot_run_requires_owner_start_and_keeps_native_consent() {
     assert_eq!(
         serde_json::from_str::<Value>(prompts.trim_end()).unwrap()["message"],
         "Bot instructions:\n Summarize notes.\nKeep the links. \n\nAssignment:\nRead notes"
+    );
+    // The phone's list carries the same run, and what its session does now.
+    let history = format!(
+        "/api/bot-assignments?machine=this&botId={}",
+        bot.as_str().unwrap()
+    );
+    let (code, listed) = http(phone, "GET", &history, owner, None);
+    assert_eq!(code, 200);
+    assert_eq!(
+        listed["runs"],
+        json!({id: {"state": "delivered", "sessionId": session,
+            "sessionAvailable": true, "activity": "waiting"}})
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("bot-launches")).unwrap(),
+        "launch\n"
     );
     assert_assignment_list(&scratch.client(), &bot, std::slice::from_ref(&assignment));
 }
@@ -6865,14 +7164,16 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
         history(remote, &remote_bot),
         (
             200,
-            json!({"machine": "ssh://me@box", "botId": remote_bot, "assignments": [reply["assignment"]]})
+            json!({"machine": "ssh://me@box", "botId": remote_bot, "assignments": [reply["assignment"]],
+                "runs": {reply["assignment"]["id"].as_str().unwrap():
+                    {"state": "queued", "sessionId": null, "sessionAvailable": false}}})
         )
     );
     assert_eq!(
         history("this", &local_bot),
         (
             200,
-            json!({"machine": "this", "botId": local_bot, "assignments": []})
+            json!({"machine": "this", "botId": local_bot, "assignments": [], "runs": {}})
         )
     );
 

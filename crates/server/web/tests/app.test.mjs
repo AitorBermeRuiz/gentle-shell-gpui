@@ -728,6 +728,54 @@ test('phone bot run scopes late answers and keeps unsupported and uncertain star
   assert.deepEqual(starts, [runTarget, runTarget]);
 });
 
+test('phone bot history shows each assignment’s state at a glance and opens an available session directly', async (t) => {
+  const session = (n) => `00000000000000${n}0`;
+  const rows = [
+    ['Queued', { state: 'queued', sessionId: null, sessionAvailable: false }],
+    ['Working', { state: 'delivered', sessionId: session(1), sessionAvailable: true, activity: 'working' }],
+    ['Needs you', { state: 'delivered', sessionId: session(2), sessionAvailable: true, activity: 'waiting' }],
+    ['Idle', { state: 'delivered', sessionId: session(3), sessionAvailable: true, activity: 'idle' }],
+    ['Not delivered', { state: 'notDelivered', sessionId: null, sessionAvailable: false, reason: 'the bot workspace is unavailable' }],
+    ['Unconfirmed', { state: 'unconfirmed', sessionId: session(4), sessionAvailable: false }],
+    ['Session unavailable', { state: 'delivered', sessionId: session(5), sessionAvailable: false, unavailableReason: 'Saved conversation could not be resumed' }],
+    ['Recorded', { state: 'delivered', sessionId: 'not-an-id', sessionAvailable: true, activity: 'idle' }],
+    ['Recorded', undefined],
+  ];
+  const ids = rows.map((_, i) => `00000000000000a${i}`);
+  const runs = Object.fromEntries(rows.flatMap(([, run], i) => run ? [[ids[i], run]] : []));
+  const calls = [];
+  let late;
+  const view = openBots(t, (path, request) => {
+    calls.push([path, request?.method]);
+    const url = new URL(path, 'https://phone.invalid/');
+    const { machine, botId } = Object.fromEntries(url.searchParams);
+    if (url.pathname === '/api/bots') return answer({ machine, bots: [thisBot, thatBot].map((id) => ({ id, name: id })) });
+    assert.equal(url.pathname, '/api/bot-assignments');
+    if (botId === thatBot) return new Promise((resolve) => { late = resolve; });
+    return answer({ machine, botId, runs, assignments: ids.map((id, i) => ({
+      id, botId, submissionId: `work-${i}`, text: `Work ${i}`, state: 'queued',
+    })) });
+  });
+  const [machine, bot] = view.selects;
+  await pickOption(machine, 'ssh://two');
+  const switched = pickOption(bot, thatBot);
+  await pickOption(bot, thisBot);
+  late(answer({ machine: 'ssh://two', botId: thatBot, runs: { [ids[0]]: rows[1][1] }, assignments: [
+    { id: ids[0], botId: thatBot, submissionId: 'late', text: 'Late work', state: 'queued' },
+  ] }));
+  await switched;
+  assert.doesNotMatch(view.root.textContent, /Late work/);
+  const cards = all(view.root).filter((node) => node.className === 'kb-card');
+  assert.deepEqual(cards.map((card) => all(card).find((node) => node.className === 'chip').textContent), rows.map(([label]) => label));
+  assert.match(cards[4].textContent, /the bot workspace is unavailable/);
+  assert.match(cards[6].textContent, /Saved conversation could not be resumed/);
+  const links = cards.map((card) => byTag(card, 'A').find((a) => a.textContent === 'Open session')?.getAttribute('href'));
+  assert.deepEqual(links, [undefined, ...[1, 2, 3].map((n) => `#/s/ssh%3A%2F%2Ftwo/${session(n)}`), undefined, undefined, undefined, undefined, undefined]);
+  assert.ok(cards.every((card) => byTag(card, 'BUTTON').some((b) => b.textContent === 'Run status')), 'the status control stays on every row');
+  assert.doesNotMatch(view.root.textContent, /Completed/);
+  assert.ok(calls.every(([path, method]) => method !== 'POST' && !path.startsWith(runPath)), 'listing reads only the history');
+});
+
 const dailyPath = 'api/bot-daily';
 
 test('phone daily work shows, sets and turns off only the selected bot’s rule, ignoring late answers', async (t) => {
