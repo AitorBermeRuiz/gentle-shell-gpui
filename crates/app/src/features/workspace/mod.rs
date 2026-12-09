@@ -666,6 +666,11 @@ pub struct Workspace {
     /// The machine selected in the sidebar's Machines (its key): ⌘O browses
     /// its folders instead of this computer's.
     selected_machine: Option<String>,
+    /// A folder of another machine picked in its explorer (⌘O or the Files
+    /// header) for a tab working there, by tab id: that tab's Files and Git
+    /// show it instead of its own folder there while its focus is on that
+    /// machine, until it closes or another folder is picked.
+    tab_remote_roots: HashMap<usize, crate::features::git::Folder>,
     /// The which-key panel for a sequence GPUI holds pending (`gg`); the
     /// leader and pane mode draw their own.
     which_key: Option<which_key::WhichKey>,
@@ -874,6 +879,7 @@ impl Workspace {
             pane_mode_focus: cx.focus_handle(),
             leader: None,
             selected_machine: None,
+            tab_remote_roots: HashMap::new(),
             which_key: None,
             tab_list: sidebars::TabList::new(cx),
             closed: Vec::new(),

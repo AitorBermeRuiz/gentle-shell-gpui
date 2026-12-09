@@ -643,6 +643,7 @@ impl Workspace {
                                                     let _ = agent.update(cx, |this, cx| {
                                                         this.open_remote_explorer(
                                                             agent_machine.clone(),
+                                                            None,
                                                             window,
                                                             cx,
                                                         )
@@ -3472,6 +3473,229 @@ mod tests {
             tree.update(cx, |tree, cx| tree.select_sidebar_tool(true, window, cx))
         });
         assert!(drawn(&mut cx, "file-tree-unavailable"), "Git says why");
+    }
+
+    /// With a pane of another machine focused, the Files header and ⌘O open
+    /// that machine's explorer, from the folder the tab shows there; a
+    /// folder picked in it shows in that tab's Files and Git (Changes,
+    /// Branches, history), on that machine. A tab of this computer opens
+    /// this computer's explorer; back on the remote tab, the folder picked
+    /// holds, and a new tab of the same session shows its own folder again.
+    #[gpui_kit::test]
+    fn browsing_a_remote_tab_shows_the_folder_picked_in_its_files_and_git(cx: &mut TestAppContext) {
+        use crate::features::git;
+        use pi_rpc::remote::relay::FolderEntry;
+        use std::path::{Path, PathBuf};
+        use std::sync::{Arc, Mutex};
+
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-remote-browse-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let here = scratch.0.join("there");
+        std::fs::create_dir_all(here.join("sub")).unwrap();
+        std::fs::write(here.join("main.rs"), "x").unwrap();
+        std::fs::write(here.join("sub/picked.rs"), "x").unwrap();
+        let there = PathBuf::from(format!("/gs-browse-{}/app", std::process::id()));
+        let picked = there.join("sub");
+        let hello = serde_json::json!({"type": "hello", "version": 1,
+            "exec": true, "files": true});
+        let (workspace, mut cx, tree, at) =
+            remote_files_tab(cx, &scratch, hello.clone(), (&there, &here, &there));
+        let remote_tab = workspace.read_with(&cx, |ws, _| ws.tab().unwrap().id);
+
+        // The machine answers `browse`: `sub` in the tab's folder, nothing
+        // further down; every folder asked is heard.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (theirs, _) = listener.accept().unwrap();
+        let ours =
+            pi_rpc::remote::Connection::plain(pi_rpc::remote::Stream::Tcp(ours), "far".into())
+                .unwrap();
+        let theirs =
+            pi_rpc::remote::Connection::plain(pi_rpc::remote::Stream::Tcp(theirs), "app".into())
+                .unwrap();
+        let browsed: Arc<Mutex<Vec<String>>> = Arc::default();
+        {
+            let (browsed, there) = (browsed.clone(), there.clone());
+            std::thread::spawn(move || {
+                let incoming = theirs.incoming();
+                while let Ok(message) = incoming.recv_blocking() {
+                    if message["type"] != "browse" {
+                        continue;
+                    }
+                    let path = message["path"].as_str().unwrap_or_default().to_string();
+                    let entries = match Path::new(&path) == there {
+                        true => vec![FolderEntry {
+                            name: "sub".into(),
+                            dir: true,
+                            repo: false,
+                        }],
+                        false => Vec::new(),
+                    };
+                    browsed.lock().unwrap().push(path.clone());
+                    let id = message["id"].as_str().unwrap_or_default();
+                    let _ = theirs.send(&pi_rpc::remote::relay::folder(id, &path, &entries));
+                }
+            });
+        }
+        cx.update(|_, cx| {
+            remote::reconnect(&at.machine, Some(ours), &hello, cx);
+            remote::run_over(&at.machine, git::tests::connection_at(&there, &here).0, cx);
+        });
+        let until = |cx: &mut gpui_kit::VisualTestContext,
+                     what: &str,
+                     ready: &dyn Fn(&mut gpui_kit::VisualTestContext) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !ready(cx) {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let click = |cx: &mut gpui_kit::VisualTestContext, selector: &'static str| {
+            assert!(drawn(cx, selector), "{selector}");
+            let at = cx.debug_bounds(selector).unwrap().center();
+            cx.simulate_click(at, gpui_kit::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let explorer = |cx: &mut gpui_kit::VisualTestContext| {
+            workspace.read_with(cx, |ws, _| {
+                matches!(
+                    ws.overlay,
+                    Some((super::super::super::Overlay::Explorer(_), _))
+                )
+            })
+        };
+        let close = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.close_overlay(window, cx)));
+            cx.run_until_parked();
+        };
+        // ⌘O's handler, whatever pane holds the keyboard.
+        let cmd_o = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| {
+                workspace.update(cx, |ws, cx| {
+                    ws.on_open_explorer(&super::super::super::OpenExplorer, window, cx)
+                })
+            });
+            cx.run_until_parked();
+        };
+        let there_text = there.to_string_lossy().into_owned();
+        // The header asks the app for a folder, as `app::integration` wires it.
+        let _choose = cx.update(|window, cx| {
+            let target = workspace.downgrade();
+            window.subscribe(
+                &tree,
+                cx,
+                move |_, event: &crate::features::files::FileTreeEvent, window, cx| {
+                    if let crate::features::files::FileTreeEvent::ChooseFolder = event {
+                        let _ = target.update(cx, |ws, cx| ws.choose_root(window, cx));
+                    }
+                },
+            )
+        });
+
+        // The Files header: that machine's explorer, from the tab's folder.
+        click(&mut cx, "file-tree-change-folder");
+        assert!(explorer(&mut cx), "the header opens an explorer");
+        assert!(drawn(&mut cx, "explorer-machine"), "of that machine");
+        assert!(drawn(&mut cx, "explorer-show-in-tab"), "for this tab");
+        until(&mut cx, "the header's explorer browses there", &|_| {
+            browsed.lock().unwrap().first() == Some(&there_text)
+        });
+        close(&mut cx);
+
+        // ⌘O: the same; a folder picked there shows in the tab.
+        cmd_o(&mut cx);
+        assert!(explorer(&mut cx), "⌘O opens an explorer");
+        assert!(drawn(&mut cx, "explorer-machine"), "of that machine");
+        until(&mut cx, "⌘O's explorer lists the tab's folder", &|cx| {
+            browsed.lock().unwrap().len() == 2 && drawn(cx, "explorer-row-0")
+        });
+        assert_eq!(
+            browsed.lock().unwrap()[1],
+            there_text,
+            "from the tab's folder"
+        );
+        cx.simulate_keystrokes("enter");
+        let picked_text = picked.to_string_lossy().into_owned();
+        until(&mut cx, "the explorer goes into sub", &|cx| {
+            browsed.lock().unwrap().last() == Some(&picked_text) && !drawn(cx, "explorer-row-0")
+        });
+        click(&mut cx, "explorer-show-in-tab");
+        assert!(!explorer(&mut cx), "picking closes the explorer");
+        until(&mut cx, "Files list the folder picked", &|cx| {
+            drawn(cx, "file-tree-row-picked.rs")
+        });
+        let shown = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|_, cx| {
+                let tree = tree.read(cx);
+                let files = tree.files_there().cloned();
+                let machine = files
+                    .as_ref()
+                    .and_then(|folder| folder.machine().map(|m| m.fingerprint().to_string()));
+                (files.map(|folder| folder.to_path_buf()), machine)
+            })
+        };
+        assert_eq!(
+            shown(&mut cx),
+            (Some(picked.clone()), Some(at.machine.clone())),
+            "Files: the folder picked, on that machine"
+        );
+        cx.update(|_, cx| {
+            let tree = tree.read(cx);
+            assert_eq!(
+                tree.remote_git(),
+                tree.files_there(),
+                "Changes and Branches too"
+            );
+            assert_eq!(tree.unavailable(), None);
+            let history = workspace.read(cx).history_folder(cx);
+            assert_eq!(history.path(), picked.as_path(), "and the history");
+            assert!(history.is_remote());
+        });
+
+        // A tab of this computer: this computer's explorer and Files.
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.open_tab(PaneKind::Terminal, here.clone(), None, None, window, cx)
+            })
+        });
+        cmd_o(&mut cx);
+        assert!(explorer(&mut cx), "⌘O opens an explorer");
+        assert!(!drawn(&mut cx, "explorer-machine"), "this computer's");
+        assert!(!drawn(&mut cx, "explorer-show-in-tab"));
+        close(&mut cx);
+        assert_eq!(shown(&mut cx), (None, None), "Files list this computer");
+
+        // Back on the remote tab: the folder picked holds.
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                let index = ws
+                    .space()
+                    .unwrap()
+                    .tabs
+                    .iter()
+                    .position(|t| t.id == remote_tab);
+                ws.activate(index.unwrap(), window, cx)
+            })
+        });
+        until(&mut cx, "back on the folder picked", &|cx| {
+            drawn(cx, "file-tree-row-picked.rs")
+        });
+        assert_eq!(shown(&mut cx).0, Some(picked.clone()));
+
+        // Closed, the session opened again: its own folder.
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.close_tab_by_id(remote_tab, window, cx);
+                ws.on_open_remote_session(&remote::OpenSession(at.clone()), window, cx)
+            })
+        });
+        until(&mut cx, "a new tab lists its own folder", &|cx| {
+            drawn(cx, "file-tree-row-main.rs")
+        });
+        assert_eq!(shown(&mut cx).0, Some(there.clone()));
     }
 
     /// A diff of the repository a remote tab's session works in, focused,
