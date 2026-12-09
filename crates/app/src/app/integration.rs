@@ -185,6 +185,7 @@ pub fn attach_sidebar(
                     FileTreeEvent::OpenHistory(repo) => {
                         workspace.open_history(repo.clone(), window, cx)
                     }
+                    FileTreeEvent::GitRan(folder) => workspace.reload_docked_history(folder, cx),
                     FileTreeEvent::InsertPath(text) => {
                         if !workspace.insert_into_composer(text, window, cx) {
                             window.push_notification(

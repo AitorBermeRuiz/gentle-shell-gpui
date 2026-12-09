@@ -146,6 +146,9 @@ pub enum FileTreeEvent {
     OpenAgent(PathBuf),
     /// Show the Git pane of this repository.
     OpenHistory(PathBuf),
+    /// Changes or Branches ran a Git action in the work tree at this
+    /// folder: a history showing it reads it again.
+    GitRan(Folder),
     /// The header's folder name: the owner should let the user pick another
     /// root folder.
     ChooseFolder,
@@ -355,6 +358,12 @@ impl FileTreeView {
                     RefsEvent::Changed => cx.notify(),
                 },
             ),
+            cx.subscribe(&changes, |_, _, ran: &super::GitRan, cx| {
+                cx.emit(FileTreeEvent::GitRan(ran.0.clone()))
+            }),
+            cx.subscribe(&refs, |_, _, ran: &super::GitRan, cx| {
+                cx.emit(FileTreeEvent::GitRan(ran.0.clone()))
+            }),
         ];
         let mut this = Self {
             root,
@@ -697,6 +706,12 @@ impl FileTreeView {
             crate::features::history::GitSection::Branches => Tab::Branches,
         };
         self.set_tab(tab, window, cx);
+    }
+
+    /// Its Changes and Branches.
+    #[cfg(test)]
+    pub(crate) fn git_views(&self) -> (Entity<ChangesView>, Entity<RefsView>) {
+        (self.changes.clone(), self.refs.clone())
     }
 
     /// Why Files and Git show nothing, while they don't.
