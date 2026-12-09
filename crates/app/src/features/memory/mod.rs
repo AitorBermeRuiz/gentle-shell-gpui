@@ -197,7 +197,7 @@ impl MemoryView {
     }
 
     /// Whether it lists every project's memories.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn shows_all_projects(&self) -> bool {
         self.scope == MemoryScope::AllProjects
     }
