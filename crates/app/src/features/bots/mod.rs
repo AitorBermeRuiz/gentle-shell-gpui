@@ -147,9 +147,20 @@ impl Render for BotsView {
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::ArrowLeft))
-                        .tooltip(language::text(cx, "bots.back"))
+                        .tooltip(language::text(
+                            cx,
+                            if self.assignments.reply_open() {
+                                "bots.replies.back"
+                            } else {
+                                "bots.back"
+                            },
+                        ))
                         .debug_selector(|| "bots-back".into())
                         .on_click(cx.listener(|this, _, _, cx| {
+                            if this.assignments.close_reply() {
+                                cx.notify();
+                                return;
+                            }
                             if this.draft.as_ref().is_some_and(|d| {
                                 matches!(d.error, Some(BotCreateError::Unconfirmed))
                             }) {

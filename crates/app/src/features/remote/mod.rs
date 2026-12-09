@@ -49,8 +49,9 @@ pub(crate) use login::{RemoteLogin, open_login};
 #[cfg(test)]
 pub(crate) use machines::set_terminal_list;
 pub(crate) use machines::{
-    AssignmentHistory, BotCreateError, close_detached_terminal, create_bot, follow_shell_folders,
-    login_target, refresh_assignments, refresh_bots, refresh_terminals, shell_focused, shell_wrote,
+    AssignmentHistory, BotCreateError, append_assignment_reply, close_detached_terminal,
+    create_bot, follow_shell_folders, login_target, refresh_assignment_replies,
+    refresh_assignments, refresh_bots, refresh_terminals, shell_focused, shell_wrote,
     start_new_assignment, submit_assignment, terminal_ended, terminal_machine, terminal_target,
 };
 pub use machines::{
