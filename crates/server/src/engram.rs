@@ -1,10 +1,10 @@
-//! `engram`: one of the four reads the app's Memory makes
+//! `engram`: one of the five reads the app's Memory makes
 //! (`pi_rpc::remote::relay::EngramRead`), asked of this machine's own Engram
 //! for its owner, as the app asks its own: over HTTP at `ENGRAM_URL`, else
 //! on loopback at `ENGRAM_PORT` (or Engram's 7437), with `ENGRAM_HTTP_TOKEN`
 //! as a bearer token when set, straight there (never through a proxy the
 //! environment names, which would get the token) and never following a
-//! redirect. Only `GET`s of those four paths: nothing here writes. The
+//! redirect. Only `GET`s of those five paths: nothing here writes. The
 //! caller reads on a thread of its own: it blocks up to
 //! [`wire::ENGRAM_TIMEOUT_MS`].
 

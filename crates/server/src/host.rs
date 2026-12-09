@@ -28,7 +28,9 @@
 //! and, on Unix, open a terminal here ([`crate::terminal`]), read this
 //! machine's Engram the way the app's Memory does ([`crate::engram`]), and
 //! list and read its files, read-only, the way the app's Files does
-//! ([`crate::files`]); anyone else is refused all of them
+//! ([`crate::files`]), and sign in to model providers here, on this
+//! machine's `auth.json`, the way the app's Sign in does ([`crate::login`]);
+//! anyone else is refused all of them
 //! ([`Via::runs_programs`]). Made host
 //! (`make_host`), it keeps the owner's machine list ([`crate::role`]),
 //! keeps those machines connected ([`crate::hub`]) and, switched on
@@ -159,6 +161,7 @@ const NO_SESSION: &str = "there is no such session";
 const NOT_OWNER_EXEC: &str = "only this machine's owner may run commands on it";
 const NOT_OWNER_ENGRAM: &str = "only this machine's owner may read its memory";
 const NOT_OWNER_FILES: &str = "only this machine's owner may read its files";
+const NOT_OWNER_LOGIN: &str = "only this machine's owner may sign in to its providers";
 
 /// How long an agent has to say which conversation file it writes.
 const FILE_DEADLINE: Duration = Duration::from_secs(5);
@@ -231,6 +234,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         hub: Mutex::default(),
         #[cfg(unix)]
         terminals,
+        logins: Arc::default(),
         web: Mutex::new(Web {
             switch: web_switch,
             local: options.web_local,
@@ -310,6 +314,8 @@ pub fn hello(terminals: bool) -> Value {
     hello["exec"] = json!(true);
     hello["engram"] = json!(true);
     hello["files"] = json!(true);
+    // It signs in to providers here for the same clients (plain::runs_login).
+    hello["login"] = json!(true);
     if terminals {
         hello["terminalSessions"] = json!(true);
     }
@@ -366,6 +372,8 @@ struct Server {
     /// `None` when they couldn't start.
     #[cfg(unix)]
     terminals: Option<crate::terminal::Terminals>,
+    /// Sign-in helpers ([`crate::login`]), for the same clients.
+    logins: Arc<crate::login::Logins>,
 }
 
 /// Phone access: how it is switched, and while it serves, where.
@@ -427,8 +435,9 @@ impl Via {
         matches!(self, Self::Local | Self::Tailnet { owner: true })
     }
 
-    /// Whether it may run a program here (`exec`), open a terminal, or
-    /// read this machine's Engram or files: this machine's own programs
+    /// Whether it may run a program here (`exec`), open a terminal, read
+    /// this machine's Engram or files, or sign in to providers here: this
+    /// machine's own programs
     /// (SSH comes in as one), a device the owner paired and confirmed, and
     /// the owner over the tailnet; not someone let in only by
     /// `--tailnet-allow-identified`.
@@ -1011,6 +1020,8 @@ impl Server {
         if let Some(terminals) = &self.terminals {
             terminals.detach(number);
         }
+        // Its sign-in helpers stop with it.
+        self.logins.detach(number);
         self.state
             .lock()
             .unwrap()
@@ -1633,6 +1644,33 @@ impl Server {
                 })
                 .map(|()| None)
                 .map_err(|error| format!("could not read it: {error}"))
+            }
+            // Signing in to a provider here writes this machine's
+            // credentials: the owner's, as running a program here is.
+            DeviceMessage::LoginOpen { id } => {
+                if !via().is_some_and(Via::runs_programs) {
+                    return Err(NOT_OWNER_LOGIN.into());
+                }
+                let connection = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .client(number)
+                    .map(|client| client.connection.clone())
+                    .ok_or("the client's connection is closed")?;
+                self.logins.open(number, &id, connection).map(|()| None)
+            }
+            DeviceMessage::LoginInput { id, request } => {
+                if !via().is_some_and(Via::runs_programs) {
+                    return Err(NOT_OWNER_LOGIN.into());
+                }
+                self.logins.input(number, &id, &request).map(|()| None)
+            }
+            DeviceMessage::LoginClose { id } => {
+                if !via().is_some_and(Via::runs_programs) {
+                    return Err(NOT_OWNER_LOGIN.into());
+                }
+                self.logins.close(number, &id).map(|()| None)
             }
             // Sent on a thread of its own: a slow service holds up nothing
             // else this client asked for.
@@ -2416,6 +2454,7 @@ mod tests {
             instance: "test".into(),
             hub: Mutex::default(),
             terminals,
+            logins: Arc::default(),
             web: Mutex::new(Web {
                 switch: tailnet::Switch::read(&paths.dir.join("web.json"), web::DEFAULT_PORT),
                 local: false,
@@ -2550,6 +2589,48 @@ mod tests {
                 answer["message"],
                 "only this machine's owner may read its files"
             );
+            drop(owner);
+            task.join().unwrap();
+        }
+    }
+
+    /// Signing in to providers on this machine is for whoever may run a
+    /// program here: someone let in only by `--tailnet-allow-identified` is
+    /// refused every sign-in message before any helper starts. Every
+    /// client's `hello` says the server signs in.
+    #[cfg(unix)]
+    #[test]
+    fn sign_ins_are_for_whoever_may_run_a_program_here() {
+        let server = test_server("login-via", None);
+        let requests = [
+            wire::login_open("s1"),
+            wire::login_input("s1", &pi_rpc::LoginRequest::List),
+            wire::login_close("s1"),
+        ];
+        let (client, hello, task) = join(&server, Via::Tailnet { owner: false });
+        assert_eq!(hello["login"], true, "{hello}");
+        for message in &requests {
+            client.send(message).unwrap();
+            assert_eq!(
+                plain::first_message(&client, HELLO_DEADLINE).unwrap(),
+                json!({"type":"error", "id":"s1",
+                    "message":"only this machine's owner may sign in to its providers"})
+            );
+        }
+        drop(client);
+        task.join().unwrap();
+        // The owner is past the gate: no helper is open by that name.
+        for via in [Via::Local, Via::Paired, Via::Tailnet { owner: true }] {
+            let (owner, hello, task) = join(&server, via);
+            assert_eq!(hello["login"], true, "{via:?}");
+            for message in &requests[1..] {
+                owner.send(message).unwrap();
+                assert_eq!(
+                    plain::first_message(&owner, HELLO_DEADLINE).unwrap(),
+                    json!({"type":"error", "id":"s1", "message":"there is no such sign-in helper"}),
+                    "{via:?}"
+                );
+            }
             drop(owner);
             task.join().unwrap();
         }

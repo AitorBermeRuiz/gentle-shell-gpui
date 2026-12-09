@@ -19,13 +19,17 @@ impl Workspace {
         cx: &App,
     ) -> Option<Result<crate::features::git::Folder, String>> {
         let pane = self.panes.get(&self.focused_pane()?)?;
-        // A diff or file of a machine's folder keeps Git on that machine,
-        // while it is still in the list: once removed, nothing asks it.
+        // A diff or file of a machine's folder, or a shell there, keeps Git
+        // on that machine while it is still in the list (once removed,
+        // nothing asks it) and its server runs git (a diff's always does).
         if let Some(folder) = pane.machine_folder(cx) {
-            let listed = folder.machine().is_some_and(|machine| {
-                crate::features::remote::offers_files(machine, cx).is_some()
-            });
-            return listed.then_some(Ok(folder));
+            let machine = folder.machine()?;
+            return match crate::features::remote::offers_exec(machine, cx)? {
+                true => Some(Ok(folder)),
+                false => Some(Err(crate::features::remote::conversation_only(
+                    machine.name(),
+                ))),
+            };
         }
         let at = pane.session.as_ref()?.read(cx).remote_session()?;
         Some(
@@ -61,7 +65,7 @@ impl Workspace {
     }
 
     /// Where the focused pane's Memory reads Engram on another machine: its
-    /// session's folder there, or for a diff or file of a machine's pane,
+    /// session's folder there, or for a diff, file or shell of a machine's pane,
     /// its tab's session's folder on that machine (else the folder it was
     /// opened from), as its Files do ([`Self::focused_remote_files`]), while
     /// that machine is in the list and its server reads its Engram; `None`
@@ -84,6 +88,39 @@ impl Workspace {
         }
         let at = pane.session.as_ref()?.read(cx).remote_session()?;
         crate::features::remote::engram_folder(at, cx)
+    }
+
+    /// Where the docked Memory reads for a machine picked in its picker
+    /// (its key; `None`: this computer, the root here): the shown tab's
+    /// session folder when the tab follows one of that machine's sessions
+    /// (the focused pane's first, as the focus rule reads it), else the
+    /// first folder the machine listed; with the second value `false`, the
+    /// machine's home, with no project of its own to read. `None` once that
+    /// machine is no longer listed as reading its Engram.
+    pub(super) fn picked_memory_folder(
+        &self,
+        machine: Option<&str>,
+        cx: &App,
+    ) -> Option<(crate::features::git::Folder, bool)> {
+        let Some(fingerprint) = machine else {
+            return Some((crate::features::git::Folder::here(self.root()), true));
+        };
+        let machine = crate::features::remote::engram_machines(cx)
+            .into_iter()
+            .find(|machine| machine.fingerprint == fingerprint)?;
+        let on = |folder: &crate::features::git::Folder| {
+            folder
+                .machine()
+                .is_some_and(|there| there.is(&machine.runner))
+        };
+        let tabs = self.focused_remote_memory(cx).filter(on).or_else(|| {
+            let at = self.shown_session()?.read(cx).remote_session()?;
+            crate::features::remote::engram_folder(at, cx).filter(on)
+        });
+        Some(match tabs.or(machine.folder) {
+            Some(folder) => (folder, true),
+            None => (crate::features::git::Folder::on(machine.runner, "~"), false),
+        })
     }
 
     /// The repository the docked Git history reads: the focused remote

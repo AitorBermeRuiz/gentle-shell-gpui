@@ -1779,6 +1779,93 @@ mod launcher_tests {
         assert_eq!(tab_of(beside, &mut cx), tab_of(relay_pane, &mut cx));
     }
 
+    /// A shell of another machine, focused, points the docked Memory at that
+    /// machine's Engram for the shell's folder there (and Git and Files at
+    /// that folder), as its agent's pane does; on a machine whose server
+    /// doesn't read its Engram, Memory says why instead of reading this
+    /// computer's.
+    #[gpui_kit::test]
+    fn a_relay_terminal_keeps_memory_on_its_machine(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = Scratch(std::env::temp_dir().join(format!(
+            "gentle-relay-memory-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let (workspace, mut cx) =
+            drawn_workspace(cx, Space::new("app".into(), dir.0.clone()), 1280., 1.);
+        let docked = |engram: bool, cx: &mut VisualTestContext| {
+            let saved = SavedMachine {
+                name: "studio".into(),
+                host: "127.0.0.1".into(),
+                port: 1,
+                fingerprint: format!("SHA256:studio-{engram}"),
+            };
+            let hello = serde_json::json!({"type":"hello", "version":1,
+                "terminalSessions":true, "exec":true, "engram":engram, "files":true});
+            let (follower, _peer) = relay_pair();
+            let (desktop, _shell) = relay_pair();
+            cx.update(|window, cx| {
+                remote::load(Some(dir.0.join("s")), Some(dir.0.join("r")), false, cx);
+                remote::serve_machine(saved.clone(), follower, &hello, vec![], cx);
+                cx.set_global(remote::TestTerminalConnections::default());
+                remote::set_terminal_list(
+                    &saved.fingerprint,
+                    vec![TerminalInfo {
+                        terminal: "shell".into(),
+                        cwd: "/srv/box".into(),
+                    }],
+                    cx,
+                );
+                workspace.update(cx, |ws, cx| {
+                    ws.ensure_sidebar_memory(window, cx);
+                    let memory = ws.sidebar_memory.as_ref().unwrap().0.clone();
+                    memory.update(cx, |memory, _| memory.without_engram());
+                    let terminal = remote::RelayTerminal::for_test(desktop, "shell");
+                    let fingerprint = saved.fingerprint.clone();
+                    ws.show_relay_terminal(
+                        fingerprint,
+                        "studio".into(),
+                        terminal,
+                        None,
+                        window,
+                        cx,
+                    );
+                    ws.sync_docked(window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let there = remote::terminal_folder(&saved.fingerprint, "shell", cx).unwrap();
+                workspace.read_with(cx, |ws, cx| {
+                    let memory = ws.sidebar_memory.as_ref().unwrap().0.read(cx);
+                    let git = ws.focused_remote_git(cx);
+                    (
+                        there,
+                        memory.folder().clone(),
+                        memory.unavailable().map(str::to_string),
+                        git,
+                    )
+                })
+            })
+        };
+
+        let (there, folder, reason, git) = docked(true, &mut cx);
+        assert_eq!(there.path(), std::path::Path::new("/srv/box"));
+        assert!(there.is_remote());
+        assert_eq!(folder, there, "Memory reads the shell's machine");
+        assert_eq!(reason, None);
+        assert_eq!(git, Some(Ok(there)), "Git runs in the shell's folder there");
+
+        let (there, folder, reason, _) = docked(false, &mut cx);
+        assert!(
+            folder.is_remote(),
+            "never this computer's Engram: {folder:?}"
+        );
+        assert_ne!(folder, there);
+        assert!(reason.is_some_and(|reason| reason.contains("studio")));
+    }
+
     /// In a tab with panes of this computer and of other machines, the
     /// focused pane decides where a new terminal opens: with a terminal of
     /// this computer focused, here; with another machine's terminal
@@ -3670,6 +3757,281 @@ mod tests {
 
         cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.activate(0, window, cx)));
         assert_eq!(docked(&mut cx), (Folder::here(&root), None));
+    }
+
+    /// A workspace whose tab 0 holds two agents here side by side and tab 1
+    /// one, the docked Memory shown (without asking Engram), and the
+    /// machine list loaded with no machine in it.
+    fn picker_workspace(
+        cx: &mut TestAppContext,
+        scratch: &Scratch,
+    ) -> (
+        gpui_kit::Entity<super::super::super::Workspace>,
+        gpui_kit::VisualTestContext,
+        std::path::PathBuf,
+    ) {
+        use crate::shared::pane::SplitAxis;
+        let root = scratch.0.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let agent = || {
+            PaneTree::Leaf(SavedPane {
+                kind: PaneKind::Agent,
+                cwd: root.clone(),
+                path: None,
+                session: None,
+                title: Some("here".into()),
+                served: None,
+            })
+        };
+        let mut space = Space::new("app".into(), root.clone());
+        for (id, layout) in [
+            (
+                1,
+                PaneTree::Split {
+                    axis: SplitAxis::Horizontal,
+                    ratio: 0.5,
+                    first: Box::new(agent()),
+                    second: Box::new(agent()),
+                },
+            ),
+            (2, agent()),
+        ] {
+            space.tabs.push(Tab {
+                id,
+                pinned: false,
+                state: TabState::Unbuilt(SavedTab {
+                    layout,
+                    pinned: false,
+                    focused: 0,
+                    stamps: Default::default(),
+                }),
+            });
+        }
+        cx.update(|cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ))
+        });
+        let (workspace, mut cx) = drawn_workspace(cx, space, 1280., 1.);
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        cx.update(|window, cx| {
+            remote::load(Some(store), Some(dir), false, cx);
+            workspace.update(cx, |ws, cx| {
+                ws.activate(0, window, cx);
+                ws.ensure_sidebar_memory(window, cx);
+                let memory = ws.sidebar_memory.as_ref().unwrap().0.clone();
+                memory.update(cx, |memory, _| memory.without_engram());
+                ws.select_right_tool(crate::features::workspaces::LayoutTool::Engram, window, cx);
+            });
+        });
+        (workspace, cx, root)
+    }
+
+    /// `saved`, served over a connection nothing answers, with `sessions`
+    /// listed (id and folder) and its `hello` offering Engram when `engram`.
+    fn served(
+        saved: &SavedMachine,
+        engram: bool,
+        sessions: &[(&str, &str)],
+        cx: &mut gpui_kit::VisualTestContext,
+    ) {
+        let hello =
+            serde_json::json!({"type": "hello", "version": 1, "exec": true, "engram": engram});
+        let sessions = sessions
+            .iter()
+            .map(|(id, cwd)| listed(id, std::path::Path::new(cwd)))
+            .collect();
+        cx.update(|_, cx| remote::serve_machine(saved.clone(), recorded().0, &hello, sessions, cx));
+    }
+
+    /// The docked Memory's folder (its machine's key and path) after a draw,
+    /// whether it lists every project, and its machine picker's choices.
+    #[allow(clippy::type_complexity)]
+    fn docked_memory(
+        workspace: &gpui_kit::Entity<super::super::super::Workspace>,
+        cx: &mut gpui_kit::VisualTestContext,
+    ) -> (
+        (Option<String>, std::path::PathBuf),
+        bool,
+        Vec<(Option<String>, String, bool)>,
+    ) {
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = workspace.read(cx);
+            let memory = ws.sidebar_memory.as_ref().unwrap().0.read(cx);
+            let folder = memory.folder();
+            (
+                (
+                    folder.machine().map(|r| r.fingerprint().to_string()),
+                    folder.path().to_path_buf(),
+                ),
+                memory.shows_all_projects(),
+                memory.machine_choices(cx),
+            )
+        })
+    }
+
+    /// Choose `machine` (its key; `None`: this computer) in the docked
+    /// Memory's machine picker, as its menu does.
+    fn pick(
+        workspace: &gpui_kit::Entity<super::super::super::Workspace>,
+        machine: Option<&str>,
+        cx: &mut gpui_kit::VisualTestContext,
+    ) {
+        cx.update(|_, cx| {
+            let memory = workspace
+                .read(cx)
+                .sidebar_memory
+                .as_ref()
+                .unwrap()
+                .0
+                .clone();
+            let picked = crate::features::memory::PickMachine(machine.map(str::to_string));
+            memory.update(cx, |_, cx| cx.emit(picked));
+        });
+    }
+
+    /// The docked Memory's machine picker shows only while another machine
+    /// in the list reads its Engram, and offers this computer, marked while
+    /// it is read, then those machines only.
+    #[gpui_kit::test]
+    fn the_memory_machine_picker_offers_this_computer_and_engram_machines(cx: &mut TestAppContext) {
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-memory-picker-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let (workspace, mut cx, _) = picker_workspace(cx, &scratch);
+        let shown =
+            |cx: &mut gpui_kit::VisualTestContext| cx.debug_bounds("memory-machines").is_some();
+        let (_, _, choices) = docked_memory(&workspace, &mut cx);
+        assert!(choices.is_empty() && !shown(&mut cx), "{choices:?}");
+
+        let old = SavedMachine::over_ssh(&SshAddress::parse("me@old").unwrap());
+        served(&old, false, &[("s", "/home/me/old")], &mut cx);
+        let (_, _, choices) = docked_memory(&workspace, &mut cx);
+        assert!(choices.is_empty() && !shown(&mut cx), "{choices:?}");
+
+        let far = SavedMachine::over_ssh(&SshAddress::parse("me@far").unwrap());
+        let near = SavedMachine::over_ssh(&SshAddress::parse("me@near").unwrap());
+        served(&far, true, &[("s", "/home/me/app")], &mut cx);
+        served(&near, true, &[], &mut cx);
+        let (_, _, choices) = docked_memory(&workspace, &mut cx);
+        assert_eq!(
+            choices,
+            [
+                (None, "This computer".to_string(), true),
+                (Some(far.fingerprint.clone()), far.name.clone(), false),
+                (Some(near.fingerprint.clone()), near.name.clone(), false),
+            ]
+        );
+        assert!(shown(&mut cx));
+
+        pick(&workspace, Some(&far.fingerprint), &mut cx);
+        let (_, _, choices) = docked_memory(&workspace, &mut cx);
+        let current: Vec<_> = choices.iter().map(|(_, _, current)| *current).collect();
+        assert_eq!(current, [false, true, false]);
+    }
+
+    /// A machine picked in the docked Memory holds while the focus moves
+    /// within the tab, and goes once another tab is shown, the focus rule
+    /// then applying again. A picked machine reads the shown tab's session
+    /// folder when the tab follows one of its sessions, else the first
+    /// folder it listed, else every project there; this computer reads the
+    /// root here.
+    #[gpui_kit::test]
+    fn a_picked_machine_holds_until_the_tab_changes(cx: &mut TestAppContext) {
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-memory-pick-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let (workspace, mut cx, root) = picker_workspace(cx, &scratch);
+        let far = SavedMachine::over_ssh(&SshAddress::parse("me@far").unwrap());
+        let bare = SavedMachine::over_ssh(&SshAddress::parse("me@bare").unwrap());
+        served(
+            &far,
+            true,
+            &[("first", "/home/me/first"), ("s", "/home/me/app")],
+            &mut cx,
+        );
+        served(&bare, true, &[], &mut cx);
+        let here = (None, root.clone());
+        let on = |saved: &SavedMachine, path: &str| {
+            (
+                Some(saved.fingerprint.clone()),
+                std::path::PathBuf::from(path),
+            )
+        };
+        assert_eq!(docked_memory(&workspace, &mut cx).0, here);
+
+        pick(&workspace, Some(&far.fingerprint), &mut cx);
+        assert_eq!(
+            docked_memory(&workspace, &mut cx).0,
+            on(&far, "/home/me/first")
+        );
+
+        // The other agent of the same tab: the pick holds.
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                let focused = ws.tab().unwrap().focused().unwrap();
+                let other = ws
+                    .tab()
+                    .unwrap()
+                    .leaves()
+                    .into_iter()
+                    .find(|id| *id != focused);
+                ws.focus_pane(other.unwrap(), window, cx);
+            })
+        });
+        assert_eq!(
+            docked_memory(&workspace, &mut cx).0,
+            on(&far, "/home/me/first")
+        );
+
+        // Another tab: the focus rule again, and back on the first tab too.
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.activate(1, window, cx)));
+        assert_eq!(docked_memory(&workspace, &mut cx).0, here);
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.activate(0, window, cx)));
+        assert_eq!(docked_memory(&workspace, &mut cx).0, here);
+
+        // A machine with no folder listed: every project there, until this
+        // computer is picked again.
+        pick(&workspace, Some(&bare.fingerprint), &mut cx);
+        let (folder, all, _) = docked_memory(&workspace, &mut cx);
+        assert_eq!(folder, on(&bare, "~"));
+        assert!(all, "All projects for a machine with no folder");
+        pick(&workspace, None, &mut cx);
+        let (folder, all, _) = docked_memory(&workspace, &mut cx);
+        assert_eq!((folder, all), (here.clone(), false));
+
+        // A tab following one of far's sessions: picking far reads that
+        // session's folder, not the first listed; this computer, here.
+        let at = SessionRef {
+            machine: far.fingerprint.clone(),
+            machine_name: far.name.clone(),
+            session: "s".into(),
+            title: "s".into(),
+        };
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.on_open_remote_session(&remote::OpenSession(at), window, cx)
+            })
+        });
+        assert_eq!(
+            docked_memory(&workspace, &mut cx).0,
+            on(&far, "/home/me/app")
+        );
+        pick(&workspace, None, &mut cx);
+        assert_eq!(docked_memory(&workspace, &mut cx).0, here);
+        pick(&workspace, Some(&far.fingerprint), &mut cx);
+        assert_eq!(
+            docked_memory(&workspace, &mut cx).0,
+            on(&far, "/home/me/app")
+        );
     }
 
     /// What the sidebar's Git and the docked screens read: whether Files say

@@ -510,6 +510,14 @@ impl TerminalView {
         self.relay.as_ref().map(|relay| relay.machine.as_str())
     }
 
+    /// The machine (its key) and the relay's id of the shell this pane
+    /// shows from another machine; `None` for a shell of this computer.
+    pub(crate) fn relay_terminal(&self) -> Option<(&str, &str)> {
+        self.relay
+            .as_ref()
+            .map(|relay| (relay.machine.as_str(), relay.id.as_str()))
+    }
+
     /// Shell identity survives EOF so its pane and inventory still list once.
     pub(crate) fn follows_terminal(&self, machine: &str, id: &str) -> bool {
         !self.exited

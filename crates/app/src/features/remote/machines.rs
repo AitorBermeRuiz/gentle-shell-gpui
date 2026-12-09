@@ -116,6 +116,10 @@ pub struct Machine {
     /// the machine's owner: its tabs' Files show them there, read-only
     /// ([`files_folder`]).
     files: bool,
+    /// Its server said in its `hello` that it signs in to providers there
+    /// for the machine's owner, with its own helper and `auth.json`: its
+    /// tabs' Sign in acts there ([`login_target`]).
+    login: bool,
     /// Runs programs there through its connection, off the UI thread.
     runner: Runner,
     /// When its connection was lost (Unix ms), while it is; `None` while
@@ -386,6 +390,7 @@ impl Machine {
             exec: false,
             engram: false,
             files: false,
+            login: false,
             runner,
             last_seen: None,
             listed: false,
@@ -447,6 +452,36 @@ pub(crate) fn terminal_target(fingerprint: &str, cx: &App) -> Option<(Saved, Opt
         .iter()
         .find(|machine| machine.saved.fingerprint == fingerprint && machine.supports_terminals())
         .map(|machine| (machine.saved.clone(), machines.identity.clone()))
+}
+
+/// Where a tab following a session of the machine whose key is
+/// `fingerprint` signs in: that machine, and this computer's key for a
+/// paired one, when its server signs in there; else why not, by its name
+/// (`name` once it isn't listed): it isn't connected, or its server is
+/// from before signing in there.
+pub(crate) fn login_target(
+    fingerprint: &str,
+    name: &str,
+    cx: &App,
+) -> Result<(Saved, Option<Identity>), String> {
+    let remote = cx.try_global::<Remote>();
+    let machine = remote.and_then(|remote| {
+        remote
+            .machines
+            .list
+            .iter()
+            .find(|machine| machine.saved.fingerprint == fingerprint)
+    });
+    let why = match machine {
+        Some(machine) if machine.state == State::Connected && machine.login => {
+            let identity = remote.and_then(|remote| remote.machines.identity.clone());
+            return Ok((machine.saved.clone(), identity));
+        }
+        Some(machine) if machine.state == State::Connected => "providers.machine.unoffered",
+        _ => "providers.machine.offline",
+    };
+    let name = machine.map_or(name, |machine| machine.saved.name.as_str());
+    Err(language::text(cx, why).replace("{}", name))
 }
 
 /// The machine whose key is `fingerprint`, when its server opens
@@ -650,6 +685,7 @@ fn attached(
     machine.exec = plain::runs_exec(hello);
     machine.engram = plain::runs_engram(hello);
     machine.files = plain::runs_files(hello);
+    machine.login = plain::runs_login(hello);
     machine
         .runner
         .connect(Some((connection.clone(), execs.clone())));
@@ -1294,6 +1330,7 @@ fn unreached(saved: Saved, state: State) -> Machine {
         exec: false,
         engram: false,
         files: false,
+        login: false,
         runner,
         last_seen: None,
         listed: false,
@@ -1332,6 +1369,46 @@ pub fn files_folder(at: &SessionRef, cx: &App) -> Option<crate::features::backen
     listed_folder(at, |machine| machine.files, cx)
 }
 
+/// A machine in the list, other than this computer, whose server reads its
+/// Engram: one Memory's machine picker offers.
+pub struct EngramMachine {
+    pub fingerprint: String,
+    pub name: String,
+    pub runner: Runner,
+    /// A folder there to read its Engram for: the first of its sessions'
+    /// folders as it listed them, else the first of its shells'; `None`
+    /// when it listed neither.
+    pub folder: Option<crate::features::backend::Folder>,
+}
+
+/// The machines in the list, other than this computer, whose server reads
+/// its Engram, in the list's order.
+pub fn engram_machines(cx: &App) -> Vec<EngramMachine> {
+    let Some(remote) = cx.try_global::<Remote>() else {
+        return Vec::new();
+    };
+    remote
+        .machines
+        .list
+        .iter()
+        .filter(|machine| machine.engram && !machine.saved.is_this_machine())
+        .map(|machine| {
+            let sessions = machine.sessions.iter().filter_map(|s| s.cwd.as_deref());
+            let terminals = machine.terminals.iter().flatten().map(|t| t.cwd.as_str());
+            let folder = sessions
+                .chain(terminals)
+                .find(|cwd| !cwd.is_empty())
+                .map(|cwd| crate::features::backend::Folder::on(machine.runner.clone(), cwd));
+            EngramMachine {
+                fingerprint: machine.saved.fingerprint.clone(),
+                name: machine.saved.name.clone(),
+                runner: machine.runner.clone(),
+                folder,
+            }
+        })
+        .collect()
+}
+
 /// Whether the machine `runner` reaches is still in the list, that same
 /// machine (not one removed and added again), and its server reads its
 /// files: `None` once it was removed, so nothing keeps asking a runner no
@@ -1344,6 +1421,35 @@ pub fn offers_files(runner: &Runner, cx: &App) -> Option<bool> {
 /// [`offers_files`] says it, and its server reads its Engram.
 pub fn offers_engram(runner: &Runner, cx: &App) -> Option<bool> {
     offers(runner, |machine| machine.engram, cx)
+}
+
+/// Whether the machine `runner` reaches is still in the list, as
+/// [`offers_files`] says it, and its server runs programs (git) for this app.
+pub fn offers_exec(runner: &Runner, cx: &App) -> Option<bool> {
+    offers(runner, |machine| machine.exec, cx)
+}
+
+/// The folder the shell `id` of the machine whose key is `fingerprint` runs
+/// in there, as that machine last listed its shells, while it is in the
+/// list; `None` otherwise (removed, or the shell not listed yet).
+pub fn terminal_folder(
+    fingerprint: &str,
+    id: &str,
+    cx: &App,
+) -> Option<crate::features::backend::Folder> {
+    let machine = cx
+        .try_global::<Remote>()?
+        .machines
+        .list
+        .iter()
+        .find(|machine| machine.saved.fingerprint == fingerprint)?;
+    let cwd = &machine
+        .terminals
+        .as_ref()?
+        .iter()
+        .find(|terminal| terminal.terminal == id)?
+        .cwd;
+    (!cwd.is_empty()).then(|| crate::features::backend::Folder::on(machine.runner.clone(), cwd))
 }
 
 /// What `can` says of the machine `runner` reaches while it is still in
@@ -1364,6 +1470,12 @@ pub(crate) fn run_over(fingerprint: &str, connection: Connection, cx: &mut App) 
     if let Some(machine) = machine(fingerprint, cx) {
         machine.runner.answer_over(connection);
     }
+}
+
+/// `at`'s folder on its machine, as that machine listed it; `None` when it
+/// didn't. Its past conversations (`/resume`) are that folder's there.
+pub fn session_cwd(at: &SessionRef, cx: &App) -> Option<std::path::PathBuf> {
+    listed_folder(at, |_| true, cx).map(|folder| folder.path().to_path_buf())
 }
 
 /// `at`'s folder on its machine, when the machine `can` and listed it.
@@ -1447,6 +1559,7 @@ pub(crate) fn serve_machine(
     machine.exec = plain::runs_exec(hello);
     machine.engram = plain::runs_engram(hello);
     machine.files = plain::runs_files(hello);
+    machine.login = plain::runs_login(hello);
     machine.list(sessions);
     cx.global_mut::<Remote>().machines.list.push(machine);
 }

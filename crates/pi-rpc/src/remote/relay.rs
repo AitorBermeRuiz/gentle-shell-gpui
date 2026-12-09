@@ -74,10 +74,10 @@
 //! - To a server whose `hello` says `"engram": true`
 //!   ([`super::plain::runs_engram`]), from the same clients `exec` is for,
 //!   refused alike: `{"type":"engram","id":"…","read":{"kind":"recent","project":"shop","limit":61}}`
-//!   reads the machine's own Engram ([`EngramRead`]: one of the four reads
+//!   reads the machine's own Engram ([`EngramRead`]: one of the five reads
 //!   the app's Memory makes, `project` (with `cwd`), `recent`, `search`
-//!   (with `q`) or `observation` (with `id`); `project` absent reads every
-//!   project). Nothing else: no writes, no other path. The server asks its
+//!   (with `q`), `observation` (with `id`) or `projects` (the list of
+//!   projects); `project` absent reads every project). Nothing else: no writes, no other path. The server asks its
 //!   Engram over HTTP (`ENGRAM_URL`, else loopback on `ENGRAM_PORT` or
 //!   7437, with `ENGRAM_HTTP_TOKEN`) and answers `engram_result`, or
 //!   `error` when it couldn't ask.
@@ -95,6 +95,20 @@
 //!   path that can't be read (a folder that can't be listed, a FIFO, a
 //!   device or a socket, which a read is never opened on) is answered
 //!   `error`.
+//! - To a server whose `hello` says `"login": true`
+//!   ([`super::plain::runs_login`]), from the same clients `exec` is for,
+//!   refused alike: sign in to model providers on that machine, as the
+//!   app's Sign in does here, on the machine's own `auth.json`.
+//!   `{"type":"login_open","id":"…"}` starts the machine's own sign-in
+//!   helper (`login-helper.mjs`, [`crate::LoginHelper`]), answered
+//!   `login_opened`; `{"type":"login_input","id":"…","request":{"type":"list"}}`
+//!   gives it one request ([`crate::LoginRequest`]: `list`, `login` with
+//!   `provider` and `authType`, `logout` with `provider`, `response` with
+//!   the prompt's `id` and `value`, `cancel_prompt` with `id`, `cancel`);
+//!   `{"type":"login_close","id":"…"}` stops it. At most
+//!   [`LOGIN_HELPERS_LIMIT`] per client, one per `id`; one that hears
+//!   nothing from its client for [`LOGIN_IDLE_MS`] is stopped, and so is
+//!   every one of a client whose connection closes.
 //! - To a server, from a client on its own machine only, its pairing host
 //!   (paired devices, a phone's way in): `{"type":"host"}` asks how it
 //!   stands and `{"type":"host","enabled":true,"address":"0.0.0.0","port":47470}`
@@ -178,6 +192,13 @@
 //!   the file's size, when it was last written (Unix ms, `null` when the
 //!   system doesn't say) and its first bytes, base64; `truncated` when
 //!   they aren't all of it ([`FsFile`]).
+//! - `{"type":"login_opened","id":"…"}`: the sign-in helper `id` runs;
+//!   `{"type":"login_message","id":"…","message":{…}}` is one of its
+//!   messages as it wrote it ([`crate::LoginMessage`]: `ready`,
+//!   `providers`, `prompt`, `prompt_dismissed`, `event`, `done`, `error`;
+//!   a line longer than [`LOGIN_LINE_LIMIT`] isn't relayed);
+//!   `{"type":"login_closed","id":"…"}` once it ended (closed, idle, or
+//!   it exited). Read with [`parse_login_reply`].
 //! - `{"type":"error","message":"…"}`, with the `session` and `id` of the
 //!   message it refuses when it has them; nothing changed.
 //! - `{"type":"machines","host":true,"hostMoved":null,"machines":[…]}`:
@@ -228,6 +249,23 @@ const EXEC_ARGS_LIMIT: usize = 4096;
 
 /// The most variables an `exec` adds.
 const EXEC_ENV_LIMIT: usize = 256;
+
+/// The most sign-in helpers (`login_open`) one client may have open on a
+/// server at once.
+pub const LOGIN_HELPERS_LIMIT: usize = 2;
+
+/// How long a sign-in helper runs with nothing from its client
+/// (`login_input`) before the server stops it: long enough to finish a
+/// sign-in in the browser.
+pub const LOGIN_IDLE_MS: u64 = 30 * 60 * 1000;
+
+/// The longest line of a sign-in helper's output a server relays
+/// (`login_message`); a longer one is skipped.
+pub const LOGIN_LINE_LIMIT: usize = 1024 * 1024;
+
+/// The longest answer (`response`'s `value`: a key, a code, a URL) a client
+/// may give a sign-in helper.
+pub const LOGIN_VALUE_LIMIT: usize = 64 * 1024;
 
 /// How long a server waits for its Engram to answer an `engram` read.
 pub const ENGRAM_TIMEOUT_MS: u64 = 8_000;
@@ -499,6 +537,132 @@ pub enum DeviceMessage {
         path: String,
         limit: u64,
     },
+    /// Start the server's machine's sign-in helper, as `id`.
+    LoginOpen {
+        id: String,
+    },
+    /// Give sign-in helper `id` one request.
+    LoginInput {
+        id: String,
+        request: crate::LoginRequest,
+    },
+    /// Stop sign-in helper `id`.
+    LoginClose {
+        id: String,
+    },
+}
+
+/// `login_open`, to a server: start its sign-in helper as `id`.
+pub fn login_open(id: &str) -> Value {
+    json!({"type": "login_open", "id": id})
+}
+
+/// `login_input`, to a server: give its sign-in helper `id` `request`.
+pub fn login_input(id: &str, request: &crate::LoginRequest) -> Value {
+    json!({"type": "login_input", "id": id, "request": request.to_json()})
+}
+
+/// `login_close`, to a server: stop its sign-in helper `id`.
+pub fn login_close(id: &str) -> Value {
+    json!({"type": "login_close", "id": id})
+}
+
+/// `login_opened`: sign-in helper `id` runs.
+pub fn login_opened(id: &str) -> Value {
+    json!({"type": "login_opened", "id": id})
+}
+
+/// `login_message`: sign-in helper `id` wrote `message`.
+pub fn login_message(id: &str, message: &Value) -> Value {
+    json!({"type": "login_message", "id": id, "message": message})
+}
+
+/// `login_closed`: sign-in helper `id` ended.
+pub fn login_closed(id: &str) -> Value {
+    json!({"type": "login_closed", "id": id})
+}
+
+/// What a server said of a sign-in helper ([`parse_login_reply`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoginReply {
+    /// It runs (`login_opened`).
+    Opened,
+    /// One of its messages (`login_message`).
+    Message(crate::LoginMessage),
+    /// It ended (`login_closed`).
+    Closed,
+    /// Why it didn't start, or a request to it was refused (`error`).
+    Refused(String),
+}
+
+/// What `message` says of sign-in helper `id`; `None` when it is about
+/// something else, or a `login_message` that isn't one of the helper's.
+pub fn parse_login_reply(message: &Value, id: &str) -> Option<LoginReply> {
+    if message["id"].as_str() != Some(id) {
+        return None;
+    }
+    Some(match message["type"].as_str()? {
+        "login_opened" => LoginReply::Opened,
+        "login_message" => LoginReply::Message(crate::login::parse_message(&message["message"])?),
+        "login_closed" => LoginReply::Closed,
+        "error" => LoginReply::Refused(refusal(message)),
+        _ => return None,
+    })
+}
+
+/// `request`, a request to a sign-in helper ([`crate::LoginRequest`]),
+/// checked: one of its six types with the fields it needs, a `provider` of
+/// 1 to [`ID_LIMIT`] bytes without NUL, an answer of at most
+/// [`LOGIN_VALUE_LIMIT`] bytes. Why not, never repeating what it carries.
+fn login_request(request: &Value) -> Result<crate::LoginRequest, String> {
+    use crate::LoginRequest;
+    let provider = || match request["provider"].as_str() {
+        Some(provider)
+            if !provider.is_empty() && provider.len() <= ID_LIMIT && !provider.contains('\0') =>
+        {
+            Ok(provider.to_string())
+        }
+        _ => Err(format!(
+            "a sign-in's provider must be text of 1 to {ID_LIMIT} bytes without NUL characters"
+        )),
+    };
+    let prompt = || {
+        request["id"]
+            .as_u64()
+            .ok_or_else(|| "a prompt's id must be a whole number".to_string())
+    };
+    Ok(match request["type"].as_str() {
+        Some("list") => LoginRequest::List,
+        Some("login") => LoginRequest::Login {
+            provider: provider()?,
+            oauth: match request["authType"].as_str() {
+                Some("oauth") => true,
+                Some("api_key") => false,
+                _ => return Err("authType must be \"oauth\" or \"api_key\"".into()),
+            },
+        },
+        Some("logout") => LoginRequest::Logout {
+            provider: provider()?,
+        },
+        Some("response") => LoginRequest::Answer {
+            id: prompt()?,
+            value: match request["value"].as_str() {
+                Some(value) if value.len() <= LOGIN_VALUE_LIMIT => value.to_string(),
+                _ => {
+                    return Err(format!(
+                        "an answer must be text of at most {LOGIN_VALUE_LIMIT} bytes"
+                    ));
+                }
+            },
+        },
+        Some("cancel_prompt") => LoginRequest::CancelPrompt { id: prompt()? },
+        Some("cancel") => LoginRequest::Cancel,
+        _ => {
+            return Err(
+                "request must be list, login, logout, response, cancel_prompt or cancel".into(),
+            );
+        }
+    })
 }
 
 /// One entry of an `fs_list_result`, as the app's tree draws it
@@ -659,6 +823,8 @@ pub enum EngramRead {
     },
     /// One observation.
     Observation { id: i64 },
+    /// Every project, with its memory count.
+    Projects,
 }
 
 impl EngramRead {
@@ -683,6 +849,7 @@ impl EngramRead {
                 scope(project)
             ),
             Self::Observation { id } => format!("/observations/{id}"),
+            Self::Projects => "/projects".into(),
         }
     }
 
@@ -695,6 +862,7 @@ impl EngramRead {
                 json!({"kind": "search", "q": query, "limit": limit})
             }
             Self::Observation { id } => json!({"kind": "observation", "id": id}),
+            Self::Projects => json!({"kind": "projects"}),
         };
         if let Self::Recent {
             project: Some(project),
@@ -710,7 +878,7 @@ impl EngramRead {
         read
     }
 
-    /// `read`, checked: why not, when it isn't one of the four.
+    /// `read`, checked: why not, when it isn't one of the five.
     fn parse(read: &Value) -> Result<Self, String> {
         let text = |field: &str, limit: usize| match read[field].as_str() {
             Some(text) if !text.is_empty() && text.len() <= limit && !text.contains('\0') => {
@@ -754,8 +922,9 @@ impl EngramRead {
                     .filter(|id| *id > 0)
                     .ok_or("id must be a whole number above 0")?,
             }),
+            Some("projects") => Ok(Self::Projects),
             _ => Err(
-                "read must be one of project, recent, search or observation, as an object with its kind"
+                "read must be one of project, recent, search, observation or projects, as an object with its kind"
                     .into(),
             ),
         }
@@ -1386,6 +1555,16 @@ impl DeviceMessage {
                     .ok_or(format!(
                         "limit must be a whole number of bytes from 0 to {FS_READ_LIMIT}"
                     ))?,
+            },
+            "login_open" => Self::LoginOpen {
+                id: id(message, "id")?,
+            },
+            "login_input" => Self::LoginInput {
+                id: id(message, "id")?,
+                request: login_request(&message["request"])?,
+            },
+            "login_close" => Self::LoginClose {
+                id: id(message, "id")?,
             },
             other => return Err(format!("unknown message type {other:?}")),
         })
@@ -2570,6 +2749,148 @@ mod tests {
         }
     }
 
+    /// The sign-in messages read back as sent, each request to the helper
+    /// as the helper reads it; anything else is refused, without repeating
+    /// what it carried.
+    #[test]
+    fn login_messages_round_trip_and_refuse_what_the_helper_does_not_read() {
+        use crate::LoginRequest;
+        assert!(matches!(
+            DeviceMessage::parse(&login_open("s1")),
+            Ok(DeviceMessage::LoginOpen { id }) if id == "s1"
+        ));
+        assert!(matches!(
+            DeviceMessage::parse(&login_close("s1")),
+            Ok(DeviceMessage::LoginClose { id }) if id == "s1"
+        ));
+        let requests = [
+            LoginRequest::List,
+            LoginRequest::Login {
+                provider: "openai".into(),
+                oauth: true,
+            },
+            LoginRequest::Login {
+                provider: "anthropic".into(),
+                oauth: false,
+            },
+            LoginRequest::Logout {
+                provider: "openai".into(),
+            },
+            LoginRequest::Answer {
+                id: 3,
+                value: "x".repeat(LOGIN_VALUE_LIMIT),
+            },
+            LoginRequest::CancelPrompt { id: 3 },
+            LoginRequest::Cancel,
+        ];
+        for request in requests {
+            assert!(matches!(
+                DeviceMessage::parse(&login_input("s1", &request)),
+                Ok(DeviceMessage::LoginInput { id, request: read }) if id == "s1" && read == request
+            ));
+        }
+        // As the helper reads them (`login-helper.mjs`).
+        let login = LoginRequest::Login {
+            provider: "openai".into(),
+            oauth: false,
+        };
+        assert_eq!(
+            login.to_json(),
+            json!({"type": "login", "provider": "openai", "authType": "api_key"})
+        );
+        let answer = LoginRequest::Answer {
+            id: 7,
+            value: "sk-secret".into(),
+        };
+        assert_eq!(
+            answer.to_json(),
+            json!({"type": "response", "id": 7, "value": "sk-secret"})
+        );
+        assert!(!format!("{answer:?}").contains("sk-secret"), "{answer:?}");
+
+        let refused = |request: Value| {
+            DeviceMessage::parse(&json!({"type": "login_input", "id": "s1", "request": request}))
+                .unwrap_err()
+        };
+        let secret = "s".repeat(LOGIN_VALUE_LIMIT + 1);
+        for (request, why) in [
+            (
+                json!({"type": "response", "id": 1, "value": secret}),
+                "an answer must be text of at most 65536 bytes",
+            ),
+            (
+                json!({"type": "response", "id": "1", "value": "k"}),
+                "a prompt's id must be a whole number",
+            ),
+            (
+                json!({"type": "login", "provider": "openai"}),
+                "authType must be \"oauth\" or \"api_key\"",
+            ),
+            (
+                json!({"type": "login", "provider": "", "authType": "oauth"}),
+                "a sign-in's provider must be text of 1 to 256 bytes without NUL characters",
+            ),
+            (
+                json!({"type": "logout", "provider": "p".repeat(ID_LIMIT + 1)}),
+                "a sign-in's provider must be text of 1 to 256 bytes without NUL characters",
+            ),
+            (
+                json!({"type": "logout", "provider": "a\u{0}b"}),
+                "a sign-in's provider must be text of 1 to 256 bytes without NUL characters",
+            ),
+            (
+                json!({"type": "eval", "code": "x"}),
+                "request must be list, login, logout, response, cancel_prompt or cancel",
+            ),
+            (
+                json!("list"),
+                "request must be list, login, logout, response, cancel_prompt or cancel",
+            ),
+        ] {
+            assert_eq!(refused(request), why);
+        }
+        assert!(DeviceMessage::parse(&json!({"type": "login_open"})).is_err());
+        assert!(
+            DeviceMessage::parse(&json!({"type": "login_open", "id": "i".repeat(ID_LIMIT + 1)}))
+                .is_err()
+        );
+    }
+
+    /// A server's answers about a sign-in helper read as what they say,
+    /// only for that helper; a message the helper doesn't write is none.
+    #[test]
+    fn login_replies_are_read_for_their_helper_only() {
+        use crate::LoginMessage;
+        assert_eq!(
+            parse_login_reply(&login_opened("s1"), "s1"),
+            Some(LoginReply::Opened)
+        );
+        assert_eq!(parse_login_reply(&login_opened("s1"), "s2"), None);
+        assert_eq!(
+            parse_login_reply(&login_message("s1", &json!({"type": "done"})), "s1"),
+            Some(LoginReply::Message(LoginMessage::Done))
+        );
+        assert_eq!(
+            parse_login_reply(
+                &login_message("s1", &json!({"type": "prompt_dismissed", "id": 2})),
+                "s1"
+            ),
+            Some(LoginReply::Message(LoginMessage::PromptDismissed(2)))
+        );
+        assert_eq!(
+            parse_login_reply(&login_message("s1", &json!({"type": "other"})), "s1"),
+            None
+        );
+        assert_eq!(
+            parse_login_reply(&login_closed("s1"), "s1"),
+            Some(LoginReply::Closed)
+        );
+        assert_eq!(
+            parse_login_reply(&json!({"type": "error", "id": "s1", "message": "no"}), "s1"),
+            Some(LoginReply::Refused("no".into()))
+        );
+    }
+
     #[test]
     fn terminal_requests_accept_the_v1_wire_fields() {
         assert!(matches!(
@@ -3193,6 +3514,7 @@ mod tests {
                 limit: 40,
             },
             EngramRead::Observation { id: 7 },
+            EngramRead::Projects,
         ] {
             assert!(matches!(
                 DeviceMessage::parse(&engram("m1", &read)),
@@ -3213,6 +3535,8 @@ mod tests {
             EngramRead::Project { cwd }.path(),
             "/project/current?cwd=%2FUsers%2Fa%20b%2Fc%26d"
         );
+        assert_eq!(EngramRead::Projects.path(), "/projects");
+        assert_eq!(EngramRead::Projects.to_json(), json!({"kind": "projects"}));
     }
 
     /// The two file reads go as sent and come back the same; a path that

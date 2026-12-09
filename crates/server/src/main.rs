@@ -35,6 +35,7 @@ mod files;
 mod host;
 mod hub;
 mod local;
+mod login;
 mod notify;
 mod pairing;
 mod paths;
