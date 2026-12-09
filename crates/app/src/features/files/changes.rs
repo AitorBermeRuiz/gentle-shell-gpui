@@ -187,6 +187,7 @@ pub struct ChangesView {
 }
 
 impl EventEmitter<ChangesEvent> for ChangesView {}
+impl EventEmitter<super::GitRan> for ChangesView {}
 
 impl Focusable for ChangesView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -888,6 +889,7 @@ impl ChangesView {
         let push_failed = language::text(cx, "files.changes.push_failed");
         self.error = None;
         cx.notify();
+        let ran = toplevel.clone();
         self._commit = cx.spawn_in(window, async move |this, cx| {
             let (committed, result, tree) = cx
                 .background_executor()
@@ -917,9 +919,20 @@ impl ChangesView {
                         .update(cx, |state, cx| state.set_value("", window, cx));
                 }
                 this.apply(tree, cx);
+                // Even when the change count stays (an amend): HEAD may have moved.
+                cx.emit(super::GitRan(ran));
                 cx.notify();
             });
         });
+    }
+
+    /// Commit what is staged with `summary`, as the commit button does.
+    #[cfg(test)]
+    pub(crate) fn commit_as(&mut self, summary: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let summary = summary.to_string();
+        self.summary
+            .update(cx, |state, cx| state.set_value(summary, window, cx));
+        self.commit(false, window, cx);
     }
 
     fn generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
