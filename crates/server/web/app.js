@@ -2203,6 +2203,7 @@ const botTexts = (() => {
 // Deliberately page-memory only: private text never goes in browser storage.
 const pendingBots = new Map();
 const replyDrafts = new Map();
+const newSubmissionId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
 const queuedFor = (item, bot) => item?.botId === bot && item.state === 'queued' &&
   typeof item.id === 'string' && typeof item.submissionId === 'string' && typeof item.text === 'string';
 
@@ -2283,7 +2284,7 @@ function botReplyPanel(root, target, t, field) {
       return;
     }
     const previous = draft.replyId;
-    const replyId = previous ?? crypto.randomUUID();
+    const replyId = previous ?? newSubmissionId();
     draft.replyId = replyId;
     draft.sending = true;
     replyDrafts.set(scope, draft);
@@ -2492,7 +2493,8 @@ export function botsScreen(root, texts) {
       return;
     }
     const attempt = previous ?? {
-      machine: currentMachine, botId: currentBot, submissionId: crypto.randomUUID(), text: draft,
+      machine: currentMachine, botId: currentBot, text: draft,
+      submissionId: newSubmissionId(),
     };
     attempt.sending = true;
     pendingBots.set(target, attempt);

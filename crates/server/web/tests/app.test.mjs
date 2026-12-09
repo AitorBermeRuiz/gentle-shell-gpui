@@ -350,6 +350,9 @@ test('private bots and history follow the selected machine, ignoring a late hist
 });
 
 test('bot intake shows a refusal or unconfirmed status, reuses only the ambiguous submission, and shows server history as queued', async (t) => {
+  // A non-loopback HTTP origin has getRandomValues, but not randomUUID.
+  const httpCrypto = { getRandomValues: crypto.getRandomValues.bind(crypto) };
+  t.mock.getter(globalThis, 'crypto', () => httpCrypto);
   const sent = [];
   const records = [];
   const { root, selects: [machine, bot] } = openBots(t, async (path, request) => {
@@ -499,6 +502,9 @@ function replyFixture(path) {
 }
 
 test('a phone reply continues only the selected assignment and retries a lost confirmation without duplicating it', async (t) => {
+  // Non-loopback HTTP does not expose randomUUID.
+  const httpCrypto = { getRandomValues: crypto.getRandomValues.bind(crypto) };
+  t.mock.getter(globalThis, 'crypto', () => httpCrypto);
   const sent = [], saved = [];
   let loseAnswer;
   const first = openBots(t, async (path, request) => {
