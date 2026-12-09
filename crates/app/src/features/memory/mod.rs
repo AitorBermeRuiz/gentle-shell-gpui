@@ -146,13 +146,13 @@ impl MemoryView {
     }
 
     /// Why it shows no memories, while it doesn't.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn unavailable(&self) -> Option<&str> {
         self.unavailable.as_deref()
     }
 
     /// Drop the load it started, before it asks Engram.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn without_engram(&mut self) {
         self._load = Task::ready(());
         self.loading = false;
