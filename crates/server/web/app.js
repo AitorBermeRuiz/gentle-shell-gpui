@@ -2382,6 +2382,77 @@ function botRunPanel(root, target, t) {
   return { load: () => read(false), close() { active = false; root.replaceChildren(); } };
 }
 
+// The bot's one daily rule. Its work key stays internal: a new rule uses
+// `daily`, an edit keeps the key read so the server keeps its schedule.
+function botDailyPanel(root, target, t, field) {
+  const path = 'api/bot-daily';
+  const valid = (daily) => daily === null ||
+    (typeof daily?.workKey === 'string' && typeof daily.text === 'string' && Object.keys(daily).length === 2);
+  let active = true;
+  let busy = false;
+  let rule;
+  const input = h('textarea', { rows: 3, maxlength: 8192, oninput: draw });
+  const save = h('button', { type: 'button', class: 'btn primary small', onclick: () => send(false) }, t('daily_save'));
+  const off = h('button', { type: 'button', class: 'btn sec small', onclick: () => send(true) }, t('daily_turn_off'));
+  const note = h('div', { class: 'hint bot-work', role: 'status' });
+  root.replaceChildren(h('p', { class: 'hint' }, t('daily_hint')), note, field(t('daily_text'), input), save, off);
+
+  function draw() {
+    input.disabled = busy || rule === undefined;
+    save.disabled = busy || rule === undefined || !input.value.trim();
+    off.hidden = !rule;
+    off.disabled = busy;
+  }
+
+  function show(data) {
+    if (data?.machine !== target.machine || data.botId !== target.botId || !valid(data.daily)) throw new Error();
+    rule = data.daily;
+    input.value = rule?.text ?? '';
+    note.textContent = t(rule ? 'daily_on' : 'daily_off');
+  }
+
+  function failed(error) {
+    note.replaceChildren(h('p', {}, t(error.status === 501 ? 'daily_unavailable' : error.refused ? 'daily_refused' : 'daily_failed')),
+      ...(error.refused ? [h('p', {}, error.message)] : []));
+  }
+
+  async function load() {
+    busy = true;
+    note.textContent = t('daily_loading');
+    draw();
+    try {
+      const data = await request(`${path}?${new URLSearchParams(target)}`);
+      if (active) show(data);
+    } catch (error) {
+      if (active) failed(error);
+    }
+    busy = false;
+    if (active) draw();
+  }
+
+  async function send(turnOff) {
+    const text = input.value;
+    if (!active || busy || (!turnOff && save.disabled)) return;
+    if (!turnOff && (text.includes('\0') || new TextEncoder().encode(text).length > 8192)) {
+      note.textContent = t('text_limit');
+      return;
+    }
+    busy = true;
+    note.textContent = t('submitting');
+    draw();
+    try {
+      const data = await request(path, { ...target, daily: turnOff ? null : { workKey: rule?.workKey ?? 'daily', text } });
+      if (active) show(data);
+    } catch (error) {
+      if (active) failed(error);
+    }
+    busy = false;
+    if (active) draw();
+  }
+
+  return { load, close() { active = false; root.replaceChildren(); } };
+}
+
 export function botsScreen(root, texts) {
   const t = (name) => texts[`phone.bots.${name}`];
   const option = (value, label) => h('option', { value }, label);
@@ -2396,6 +2467,7 @@ export function botsScreen(root, texts) {
   let followedSubmission;
   let closeReply;
   let closeRun;
+  let closeDaily;
 
   const machine = h('select', { onchange: () => loadBots(machine.value) });
   const bot = h('select', { onchange: openBot });
@@ -2412,6 +2484,22 @@ export function botsScreen(root, texts) {
   } }, t('new'));
   const notice = h('p', { class: 'hint', role: 'status' });
   const form = h('form', { class: 'gform', onsubmit: send }, field(t('assignment'), text), submit, startNew, notice);
+  const dailyDetail = h('div', { class: 'bot-history' });
+  // The script can be newer than the catalog in a cached shell.
+  const dailyToggle = t('daily') && h('button', { type: 'button', class: 'btn sec small', 'aria-expanded': 'false', onclick: () => {
+    const wasOpen = dailyToggle.getAttribute('aria-expanded') === 'true';
+    closeDaily?.();
+    if (wasOpen || !currentBot) return;
+    const panel = botDailyPanel(dailyDetail, { machine: currentMachine, botId: currentBot }, t, field);
+    dailyToggle.setAttribute('aria-expanded', 'true');
+    closeDaily = () => {
+      closeDaily = null;
+      dailyToggle.setAttribute('aria-expanded', 'false');
+      panel.close();
+    };
+    return panel.load();
+  } }, t('daily'));
+  const dailySection = h('section', { class: 'bot-history' }, dailyToggle, dailyDetail);
   const refresh = h('button', { type: 'button', class: 'btn sec small', onclick: () => readHistory() }, t('refresh'));
   const historyNote = h('p', { class: 'hint', role: 'status' });
   const history = h('ol', { class: 'cards' });
@@ -2419,7 +2507,7 @@ export function botsScreen(root, texts) {
     h('h2', { id: 'bot-history-title', class: 'label eyebrow' }, t('history')), refresh, historyNote, history);
   root.replaceChildren(navbar(texts['bots.title']), h('main', {}, h('div', { class: 'scroll bot-scroll' },
     h('div', { class: 'gform' }, field(t('machine'), machine), field(texts['bots.title'], bot), catalog, listAgain),
-    form, historySection)));
+    dailySection, form, historySection)));
 
   const scope = () => key(currentMachine, currentBot);
   const selectedMachine = () => machines.find((item) => item.id === currentMachine);
@@ -2431,6 +2519,7 @@ export function botsScreen(root, texts) {
     const attempt = pendingBots.get(scope());
     const sending = attempt?.sending;
     form.hidden = historySection.hidden = !currentBot;
+    dailySection.hidden = !currentBot || !dailyToggle;
     text.disabled = !reachable || !currentBot;
     text.readOnly = !!attempt;
     submit.disabled = historyState !== 'ready' || !!sending || !text.value?.trim();
@@ -2474,6 +2563,7 @@ export function botsScreen(root, texts) {
   }
 
   function openBot() {
+    closeDaily?.();
     currentBot = bot.value;
     const attempt = pendingBots.get(scope());
     followSubmission(attempt?.sending ? attempt : null);
@@ -2626,6 +2716,7 @@ export function botsScreen(root, texts) {
       followSubmission(null);
       closeReply?.();
       closeRun?.();
+      closeDaily?.();
     },
   };
 }

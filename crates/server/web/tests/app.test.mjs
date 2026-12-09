@@ -728,6 +728,79 @@ test('phone bot run scopes late answers and keeps unsupported and uncertain star
   assert.deepEqual(starts, [runTarget, runTarget]);
 });
 
+const dailyPath = 'api/bot-daily';
+
+test('phone daily work shows, sets and turns off only the selected bot’s rule, ignoring late answers', async (t) => {
+  const posts = [];
+  const rules = new Map([[`ssh://two ${thisBot}`, { workKey: 'nightly-key', text: 'Review the notes.' }]]);
+  let lateRead, lateSave;
+  const view = openBots(t, async (path, request) => {
+    const fixture = replyFixture(path);
+    if (fixture) return fixture;
+    if (request.method === 'POST') {
+      assert.equal(path, dailyPath);
+      const body = JSON.parse(request.body);
+      posts.push(body);
+      const reply = answer({ machine: body.machine, botId: body.botId, daily: body.daily });
+      if (posts.length === 2) return new Promise((resolve) => { lateSave = () => resolve(reply); });
+      rules.set(`${body.machine} ${body.botId}`, body.daily);
+      return reply;
+    }
+    const url = new URL(path, 'https://phone.invalid/');
+    assert.equal(url.pathname, `/${dailyPath}`);
+    const { machine, botId } = Object.fromEntries(url.searchParams);
+    if (machine === 'one') return answer({ error: 'private bot activations are not available on this connection' }, 501);
+    if (botId === thatBot) return new Promise((resolve) => { lateRead = () => resolve(answer({ machine, botId, daily: { workKey: 'other', text: 'Late rule.' } })); });
+    return answer({ machine, botId, daily: rules.get(`${machine} ${botId}`) ?? null });
+  });
+  const daily = () => replyButton(view.root, 'Daily work');
+  const dailyInput = () => byTag(view.root, 'TEXTAREA')[0];
+  await selectReplyBot(view, 'ssh://two', thisBot);
+  assert.doesNotMatch(view.root.textContent, /Review the notes\./, 'reading waits for an explicit open');
+  await daily().click();
+  assert.match(view.root.textContent, /once a day at 00:00 UTC and starts by itself/);
+  assert.match(view.root.textContent, /Daily work is on\./);
+  assert.equal(dailyInput().value, 'Review the notes.');
+  assert.doesNotMatch(view.root.textContent, /nightly-key/, 'the work key is not shown');
+  dailyInput().value = 'Summarize yesterday.';
+  await dailyInput().fire('input');
+  await replyButton(view.root, 'Save daily work').click();
+  assert.deepEqual(posts, [{ machine: 'ssh://two', botId: thisBot, daily: { workKey: 'nightly-key', text: 'Summarize yesterday.' } }]);
+  assert.match(view.root.textContent, /Daily work is on\./);
+  assert.equal(dailyInput().value, 'Summarize yesterday.');
+
+  const offing = replyButton(view.root, 'Turn off').click();
+  const turningOff = posts.length;
+  assert.deepEqual(posts.at(-1), { machine: 'ssh://two', botId: thisBot, daily: null });
+  await selectReplyBot(view, 'ssh://two', thatBot);
+  assert.equal(replyButton(view.root, 'Turn off'), undefined, 'switching bots closes the panel');
+  const reading = daily().click();
+  await selectReplyBot(view, 'ssh://two', thisBot);
+  lateSave();
+  lateRead();
+  await Promise.all([offing, reading]);
+  assert.doesNotMatch(view.root.textContent, /Late rule\.|Daily work is off|Daily work is on/);
+  assert.equal(posts.length, turningOff);
+
+  await daily().click();
+  assert.match(view.root.textContent, /Daily work is on\./, 'the unconfirmed turn-off was not shown as done');
+  await replyButton(view.root, 'Turn off').click();
+  assert.match(view.root.textContent, /Daily work is off\./);
+  assert.equal(dailyInput().value, '');
+  assert.equal(replyButton(view.root, 'Turn off').hidden, true);
+  await replyButton(view.root, 'Save daily work').click();
+  assert.equal(posts.length, turningOff + 1, 'blank text is not sent');
+  dailyInput().value = 'Check the inbox.';
+  await dailyInput().fire('input');
+  await replyButton(view.root, 'Save daily work').click();
+  assert.deepEqual(posts.at(-1), { machine: 'ssh://two', botId: thisBot, daily: { workKey: 'daily', text: 'Check the inbox.' } });
+
+  await selectReplyBot(view, 'one', thisBot);
+  await daily().click();
+  assert.match(view.root.textContent, /Daily work is not available on this connection/);
+  assert.equal(replyButton(view.root, 'Save daily work').disabled, true);
+});
+
 const PNG = 'iVBORw0KGgo=';
 const pic = (mimeType = 'image/png', data = PNG) => ({ type: 'image', mimeType, data });
 

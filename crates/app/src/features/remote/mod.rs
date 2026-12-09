@@ -52,8 +52,8 @@ pub(crate) use machines::{
     AssignmentDelivery, AssignmentHistory, AssignmentRun, BotCreateError, append_assignment_reply,
     close_detached_terminal, create_bot, follow_shell_folders, login_target,
     refresh_assignment_replies, refresh_assignments, refresh_bots, refresh_terminals,
-    request_assignment_run, shell_focused, shell_wrote, start_new_assignment, submit_assignment,
-    terminal_ended, terminal_machine, terminal_target,
+    request_assignment_run, request_bot_daily, shell_focused, shell_wrote, start_new_assignment,
+    submit_assignment, terminal_ended, terminal_machine, terminal_target,
 };
 pub use machines::{
     Machine, State as MachineState, add as add_machine, browse, close as close_session,

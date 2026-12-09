@@ -1,6 +1,7 @@
 //! Desktop navigation and manual intake for the owning server's private bots.
 
 mod assignments;
+mod daily;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -31,6 +32,7 @@ pub(crate) struct BotsView {
     selected: Option<String>,
     draft: Option<Draft>,
     assignments: assignments::Panel,
+    daily: daily::Panel,
 }
 
 pub(crate) enum Event {
@@ -46,6 +48,7 @@ impl BotsView {
             selected,
             draft: None,
             assignments: assignments::Panel::default(),
+            daily: daily::Panel::default(),
         }
     }
 
@@ -172,6 +175,7 @@ impl Render for BotsView {
                             this.draft = None;
                             this.selected = None;
                             this.assignments = assignments::Panel::default();
+                            this.daily = daily::Panel::default();
                             cx.notify();
                         }))
                 },
@@ -273,6 +277,9 @@ impl Render for BotsView {
                 );
                 let (intake, actions) = assignments::render(self, &id, window, cx);
                 assignment_actions = actions;
+                let daily = (!self.assignments.reply_open())
+                    .then(|| daily::render(self, &id, window, cx))
+                    .flatten();
                 body = body.child(
                     v_flex()
                         .min_w_0()
@@ -285,6 +292,7 @@ impl Render for BotsView {
                                 .child(name),
                         )
                         .child(intake)
+                        .children(daily)
                         .child(ui::section_label(language::text(cx, "bots.cwd")))
                         .child(div().child(cwd))
                         .child(ui::section_label(language::text(cx, "bots.instructions")))

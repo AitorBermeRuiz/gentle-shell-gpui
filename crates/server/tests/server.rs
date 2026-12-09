@@ -1251,6 +1251,72 @@ fn private_bot_activation_refusals_do_not_queue_work() {
     );
 }
 
+fn activation_read(bot: &Value) -> Value {
+    json!({"type":"bot_activation_daily_get", "id":"daily", "botId":bot})
+}
+
+fn activation_rule(bot: &Value, daily: &Value) -> Value {
+    json!({"type":"bot_activation_daily", "id":"daily", "botId":bot, "daily":daily})
+}
+
+#[test]
+fn private_bot_activation_daily_reads_back_the_current_rule_per_bot() {
+    let scratch = Scratch::new("activate-read");
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    let other = assignment_bot(&scratch, &client);
+    let off = Value::Null;
+    assert_eq!(
+        bot_request(&client, &activation_read(&bot)),
+        activation_rule(&bot, &off)
+    );
+    let daily = json!({"workKey":"daily", "text":"Review the daily notes."});
+    assert_eq!(
+        bot_request(&client, &activation_daily(&bot, daily.clone())),
+        activation_rule(&bot, &daily)
+    );
+    assert_eq!(
+        bot_request(&client, &activation_read(&bot)),
+        activation_rule(&bot, &daily)
+    );
+    assert_eq!(
+        bot_request(&client, &activation_read(&other)),
+        activation_rule(&other, &off)
+    );
+    let (client, _) = restart_activation_server(&scratch, client);
+    assert_eq!(
+        bot_request(&client, &activation_read(&bot)),
+        activation_rule(&bot, &daily)
+    );
+    let mut extra = activation_read(&bot);
+    extra["daily"] = Value::Null;
+    for (request, error) in [
+        (
+            extra,
+            "bot_activation_daily_get accepts only type, id and botId",
+        ),
+        (
+            activation_read(&json!("ffffffffffffffff")),
+            "private bot not found",
+        ),
+        (
+            activation_read(&json!("not-a-bot")),
+            "botId must be a private bot id",
+        ),
+    ] {
+        assert_bot_refusal(&client, &request, error);
+    }
+    assert_eq!(
+        bot_request(&client, &activation_daily(&bot, Value::Null)),
+        activation_rule(&bot, &off)
+    );
+    assert_eq!(
+        bot_request(&client, &activation_read(&bot)),
+        activation_rule(&bot, &off)
+    );
+    assert_assignment_list(&client, &bot, &[]);
+}
+
 #[test]
 fn private_bot_assignments_survive_restart_and_replay_only_within_their_bot() {
     let scratch = Scratch::new("assignments-restart");
@@ -5999,6 +6065,101 @@ fn phone_private_bot_run_requires_owner_start_and_keeps_native_consent() {
 }
 
 #[test]
+fn phone_private_bot_daily_rule_is_owner_only_and_forwards_to_the_relay() {
+    let scratch = Scratch::new("webdaily");
+    let tailscale = stand_in_tailscale(&scratch);
+    tailnet_status(&scratch, json!(null));
+    let port = free_port();
+    let started = scratch
+        .command("start")
+        .arg(format!("--web={port}"))
+        .env("GENTLE_SHELL_TAILSCALE", &tailscale)
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let relay = scratch.client();
+    let bot = assignment_bot(&scratch, &relay);
+    relay.send(&relay::make_host(&[])).unwrap();
+    let web = web_of(&relay);
+    assert_eq!(web.error, None);
+    let phone = (port, web.prefix.as_str());
+    let owner = Some("me@example.com");
+    let mut events = Events::open_with_login(phone, "/api/events", owner);
+    while events.next_of("machines")[0]["status"] != "connected" {}
+
+    let route = "/api/bot-daily";
+    let query = format!("{route}?machine=this&botId={}", bot.as_str().unwrap());
+    let daily = json!({"workKey": "daily", "text": "Review the daily notes."});
+    let set = |daily: &Value| json!({"machine": "this", "botId": bot, "daily": daily});
+    let rule = |daily: &Value| {
+        (
+            200,
+            json!({"machine": "this", "botId": bot, "daily": daily}),
+        )
+    };
+    let read = || http(phone, "GET", &query, owner, None);
+    assert_eq!(read(), rule(&Value::Null));
+    let other = Some("user8@example.com");
+    let denied = (
+        403,
+        json!({"error": "user8@example.com is not this machine's owner in Tailscale"}),
+    );
+    assert_eq!(http(phone, "GET", &query, other, None), denied);
+    assert_eq!(
+        http(phone, "POST", route, other, Some(&set(&daily))),
+        denied
+    );
+    assert_eq!(read(), rule(&Value::Null));
+    let mut invalid = set(&daily);
+    invalid["runNow"] = json!(true);
+    assert_eq!(
+        http(phone, "POST", route, owner, Some(&invalid)),
+        (
+            400,
+            json!({"error": "expected only machine, botId and daily"})
+        )
+    );
+    assert_eq!(
+        http(
+            phone,
+            "POST",
+            route,
+            owner,
+            Some(&set(&json!({"text": "No key"})))
+        ),
+        (
+            200,
+            json!({"error": "daily must be null or contain only workKey and text"})
+        )
+    );
+    assert_eq!(
+        http(phone, "GET", &format!("{route}?machine=this"), owner, None),
+        (400, json!({"error": "botId is required"}))
+    );
+    assert_eq!(
+        http(phone, "PUT", route, owner, None),
+        (405, json!({"error": "that method is not served there"}))
+    );
+    assert_eq!(read(), rule(&Value::Null));
+
+    assert_eq!(
+        http(phone, "POST", route, owner, Some(&set(&daily))),
+        rule(&daily)
+    );
+    assert_eq!(read(), rule(&daily));
+    assert_eq!(
+        bot_request(&relay, &activation_read(&bot)),
+        activation_rule(&bot, &daily)
+    );
+    assert_eq!(
+        http(phone, "POST", route, owner, Some(&set(&Value::Null))),
+        rule(&Value::Null)
+    );
+    assert_eq!(read(), rule(&Value::Null));
+    assert_assignment_list(&relay, &bot, &[]);
+}
+
+#[test]
 fn phone_private_bot_replies_are_owner_only_ordered_and_safe_to_retry() {
     use std::io::Write as _;
     use std::net::TcpStream;
@@ -6919,6 +7080,41 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
     );
     assert_eq!(run_status(legacy), unsupported_runs);
     assert_eq!(run_start("ssh://me@legacy"), unsupported_runs);
+    let unsupported_daily = (
+        501,
+        json!({"error": "private bot activations are not available on this connection"}),
+    );
+    let daily_query = format!(
+        "/api/bot-daily?machine={legacy}&botId={}",
+        remote_bot.as_str().unwrap()
+    );
+    assert_eq!(
+        http(port, "GET", &daily_query, None, None),
+        unsupported_daily
+    );
+    assert_eq!(
+        http(
+            port,
+            "POST",
+            "/api/bot-daily",
+            None,
+            Some(&json!({"machine": "ssh://me@legacy", "botId": remote_bot, "daily": null}))
+        ),
+        unsupported_daily
+    );
+    assert_eq!(
+        http(
+            port,
+            "GET",
+            &daily_query.replace(legacy, remote),
+            None,
+            None
+        ),
+        (
+            200,
+            json!({"machine": "ssh://me@box", "botId": remote_bot, "daily": null})
+        )
+    );
     let wrong_machine = (200, json!({"error": "private bot not found"}));
     assert_eq!(run_status("this"), wrong_machine);
     assert_eq!(run_start("this"), wrong_machine);

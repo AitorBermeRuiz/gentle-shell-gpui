@@ -44,7 +44,8 @@ use gpui_kit::*;
 use pi_rpc::Incoming;
 use pi_rpc::remote::relay::{
     self as wire, BOT_ASSIGNMENT_LIMIT, BOT_ASSIGNMENT_REPLY_LIMIT, BotAssignment,
-    BotAssignmentReply, BotDefinition, BotReply, BotSpec, DeviceMessage, MachineList, SessionInfo,
+    BotAssignmentReply, BotDailyActivation, BotDefinition, BotReply, BotSpec, DeviceMessage,
+    MachineList, SessionInfo,
 };
 use pi_rpc::remote::{Connection, Execs, Identity, PairingLink, RemoteSession, plain};
 use serde_json::{Value, json};
@@ -109,6 +110,8 @@ pub struct Machine {
     assignment_runs: HashMap<String, HashMap<String, AssignmentRun>>,
     replies_supported: bool,
     assignment_replies: HashMap<String, HashMap<String, AssignmentInbox<BotAssignmentReply>>>,
+    activations_supported: bool,
+    daily: HashMap<String, BotDaily>,
     /// Live shells reported by the relay since the machine attached.
     pub(crate) terminals: Option<Vec<TerminalInfo>>,
     /// Why its terminals couldn't be listed the last time, until a listing works.
@@ -446,6 +449,22 @@ pub(crate) enum AssignmentDelivery {
     Delivered,
 }
 
+/// A bot's daily rule as its server last confirmed it, and the one request
+/// (read or change) waiting for an answer.
+#[derive(Default)]
+pub(crate) struct BotDaily {
+    /// `Some(None)`: the server has no rule for the bot.
+    pub(crate) rule: Option<Option<BotDailyActivation>>,
+    request: Option<String>,
+    pub(crate) refused: Option<String>,
+}
+
+impl BotDaily {
+    pub(crate) fn is_pending(&self) -> bool {
+        self.request.is_some()
+    }
+}
+
 pub(crate) enum BotCreateError {
     Unavailable,
     Busy,
@@ -519,8 +538,17 @@ impl Machine {
         self.assignment_replies.get(bot)?.get(assignment)
     }
 
+    pub(crate) fn daily_online(&self) -> bool {
+        self.bots_online() && self.activations_supported
+    }
+
+    pub(crate) fn bot_daily(&self, bot: &str) -> Option<&BotDaily> {
+        self.daily.get(bot)
+    }
+
     fn reset_assignment_connection(&mut self) {
         self.assignment_runs.clear();
+        self.daily.clear();
         for state in self.assignments.values_mut() {
             state.reset_connection();
         }
@@ -619,6 +647,8 @@ impl Machine {
             assignment_runs: HashMap::new(),
             replies_supported: false,
             assignment_replies: HashMap::new(),
+            activations_supported: false,
+            daily: HashMap::new(),
             terminals: None,
             terminals_error: None,
             terminal_refresh: 0,
@@ -904,6 +934,90 @@ fn receive_assignment_run(fingerprint: &str, message: &Value, cx: &mut App) -> b
         }
     }
     false
+}
+
+/// Read the bot's daily rule (`set` is `None`), or change it: `Some(None)`
+/// turns it off. A new rule gets the fixed work key `daily`; changing the
+/// text keeps the key read, so the server keeps that rule's schedule.
+pub(crate) fn request_bot_daily(
+    fingerprint: &str,
+    bot: &str,
+    set: Option<Option<&str>>,
+    cx: &mut App,
+) -> Result<(), &'static str> {
+    let machine = machine(fingerprint, cx)
+        .filter(|m| {
+            m.daily_online()
+                && m.bots
+                    .listed
+                    .as_ref()
+                    .is_some_and(|bots| bots.iter().any(|b| b.id == bot))
+        })
+        .ok_or("bots.daily.unavailable")?;
+    let state = machine.daily.entry(bot.to_owned()).or_default();
+    if state.is_pending() {
+        return Ok(());
+    }
+    let id = bot_request_id();
+    let request = match set {
+        None => json!({"type": "bot_activation_daily_get", "id": id, "botId": bot}),
+        Some(text) => {
+            let key = state.rule.as_ref().and_then(Option::as_ref);
+            let daily = text.map(|text| {
+                json!({"workKey": key.map_or("daily", |rule| rule.work_key.as_str()), "text": text})
+            });
+            json!({"type": "bot_activation_daily_set", "id": id, "botId": bot, "daily": daily})
+        }
+    };
+    DeviceMessage::parse(&request).map_err(|_| "bots.assignments.invalid")?;
+    machine
+        .connection
+        .as_ref()
+        .unwrap()
+        .send(&request)
+        .map_err(|_| "bots.not_sent")?;
+    state.request = Some(id);
+    state.refused = None;
+    cx.refresh_windows();
+    Ok(())
+}
+
+fn receive_bot_daily(fingerprint: &str, message: &Value, cx: &mut App) -> bool {
+    let Some(id) = message["id"].as_str() else {
+        return false;
+    };
+    let Some(machine) = machine(fingerprint, cx).filter(|m| m.daily_online()) else {
+        return false;
+    };
+    let Some((bot, state)) = machine
+        .daily
+        .iter_mut()
+        .find(|(_, state)| state.request.as_deref() == Some(id))
+    else {
+        return false;
+    };
+    if message["type"] == "error"
+        && let Some(why) = message["message"].as_str()
+    {
+        state.refused = Some(why.to_owned());
+    } else if message["type"] == "bot_activation_daily"
+        && message["botId"].as_str() == Some(bot.as_str())
+    {
+        let daily = &message["daily"];
+        state.rule = Some(if daily.is_null() {
+            None
+        } else {
+            let Ok(rule) = BotDailyActivation::parse(daily) else {
+                return false;
+            };
+            Some(rule)
+        });
+    } else {
+        return false;
+    }
+    state.request = None;
+    cx.refresh_windows();
+    true
 }
 
 fn read_intake<T>(
@@ -1642,8 +1756,9 @@ async fn serve(
                     Some("bot_assignment_replies" | "bot_assignment_reply_appended")
                 );
                 let run = kind == Some("bot_assignment_run");
+                let daily = kind == Some("bot_activation_daily");
                 let error = kind == Some("error");
-                if (assignment || replies || run || error)
+                if (assignment || replies || run || daily || error)
                     && is_current_connection(fingerprint, source, cx)
                 {
                     if (assignment || error) && receive_assignment_reply(fingerprint, &message, cx)
@@ -1656,8 +1771,11 @@ async fn serve(
                     if (run || error) && receive_assignment_run(fingerprint, &message, cx) {
                         return;
                     }
+                    if (daily || error) && receive_bot_daily(fingerprint, &message, cx) {
+                        return;
+                    }
                 }
-                if !assignment && !replies && !run {
+                if !assignment && !replies && !run && !daily {
                     route(fingerprint, &message, cx);
                 }
             });
@@ -1736,6 +1854,7 @@ fn attached(
     machine.assignments_supported = wire::supports_bot_assignments(hello);
     machine.runs_supported = wire::supports_bot_assignment_runs(hello);
     machine.replies_supported = hello["botAssignmentReplies"] == true;
+    machine.activations_supported = hello["botActivations"] == true;
     machine.reset_assignment_connection();
     machine.state = State::Connected;
     machine.last_seen = None;
@@ -2384,6 +2503,8 @@ fn unreached(saved: Saved, state: State) -> Machine {
         assignment_runs: HashMap::new(),
         replies_supported: false,
         assignment_replies: HashMap::new(),
+        activations_supported: false,
+        daily: HashMap::new(),
         terminals: None,
         terminals_error: None,
         terminal_refresh: 0,
