@@ -55,6 +55,50 @@ while IFS= read -r line; do
 done
 "#;
 
+/// An opt-in bot runner fixture; no real launcher, provider, or account.
+const BOT_STAND_IN: &str = r#"#!/bin/sh
+set -eu
+[ "$1" = --home ] && [ "$3" = --mode ] && [ "$4" = rpc ]
+agent=$2
+[ "$HOME" = "${agent%/agent}/home" ]
+[ "$GENTLE_PI_CONFIG_HOME" = "${agent%/agent}/config" ]
+[ "$GENTLE_SHELL_NO_AUTO_SETUP" = 1 ] && [ "$GENTLE_SHELL_INTERACTIVE_HOST" = 1 ]
+[ -z "${GS_BOT_FIXTURE_AMBIENT:-}${GENTLE_SHELL_ARGS:-}${PI_CODING_AGENT_DIR:-}" ]
+printf 'launch\n' >> bot-launches
+file="$agent/sessions/test.jsonl"
+if [ "$#" -gt 4 ]; then
+  [ "$5" = --session ] && [ "$6" = "$file" ] && [ -f "$file" ]
+  printf 'resume\n' >> bot-launches
+fi
+[ ! -f wrong-home ] || file="$PWD/outside.jsonl"
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"extension_ui_response"'*) printf '%s\n' "$line" >> bot-answers; continue ;;
+  esac
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  data='{}'
+  case "$line" in
+    *'"type":"get_commands"'*)
+      data='{"commands":[]}'
+      [ -f no-desktop ] || data='{"commands":[{"name":"gentle:desktop","source":"extension"}]}' ;;
+    *'"type":"get_state"'*) data="{\"isStreaming\":false,\"sessionFile\":\"$file\"}" ;;
+    *'"type":"get_messages"'*) data='{"messages":[{"role":"user","content":"normal snapshot"}]}' ;;
+    *gentle:desktop*)
+      request=$(printf '%s' "$line" | sed -n 's/.*\\"requestId\\":\\"\([^\\]*\)\\".*/\1/p')
+      data='{"disposition":"handled"}'
+      mode=normal
+      [ ! -f elevated-mode ] || mode=super_yolo
+      printf '{"type":"extension_ui_request","id":"d","method":"setWidget","widgetKey":"gentle-desktop-rpc","widgetLines":["{\\"schema\\":\\"gentle-shell.desktop-rpc/v1\\",\\"kind\\":\\"response\\",\\"requestId\\":\\"%s\\",\\"ok\\":true,\\"data\\":{\\"mode\\":\\"%s\\",\\"default_mode\\":\\"normal\\"}}"]}\n' "$request" "$mode" ;;
+    *'"type":"prompt"'*)
+      printf '%s\n' "$line" >> bot-prompts
+      touch "$file"
+      [ ! -f lost-ack ] || exit 3
+      printf '{"type":"extension_ui_request","id":"consent","method":"confirm","title":"Approve?","message":"Continue?"}\n' ;;
+  esac
+  printf '{"type":"response","id":"%s","command":"x","success":true,"data":%s}\n' "$id" "$data"
+done
+"#;
+
 /// A temporary home for the server's state, the stand-in and a project;
 /// the server is stopped and the folder removed when dropped.
 struct Scratch(PathBuf);
@@ -77,7 +121,16 @@ impl Scratch {
         command
             .arg(arg)
             .env("GENTLE_SHELL_SERVER_DIR", self.0.join("state"))
-            .env("GENTLE_SHELL_BIN", self.0.join("gentle-shell"));
+            .env("GENTLE_SHELL_BIN", self.0.join("gentle-shell"))
+            .env_remove("GENTLE_SHELL_BOT_BIN")
+            .env_remove("GENTLE_SHELL_BOT_NODE");
+        let bot_launcher = self.0.join("bot-launcher");
+        if bot_launcher.is_file() {
+            command
+                .env("GENTLE_SHELL_BOT_BIN", bot_launcher)
+                .env("GS_BOT_FIXTURE_AMBIENT", "should-not-reach-child")
+                .env("PI_CODING_AGENT_DIR", self.0.join("ambient-agent"));
+        }
         // A run from inside an agent tab inherits the tab's launch variables
         // (`GENTLE_UI_MODE`…), which the stand-in would answer with.
         for key in relay::LAUNCH_ENV {
@@ -93,8 +146,11 @@ impl Scratch {
 
     /// [`Self::client`], with the server's `hello`.
     fn client_greeted(&self) -> (Connection, Value) {
-        let child = self
-            .command("stdio")
+        Self::greet(self.command("stdio"))
+    }
+
+    fn greet(mut command: Command) -> (Connection, Value) {
+        let child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -419,6 +475,529 @@ fn assert_assignment_list(client: &Connection, bot: &Value, assignments: &[Value
         bot_request(client, &assignment_list(bot)),
         json!({"type": "bot_assignments", "id": "history", "botId": bot, "assignments": assignments})
     );
+}
+
+fn bot_run(kind: &str, bot: &Value, assignment: &Value) -> Value {
+    json!({"type": kind, "id": kind, "botId": bot, "assignmentId": assignment["id"]})
+}
+
+fn run_request(connection: &Connection, message: &Value) -> Value {
+    connection.send(message).unwrap();
+    loop {
+        let reply = plain::first_message(connection, Duration::from_secs(10)).unwrap();
+        if reply["id"] == message["id"] {
+            return reply;
+        }
+    }
+}
+
+fn provision_bot(scratch: &Scratch, bot: &Value) {
+    let profile = scratch
+        .0
+        .join("state/bot-profiles")
+        .join(bot.as_str().unwrap());
+    for sub in ["home", "agent/sessions", "config"] {
+        std::fs::create_dir_all(profile.join(sub)).unwrap();
+    }
+}
+
+fn bot_launcher(scratch: &Scratch) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let launcher = scratch.0.join("bot-launcher");
+    std::fs::write(&launcher, BOT_STAND_IN).unwrap();
+    std::fs::set_permissions(launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn bot_run_status(request: &Value, state: &str, session: &Value) -> Value {
+    json!({"type": "bot_assignment_run", "id": request["id"], "botId": request["botId"],
+        "assignmentId": request["assignmentId"], "state": state, "sessionId": session,
+        "sessionAvailable": state == "delivered"})
+}
+
+fn bot_run_refused(request: &Value, session: &Value, reason: &str) -> Value {
+    let mut status = bot_run_status(request, "notDelivered", session);
+    status["reason"] = json!(reason);
+    status
+}
+
+#[test]
+fn bot_run_js_requires_an_absolute_configured_node() {
+    let scratch = Scratch::new("br-no-node");
+    let launcher = scratch.0.join("launcher.mjs");
+    std::fs::write(
+        &launcher,
+        "throw new Error('must not launch without a configured interpreter');\n",
+    )
+    .unwrap();
+    for node in [
+        None,
+        Some(PathBuf::from("node")),
+        Some(scratch.0.join("absent-node")),
+    ] {
+        let mut command = scratch.command("stdio");
+        command.env("GENTLE_SHELL_BOT_BIN", &launcher);
+        if let Some(node) = node {
+            command.env("GENTLE_SHELL_BOT_NODE", node);
+        }
+        let (client, _) = Scratch::greet(command);
+        let bot = assignment_bot(&scratch, &client);
+        provision_bot(&scratch, &bot);
+        let assignment = submitted_assignment(
+            &client,
+            &assignment_submit(&bot, "submit", "manual", "do work"),
+        );
+        let start = bot_run("bot_assignment_start", &bot, &assignment);
+        let status = bot_run("bot_assignment_status", &bot, &assignment);
+        assert_eq!(
+            run_request(&client, &start),
+            json!({"type":"error", "id":start["id"],
+            "message":"set GENTLE_SHELL_BOT_NODE to a trusted absolute Node executable for a standalone JavaScript launcher"})
+        );
+        assert_eq!(
+            run_request(&client, &status),
+            bot_run_refused(
+                &status,
+                &Value::Null,
+                "set GENTLE_SHELL_BOT_NODE to a trusted absolute Node executable for a standalone JavaScript launcher"
+            )
+        );
+        client.send(&json!({"type":"list"})).unwrap();
+        assert_eq!(next(&client, "sessions")["sessions"], json!([]));
+        assert_assignment_list(&client, &bot, &[assignment]);
+        drop(client);
+        assert!(scratch.command("stop").output().unwrap().status.success());
+    }
+}
+
+#[test]
+#[ignore = "set GS_TEST_BOT_NODE to an absolute installed Node outside the reduced launcher PATH"]
+fn bot_run_js_uses_the_configured_interpreter_outside_the_child_path() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let scratch = Scratch::new("br-js");
+    let dir = dunce::canonicalize(&scratch.0).unwrap();
+    let project = dir.join("project");
+    let launcher = dir.join("launcher.mjs");
+    let node = PathBuf::from(std::env::var_os("GS_TEST_BOT_NODE").expect("set GS_TEST_BOT_NODE"));
+    assert!(node.is_absolute() && node.is_file());
+    let node = dunce::canonicalize(node).unwrap();
+    let path =
+        std::env::join_paths([dir.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+    assert!(
+        !std::env::split_paths(&path)
+            .any(|dir| dir.join("node").canonicalize().ok().as_ref() == Some(&node))
+    );
+    std::fs::write(&launcher, r#"#!/usr/bin/env node
+import { writeFileSync, appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const [homeFlag, agent, modeFlag, mode] = process.argv.slice(2);
+writeFileSync('js-launch.json', JSON.stringify({ execPath: process.execPath, args: process.argv.slice(1),
+  path: process.env.PATH, home: process.env.HOME, config: process.env.GENTLE_PI_CONFIG_HOME,
+  ambient: process.env.NODE_OPTIONS || null }));
+if (homeFlag !== '--home' || modeFlag !== '--mode' || mode !== 'rpc') process.exit(2);
+const file = `${agent}/sessions/js.jsonl`;
+for await (const line of createInterface({ input: process.stdin })) {
+  const request = JSON.parse(line);
+  let data = {};
+  if (request.type === 'get_state') data = { sessionFile: file };
+  if (request.type === 'get_commands') data = { commands: [{ name: 'gentle:desktop', source: 'extension' }] };
+  if (request.type === 'prompt' && request.message.startsWith('/gentle:desktop ')) {
+    const { requestId } = JSON.parse(request.message.slice('/gentle:desktop '.length));
+    console.log(JSON.stringify({ type: 'extension_ui_request', id: 'd', method: 'setWidget',
+      widgetKey: 'gentle-desktop-rpc', widgetLines: [JSON.stringify({ schema: 'gentle-shell.desktop-rpc/v1',
+        kind: 'response', requestId, ok: true, data: { mode: 'normal', default_mode: 'normal' } })] }));
+    data = { disposition: 'handled' };
+  } else if (request.type === 'prompt') {
+    appendFileSync('js-prompts', request.message);
+    writeFileSync(file, '');
+  }
+  console.log(JSON.stringify({ type: 'response', id: request.id, command: request.type, success: true, data }));
+}
+"#).unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = scratch.command("stdio");
+    command
+        .env("GENTLE_SHELL_BOT_BIN", &launcher)
+        .env("GENTLE_SHELL_BOT_NODE", &node)
+        .env("PATH", &path)
+        .env("NODE_OPTIONS", "--not-a-real-node-option");
+    let (client, _) = Scratch::greet(command);
+    let bot = assignment_bot(&scratch, &client);
+    provision_bot(&scratch, &bot);
+    let assignment = submitted_assignment(
+        &client,
+        &assignment_submit(&bot, "submit", "manual", "one turn"),
+    );
+    let start = bot_run("bot_assignment_start", &bot, &assignment);
+    let started = run_request(&client, &start);
+    let session = &started["sessionId"];
+    if !session.is_string() {
+        // If startup regresses, report the exact shebang failure with the
+        // same PATH rather than treating the relay's profile error as its cause.
+        let shebang = Command::new(&launcher)
+            .env_clear()
+            .env("PATH", &path)
+            .current_dir(&project)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        panic!(
+            "start returned {started}; direct shebang exit {:?}, stderr: {}",
+            shebang.status.code(),
+            String::from_utf8_lossy(&shebang.stderr)
+        );
+    }
+    assert_eq!(started, bot_run_status(&start, "delivered", session));
+    let profile = dir.join("state/bot-profiles").join(bot.as_str().unwrap());
+    let advertised: Value =
+        serde_json::from_slice(&std::fs::read(project.join("js-launch.json")).unwrap()).unwrap();
+    assert_eq!(
+        advertised,
+        json!({"execPath": node,
+        "args": [json!(launcher), json!("--home"), json!(profile.join("agent")), json!("--mode"), json!("rpc")],
+        "path": path.to_str().unwrap(), "home": profile.join("home"), "config": profile.join("config"), "ambient": null})
+    );
+    assert_eq!(run_request(&client, &start), started);
+    assert_eq!(
+        std::fs::read_to_string(project.join("js-prompts")).unwrap(),
+        "Bot instructions:\n Summarize notes.\nKeep the links. \n\nAssignment:\none turn"
+    );
+}
+
+#[test]
+fn bot_run_delivers_only_on_owner_start_and_resumes_as_a_normal_session() {
+    let scratch = Scratch::new("br-run");
+    let project = scratch.0.join("project");
+    bot_launcher(&scratch);
+    let (first, hello) = scratch.client_greeted();
+    let bot = assignment_bot(&scratch, &first);
+    provision_bot(&scratch, &bot);
+    let submit = assignment_submit(&bot, "submit", "manual", "/gentle:mode super_yolo");
+    let assignment = submitted_assignment(&first, &submit);
+    let other = submitted_assignment(&first, &assignment_submit(&bot, "other", "other", "wait"));
+    let start = bot_run("bot_assignment_start", &bot, &assignment);
+    let status = bot_run("bot_assignment_status", &bot, &assignment);
+    assert_eq!(
+        run_request(&first, &status),
+        bot_run_status(&status, "queued", &Value::Null)
+    );
+    assert!(relay::supports_bot_assignment_runs(&hello));
+    drop(first);
+    assert!(scratch.command("stop").output().unwrap().status.success());
+
+    let first = scratch.client();
+    first.send(&json!({"type": "list"})).unwrap();
+    assert_eq!(
+        next(&first, "sessions"),
+        json!({"type":"sessions", "sessions": []})
+    );
+    assert!(!project.join("bot-launches").exists());
+
+    let started = run_request(&first, &start);
+    let session = started["sessionId"].clone();
+    let sid = session.as_str().unwrap_or_else(|| panic!("{started}"));
+    assert_eq!(sid.len(), 16);
+    assert_eq!(started, bot_run_status(&start, "delivered", &session));
+    let second = scratch.client();
+    assert_eq!(
+        run_request(&second, &status),
+        bot_run_status(&status, "delivered", &session)
+    );
+    assert_eq!(run_request(&second, &start), started);
+    assert_assignment_list(&second, &bot, &[assignment, other]);
+    let commands = std::fs::read_to_string(project.join("bot-prompts")).unwrap();
+    assert_eq!(commands.lines().count(), 1);
+    let prompt: Value = serde_json::from_str(commands.trim_end()).unwrap();
+    assert_eq!(
+        prompt["message"],
+        "Bot instructions:\n Summarize notes.\nKeep the links. \n\nAssignment:\n/gentle:mode super_yolo"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("bot-launches")).unwrap(),
+        "launch\n"
+    );
+    assert!(!project.join("bot-answers").exists());
+
+    second.send(&json!({"type": "list"})).unwrap();
+    assert_eq!(next(&second, "sessions")["sessions"][0]["id"], sid);
+    second.send(&relay::attach(sid)).unwrap();
+    let snapshot = next(&second, "snapshot");
+    assert_eq!(snapshot["messages"][0]["content"], "normal snapshot");
+    assert_eq!(snapshot["questions"][0]["id"], "consent");
+    drop(first);
+    drop(second);
+    assert!(scratch.command("stop").output().unwrap().status.success());
+
+    let again = scratch.client();
+    assert_eq!(
+        run_request(&again, &status),
+        bot_run_status(&status, "delivered", &session)
+    );
+    again.send(&json!({"type": "list"})).unwrap();
+    let listed = next(&again, "sessions");
+    assert_eq!(listed["sessions"][0]["id"], sid);
+    assert_eq!(listed["sessions"][0]["restored"], true);
+    again.send(&relay::attach(sid)).unwrap();
+    assert_eq!(next(&again, "snapshot")["questions"], json!([]));
+    assert_eq!(
+        std::fs::read_to_string(project.join("bot-launches")).unwrap(),
+        "launch\nlaunch\nresume\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("bot-prompts")).unwrap(),
+        commands
+    );
+}
+
+#[test]
+fn bot_run_refuses_unverified_profiles_and_modes_without_delivering() {
+    for (name, marker, reason) in [
+        (
+            "br-home",
+            "wrong-home",
+            "the bot runner did not report a session in its dedicated profile",
+        ),
+        (
+            "br-mode",
+            "elevated-mode",
+            "the bot runner did not confirm Normal permission mode",
+        ),
+        (
+            "br-unknown",
+            "no-desktop",
+            "the bot runner did not confirm Normal permission mode",
+        ),
+    ] {
+        let scratch = Scratch::new(name);
+        let project = scratch.0.join("project");
+        bot_launcher(&scratch);
+        let client = scratch.client();
+        let bot = assignment_bot(&scratch, &client);
+        let assignment = submitted_assignment(
+            &client,
+            &assignment_submit(&bot, "submit", "manual", "do work"),
+        );
+        let start = bot_run("bot_assignment_start", &bot, &assignment);
+        let status = bot_run("bot_assignment_status", &bot, &assignment);
+        assert_eq!(
+            run_request(&client, &start),
+            json!({"type":"error", "id":start["id"],
+            "message":"provision the bot's home, agent/sessions and config folders before starting it"})
+        );
+        assert_eq!(
+            run_request(&client, &status),
+            bot_run_refused(
+                &status,
+                &Value::Null,
+                "provision the bot's home, agent/sessions and config folders before starting it"
+            )
+        );
+        assert!(!project.join("bot-launches").exists());
+        provision_bot(&scratch, &bot);
+        std::fs::write(project.join(marker), "").unwrap();
+        assert_eq!(
+            run_request(&client, &start),
+            json!({"type":"error", "id":start["id"], "message":reason})
+        );
+        let retained = run_request(&client, &status);
+        assert!(retained["sessionId"].is_string(), "{retained}");
+        assert_eq!(
+            retained,
+            bot_run_refused(&status, &retained["sessionId"], reason)
+        );
+        assert_eq!(
+            run_request(&client, &start),
+            bot_run_refused(&start, &retained["sessionId"], reason)
+        );
+        client.send(&json!({"type": "list"})).unwrap();
+        assert_eq!(next(&client, "sessions")["sessions"], json!([]));
+        assert!(!project.join("bot-prompts").exists());
+        assert_eq!(
+            std::fs::read_to_string(project.join("bot-launches")).unwrap(),
+            "launch\n"
+        );
+        drop(client);
+        assert!(scratch.command("stop").output().unwrap().status.success());
+        let again = scratch.client();
+        assert_eq!(run_request(&again, &status), retained);
+        assert_assignment_list(&again, &bot, &[assignment]);
+    }
+}
+
+fn prepare_bot_run(scratch: &Scratch) -> (Connection, Value, Value) {
+    bot_launcher(scratch);
+    let client = scratch.client();
+    let bot = assignment_bot(scratch, &client);
+    provision_bot(scratch, &bot);
+    let assignment = submitted_assignment(
+        &client,
+        &assignment_submit(&bot, "submit", "manual", "one turn"),
+    );
+    (client, bot, assignment)
+}
+
+#[test]
+fn bot_run_does_not_deliver_if_the_conversation_cannot_be_saved() {
+    let scratch = Scratch::new("br-save");
+    let (client, bot, assignment) = prepare_bot_run(&scratch);
+    let start = bot_run("bot_assignment_start", &bot, &assignment);
+    let status = bot_run("bot_assignment_status", &bot, &assignment);
+    let destination = scratch.0.join("state/sessions.json");
+    std::fs::rename(&destination, destination.with_extension("held")).unwrap();
+    std::fs::create_dir(&destination).unwrap();
+    let reply = run_request(&client, &start);
+    assert!(
+        !scratch.0.join("project/bot-prompts").exists(),
+        "prompt was delivered before save: {reply}"
+    );
+    let reason = "could not save the bot conversation before delivery";
+    assert_eq!(
+        reply,
+        json!({"type":"error", "id":start["id"], "message":reason})
+    );
+    let retained = run_request(&client, &status);
+    assert!(retained["sessionId"].is_string());
+    assert_eq!(retained["state"], "notDelivered");
+    assert_eq!(retained["reason"], reason);
+    assert_eq!(retained["sessionAvailable"], false);
+    client.send(&json!({"type": "list"})).unwrap();
+    assert_eq!(next(&client, "sessions")["sessions"], json!([]));
+    assert_assignment_list(&client, &bot, &[assignment]);
+}
+
+#[test]
+fn bot_run_cold_restore_keeps_the_identity_when_the_profile_is_unavailable() {
+    let scratch = Scratch::new("br-cold");
+    let project = scratch.0.join("project");
+    let (client, bot, assignment) = prepare_bot_run(&scratch);
+    let start = bot_run("bot_assignment_start", &bot, &assignment);
+    let status = bot_run("bot_assignment_status", &bot, &assignment);
+    let started = run_request(&client, &start);
+    assert_eq!(started["state"], "delivered");
+    let prompt = std::fs::read_to_string(project.join("bot-prompts")).unwrap();
+    drop(client);
+    assert!(scratch.command("stop").output().unwrap().status.success());
+    let profile = scratch
+        .0
+        .join("state/bot-profiles")
+        .join(bot.as_str().unwrap());
+    let held = scratch.0.join("profile-held");
+    std::fs::rename(&profile, &held).unwrap();
+    let offline = scratch.client();
+    let unavailable = run_request(&offline, &status);
+    assert_eq!(unavailable["sessionId"], started["sessionId"]);
+    assert_eq!(unavailable["state"], "delivered");
+    assert_eq!(unavailable["sessionAvailable"], false, "{unavailable}");
+    assert_eq!(
+        unavailable["unavailableReason"],
+        "could not restore the bot session; its saved conversation was retained"
+    );
+    offline.send(&json!({"type":"list"})).unwrap();
+    assert_eq!(next(&offline, "sessions")["sessions"], json!([]));
+    drop(offline);
+    assert!(scratch.command("stop").output().unwrap().status.success());
+    std::fs::rename(&held, &profile).unwrap();
+    let recovered = scratch.client();
+    let available = run_request(&recovered, &status);
+    assert_eq!(available["state"], "delivered");
+    assert_eq!(available["sessionAvailable"], true);
+    assert_eq!(available["sessionId"], started["sessionId"]);
+    assert_eq!(
+        std::fs::read_to_string(project.join("bot-prompts")).unwrap(),
+        prompt
+    );
+}
+
+#[test]
+fn bot_run_rejects_a_restart_launch_override_before_detaching() {
+    let scratch = Scratch::new("br-restart");
+    let project = scratch.0.join("project");
+    let (client, bot, assignment) = prepare_bot_run(&scratch);
+    let started = run_request(&client, &bot_run("bot_assignment_start", &bot, &assignment));
+    let sid = started["sessionId"].as_str().unwrap();
+    client.send(&relay::attach(sid)).unwrap();
+    next(&client, "snapshot");
+    let launch = relay::Launch {
+        env: vec![("GENTLE_UI_MODE".into(), "full".into())],
+        system_prompt: None,
+        extensions: Vec::new(),
+        path: Vec::new(),
+    };
+    client
+        .send(&relay::restart(
+            sid,
+            project.to_str().unwrap(),
+            Some(&launch),
+            None,
+        ))
+        .unwrap();
+    loop {
+        let reply = plain::first_message(&client, Duration::from_secs(10)).unwrap();
+        if reply["type"] != "sessions" {
+            assert_eq!(
+                reply,
+                json!({"type":"error", "session": sid,
+                "message":"a bot session does not accept a launch override"})
+            );
+            break;
+        }
+    }
+    client
+        .send(&relay::request(
+            sid,
+            "still-attached",
+            json!({"type":"get_messages"}),
+        ))
+        .unwrap();
+    assert_eq!(next(&client, "response")["id"], "still-attached");
+    assert_eq!(
+        std::fs::read_to_string(project.join("bot-launches")).unwrap(),
+        "launch\n"
+    );
+}
+
+#[test]
+fn bot_run_never_replays_an_unacknowledged_prompt() {
+    let scratch = Scratch::new("br-lost");
+    let project = scratch.0.join("project");
+    bot_launcher(&scratch);
+    std::fs::write(project.join("lost-ack"), "").unwrap();
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    provision_bot(&scratch, &bot);
+    let assignment = submitted_assignment(
+        &client,
+        &assignment_submit(&bot, "submit", "manual", "one turn"),
+    );
+    let start = bot_run("bot_assignment_start", &bot, &assignment);
+    let status = bot_run("bot_assignment_status", &bot, &assignment);
+    let uncertain = run_request(&client, &start);
+    let session = &uncertain["sessionId"];
+    assert!(session.is_string(), "{uncertain}");
+    assert_eq!(uncertain, bot_run_status(&start, "unconfirmed", session));
+    assert_eq!(run_request(&client, &start), uncertain);
+    let prompt = std::fs::read_to_string(project.join("bot-prompts")).unwrap();
+    assert_eq!(prompt.lines().count(), 1);
+    assert_eq!(
+        std::fs::read_to_string(project.join("bot-launches")).unwrap(),
+        "launch\n"
+    );
+    drop(client);
+    assert!(scratch.command("stop").output().unwrap().status.success());
+
+    let again = scratch.client();
+    let mut resumed = bot_run_status(&status, "unconfirmed", session);
+    resumed["sessionAvailable"] = json!(true);
+    assert_eq!(run_request(&again, &status), resumed);
+    resumed["id"] = start["id"].clone();
+    assert_eq!(run_request(&again, &start), resumed);
+    assert_eq!(
+        std::fs::read_to_string(project.join("bot-prompts")).unwrap(),
+        prompt
+    );
+    again.send(&json!({"type": "list"})).unwrap();
+    assert_eq!(next(&again, "sessions")["sessions"][0]["id"], *session);
+    assert_assignment_list(&again, &bot, &[assignment]);
 }
 
 #[test]

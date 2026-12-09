@@ -431,6 +431,12 @@ pub enum DeviceMessage {
         id: String,
         bot_id: String,
     },
+    BotAssignmentRun {
+        id: String,
+        bot_id: String,
+        assignment_id: String,
+        start: bool,
+    },
     BotAssignmentReplyAppend {
         id: String,
         reply: BotAssignmentReply,
@@ -663,7 +669,8 @@ pub struct BotDefinition {
     pub spec: BotSpec,
 }
 
-fn saved_id(id: &str) -> bool {
+/// An ID issued by the server's saved session or private bot stores.
+pub fn saved_id(id: &str) -> bool {
     id.len() == 16
         && id
             .bytes()
@@ -774,6 +781,14 @@ fn private_bot_id(message: &Value) -> Result<String, String> {
         .ok_or_else(|| "botId must be a private bot id".into())
 }
 
+fn private_assignment_id(message: &Value) -> Result<String, String> {
+    message["assignmentId"]
+        .as_str()
+        .filter(|assignment_id| saved_id(assignment_id))
+        .map(str::to_string)
+        .ok_or_else(|| "assignmentId must be a private bot assignment id".into())
+}
+
 /// Manual work recorded by a bot's owning server, separate from a session.
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -805,6 +820,10 @@ pub enum AssignmentState {
 
 pub fn supports_bot_assignments(hello: &Value) -> bool {
     hello["botAssignments"] == true
+}
+
+pub fn supports_bot_assignment_runs(hello: &Value) -> bool {
+    hello["botAssignmentRuns"] == true
 }
 
 pub fn bot_assignment_submitted(id: &str, assignment: &BotAssignment) -> Value {
@@ -1725,14 +1744,26 @@ impl DeviceMessage {
                     }
                 }
             }
+            "bot_assignment_start" | "bot_assignment_status" => {
+                let request_id = id(message, "id")?;
+                let bot_id = private_bot_id(message)?;
+                let assignment_id = private_assignment_id(message)?;
+                if message.as_object().expect("message has a type").len() != 4 {
+                    return Err(format!(
+                        "{kind} accepts only type, id, botId and assignmentId"
+                    ));
+                }
+                Self::BotAssignmentRun {
+                    id: request_id,
+                    bot_id,
+                    assignment_id,
+                    start: kind == "bot_assignment_start",
+                }
+            }
             "bot_assignment_reply_append" | "bot_assignment_reply_list" => {
                 let request_id = id(message, "id")?;
                 let bot_id = private_bot_id(message)?;
-                let assignment_id = message["assignmentId"]
-                    .as_str()
-                    .filter(|assignment_id| saved_id(assignment_id))
-                    .ok_or("assignmentId must be a private bot assignment id")?
-                    .to_string();
+                let assignment_id = private_assignment_id(message)?;
                 let fields = message.as_object().expect("message has a type");
                 if kind == "bot_assignment_reply_append" {
                     if fields.len() != 6 {
@@ -2753,6 +2784,8 @@ pub fn error(message: &Value, reason: &str) -> Value {
                 | "bot_list"
                 | "bot_assignment_submit"
                 | "bot_assignment_list"
+                | "bot_assignment_start"
+                | "bot_assignment_status"
                 | "bot_assignment_reply_append"
                 | "bot_assignment_reply_list"
         )

@@ -63,6 +63,28 @@ impl Paths {
         self.dir.join(format!("bot-{bot_id}-assignments.json"))
     }
 
+    /// Resolve the profile provisioned by the operator, not by relay clients.
+    pub fn bot_profile(&self, bot_id: &str) -> Result<PathBuf, String> {
+        let unavailable =
+            "provision the bot's home, agent/sessions and config folders before starting it";
+        let root = dunce::canonicalize(&self.dir).map_err(|_| unavailable)?;
+        let profiles = root.join("bot-profiles");
+        let profile = profiles.join(bot_id);
+        for path in [
+            profiles,
+            profile.clone(),
+            profile.join("home"),
+            profile.join("agent"),
+            profile.join("agent/sessions"),
+            profile.join("config"),
+        ] {
+            if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+                return Err(unavailable.into());
+            }
+        }
+        Ok(profile)
+    }
+
     /// Create the folder, readable by its owner only. On Windows a folder
     /// in `%LOCALAPPDATA%` already is, by the profile's inherited access.
     pub fn create(&self) -> Result<()> {

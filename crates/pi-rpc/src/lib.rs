@@ -153,7 +153,24 @@ impl PiProcess {
     /// Spawn the backend and start the reader threads. `incoming` receives
     /// every event, UI request, stderr line and finally `Exited`.
     pub fn spawn(spec: &LaunchSpec) -> Result<(Arc<Self>, async_channel::Receiver<Incoming>)> {
+        Self::spawn_inner(spec, false)
+    }
+
+    /// Spawn using only the environment explicitly built by a trusted host.
+    pub fn spawn_with_clean_env(
+        spec: &LaunchSpec,
+    ) -> Result<(Arc<Self>, async_channel::Receiver<Incoming>)> {
+        Self::spawn_inner(spec, true)
+    }
+
+    fn spawn_inner(
+        spec: &LaunchSpec,
+        clean_env: bool,
+    ) -> Result<(Arc<Self>, async_channel::Receiver<Incoming>)> {
         let mut command = crate::command(&spec.program);
+        if clean_env {
+            command.env_clear();
+        }
         command
             .args(&spec.args)
             .current_dir(&spec.cwd)

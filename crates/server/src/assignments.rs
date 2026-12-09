@@ -1,4 +1,4 @@
-//! Manual intake and replies for an existing bot. Neither starts a session.
+//! Manual intake, replies and durable run intent for an existing bot.
 
 use std::collections::HashSet;
 use std::fs;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use pi_rpc::remote::relay::{
     AssignmentState, BOT_ASSIGNMENT_BYTES_LIMIT, BOT_ASSIGNMENT_LIMIT,
     BOT_ASSIGNMENT_REPLY_BYTES_LIMIT, BOT_ASSIGNMENT_REPLY_LIMIT, BotAssignment,
-    BotAssignmentReply,
+    BotAssignmentReply, BotDefinition, saved_id,
 };
 
 use crate::{bots, paths::Paths, saved};
@@ -18,18 +18,19 @@ const INVALID: &str = "private bot assignment storage is invalid";
 const SAVE_ERROR: &str = "could not save private bot assignment";
 
 pub fn history_path(paths: &Paths, bot_id: &str) -> Result<PathBuf, String> {
+    definition(paths, bot_id)?;
+    Ok(paths.bot_assignments(bot_id))
+}
+
+pub fn definition(paths: &Paths, bot_id: &str) -> Result<BotDefinition, String> {
     if !paths.dir.is_dir() {
         return Err(READ_ERROR.into());
     }
-    // Definitions are append-only and replaced atomically. Checking a
-    // snapshot does not need the session lock or the assignment write lock.
-    if !bots::list(&paths.bots())?
-        .iter()
-        .any(|bot| bot.id == bot_id)
-    {
-        return Err("private bot not found".into());
-    }
-    Ok(paths.bot_assignments(bot_id))
+    // Definitions are append-only and replaced atomically.
+    bots::list(&paths.bots())?
+        .into_iter()
+        .find(|bot| bot.id == bot_id)
+        .ok_or_else(|| "private bot not found".into())
 }
 
 fn read_history(
@@ -115,6 +116,84 @@ pub fn submit(
     Ok(assignments
         .pop()
         .expect("the new assignment was just added"))
+}
+
+/// The launch reservation is written before spawn. Its presence always
+/// prohibits another launch via the assignment API, including after a crash.
+pub struct Run {
+    pub session_id: Option<String>,
+    pub outcome: Outcome,
+}
+
+pub enum Outcome {
+    NotDelivered(String),
+    Unconfirmed,
+    Delivered,
+}
+
+impl Outcome {
+    pub fn status(&self) -> (&'static str, Option<&str>) {
+        match self {
+            Self::NotDelivered(reason) => ("notDelivered", Some(reason)),
+            Self::Unconfirmed => ("unconfirmed", None),
+            Self::Delivered => ("delivered", None),
+        }
+    }
+}
+
+fn run_path(history: &Path, assignment_id: &str) -> PathBuf {
+    history.with_extension(format!("{assignment_id}.run.json"))
+}
+
+pub fn run(history: &Path, assignment_id: &str) -> Result<Option<Run>, String> {
+    let invalid = "private bot run storage is invalid";
+    let Some(bytes) = read_history(
+        &run_path(history, assignment_id),
+        2048,
+        "could not read private bot run",
+        invalid,
+    )?
+    else {
+        return Ok(None);
+    };
+    let record: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid)?;
+    let session_id = match record.get("sessionId") {
+        Some(serde_json::Value::Null) => None,
+        Some(id) => Some(
+            id.as_str()
+                .filter(|id| saved_id(id))
+                .ok_or(invalid)?
+                .to_owned(),
+        ),
+        None => return Err(invalid.into()),
+    };
+    let outcome = match record["state"].as_str() {
+        Some("notDelivered") => Outcome::NotDelivered(
+            record["reason"]
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .ok_or(invalid)?
+                .to_owned(),
+        ),
+        Some("unconfirmed") if session_id.is_some() => Outcome::Unconfirmed,
+        Some("delivered") if session_id.is_some() => Outcome::Delivered,
+        _ => return Err(invalid.into()),
+    };
+    Ok(Some(Run {
+        session_id,
+        outcome,
+    }))
+}
+
+/// Called under the assignment lock, either to reserve an absent run or
+/// to record the acknowledgement for that very reservation.
+pub fn save_run(history: &Path, assignment_id: &str, run: &Run) -> Result<(), String> {
+    let path = run_path(history, assignment_id);
+    let (state, reason) = run.outcome.status();
+    let json = serde_json::json!({"sessionId": run.session_id, "state": state, "reason": reason});
+    saved::write_private(&path, &json.to_string())
+        .and_then(|()| saved::sync_parent(&path))
+        .map_err(|_| "could not save private bot run".into())
 }
 
 const REPLY_READ_ERROR: &str = "could not read private bot assignment replies";

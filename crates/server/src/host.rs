@@ -39,17 +39,19 @@
 
 use std::collections::HashMap;
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
+use pi_rpc::desktop_rpc::{self, DesktopRecord, DesktopRequest, PermissionMode};
 use pi_rpc::remote::relay::{self as wire, Activity, DeviceMessage, Launch, SessionInfo};
 use pi_rpc::remote::{Connection, Stream, plain};
-use pi_rpc::{Incoming, PiProcess, UiAnswer, UiRequest};
+use pi_rpc::{Incoming, LaunchSpec, PiProcess, Record, UiAnswer, UiRequest};
 use serde_json::{Value, json};
 
+use crate::assignments::{self, Outcome, Run};
 use crate::hub::Hub;
 use crate::local;
 use crate::pairing::Pairing;
@@ -455,6 +457,9 @@ impl Via {
 #[derive(Default)]
 struct State {
     sessions: Vec<Session>,
+    /// A verified conversation before publication, or a saved bot session
+    /// whose agent could not be restored. Keep both in the normal store.
+    parked_bots: Vec<(Saved, Option<&'static str>)>,
     clients: Vec<Client>,
     stopping: bool,
 }
@@ -470,6 +475,8 @@ struct Session {
     /// How its agent was started, when a client on this machine chose
     /// (`open` with `launch`): a restart starts it the same way.
     launch: Option<Launch>,
+    /// Selects the dedicated launch profile on restart, not session access.
+    bot_id: Option<String>,
     /// The dialogs the agent waits on, oldest first.
     questions: Vec<UiRequest>,
     /// A run is going: from `agent_start` to `agent_settled`.
@@ -571,6 +578,7 @@ struct Start {
     title: String,
     cwd: PathBuf,
     launch: Option<Launch>,
+    bot_id: Option<String>,
     resume: Option<String>,
     restored: bool,
 }
@@ -693,9 +701,15 @@ impl State {
 
     /// Save the sessions to bring back after a restart, at `path`. Not
     /// while stopping: they are taken out then, and must stay saved.
-    fn persist(&self, path: &std::path::Path) {
+    fn persist(&self, path: &Path) {
+        if let Err(error) = self.save(path) {
+            eprintln!("could not save the sessions: {error:#}");
+        }
+    }
+
+    fn save(&self, path: &Path) -> Result<()> {
         if self.stopping {
-            return;
+            return Ok(());
         }
         // One closed and waiting to stop doesn't come back after a restart.
         let list: Vec<Saved> = self
@@ -708,11 +722,11 @@ impl State {
                 cwd: s.cwd.display().to_string(),
                 session_file: s.session_file.clone(),
                 launch: s.launch.clone(),
+                bot_id: s.bot_id.clone(),
             })
+            .chain(self.parked_bots.iter().map(|(saved, _)| saved.clone()))
             .collect();
-        if let Err(error) = saved::write(path, &list) {
-            eprintln!("could not save the sessions: {error:#}");
-        }
+        saved::write(path, &list)
     }
 }
 
@@ -727,8 +741,8 @@ impl Server {
     }
 
     /// Start again the sessions saved by a previous run, with their ids and
-    /// conversations. One whose folder is gone, or whose agent can't start,
-    /// is dropped, and the log says why.
+    /// conversations. A failed ordinary restore is dropped as before. A bot
+    /// conversation is retained so a later server run can still resume it.
     fn restore(self: &Arc<Self>) {
         let saved = match saved::read(&self.saved_path()) {
             Ok(saved) => saved,
@@ -737,18 +751,34 @@ impl Server {
                 return;
             }
         };
+        // A save by another restoration must not discard a bot entry that
+        // has not yet been attempted or that failed this time.
+        self.state.lock().unwrap().parked_bots.extend(
+            saved
+                .iter()
+                .filter(|entry| entry.bot_id.is_some())
+                .cloned()
+                .map(|entry| (entry, None)),
+        );
         for entry in saved {
             let cwd = PathBuf::from(&entry.cwd);
-            // A conversation file that is gone starts the agent afresh.
+            // Ordinary sessions can start afresh. Bot sessions must resume
+            // the conversation within their dedicated profile.
             let resume = entry
                 .session_file
-                .filter(|file| std::path::Path::new(file).is_file());
-            let started = if cwd.is_dir() {
+                .filter(|file| entry.bot_id.is_some() || Path::new(file).is_file());
+            let started = if entry.bot_id.is_some() && resume.is_none() {
+                Err(
+                    "the bot conversation file is unavailable; assignment input was not replayed"
+                        .into(),
+                )
+            } else if cwd.is_dir() {
                 self.start(Start {
                     id: entry.id.clone(),
                     title: entry.title,
                     cwd,
                     launch: entry.launch,
+                    bot_id: entry.bot_id,
                     resume,
                     restored: true,
                 })
@@ -757,7 +787,21 @@ impl Server {
             };
             match started {
                 Ok(()) => eprintln!("session {}: restored", entry.id),
-                Err(why) => eprintln!("session {}: not restored: {why}", entry.id),
+                Err(why) => {
+                    eprintln!("session {}: not restored: {why}", entry.id);
+                    if let Some((_, reason)) = self
+                        .state
+                        .lock()
+                        .unwrap()
+                        .parked_bots
+                        .iter_mut()
+                        .find(|(saved, _)| saved.id == entry.id)
+                    {
+                        *reason = Some(
+                            "could not restore the bot session; its saved conversation was retained",
+                        );
+                    }
+                }
             }
         }
         self.state.lock().unwrap().persist(&self.saved_path());
@@ -991,6 +1035,7 @@ impl Server {
             hello["botDefinitions"] = json!(true);
             hello["botAssignments"] = json!(true);
             hello["botAssignmentReplies"] = json!(true);
+            hello["botAssignmentRuns"] = json!(true);
         }
         if connection.send(&hello).is_err() {
             return;
@@ -1450,6 +1495,49 @@ impl Server {
                 let assignments = crate::assignments::list(&path, &bot_id)?;
                 Ok(Some(wire::bot_assignments(&id, &bot_id, &assignments)))
             }
+            DeviceMessage::BotAssignmentRun {
+                id,
+                bot_id,
+                assignment_id,
+                start,
+            } => {
+                owner(if start {
+                    "start a private bot assignment"
+                } else {
+                    "read a private bot assignment run"
+                })?;
+                let run = self.assignment_run(&bot_id, &assignment_id, start)?;
+                let session_id = run.as_ref().and_then(|run| run.session_id.as_deref());
+                let (outcome, reason) = run
+                    .as_ref()
+                    .map_or(("queued", None), |run| run.outcome.status());
+                let state = self.state.lock().unwrap();
+                let available = session_id.is_some_and(|id| {
+                    state.sessions.iter().any(|session| {
+                        session.id == id
+                            && !session.closing
+                            && session.ended.is_none()
+                            && !session.process.ended()
+                    })
+                });
+                let unavailable = session_id.and_then(|id| {
+                    state
+                        .parked_bots
+                        .iter()
+                        .find(|(saved, _)| saved.id == id)
+                        .and_then(|(_, reason)| *reason)
+                });
+                let mut reply = json!({"type":"bot_assignment_run", "id": id, "botId": bot_id,
+                    "assignmentId": assignment_id, "state": outcome, "sessionId": session_id,
+                    "sessionAvailable": available});
+                if let Some(reason) = reason {
+                    reply["reason"] = json!(reason);
+                }
+                if let Some(reason) = unavailable {
+                    reply["unavailableReason"] = json!(reason);
+                }
+                Ok(Some(reply))
+            }
             DeviceMessage::BotAssignmentReplyAppend { id, reply } => {
                 owner("append a private bot assignment reply")?;
                 let path = crate::assignments::history_path(&self.paths, &reply.bot_id)?;
@@ -1869,10 +1957,216 @@ impl Server {
             title,
             cwd,
             launch,
+            bot_id: None,
             resume,
             restored: false,
         })?;
         Ok(id)
+    }
+
+    fn assignment_run(
+        self: &Arc<Self>,
+        bot_id: &str,
+        assignment_id: &str,
+        start: bool,
+    ) -> Result<Option<Run>, String> {
+        let bot = assignments::definition(&self.paths, bot_id)?;
+        let history = self.paths.bot_assignments(bot_id);
+        let (assignment, mut run, cwd, profile, spec) = {
+            let _write = self.assignment_writes.lock().unwrap();
+            let assignment = assignments::list(&history, bot_id)?
+                .into_iter()
+                .find(|record| record.id == assignment_id)
+                .ok_or("private bot assignment not found")?;
+            let stored = assignments::run(&history, assignment_id)?;
+            if !start || stored.as_ref().is_some_and(|run| run.session_id.is_some()) {
+                return Ok(stored);
+            }
+            let prepare = || {
+                let cwd = folder(&bot.spec.cwd)
+                    .map_err(|_| "the bot workspace is unavailable".to_owned())?;
+                let profile = self.paths.bot_profile(bot_id)?;
+                let spec =
+                    LaunchSpec::for_bot(&cwd, &profile).map_err(|error| error.to_string())?;
+                Ok::<_, String>((cwd, profile, spec))
+            };
+            let (cwd, profile, spec) = match prepare() {
+                Ok(prepared) => prepared,
+                Err(reason) => {
+                    assignments::save_run(
+                        &history,
+                        assignment_id,
+                        &Run {
+                            session_id: None,
+                            outcome: Outcome::NotDelivered(reason.clone()),
+                        },
+                    )?;
+                    return Err(reason);
+                }
+            };
+            let run = Run {
+                session_id: Some(saved::new_id()),
+                outcome: Outcome::NotDelivered("the assignment prompt was not sent".into()),
+            };
+            assignments::save_run(&history, assignment_id, &run)?;
+            (assignment, run, cwd, profile, spec)
+        };
+        let session_id = run.session_id.clone().expect("the launch is reserved");
+        let save_outcome = |run: &mut Run, outcome| {
+            run.outcome = outcome;
+            let _write = self.assignment_writes.lock().unwrap();
+            assignments::save_run(&history, assignment_id, run)
+        };
+        let launch = || {
+            let (process, incoming, file) = Self::spawn_bot(&spec, &profile, None)?;
+            let start = Start {
+                id: session_id,
+                title: bot.spec.name,
+                cwd,
+                launch: None,
+                bot_id: Some(bot_id.to_owned()),
+                resume: Some(file),
+                restored: false,
+            };
+            self.save_bot_conversation(&start)?;
+            Ok::<_, String>((start, process, incoming))
+        };
+        let (start, process, incoming) = match launch() {
+            Ok(launch) => launch,
+            Err(reason) => {
+                save_outcome(&mut run, Outcome::NotDelivered(reason.clone()))?;
+                return Err(reason);
+            }
+        };
+        // First save the native conversation path, then mark the send as
+        // uncertain before touching stdin. Clients cannot attach until after
+        // this send, so none can change the verified mode in between.
+        save_outcome(&mut run, Outcome::Unconfirmed)?;
+        if self.stopping() {
+            let reason = "the server is stopping";
+            save_outcome(&mut run, Outcome::NotDelivered(reason.into()))?;
+            return Err(reason.into());
+        }
+        let message = format!(
+            "Bot instructions:\n{}\n\nAssignment:\n{}",
+            bot.spec.instructions, assignment.text
+        );
+        let delivered = process
+            .request_blocking(json!({"type":"prompt", "message":message}), FILE_DEADLINE)
+            .is_ok();
+        self.register(start, process, incoming)?;
+        if delivered {
+            save_outcome(&mut run, Outcome::Delivered)?;
+        }
+        Ok(Some(run))
+    }
+
+    fn save_bot_conversation(&self, start: &Start) -> Result<(), String> {
+        let path = self.saved_path();
+        let mut state = self.state.lock().unwrap();
+        if state.stopping {
+            return Err("the server is stopping".into());
+        }
+        state.parked_bots.push((
+            Saved {
+                id: start.id.clone(),
+                title: start.title.clone(),
+                cwd: start.cwd.display().to_string(),
+                session_file: start.resume.clone(),
+                launch: None,
+                bot_id: start.bot_id.clone(),
+            },
+            None,
+        ));
+        if let Err(error) = state.save(&path).and_then(|()| saved::sync_parent(&path)) {
+            state.parked_bots.pop();
+            eprintln!("could not save the bot conversation: {error:#}");
+            return Err("could not save the bot conversation before delivery".into());
+        }
+        Ok(())
+    }
+
+    /// Check the running launcher's native session root and permission mode
+    /// before exposing it or sending any assignment text. Boot cannot obtain
+    /// approval by changing the mode, using a launch flag, or guessing.
+    fn spawn_bot(
+        spec: &LaunchSpec,
+        profile: &Path,
+        resume: Option<&str>,
+    ) -> Result<(Arc<PiProcess>, async_channel::Receiver<Incoming>, String), String> {
+        let mut spec = spec.clone();
+        if let Some(file) = resume {
+            if !bot_session_file(profile, file, true) {
+                return Err(
+                    "the bot conversation file is unavailable in its dedicated profile".into(),
+                );
+            }
+            spec.args.extend(["--session".into(), file.to_owned()]);
+        }
+        let (process, incoming) = PiProcess::spawn_with_clean_env(&spec)
+            .map_err(|_| "could not start the bot's standalone launcher")?;
+        let file_error = "the bot runner did not report a session in its dedicated profile";
+        let state = process
+            .request_blocking(json!({"type":"get_state"}), FILE_DEADLINE)
+            .map_err(|_| file_error)?;
+        let file = state.data["sessionFile"]
+            .as_str()
+            .filter(|file| {
+                bot_session_file(profile, file, resume.is_some())
+                    && resume.is_none_or(|want| want == *file)
+            })
+            .ok_or(file_error)?;
+
+        let mode_error = "the bot runner did not confirm Normal permission mode";
+        let commands = process
+            .request_blocking(json!({"type":"get_commands"}), FILE_DEADLINE)
+            .map_err(|_| mode_error)?;
+        if !commands.data["commands"]
+            .as_array()
+            .is_some_and(|commands| {
+                commands.iter().any(|command| {
+                    command["source"] == "extension"
+                        && command["name"]
+                            .as_str()
+                            .is_some_and(|name| name.trim_start_matches('/') == "gentle:desktop")
+                })
+            })
+        {
+            return Err(mode_error.into());
+        }
+        let request =
+            DesktopRequest::get_permission_mode(saved::new_id()).map_err(|_| mode_error)?;
+        let (tap, records) = async_channel::bounded(BACKLOG);
+        process.tap(tap);
+        let outer = process
+            .request_blocking(request.prompt_command(), FILE_DEADLINE)
+            .map_err(|_| mode_error)?;
+        if outer.data["disposition"] != "handled" {
+            return Err(mode_error.into());
+        }
+        // The native handler emits its widget before completing the outer
+        // command. Keep those records on the normal Incoming stream as well.
+        let normal = std::iter::from_fn(|| records.try_recv().ok()).find_map(|value| {
+            let Ok(Record::Ui(ui)) = pi_rpc::parse_record(value.to_string().as_bytes()) else {
+                return None;
+            };
+            let Some(DesktopRecord::Response(response)) = desktop_rpc::decode_widget(&ui).ok()?
+            else {
+                return None;
+            };
+            if response.request_id() != Some(request.request_id()) {
+                return None;
+            }
+            Some(
+                response
+                    .permission_mode()
+                    .is_ok_and(|state| state.mode == PermissionMode::Normal),
+            )
+        });
+        if normal != Some(true) {
+            return Err(mode_error.into());
+        }
+        Ok((process, incoming, file.to_owned()))
     }
 
     /// Start an agent in `cwd` as the server resolves `gentle-shell`, with
@@ -1906,9 +2200,27 @@ impl Server {
 
     /// Start a session's agent as `start` says, then list and save it and
     /// follow its agent.
-    fn start(self: &Arc<Self>, start: Start) -> Result<(), String> {
-        let (process, incoming) =
-            Self::spawn_agent(&start.cwd, start.launch.as_ref(), start.resume.as_deref())?;
+    fn start(self: &Arc<Self>, mut start: Start) -> Result<(), String> {
+        let (process, incoming) = if let Some(bot_id) = &start.bot_id {
+            let profile = self.paths.bot_profile(bot_id)?;
+            let spec =
+                LaunchSpec::for_bot(&start.cwd, &profile).map_err(|error| error.to_string())?;
+            let (process, incoming, file) =
+                Self::spawn_bot(&spec, &profile, start.resume.as_deref())?;
+            start.resume = Some(file);
+            (process, incoming)
+        } else {
+            Self::spawn_agent(&start.cwd, start.launch.as_ref(), start.resume.as_deref())?
+        };
+        self.register(start, process, incoming)
+    }
+
+    fn register(
+        self: &Arc<Self>,
+        start: Start,
+        process: Arc<PiProcess>,
+        incoming: async_channel::Receiver<Incoming>,
+    ) -> Result<(), String> {
         let id = start.id;
         {
             let mut state = self.state.lock().unwrap();
@@ -1923,6 +2235,7 @@ impl Server {
                 process,
                 generation: 0,
                 launch: start.launch,
+                bot_id: start.bot_id,
                 questions: Vec::new(),
                 running: false,
                 background: Default::default(),
@@ -1934,6 +2247,7 @@ impl Server {
                 session_file: start.resume,
                 restored: start.restored,
             });
+            state.parked_bots.retain(|(saved, _)| saved.id != id);
             state.persist(&self.saved_path());
             state.announce();
         }
@@ -1973,14 +2287,43 @@ impl Server {
         let cwd = folder(cwd)?;
         // Out of the way first: the attachments end quietly, and the old
         // agent's exit is no failure.
-        let (old, launch, attached) = {
+        let (old, launch, bot, resume, attached) = {
             let mut state = self.state.lock().unwrap();
             let session = state.session(id).ok_or(NO_SESSION)?;
+            let (bot, resume) = if let Some(bot_id) = &session.bot_id {
+                if launch.is_some() {
+                    return Err("a bot session does not accept a launch override".into());
+                }
+                let file = session
+                    .session_file
+                    .as_ref()
+                    .ok_or("the bot conversation file is unavailable")?;
+                if cwd != session.cwd || resume.as_ref().is_some_and(|resume| resume != file) {
+                    return Err(
+                        "a bot session restarts in its original workspace and conversation".into(),
+                    );
+                }
+                let profile = self.paths.bot_profile(bot_id)?;
+                if !bot_session_file(&profile, file, true) {
+                    return Err(
+                        "the bot conversation file is unavailable in its dedicated profile".into(),
+                    );
+                }
+                let spec =
+                    LaunchSpec::for_bot(&cwd, &profile).map_err(|error| error.to_string())?;
+                (Some((spec, profile)), Some(file.clone()))
+            } else {
+                (None, resume)
+            };
             session.closing = true;
             // Restarted: a close waiting to stop it is undone.
             session.closed = None;
             session.generation += 1;
-            let launch = launch.or_else(|| session.launch.clone());
+            let launch = if bot.is_some() {
+                None
+            } else {
+                launch.or_else(|| session.launch.clone())
+            };
             let old = session.process.clone();
             let mut attached = Vec::new();
             for client in &mut state.clients {
@@ -1993,7 +2336,7 @@ impl Server {
                     false
                 });
             }
-            (old, launch, attached)
+            (old, launch, bot, resume, attached)
         };
         // The conversation file is written by one agent at a time.
         old.shutdown(STOP_GRACE);
@@ -2003,7 +2346,11 @@ impl Server {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        let spawned = Self::spawn_agent(&cwd, launch.as_ref(), resume.as_deref());
+        let spawned = match bot {
+            Some((spec, profile)) => Self::spawn_bot(&spec, &profile, resume.as_deref())
+                .map(|(process, incoming, _)| (process, incoming)),
+            None => Self::spawn_agent(&cwd, launch.as_ref(), resume.as_deref()),
+        };
         let mut state = self.state.lock().unwrap();
         let Some(session) = state.session(id) else {
             // Closed meanwhile.
@@ -2298,6 +2645,33 @@ pub(super) fn folder(cwd: &str) -> Result<PathBuf, String> {
     wire::resolve_folder(cwd, paths::home().as_deref())
 }
 
+/// The launcher may report a not-yet-written file for a fresh conversation.
+/// No fallback to a different profile or fresh conversation on resume.
+fn bot_session_file(profile: &Path, file: &str, existing: bool) -> bool {
+    let mut path = profile.join("agent/sessions");
+    let Ok(relative) = Path::new(file).strip_prefix(&path) else {
+        return false;
+    };
+    if relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return false;
+    }
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
+        path.push(part.as_os_str());
+        let last = parts.peek().is_none();
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if if last { m.is_file() } else { m.is_dir() } => (),
+            Err(error) if !existing && error.kind() == std::io::ErrorKind::NotFound => return true,
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// What `browse` answers for `path` (empty is the home).
 fn browse(path: &str) -> Result<(String, Vec<wire::FolderEntry>), String> {
     wire::read_folder(path, paths::home().as_deref())
@@ -2569,6 +2943,10 @@ mod tests {
             "botId": "1234567890abcdef"});
         let submit = json!({"type": "bot_assignment_submit", "id": "submit",
             "botId": "1234567890abcdef", "submissionId": "manual-1", "text": "Summarize notes."});
+        let start = json!({"type": "bot_assignment_start", "id": "start",
+            "botId": "1234567890abcdef", "assignmentId": "abcdef1234567890"});
+        let status = json!({"type": "bot_assignment_status", "id": "status",
+            "botId": "1234567890abcdef", "assignmentId": "abcdef1234567890"});
         for (via, refusal) in [
             (Via::Paired, "a paired device may not"),
             (
@@ -2582,6 +2960,8 @@ mod tests {
                 (&create, "create a private bot"),
                 (&assignment_list, "list private bot assignments"),
                 (&submit, "submit a private bot assignment"),
+                (&start, "start a private bot assignment"),
+                (&status, "read a private bot assignment run"),
             ] {
                 client.send(request).unwrap();
                 assert_eq!(
@@ -2593,6 +2973,7 @@ mod tests {
             }
             assert!(hello.get("botDefinitions").is_none());
             assert!(hello.get("botAssignments").is_none());
+            assert!(!wire::supports_bot_assignment_runs(&hello));
             client.send(&json!({"type": "list"})).unwrap();
             assert_eq!(
                 plain::first_message(&client, HELLO_DEADLINE).unwrap(),
@@ -2611,6 +2992,7 @@ mod tests {
             );
             assert_eq!(hello["botDefinitions"], true, "{via:?}");
             assert_eq!(hello["botAssignments"], true, "{via:?}");
+            assert!(wire::supports_bot_assignment_runs(&hello));
             drop(client);
             task.join().unwrap();
         }

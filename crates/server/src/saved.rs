@@ -22,17 +22,23 @@ pub struct Saved {
     pub session_file: Option<String>,
     /// How its agent was started, when a client on this machine chose.
     pub launch: Option<Launch>,
+    /// Bot launches always use their own profile, including after a restart.
+    pub bot_id: Option<String>,
 }
 
 impl Saved {
     fn to_json(&self) -> Value {
-        json!({
+        let mut value = json!({
             "id": self.id,
             "title": self.title,
             "cwd": self.cwd,
             "sessionFile": self.session_file,
             "launch": self.launch.as_ref().map(Launch::to_json),
-        })
+        });
+        if let Some(bot_id) = &self.bot_id {
+            value["botId"] = json!(bot_id);
+        }
+        value
     }
 
     fn from_json(value: &Value) -> Option<Self> {
@@ -42,12 +48,21 @@ impl Saved {
             // One that can't be read starts as the server chooses.
             Some(launch) => Launch::parse(launch).ok(),
         };
+        let bot_id = match value.get("botId") {
+            None => None,
+            Some(id) => Some(
+                id.as_str()
+                    .filter(|id| pi_rpc::remote::relay::saved_id(id))?
+                    .to_owned(),
+            ),
+        };
         Some(Self {
             id: text("id").filter(|id| !id.is_empty())?,
             title: text("title")?,
             cwd: text("cwd")?,
             session_file: text("sessionFile"),
             launch,
+            bot_id,
         })
     }
 }
@@ -111,6 +126,16 @@ pub fn write_private(path: &Path, text: &str) -> Result<()> {
     result
 }
 
+/// Sync the directory entry after an atomic save that must precede an
+/// external effect, not just the temporary file's contents.
+pub fn sync_parent(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(path.parent().context("missing state directory")?)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 /// A new session id: 64 random bits in hex. Never reused, so a client
 /// following a session that is gone can't land on another one.
 pub fn new_id() -> String {
@@ -150,6 +175,7 @@ mod tests {
                     extensions: vec!["/app/extensions/gentle-ui.ts".into()],
                     path: vec!["/app/toolchain/bin".into()],
                 }),
+                bot_id: None,
             },
             Saved {
                 id: "b2".into(),
@@ -157,6 +183,7 @@ mod tests {
                 cwd: "/home/me/api".into(),
                 session_file: None,
                 launch: None,
+                bot_id: Some("0123456789abcdef".into()),
             },
         ];
         write(&path, &list).unwrap();

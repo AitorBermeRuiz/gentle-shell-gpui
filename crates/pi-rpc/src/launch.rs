@@ -82,8 +82,8 @@ pub struct LaunchSpec {
     pub cwd: PathBuf,
     pub env: Vec<(String, OsString)>,
     /// The `gentle-shell` command a person runs for this install: shown in
-    /// the app and named in its messages. `program` itself, except for
-    /// gentle-ai's managed install, whose Node the app starts directly.
+    /// the app and named in its messages. `program` itself unless the
+    /// host starts Node directly.
     pub launcher: PathBuf,
     /// The Node and `gentle-pi` package of a self-contained or managed
     /// install; `None` for a launcher (npm, pnpm) that finds its own.
@@ -91,6 +91,81 @@ pub struct LaunchSpec {
 }
 
 impl LaunchSpec {
+    /// Dedicated RPC launch through the standalone launcher selected by the
+    /// server operator. Don't resolve a personal install, login PATH or extra args.
+    pub fn for_bot(cwd: &Path, profile: &Path) -> Result<Self> {
+        let launcher = std::env::var_os("GENTLE_SHELL_BOT_BIN")
+            .map(PathBuf::from)
+            .filter(|file| file.is_absolute())
+            .and_then(|file| dunce::canonicalize(file).ok())
+            .filter(|file| file.is_file())
+            .ok_or_else(|| {
+                anyhow!("set GENTLE_SHELL_BOT_BIN to a trusted standalone Gentle Shell launcher")
+            })?;
+        if !cfg!(unix)
+            || protected_launcher(&launcher, &[])
+            || launcher
+                .ancestors()
+                .any(|dir| dir.file_name() == Some(OsStr::new("versions")))
+        {
+            return Err(anyhow!(
+                "bot runs require a standalone Gentle Shell launcher on Unix"
+            ));
+        }
+        let agent = profile.join("agent");
+        let agent = agent
+            .to_str()
+            .ok_or_else(|| anyhow!("bot profile needs a UTF-8 path"))?;
+        let path = std::env::join_paths([
+            launcher.parent().expect("launcher is a file"),
+            Path::new("/usr/bin"),
+            Path::new("/bin"),
+        ])
+        .map_err(|_| anyhow!("the bot launcher directory cannot be used in PATH"))?;
+        let mut args = vec!["--home".into(), agent.into(), "--mode".into(), "rpc".into()];
+        let program = if is_node_script(&launcher.to_string_lossy()) {
+            let launcher_text = launcher
+                .to_str()
+                .ok_or_else(|| anyhow!("bot launcher needs a UTF-8 path"))?;
+            let node = std::env::var_os("GENTLE_SHELL_BOT_NODE")
+                .map(PathBuf::from)
+                .filter(|file| file.is_absolute())
+                .and_then(|file| dunce::canonicalize(file).ok())
+                .and_then(|file| which::which_in(file, Some(OsStr::new("")), cwd).ok())
+                .ok_or_else(|| anyhow!("set GENTLE_SHELL_BOT_NODE to a trusted absolute Node executable for a standalone JavaScript launcher"))?;
+            // Its env shebang would look for Node on the child's deliberately
+            // reduced PATH. Use the trusted interpreter without expanding PATH.
+            args.insert(0, launcher_text.to_owned());
+            node
+        } else {
+            launcher.clone()
+        };
+        Ok(Self {
+            program,
+            args,
+            cwd: cwd.to_path_buf(),
+            env: vec![
+                ("PATH".into(), path),
+                ("HOME".into(), profile.join("home").into_os_string()),
+                (
+                    "GENTLE_SHELL_CONFIG".into(),
+                    profile.join("launcher.json").into_os_string(),
+                ),
+                (
+                    "GENTLE_PI_CONFIG_HOME".into(),
+                    profile.join("config").into_os_string(),
+                ),
+                ("GENTLE_SHELL_INTERACTIVE_HOST".into(), "1".into()),
+                ("GENTLE_SHELL_NO_AUTO_SETUP".into(), "1".into()),
+                ("GENTLE_PI_SKIP_GENTLE_AI_INSTALL".into(), "1".into()),
+                ("PI_OFFLINE".into(), "1".into()),
+                ("PI_NO_LOCAL_LLM".into(), "1".into()),
+            ],
+            launcher,
+            bundled: None,
+        })
+    }
+
     /// `gentle-shell <sub…>` as this install runs it: the same program and
     /// the arguments that precede Pi's (launcher options from
     /// `GENTLE_SHELL_ARGS`, or a managed install's entry script), in `cwd`
