@@ -5043,6 +5043,151 @@ fn phone_private_bot_intake_is_owner_only_and_only_records_queued_work() {
     );
 }
 
+#[test]
+fn phone_private_bot_replies_are_owner_only_ordered_and_safe_to_retry() {
+    use std::io::Write as _;
+    use std::net::TcpStream;
+    use std::time::Instant;
+
+    let scratch = Scratch::new("webreplies");
+    let tailscale = stand_in_tailscale(&scratch);
+    tailnet_status(&scratch, json!(null));
+    let port = free_port();
+    let started = scratch
+        .command("start")
+        .arg(format!("--web={port}"))
+        .env("GENTLE_SHELL_TAILSCALE", &tailscale)
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = scratch.client();
+    let relay = scratch.client();
+    let bot = assignment_bot(&scratch, &relay);
+    let other = assignment_bot(&scratch, &relay);
+    let first = submitted_assignment(&relay, &assignment_submit(&bot, "first", "one", "First"));
+    let second = submitted_assignment(&relay, &assignment_submit(&bot, "second", "two", "Second"));
+    let id = &first["id"];
+    client.send(&relay::make_host(&[])).unwrap();
+    let web = web_of(&client);
+    assert_eq!(web.error, None);
+    let phone = (port, web.prefix.as_str());
+    let owner = Some("me@example.com");
+    let mut events = Events::open_with_login(phone, "/api/events", owner);
+    while events.next_of("machines")[0]["status"] != "connected" {}
+
+    let route = "/api/bot-assignment-replies";
+    let list = |bot: &Value, id: &Value| {
+        format!(
+            "{route}?machine=this&botId={}&assignmentId={}",
+            bot.as_str().unwrap(),
+            id.as_str().unwrap()
+        )
+    };
+    let target = list(&bot, id);
+    let get = |path: &str| http(phone, "GET", path, owner, None);
+    let post = |body: &Value| http(phone, "POST", route, owner, Some(body));
+    let records = |id: &Value, replies: &[Value]| {
+        (
+            200,
+            json!({"machine": "this", "botId": bot, "assignmentId": id, "replies": replies}),
+        )
+    };
+    let first_reply =
+        json!({"botId": bot, "assignmentId": id, "replyId": "r1", "text": "  First reply.\n"});
+    let mut payload = first_reply.clone();
+    payload["machine"] = json!("this");
+    assert_eq!(get(&target), records(id, &[]));
+    let non_owner = Some("user8@example.com");
+    let denied = (
+        403,
+        json!({"error": "user8@example.com is not this machine's owner in Tailscale"}),
+    );
+    assert_eq!(http(phone, "GET", &target, non_owner, None), denied);
+    assert_eq!(
+        http(phone, "POST", route, non_owner, Some(&payload)),
+        denied
+    );
+    let cross_site = raw(
+        port,
+        &format!(
+            "POST /{}{route} HTTP/1.1\r\nHost: localhost:{port}\r\nTailscale-User-Login: me@example.com\r\nOrigin: https://elsewhere.invalid\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
+            web.prefix,
+            payload.to_string().len(),
+        ),
+    );
+    assert!(cross_site.starts_with("HTTP/1.1 403 "), "{cross_site}");
+    assert!(
+        cross_site.ends_with("{\"error\":\"phone access answers only its own pages\"}"),
+        "{cross_site}"
+    );
+    assert_eq!(
+        get(&format!(
+            "{route}?machine=this&botId={}",
+            bot.as_str().unwrap()
+        )),
+        (400, json!({"error": "assignmentId is required"})),
+    );
+    let mut invalid = payload.clone();
+    invalid["session"] = json!("not-session-input");
+    assert_eq!(
+        post(&invalid),
+        (
+            400,
+            json!({"error": "expected only machine, botId, assignmentId, replyId and text"})
+        )
+    );
+    let mut crossed = payload.clone();
+    crossed["botId"] = other.clone();
+    let not_found = (200, json!({"error": "private bot assignment not found"}));
+    assert_eq!(post(&crossed), not_found);
+    assert_eq!(get(&list(&other, id)), not_found);
+    assert_eq!(get(&target), records(id, &[]));
+
+    // Lose the HTTP answer after sending the whole request. Observe the save
+    // in the read API before retrying the POST with the same id.
+    let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(socket, "POST /{}{route} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nTailscale-User-Login: me@example.com\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}", web.prefix, payload.to_string().len()).unwrap();
+    socket.shutdown(std::net::Shutdown::Write).unwrap();
+    drop(socket);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let result = get(&target);
+        if result == records(id, std::slice::from_ref(&first_reply)) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{result:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        post(&payload),
+        (200, json!({"machine": "this", "reply": first_reply}))
+    );
+    assert_eq!(
+        get(&target),
+        records(id, std::slice::from_ref(&first_reply))
+    );
+    payload["replyId"] = json!("r2");
+    payload["text"] = json!("Second reply.");
+    let mut second_reply = payload.clone();
+    second_reply.as_object_mut().unwrap().remove("machine");
+    assert_eq!(
+        post(&payload),
+        (200, json!({"machine": "this", "reply": second_reply}))
+    );
+    let ordered = [first_reply, second_reply];
+    assert_eq!(get(&target), records(id, &ordered));
+    // Use a fresh observer, without the earlier role-change broadcast queued.
+    let relay = scratch.client();
+    assert_assignment_replies(&relay, &bot, id, &ordered);
+    assert_eq!(get(&list(&bot, &second["id"])), records(&second["id"], &[]));
+    assert_assignment_list(&relay, &bot, &[first, second]);
+    assert_assignment_list(&relay, &other, &[]);
+    assert_eq!(
+        bot_request(&relay, &json!({"type": "list"})),
+        json!({"type": "sessions", "sessions": []})
+    );
+}
+
 /// Through `tailscale serve`, only this machine's owner in Tailscale gets
 /// in; without its header, nobody unless `--web-local`; never a page that
 /// names another host.
@@ -5715,6 +5860,73 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
             200,
             json!({"machine": "this", "botId": local_bot, "assignments": []})
         )
+    );
+
+    let route = "/api/bot-assignment-replies";
+    let assignment = &reply["assignment"]["id"];
+    let remote_query = format!(
+        "{route}?machine={remote}&botId={}&assignmentId={}",
+        remote_bot.as_str().unwrap(),
+        assignment.as_str().unwrap()
+    );
+    let mut payload = json!({"machine": "ssh://me@box", "botId": remote_bot,
+        "assignmentId": assignment, "replyId": "phone-reply", "text": "Stays on box"});
+    let reply_record = json!({"botId": remote_bot, "assignmentId": assignment,
+        "replyId": "phone-reply", "text": "Stays on box"});
+    let post = |body: &Value| http(port, "POST", route, None, Some(body));
+    assert_eq!(
+        post(&payload),
+        (
+            200,
+            json!({"machine": "ssh://me@box", "reply": reply_record})
+        )
+    );
+    assert_eq!(
+        http(port, "GET", &remote_query, None, None),
+        (
+            200,
+            json!({"machine": "ssh://me@box",
+        "botId": remote_bot, "assignmentId": assignment, "replies": [reply_record]})
+        )
+    );
+    let owner_relay = other.client();
+    assert_assignment_replies(&owner_relay, &remote_bot, assignment, &[reply_record]);
+    assert_assignment_list(
+        &owner_relay,
+        &remote_bot,
+        std::slice::from_ref(&reply["assignment"]),
+    );
+    drop(owner_relay);
+    payload["machine"] = json!("this");
+    assert_eq!(
+        post(&payload),
+        (200, json!({"error": "private bot not found"}))
+    );
+    assert_eq!(
+        http(
+            port,
+            "GET",
+            &remote_query.replace(remote, "this"),
+            None,
+            None
+        ),
+        (200, json!({"error": "private bot not found"}))
+    );
+    payload["machine"] = json!("ssh://me@legacy");
+    let unsupported_replies = (
+        501,
+        json!({"error": "private bot replies are not available on this connection"}),
+    );
+    assert_eq!(post(&payload), unsupported_replies);
+    assert_eq!(
+        http(
+            port,
+            "GET",
+            &remote_query.replace(remote, legacy),
+            None,
+            None
+        ),
+        unsupported_replies
     );
 
     // Driven through the host.

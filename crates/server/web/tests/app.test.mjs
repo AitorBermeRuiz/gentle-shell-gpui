@@ -480,6 +480,134 @@ test('reopening a bot during submission restores refresh and retry only for that
   assert.equal(sent.length, 2);
 });
 
+const firstAssignment = '000000000000000a';
+const secondAssignment = '000000000000000b';
+const replyButton = (root, label) => byTag(root, 'BUTTON').find((b) => b.textContent === label);
+const selectReplyBot = async ({ selects: [machine, bot] }, id, botId) => {
+  await pickOption(machine, id);
+  await pickOption(bot, botId);
+};
+
+function replyFixture(path) {
+  const url = new URL(path, 'https://phone.invalid/');
+  const machine = url.searchParams.get('machine');
+  const botId = url.searchParams.get('botId');
+  if (url.pathname === '/api/bots') return answer({ machine, bots: [thisBot, thatBot].map((id) => ({ id, name: id })) });
+  if (url.pathname === '/api/bot-assignments') return answer({ machine, botId, assignments: [firstAssignment, secondAssignment].map((id, i) => ({
+    id, botId, submissionId: `work-${i}`, text: `Original ${i + 1}`, state: 'queued',
+  })) });
+}
+
+test('a phone reply continues only the selected assignment and retries a lost confirmation without duplicating it', async (t) => {
+  const sent = [], saved = [];
+  let loseAnswer;
+  const first = openBots(t, async (path, request) => {
+    const fixture = replyFixture(path);
+    if (fixture) return fixture;
+    if (request.method === 'POST') {
+      assert.equal(path, 'api/bot-assignment-replies');
+      const { machine, ...reply } = JSON.parse(request.body);
+      assert.equal(machine, 'one');
+      assert.deepEqual(reply, { botId: thisBot, assignmentId: firstAssignment, replyId: reply.replyId, text: '  Private follow-up.\n' });
+      assert.ok(reply.replyId);
+      sent.push(reply);
+      if (sent.length === 1) {
+        return new Promise((_, reject) => {
+          loseAnswer = () => {
+            saved.push(reply);
+            reject(new Error('answer was lost after save'));
+          };
+        });
+      }
+      assert.deepEqual(reply, saved[0]);
+      return answer({ machine, reply: saved[0] });
+    }
+    const url = new URL(path, 'https://phone.invalid/');
+    assert.equal(url.pathname, '/api/bot-assignment-replies');
+    const { machine, botId, assignmentId } = Object.fromEntries(url.searchParams);
+    const selected = machine === 'one' && botId === thisBot && assignmentId === firstAssignment;
+    return answer({ machine, botId, assignmentId, replies: selected ? [
+      { botId, assignmentId, replyId: 'earlier', text: 'Earlier reply.' }, ...saved,
+    ] : [] });
+  });
+  await selectReplyBot(first, 'one', thisBot);
+  assert.equal(byTag(first.root, 'FORM').length, 1, 'new assignment is still its own form');
+  assert.doesNotMatch(first.root.textContent, /Earlier reply\./, 'select an assignment before reading replies');
+  await replyButton(first.root, 'Reply').click();
+  assert.match(first.root.textContent, /Original 1.*Queued.*Earlier reply\./s);
+  const [, form] = byTag(first.root, 'FORM');
+  const [, input] = byTag(first.root, 'TEXTAREA');
+  await input.focus();
+  input.value = '  Private follow-up.\n';
+  await input.fire('input');
+  assert.doesNotMatch(first.root.textContent, /Private follow-up/);
+  const inFlight = form.fire('submit');
+  assert.equal(sent.length, 1);
+  const reopened = first.reopen();
+  await selectReplyBot(reopened, 'one', thisBot);
+  await replyButton(reopened.root, 'Reply').click();
+  assert.equal(replyButton(reopened.root, 'Submitting…').disabled, true);
+
+  const [, second] = byTag(reopened.root, 'BUTTON').filter((b) => b.textContent === 'Reply');
+  await second.click();
+  assert.equal(byTag(reopened.root, 'TEXTAREA')[1].value, '');
+  assert.doesNotMatch(reopened.root.textContent, /Earlier reply\.|Private follow-up|didn’t confirm the reply/);
+  for (const [machine, botId] of [['one', thatBot], ['ssh://two', thisBot]]) {
+    await selectReplyBot(reopened, machine, botId);
+    await replyButton(reopened.root, 'Reply').click();
+    assert.equal(byTag(reopened.root, 'TEXTAREA')[1].value, '');
+    assert.doesNotMatch(reopened.root.textContent, /Earlier reply\.|Private follow-up|didn’t confirm the reply/);
+  }
+  await selectReplyBot(reopened, 'one', thisBot);
+  await replyButton(reopened.root, 'Reply').click();
+  assert.equal(sent.length, 1, 'navigation never resends');
+  loseAnswer();
+  await inFlight;
+  assert.match(reopened.root.textContent, /The server didn’t confirm the reply/);
+  assert.doesNotMatch(reopened.root.textContent, /Private follow-up/);
+  assert.equal(byTag(reopened.root, 'TEXTAREA')[1].value, sent[0].text);
+  assert.equal(byTag(reopened.root, 'TEXTAREA')[1].readOnly, true);
+  assert.equal(replyButton(reopened.root, 'Retry same submission').disabled, false);
+  await byTag(reopened.root, 'FORM')[1].fire('submit');
+  assert.deepEqual(sent, [saved[0], saved[0]]);
+  assert.match(reopened.root.textContent, /Earlier reply\..*Private follow-up.*Reply queued\./s);
+  assert.equal(reopened.root.textContent.match(/Private follow-up/g).length, 1);
+  assert.equal(byTag(reopened.root, 'TEXTAREA')[1].value, '');
+  assert.match(reopened.root.textContent, /Original 1.*Original 2/s);
+});
+
+test('a phone reply waits for a supported, scoped history and ignores a late reply list', async (t) => {
+  let late;
+  const view = openBots(t, async (path, request) => {
+    const fixture = replyFixture(path);
+    if (fixture) return fixture;
+    assert.notEqual(request.method, 'POST', 'unsupported or loading history must not send');
+    const url = new URL(path, 'https://phone.invalid/');
+    assert.equal(url.pathname, '/api/bot-assignment-replies');
+    const { machine, botId, assignmentId } = Object.fromEntries(url.searchParams);
+    if (assignmentId === firstAssignment) return new Promise((resolve) => { late = resolve; });
+    return answer({ error: 'private bot replies are not available on this connection' }, 501);
+  });
+  await selectReplyBot(view, 'one', thisBot);
+  const [first, second] = byTag(view.root, 'BUTTON').filter((b) => b.textContent === 'Reply');
+  assert.ok(first && second, 'each stored assignment can be explicitly selected');
+  const opening = first.click();
+  const [, loadingForm] = byTag(view.root, 'FORM');
+  assert.equal(replyButton(view.root, 'Queue reply').disabled, true);
+  await loadingForm.fire('submit');
+  await second.click();
+  assert.match(view.root.textContent, /Replies are not available on this connection/);
+  assert.equal(replyButton(view.root, 'Queue reply').disabled, true);
+  await byTag(view.root, 'FORM')[1].fire('submit');
+  late(answer({ machine: 'one', botId: thisBot, assignmentId: firstAssignment, replies: [
+    { botId: thisBot, assignmentId: firstAssignment, replyId: 'one-only', text: 'Late private reply.' },
+  ] }));
+  await opening;
+  assert.doesNotMatch(view.root.textContent, /Late private reply\./);
+  assert.match(view.root.textContent, /Replies are not available on this connection/);
+  assert.equal(byTag(view.root, 'TEXTAREA')[0].disabled, false, 'new assignment still works');
+});
+
 const PNG = 'iVBORw0KGgo=';
 const pic = (mimeType = 'image/png', data = PNG) => ({ type: 'image', mimeType, data });
 

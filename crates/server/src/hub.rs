@@ -218,6 +218,7 @@ struct Peer {
     relay: Connection,
     bot_definitions: bool,
     bot_assignments: bool,
+    bot_assignment_replies: bool,
 }
 
 /// One machine the hub keeps connected.
@@ -252,6 +253,16 @@ impl Link {
         let sent = match self.connection.lock().unwrap().as_ref() {
             Some(peer) => {
                 // Check the capabilities of the very connection used to send.
+                if matches!(
+                    message["type"].as_str(),
+                    Some("bot_assignment_reply_append" | "bot_assignment_reply_list")
+                ) && !peer.bot_assignment_replies
+                {
+                    self.pending.lock().unwrap().remove(id);
+                    return Err(Failure::Unsupported(
+                        "private bot replies are not available on this connection".into(),
+                    ));
+                }
                 let allowed = match message["type"].as_str() {
                     Some("bot_list") => peer.bot_definitions,
                     Some("bot_assignment_list" | "bot_assignment_submit") => peer.bot_assignments,
@@ -471,6 +482,70 @@ impl Hub {
             return Err(bad_bot_reply());
         }
         Ok(json!({"machine": machine, "assignment": assignment}))
+    }
+
+    pub fn bot_assignment_replies(
+        &self,
+        machine: &str,
+        bot: &str,
+        assignment: &str,
+    ) -> Result<Value, Failure> {
+        let id = self.next("bot-replies");
+        let answer = self.ask_bot(
+            machine,
+            &id,
+            &json!({"type": "bot_assignment_reply_list", "id": id, "botId": bot, "assignmentId": assignment}),
+        )?;
+        if answer["type"] != "bot_assignment_replies"
+            || answer["botId"] != bot
+            || answer["assignmentId"] != assignment
+        {
+            return Err(bad_bot_reply());
+        }
+        let records = answer["replies"]
+            .as_array()
+            .filter(|records| records.len() <= wire::BOT_ASSIGNMENT_REPLY_LIMIT)
+            .ok_or_else(bad_bot_reply)?;
+        let mut ids = HashSet::new();
+        let replies = records
+            .iter()
+            .map(|record| {
+                let reply: wire::BotAssignmentReply =
+                    parse_bot_assignment_reply(record, bot, assignment)?;
+                if !ids.insert(reply.reply_id.clone()) {
+                    return Err(bad_bot_reply());
+                }
+                Ok(reply)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(
+            json!({"machine": machine, "botId": bot, "assignmentId": assignment, "replies": replies}),
+        )
+    }
+
+    pub fn append_bot_assignment_reply(
+        &self,
+        machine: &str,
+        bot: &str,
+        assignment: &str,
+        reply_id: &str,
+        text: &str,
+    ) -> Result<Value, Failure> {
+        let id = self.next("bot-reply");
+        let answer = self.ask_bot(
+            machine,
+            &id,
+            &json!({"type": "bot_assignment_reply_append", "id": id, "botId": bot,
+                "assignmentId": assignment, "replyId": reply_id, "text": text}),
+        )?;
+        if answer["type"] != "bot_assignment_reply_appended" {
+            return Err(bad_bot_reply());
+        }
+        let reply = parse_bot_assignment_reply(&answer["reply"], bot, assignment)?;
+        if reply.reply_id != reply_id {
+            return Err(bad_bot_reply());
+        }
+        Ok(json!({"machine": machine, "reply": reply}))
     }
 
     fn ask_bot(&self, machine: &str, id: &str, message: &Value) -> Result<Value, Failure> {
@@ -764,6 +839,19 @@ fn wanted(machines: &[Value]) -> Vec<(String, String, Target)> {
     wanted
 }
 
+fn parse_bot_assignment_reply(
+    record: &Value,
+    bot: &str,
+    assignment: &str,
+) -> Result<wire::BotAssignmentReply, Failure> {
+    let reply: wire::BotAssignmentReply =
+        serde_json::from_value(record.clone()).map_err(|_| bad_bot_reply())?;
+    if !reply.valid_for(bot) || reply.assignment_id != assignment {
+        return Err(bad_bot_reply());
+    }
+    Ok(reply)
+}
+
 fn bad_bot_reply() -> Failure {
     Failure::Unreachable("the machine did not confirm the private bot request".into())
 }
@@ -812,6 +900,7 @@ fn keep(hub: &Weak<Hub>, link: &Arc<Link>, woken: &mpsc::Receiver<()>) {
                     relay: connection,
                     bot_definitions: wire::supports_bot_definitions(&hello),
                     bot_assignments: wire::supports_bot_assignments(&hello),
+                    bot_assignment_replies: hello["botAssignmentReplies"] == true,
                 });
                 if link.stopped.load(Ordering::SeqCst) {
                     link.connection.lock().unwrap().take();

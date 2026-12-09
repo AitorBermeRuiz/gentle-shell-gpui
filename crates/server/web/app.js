@@ -2189,7 +2189,7 @@ function machinesScreen() {
 }
 
 // ---------------------------------------------------------------------------
-// Private bot intake: scope every read and pending submission to its owner.
+// Private bot intake and replies: scope reads and drafts to the owning machine.
 
 const botTexts = (() => {
   const source = globalThis.document?.getElementById('bot-text');
@@ -2200,10 +2200,135 @@ const botTexts = (() => {
   return { ...catalogs.en, ...catalogs[language] };
 })();
 
-// Deliberately page-memory only: assignment text never goes in browser storage.
+// Deliberately page-memory only: private text never goes in browser storage.
 const pendingBots = new Map();
+const replyDrafts = new Map();
 const queuedFor = (item, bot) => item?.botId === bot && item.state === 'queued' &&
   typeof item.id === 'string' && typeof item.submissionId === 'string' && typeof item.text === 'string';
+
+function botReplyPanel(root, target, t, field) {
+  const scope = JSON.stringify([target.machine, target.botId, target.assignmentId]);
+  const draft = replyDrafts.get(scope) ?? { text: '' };
+  const path = 'api/bot-assignment-replies';
+  const matches = (reply) => reply?.botId === target.botId && reply.assignmentId === target.assignmentId &&
+    typeof reply.replyId === 'string' && typeof reply.text === 'string';
+  let active = true;
+  let ready = false;
+  let reading;
+  const input = h('textarea', { rows: 4, required: true, maxlength: 8192, oninput: () => {
+    draft.text = input.value;
+    if (draft.text) replyDrafts.set(scope, draft);
+    else replyDrafts.delete(scope);
+    draw();
+  } });
+  const button = h('button', { type: 'submit', class: 'btn primary' });
+  const refresh = h('button', { type: 'button', class: 'btn sec small', onclick: load }, t('replies_refresh'));
+  const listNote = h('p', { class: 'hint', role: 'status' });
+  const list = h('ol', { class: 'cards', 'aria-label': t('replies') });
+  const notice = h('p', { class: 'hint', role: 'status' });
+  root.replaceChildren(refresh, listNote, list,
+    h('form', { class: 'gform', onsubmit: send }, field(t('reply'), input), button, notice));
+  input.value = draft.text;
+  if (draft.replyId && !draft.sending) notice.textContent = t('reply_unconfirmed');
+
+  function draw() {
+    input.disabled = !ready;
+    input.readOnly = !!draft.replyId;
+    button.disabled = !ready || !!draft.sending || !draft.text.trim();
+    button.textContent = draft.sending ? t('submitting') : draft.replyId ? t('retry') : t('reply_submit');
+    refresh.disabled = !!reading || !!draft.sending;
+  }
+
+  function clearDraft() {
+    replyDrafts.delete(scope);
+    draft.text = '';
+    delete draft.replyId;
+  }
+
+  async function load() {
+    if (!active) return;
+    const read = reading = request(`${path}?${new URLSearchParams(target)}`);
+    ready = false;
+    list.replaceChildren();
+    listNote.textContent = t('replies_loading');
+    draw();
+    try {
+      const data = await read;
+      if (!active || reading !== read) return;
+      if (data?.machine !== target.machine || data.botId !== target.botId || data.assignmentId !== target.assignmentId ||
+          !Array.isArray(data.replies) || !data.replies.every(matches) ||
+          new Set(data.replies.map((reply) => reply.replyId)).size !== data.replies.length) throw new Error();
+      if (draft.replyId && !draft.sending && data.replies.some((reply) => reply.replyId === draft.replyId)) {
+        clearDraft();
+        input.value = '';
+        notice.textContent = t('reply_confirmed');
+      }
+      append(list, data.replies.map((reply) => h('li', { class: 'bot-work' }, h('span', { class: 'chip' }, t('queued')), h('p', {}, reply.text))));
+      listNote.textContent = '';
+      ready = true;
+    } catch (error) {
+      if (!active || reading !== read) return;
+      listNote.textContent = t(error.status === 501 ? 'replies_unavailable' : 'replies_failed');
+    }
+    reading = null;
+    draw();
+  }
+
+  async function send(event) {
+    event.preventDefault();
+    if (!active || button.disabled) return;
+    const text = draft.text;
+    if (text.includes('\0') || new TextEncoder().encode(text).length > 8192) {
+      notice.textContent = t('text_limit');
+      return;
+    }
+    const previous = draft.replyId;
+    const replyId = previous ?? crypto.randomUUID();
+    draft.replyId = replyId;
+    draft.sending = true;
+    replyDrafts.set(scope, draft);
+    notice.textContent = '';
+    draw();
+    let status;
+    try {
+      const data = await request(path, { ...target, replyId, text });
+      if (data?.machine !== target.machine || !matches(data.reply) || data.reply.replyId !== replyId) throw new Error();
+      clearDraft();
+      status = 'reply_confirmed';
+    } catch (error) {
+      const unavailable = error.status === 501;
+      if (!previous && (error.refused || [400, 403, 413, 415, 501].includes(error.status))) {
+        delete draft.replyId;
+        status = unavailable ? 'replies_unavailable' : 'reply_refused';
+      } else {
+        status = 'reply_unconfirmed';
+      }
+    }
+    draft.sending = false;
+    return draft.settled?.(status);
+  }
+
+  // A POST can finish after this card was closed. Only a card currently
+  // showing the exact same scope can render the result.
+  draft.settled = (status) => {
+    notice.textContent = t(status);
+    if (status === 'reply_confirmed') {
+      input.value = '';
+      return load();
+    }
+    if (status === 'replies_unavailable') ready = false;
+    draw();
+  };
+
+  return {
+    load,
+    close() {
+      active = false;
+      delete draft.settled;
+      root.replaceChildren();
+    },
+  };
+}
 
 export function botsScreen(root, texts) {
   const t = (name) => texts[`phone.bots.${name}`];
@@ -2217,6 +2342,7 @@ export function botsScreen(root, texts) {
   let reachable = false;
   let historyState = 'idle';
   let followedSubmission;
+  let closeReply;
 
   const machine = h('select', { onchange: () => loadBots(machine.value) });
   const bot = h('select', { onchange: openBot });
@@ -2307,6 +2433,7 @@ export function botsScreen(root, texts) {
     const seq = ++load;
     const machineId = currentMachine, botId = currentBot;
     historyState = botId ? 'loading' : 'idle';
+    closeReply?.();
     history.replaceChildren();
     historyNote.textContent = botId ? t('history_loading') : '';
     drawControls();
@@ -2322,8 +2449,28 @@ export function botsScreen(root, texts) {
         text.value = '';
         notice.textContent = t('confirmed');
       }
-      append(history, data.assignments.map((item) => h('li', { class: 'kb-card' },
-        h('div', {}, h('span', { class: 'chip' }, t('queued'))), h('p', { class: 'bot-work' }, item.text))));
+      append(history, data.assignments.map((item) => {
+        const card = h('li', { class: 'kb-card' },
+          h('div', {}, h('span', { class: 'chip' }, t('queued'))), h('p', { class: 'bot-work' }, item.text));
+        // A cached shell can still carry the old, intake-only catalog.
+        if (!t('reply')) return card;
+        const detail = h('div', { class: 'bot-history' });
+        const toggle = h('button', { type: 'button', class: 'btn sec small', 'aria-expanded': 'false', onclick: () => {
+          const wasOpen = toggle.getAttribute('aria-expanded') === 'true';
+          closeReply?.();
+          if (wasOpen) return;
+          const panel = botReplyPanel(detail, { machine: machineId, botId, assignmentId: item.id }, t, field);
+          toggle.setAttribute('aria-expanded', 'true');
+          closeReply = () => {
+            closeReply = null;
+            toggle.setAttribute('aria-expanded', 'false');
+            panel.close();
+          };
+          return panel.load();
+        } }, t('reply'));
+        append(card, [toggle, detail]);
+        return card;
+      }));
       historyNote.textContent = data.assignments.length ? '' : t('history_empty');
       historyState = 'ready';
     } catch (error) {
@@ -2404,6 +2551,7 @@ export function botsScreen(root, texts) {
     leave() {
       left = true;
       followSubmission(null);
+      closeReply?.();
     },
   };
 }

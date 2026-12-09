@@ -21,6 +21,10 @@
 //! - `GET /api/bot-assignments?machine=<id>&botId=<id>`: the bot's history.
 //! - `POST /api/bot-assignments` `{machine,botId,submissionId,text}`: the
 //!   recorded assignment, not a session or running work.
+//! - `GET /api/bot-assignment-replies?machine=<id>&botId=<id>&assignmentId=<id>`:
+//!   queued replies in append order for one assignment.
+//! - `POST /api/bot-assignment-replies` `{machine,botId,assignmentId,replyId,text}`:
+//!   the recorded reply, not delivered input or running work.
 //!
 //! Who gets in ([`admit`]): only connections from this machine, naming it
 //! (`127.0.0.1`, `localhost`, `::1`) or its own MagicDNS name as the host,
@@ -793,6 +797,8 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("GET", "/api/bots") => bots(hub, &request),
         ("GET", "/api/bot-assignments") => bot_history(hub, &request),
         ("POST", "/api/bot-assignments") => submit_bot_assignment(hub, &request),
+        ("GET", "/api/bot-assignment-replies") => bot_assignment_replies(hub, &request),
+        ("POST", "/api/bot-assignment-replies") => append_bot_assignment_reply(hub, &request),
         ("POST", "/api/open") => open(hub, &request),
         ("POST", "/api/desktop") => desktop(hub, &request),
         ("POST", "/api/approve") => approve(hub, &request),
@@ -803,6 +809,7 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
             _,
             "/api/events" | "/api/session" | "/api/browse" | "/api/bots" | "/api/bot-assignments",
         )
+        | (_, "/api/bot-assignment-replies")
         | (_, "/api/command" | "/api/answer" | "/api/open" | "/api/desktop")
         | (_, "/api/approve" | "/api/push" | "/api/close") => {
             Err((405, "that method is not served there".into()))
@@ -888,6 +895,38 @@ fn submit_bot_assignment(hub: &Hub, request: &Request) -> Answer {
         text(&body, "machine")?,
         text(&body, "botId")?,
         text(&body, "submissionId")?,
+        text(&body, "text")?,
+    )
+    .or_else(failed)
+}
+
+fn bot_assignment_replies(hub: &Hub, request: &Request) -> Answer {
+    let machine = request
+        .query("machine")
+        .ok_or((400, "machine is required".into()))?;
+    let bot = request
+        .query("botId")
+        .ok_or((400, "botId is required".into()))?;
+    let assignment = request
+        .query("assignmentId")
+        .ok_or((400, "assignmentId is required".into()))?;
+    hub.bot_assignment_replies(machine, bot, assignment)
+        .or_else(failed)
+}
+
+fn append_bot_assignment_reply(hub: &Hub, request: &Request) -> Answer {
+    let body = body(request)?;
+    if body.as_object().is_none_or(|fields| fields.len() != 5) {
+        return Err((
+            400,
+            "expected only machine, botId, assignmentId, replyId and text".into(),
+        ));
+    }
+    hub.append_bot_assignment_reply(
+        text(&body, "machine")?,
+        text(&body, "botId")?,
+        text(&body, "assignmentId")?,
+        text(&body, "replyId")?,
         text(&body, "text")?,
     )
     .or_else(failed)
