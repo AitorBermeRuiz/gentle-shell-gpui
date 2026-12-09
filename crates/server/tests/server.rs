@@ -6113,7 +6113,11 @@ fn phone_private_bot_intake_is_owner_only_and_only_records_queued_work() {
         get(bots),
         (
             200,
-            json!({"machine": "this", "bots": [{"id": bot, "name": "Notes"}]})
+            json!({"machine": "this", "bots": [{
+                "id": bot, "name": "Notes",
+                "cwd": dunce::canonicalize(scratch.project().join("project")).unwrap(),
+                "instructions": " Summarize notes.\nKeep the links. ",
+            }]})
         )
     );
     assert_eq!(get(&history), empty);
@@ -7226,7 +7230,11 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
         list("this"),
         (
             200,
-            json!({"machine": "this", "bots": [{"id": local_bot, "name": "Notes"}]})
+            json!({"machine": "this", "bots": [{
+                "id": local_bot, "name": "Notes",
+                "cwd": dunce::canonicalize(host.project().join("project")).unwrap(),
+                "instructions": " Summarize notes.\nKeep the links. ",
+            }]})
         )
     );
     let remote = "ssh%3A%2F%2Fme%40box";
@@ -7234,7 +7242,11 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
         list(remote),
         (
             200,
-            json!({"machine": "ssh://me@box", "bots": [{"id": remote_bot, "name": "Notes"}]})
+            json!({"machine": "ssh://me@box", "bots": [{
+                "id": remote_bot, "name": "Notes",
+                "cwd": dunce::canonicalize(other.project().join("project")).unwrap(),
+                "instructions": " Summarize notes.\nKeep the links. ",
+            }]})
         )
     );
     assert_eq!(

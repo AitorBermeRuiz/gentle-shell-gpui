@@ -112,6 +112,7 @@ h1:focus { outline: none }
 .btn.sec { background: var(--well); color: var(--fg) }
 .btn.sec:hover:not(:disabled) { background: var(--hover) }
 .btn.danger { background: var(--error); color: var(--bg) }
+.btn.warn { color: var(--error) }
 .btn:disabled { opacity: .55 }
 .btn.small { min-height: 40px; width: auto; font-size: var(--tab-size) }
 .err { color: var(--error); font-size: var(--tab-size); overflow-wrap: anywhere }
@@ -181,7 +182,17 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .where-row .path { flex: 1; min-width: 0; font: var(--meta-size)/1.5 var(--mono); color: var(--muted); overflow-wrap: anywhere }
 .hint { margin: var(--gutter) var(--gutter) 0; font-size: var(--tab-size); color: var(--muted) }
 
-/* Private bot intake stacks the controls and history in the same scroll. */
+/* A bot: its assignments are Inbox cards; one without a session opens its
+   clamped text in place and may offer Start. Its settings stack in one scroll. */
+.card .ct.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden }
+/* Its hit area reaches into the card's padding without moving the text. */
+.card button.ct { padding: var(--inset) 0; margin: calc(var(--inset) * -1) 0 }
+.card:not(a):hover { background: var(--surface) }
+.card .start { grid-column: 1 / 3; justify-self: start; min-height: 44px; margin-top: var(--gutter) }
+.convhead .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px }
+.navbar .back span { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.composer.bot .box { padding-left: var(--inset) }
+.composer.bot .round { width: 44px; height: 44px }
 .bot-scroll { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--section) }
 .bot-scroll .gform, .bot-scroll select, .bot-scroll textarea { min-width: 0 }
 .bot-scroll .hint { margin: 0 }
@@ -190,6 +201,7 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .bot-history { display: grid; gap: var(--gap) }
 .bot-history .label { padding: 0 }
 .bot-history .btn { justify-self: start }
+.bot-readonly { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere }
 .bot-work { white-space: pre-wrap; overflow-wrap: anywhere }
 .bot-days { display: flex; flex-wrap: wrap; gap: 4px }
 
