@@ -894,8 +894,8 @@ impl Workspace {
                 let id = self.new_agent_pane(saved.cwd.clone(), None, resume, false, window, cx);
                 if let Some(session) = self.panes.get(&id).and_then(|p| p.session.clone()) {
                     let (title, served) = (saved.title.clone(), saved.served.clone());
-                    session.update(cx, |s, _| {
-                        s.set_restored_title(title);
+                    session.update(cx, |s, cx| {
+                        s.set_restored_title(title, cx);
                         s.follow_served(served);
                     });
                 }
