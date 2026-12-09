@@ -891,9 +891,9 @@ impl Workspace {
             self.open_relay_session(at, true, window, cx);
         } else if bots::startable(machine, &key.1, assignment) {
             remote::request_assignment_run(&key.0, &key.1, assignment, true, cx);
-            self.bots
-                .launches
-                .retain(|launch| launch.assignment.as_deref() != Some(assignment));
+            self.bots.launches.retain(|launch| {
+                launch.key != *key || launch.assignment.as_deref() != Some(assignment)
+            });
             self.bots.launches.push(Launch {
                 key: key.clone(),
                 submission: None,
