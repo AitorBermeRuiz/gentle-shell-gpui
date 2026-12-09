@@ -1,4 +1,5 @@
-//! Owner-configured daily intake and owner-admitted events. Neither can start a session.
+//! Owner-configured daily intake and owner-admitted events. They only queue
+//! work; the host then starts it once through the owner's start path.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -96,23 +97,29 @@ pub fn admit_event(
     queue(&history, bot_id, work_key, occurrence_id, text)
 }
 
-/// Reconcile a configured bot oldest first. On error, leave the first
-/// unfinished day's checkpoint in place. A crash between the history save
-/// and checkpoint save replays the same submission key, not another job.
-pub fn reconcile(paths: &Paths, bot_id: &str, today: u64) -> Result<(), String> {
+/// Reconcile a configured bot oldest first, adding each day's work to
+/// `queued`. On error, leave the first unfinished day's checkpoint in place.
+/// A crash between the history save and checkpoint save replays the same
+/// submission key, not another job.
+pub fn reconcile(
+    paths: &Paths,
+    bot_id: &str,
+    today: u64,
+    queued: &mut Vec<BotAssignment>,
+) -> Result<(), String> {
     let path = paths.bot_daily(bot_id);
     let Some((daily, next_day)) = read_daily(&path)? else {
         return Ok(());
     };
     let history = paths.bot_assignments(bot_id);
     for day in next_day..=today {
-        queue(
+        queued.push(queue(
             &history,
             bot_id,
             &daily.work_key,
             &format!("utc-{day}"),
             daily.text.clone(),
-        )?;
+        )?);
         save_daily(&path, Some((&daily, day + 1)))?;
     }
     Ok(())

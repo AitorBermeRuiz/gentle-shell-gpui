@@ -22,7 +22,7 @@ pub struct Saved {
     pub session_file: Option<String>,
     /// How its agent was started, when a client on this machine chose.
     pub launch: Option<Launch>,
-    /// Bot launches always use their own profile, including after a restart.
+    /// A bot session resumes only its own conversation, including after a restart.
     pub bot_id: Option<String>,
 }
 
