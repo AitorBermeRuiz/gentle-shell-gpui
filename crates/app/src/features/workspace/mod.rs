@@ -183,7 +183,6 @@ pub enum SidebarFocus {
 
 /// A window-level screen drawn over the active tab.
 enum Overlay {
-    Bots(Entity<crate::features::bots::BotsView>),
     Providers(Entity<ProvidersView>),
     Sessions(Entity<SessionsView>),
     Fork(Entity<ForkView>),
@@ -611,6 +610,9 @@ pub struct Workspace {
     files_sidebar_width: f32,
     /// The workspace whose badge picker is open, and where it opened.
     badge_picker: Option<(usize, Point<Pixels>)>,
+    /// The sidebar's bots: which show their assignments, what is being
+    /// typed or started, and their sheets.
+    bots: crate::features::bots::Bots,
     /// A right-click context menu owned by the workspace so its open state
     /// can suppress tooltips and hide native web views under it.
     open_menu: Option<OpenMenu>,
@@ -859,6 +861,7 @@ impl Workspace {
                 presentation.files_width,
             ),
             badge_picker: None,
+            bots: Default::default(),
             open_menu: None,
             workspace_rename: None,
             tab_selection: None,

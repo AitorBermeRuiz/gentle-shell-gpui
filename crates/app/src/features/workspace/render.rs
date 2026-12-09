@@ -217,6 +217,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::shared::diagnostics::render("Workspace");
+        self.follow_bot_launches(window, cx);
         // Tabs opened since the last frame get their opening stamp.
         self.sync_tab_stamps();
         self.expire_tab_anchor();
@@ -1018,7 +1019,6 @@ impl Render for Workspace {
             })
             .children(self.overlay.as_ref().map(|(overlay, _)| {
                 let (view, full_window) = match overlay {
-                    Overlay::Bots(view) => (view.clone().into_any_element(), false),
                     Overlay::Providers(view) => (view.clone().into_any_element(), false),
                     Overlay::Sessions(view) => (view.clone().into_any_element(), false),
                     Overlay::Fork(view) => (view.clone().into_any_element(), false),

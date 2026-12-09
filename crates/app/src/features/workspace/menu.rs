@@ -523,8 +523,7 @@ impl Workspace {
         PopupMenuItem::new(label)
             .icon(Icon::new(IconName::Bot))
             .on_click(move |_, window, cx| {
-                let _ =
-                    workspace.update(cx, |ws, cx| ws.open_bots(target.clone(), None, window, cx));
+                let _ = workspace.update(cx, |ws, cx| ws.reveal_bots(target.clone(), window, cx));
             })
     }
 

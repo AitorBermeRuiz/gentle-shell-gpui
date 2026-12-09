@@ -14,7 +14,7 @@ impl Workspace {
     /// Show `overlay` and take the keyboard from the pane beneath it, so Esc
     /// (and typing) reach the screen and the workspace's CloseOverlay, never
     /// an agent's Abort or a terminal. `close_overlay` gives it back.
-    fn show_overlay(
+    pub(super) fn show_overlay(
         &mut self,
         overlay: Overlay,
         subscription: Subscription,
@@ -32,26 +32,6 @@ impl Workspace {
         }
         self.overlay = Some((overlay, subscription));
         cx.notify();
-    }
-
-    pub(super) fn open_bots(
-        &mut self,
-        target: String,
-        selected: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use crate::features::bots::{BotsView, Event};
-
-        self.close_popups(window, cx);
-        crate::features::remote::refresh_bots(&target, cx);
-        let view = cx.new(|_| BotsView::new(target, selected));
-        let subscription =
-            cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
-                Event::Close => this.close_overlay(window, cx),
-                Event::OpenSession(at) => this.open_relay_session(at.clone(), true, window, cx),
-            });
-        self.show_overlay(Overlay::Bots(view), subscription, window, cx);
     }
 
     /// Open the switcher on `category`; the same shortcut again closes it, the
@@ -437,8 +417,10 @@ impl Workspace {
                         this.open_tab(PaneKind::Terminal, folder.clone(), None, None, window, cx);
                     }
                     ExplorerEvent::OpenFile(path) => this.open_file(path.clone(), window, cx),
-                    // Only another machine's explorer offers it.
-                    ExplorerEvent::ShowInTab(_) | ExplorerEvent::Close => {}
+                    // Only another machine's explorer offers it; only a
+                    // picking one picks.
+                    ExplorerEvent::ShowInTab(_) | ExplorerEvent::Pick(_) | ExplorerEvent::Close => {
+                    }
                 }
             },
         );
