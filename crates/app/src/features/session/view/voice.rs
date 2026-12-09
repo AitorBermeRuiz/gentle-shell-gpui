@@ -106,37 +106,6 @@ impl SessionView {
         })
     }
 
-    /// The quiet line above the input: the live recognized text while the
-    /// mic is open, replaced by each partial and gone when recording ends.
-    /// The draft itself is never touched by it.
-    pub(super) fn render_voice_live(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let partial = self.desktop.voice().machine().partial()?;
-        if partial.is_empty() {
-            return None;
-        }
-        let listening = language::text(cx, "session.voice.listening");
-        Some(
-            h_flex()
-                .id("voice-live-line")
-                .gap_1p5()
-                .items_center()
-                .px_1()
-                .debug_selector(|| "voice-live-line".into())
-                .tooltip(move |window, cx| Tooltip::new(listening.clone()).build(window, cx))
-                .child(Icon::new(IconName::Mic).xsmall().text_color(ui::danger()))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(rems(12.5 / 16.))
-                        .text_color(ui::muted())
-                        .whitespace_normal()
-                        .child(partial.to_string()),
-                )
-                .into_any_element(),
-        )
-    }
-
     /// The app's own confirmation before the model download: it names the
     /// size and that everything stays local, before anything is sent.
     pub(super) fn render_voice_confirm(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

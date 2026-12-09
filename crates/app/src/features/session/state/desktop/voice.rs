@@ -30,12 +30,14 @@ pub(in crate::features::session) const VOICE_UPDATE: &str = "voice_update";
 
 /// What one decision produced: the requests to send, a failure the tab
 /// shows through its report path, the one-shot transcript the composer
-/// inserts, and a new error code it notifies once.
+/// commits, the live partial it writes into the draft's provisional region,
+/// and a new error code it notifies once.
 #[derive(Debug, Default)]
 pub(in crate::features::session) struct Applied {
     pub(in crate::features::session) sends: Vec<Send>,
     pub(in crate::features::session) report: Option<Report>,
     pub(in crate::features::session) transcript: Option<VoiceTranscript>,
+    pub(in crate::features::session) partial: Option<String>,
     pub(in crate::features::session) error: Option<VoiceError>,
 }
 
@@ -190,6 +192,16 @@ impl Voice {
             return false;
         }
         self.queued = Some(Action::Cancel);
+        true
+    }
+
+    /// A send while the mic is opening or open: cut the transcription so
+    /// its final text can be committed and sent.
+    pub(in crate::features::session) fn stop(&mut self) -> bool {
+        if !self.recording() {
+            return false;
+        }
+        self.queued = Some(Action::Stop);
         true
     }
 
@@ -431,11 +443,12 @@ impl Voice {
         );
         // The live text only applies while recording; the machine ignores
         // it in any other phase and clears it on every exit.
-        if let Some(partial) = partial {
-            self.machine.apply_partial(partial);
+        if let Some(text) = partial.clone() {
+            self.machine.apply_partial(text);
         }
         Applied {
             transcript: self.machine.take_transcript(),
+            partial: partial.filter(|_| self.machine.phase() == VoicePhase::Recording),
             error: self.machine.error().filter(|code| Some(*code) != before),
             ..Applied::default()
         }
@@ -862,6 +875,20 @@ mod tests {
     }
 
     #[test]
+    fn stop_is_queued_only_while_recording() {
+        let (mut voice, mut session) = seeded();
+        assert!(!voice.stop(), "nothing to stop when idle");
+        assert!(voice.toggle());
+        let (id, _) = sent(&voice.pump(&mut session));
+        let _ = voice.apply(&mut session, &ok(&id, json!({"ok": true})));
+        assert!(voice.stop(), "the mic is opening: a send cuts it");
+        let (id, method) = sent(&voice.pump(&mut session));
+        assert_eq!(method, "voice_stop");
+        let _ = voice.apply(&mut session, &ok(&id, json!({"ok": true})));
+        assert!(!voice.stop(), "already transcribing");
+    }
+
+    #[test]
     fn reset_forgets_the_state_and_a_late_answer_is_benign() {
         let (mut voice, mut session) = seeded();
         assert!(voice.toggle());
@@ -885,7 +912,8 @@ mod tests {
 
         let mut speaking = status(true, true, false);
         speaking["partial"] = json!("hola");
-        let _ = voice.apply(&mut session, &event(1, VOICE_UPDATE, speaking));
+        let applied = voice.apply(&mut session, &event(1, VOICE_UPDATE, speaking));
+        assert_eq!(applied.partial.as_deref(), Some("hola"));
         assert_eq!(voice.machine().partial(), Some("hola"));
         // Each partial replaces the previous one.
         let mut more = status(true, true, false);
@@ -920,8 +948,12 @@ mod tests {
         // The mic has not opened yet: an early partial is ignored.
         let mut early = status(true, false, false);
         early["partial"] = json!("too soon");
-        let _ = voice.apply(&mut session, &event(1, VOICE_UPDATE, early));
+        let applied = voice.apply(&mut session, &event(1, VOICE_UPDATE, early));
         assert_eq!(voice.machine().partial(), None);
+        assert!(
+            applied.partial.is_none(),
+            "a partial outside recording never reaches the composer"
+        );
 
         let mut speaking = status(true, true, false);
         speaking["partial"] = json!("hola");

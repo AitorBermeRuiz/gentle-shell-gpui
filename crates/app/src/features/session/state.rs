@@ -1676,6 +1676,11 @@ pub(in crate::features::session) mod desktop {
             self.voice.cancel()
         }
 
+        /// A send while the mic is opening or open: cut the transcription.
+        pub(in crate::features::session) fn voice_stop(&mut self) -> bool {
+            self.voice.stop()
+        }
+
         /// Send what the voice slice owes once the probe has landed, no
         /// resync is owed and no other request is in flight.
         pub(in crate::features::session) fn voice_pump(&mut self) -> voice::Applied {
