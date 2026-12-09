@@ -29,8 +29,12 @@
 //!   read delivery and session availability without starting anything.
 //! - `POST /api/bot-assignment-run` `{machine,botId,assignmentId}`: explicitly
 //!   start that assignment and return the same run status projection.
+//! - `POST /api/bot-delete` `{machine,botId}`: delete that bot (its
+//!   conversations stay) and answer `{machine,botId,deleted:true}`.
 //! - `GET /api/bot-daily?machine=<id>&botId=<id>`: `{machine,botId,daily}`,
-//!   the bot's daily rule (`{workKey,text}`) or `null`.
+//!   the bot's daily rule (`{workKey,text}`, with `time` and `days` when
+//!   chosen) or `null`, and `clock` (`{time,utcOffsetMinutes}`) when the
+//!   machine's server reports it.
 //! - `POST /api/bot-daily` `{machine,botId,daily}`: set that rule, or turn it
 //!   off with `null`; the same answer.
 //!
@@ -812,6 +816,7 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("POST", "/api/bot-assignment-run") => start_bot_assignment(hub, &request),
         ("GET", "/api/bot-daily") => bot_daily(hub, &request),
         ("POST", "/api/bot-daily") => set_bot_daily(hub, &request),
+        ("POST", "/api/bot-delete") => delete_bot(hub, &request),
         ("POST", "/api/open") => open(hub, &request),
         ("POST", "/api/desktop") => desktop(hub, &request),
         ("POST", "/api/approve") => approve(hub, &request),
@@ -822,7 +827,13 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
             _,
             "/api/events" | "/api/session" | "/api/browse" | "/api/bots" | "/api/bot-assignments",
         )
-        | (_, "/api/bot-assignment-replies" | "/api/bot-assignment-run" | "/api/bot-daily")
+        | (
+            _,
+            "/api/bot-assignment-replies"
+            | "/api/bot-assignment-run"
+            | "/api/bot-daily"
+            | "/api/bot-delete",
+        )
         | (_, "/api/command" | "/api/answer" | "/api/open" | "/api/desktop")
         | (_, "/api/approve" | "/api/push" | "/api/close") => {
             Err((405, "that method is not served there".into()))
@@ -992,6 +1003,15 @@ fn set_bot_daily(hub: &Hub, request: &Request) -> Answer {
         return Err((400, "expected only machine, botId and daily".into()));
     };
     hub.bot_daily(text(&body, "machine")?, text(&body, "botId")?, Some(daily))
+        .or_else(failed)
+}
+
+fn delete_bot(hub: &Hub, request: &Request) -> Answer {
+    let body = body(request)?;
+    if body.as_object().is_none_or(|fields| fields.len() != 2) {
+        return Err((400, "expected only machine and botId".into()));
+    }
+    hub.bot_delete(text(&body, "machine")?, text(&body, "botId")?)
         .or_else(failed)
 }
 

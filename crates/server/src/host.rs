@@ -1158,6 +1158,7 @@ impl Server {
             hello["botAssignmentReplies"] = json!(true);
             hello["botAssignmentRuns"] = json!(true);
             hello["botActivations"] = json!(true);
+            hello["botDelete"] = json!(true);
         }
         if connection.send(&hello).is_err() {
             return;
@@ -1522,7 +1523,7 @@ impl Server {
                 return;
             }
         };
-        let today = activations::utc_day();
+        let clock = activations::Clock::now();
         let mut queued = Vec::new();
         for bot in bots {
             if self.stopping() {
@@ -1531,7 +1532,7 @@ impl Server {
             let launching = self.assignment_writes.lock().unwrap();
             let running = self.running_assignment(&launching);
             if let Err(error) =
-                activations::reconcile(&self.paths, &bot.id, today, &mut queued, &running)
+                activations::reconcile(&self.paths, &bot.id, clock, &mut queued, &running)
             {
                 eprintln!(
                     "could not reconcile daily activation for bot {}: {error}",
@@ -1659,6 +1660,26 @@ impl Server {
                 };
                 Ok(Some(wire::bots(&id, &bots)))
             }
+            DeviceMessage::BotDelete { id, bot_id } => {
+                owner("delete a private bot")?;
+                // The assignment lock first, as every other writer takes it:
+                // no launch can begin while the checks and the removal run.
+                let launching = self.assignment_writes.lock().unwrap();
+                assignments::check_deletable(&self.paths, &bot_id, &launching)?;
+                // The definition goes first, in one atomic save: from then on
+                // the bot is gone for every request, and a crash leaves only
+                // files no request can reach, never a bot missing its records.
+                {
+                    let _state = self.state.lock().unwrap();
+                    crate::bots::remove(&self.paths.bots(), &bot_id)?;
+                }
+                // Best effort: an orphan left by a failure here is never read.
+                // Sessions and their conversations are not the bot's to remove.
+                for file in self.paths.bot_files(&bot_id).unwrap_or_default() {
+                    let _ = std::fs::remove_file(file);
+                }
+                Ok(Some(wire::bot_deleted(&id, &bot_id)))
+            }
             DeviceMessage::BotActivationDailySet { id, bot_id, daily } => {
                 owner("configure private bot activations")?;
                 let _write = self.assignment_writes.lock().unwrap();
@@ -1666,7 +1687,7 @@ impl Server {
                     &self.paths,
                     &bot_id,
                     daily.as_ref(),
-                    activations::utc_day(),
+                    activations::Clock::now(),
                 )?;
                 Ok(Some(
                     json!({"type":"bot_activation_daily", "id":id, "botId":bot_id, "daily":daily}),
@@ -1678,8 +1699,10 @@ impl Server {
                     let _write = self.assignment_writes.lock().unwrap();
                     activations::current(&self.paths, &bot_id)?
                 };
+                // The machine's clock, so the owner reads the rule's times on it.
                 Ok(Some(
-                    json!({"type":"bot_activation_daily", "id":id, "botId":bot_id, "daily":daily}),
+                    json!({"type":"bot_activation_daily", "id":id, "botId":bot_id, "daily":daily,
+                        "clock":activations::Clock::now().wire()}),
                 ))
             }
             DeviceMessage::BotActivationEvent {
@@ -3232,6 +3255,7 @@ mod tests {
             "botId": "1234567890abcdef", "assignmentId": "abcdef1234567890"});
         let status = json!({"type": "bot_assignment_status", "id": "status",
             "botId": "1234567890abcdef", "assignmentId": "abcdef1234567890"});
+        let delete = json!({"type": "bot_delete", "id": "delete", "botId": "1234567890abcdef"});
         for (via, refusal) in [
             (Via::Paired, "a paired device may not"),
             (
@@ -3247,6 +3271,7 @@ mod tests {
                 (&submit, "submit a private bot assignment"),
                 (&start, "start a private bot assignment"),
                 (&status, "read a private bot assignment run"),
+                (&delete, "delete a private bot"),
             ] {
                 client.send(request).unwrap();
                 assert_eq!(
@@ -3258,6 +3283,7 @@ mod tests {
             }
             assert!(hello.get("botDefinitions").is_none());
             assert!(hello.get("botAssignments").is_none());
+            assert!(hello.get("botDelete").is_none());
             assert!(!wire::supports_bot_assignment_runs(&hello));
             client.send(&json!({"type": "list"})).unwrap();
             assert_eq!(
@@ -3277,6 +3303,7 @@ mod tests {
             );
             assert_eq!(hello["botDefinitions"], true, "{via:?}");
             assert_eq!(hello["botAssignments"], true, "{via:?}");
+            assert_eq!(hello["botDelete"], true, "{via:?}");
             assert!(wire::supports_bot_assignment_runs(&hello));
             drop(client);
             task.join().unwrap();

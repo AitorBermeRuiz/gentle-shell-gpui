@@ -44,7 +44,7 @@ use gpui_kit::*;
 use pi_rpc::Incoming;
 use pi_rpc::remote::relay::{
     self as wire, BOT_ASSIGNMENT_LIMIT, BotAssignment, BotDailyActivation, BotDefinition, BotReply,
-    BotSpec, DeviceMessage, MachineList, SessionInfo,
+    BotSpec, DeviceMessage, MachineClock, MachineList, SessionInfo,
 };
 use pi_rpc::remote::{Connection, Execs, Identity, PairingLink, RemoteSession, plain};
 use serde_json::{Value, json};
@@ -108,6 +108,7 @@ pub struct Machine {
     runs_supported: bool,
     assignment_runs: HashMap<String, HashMap<String, AssignmentRun>>,
     activations_supported: bool,
+    delete_supported: bool,
     daily: HashMap<String, BotDaily>,
     /// Counts the session lists it sent, so a view can tell its sessions
     /// changed since it last read what bots do.
@@ -327,6 +328,10 @@ pub(crate) struct BotInventory {
     pub(crate) listed: Option<Vec<BotDefinition>>,
     pub(crate) list_failed: bool,
     listing: Option<String>,
+    /// The request and the bot of a deletion waiting for its answer.
+    deleting: Option<(String, String)>,
+    /// Why the server refused the last deletion, until it is shown.
+    pub(crate) delete_refused: Option<String>,
     creating: Option<(
         String,
         async_channel::Sender<Result<String, BotCreateError>>,
@@ -475,6 +480,9 @@ pub(crate) struct BotDaily {
     pub(crate) rule: Option<Option<BotDailyActivation>>,
     request: Option<String>,
     pub(crate) refused: Option<String>,
+    /// The machine's clock as its last read reported it; `None` from a
+    /// server that takes no time or days.
+    pub(crate) clock: Option<MachineClock>,
 }
 
 impl BotDaily {
@@ -562,6 +570,11 @@ impl Machine {
 
     pub(crate) fn daily_online(&self) -> bool {
         self.bots_online() && self.activations_supported
+    }
+
+    /// Whether its server can delete a bot: the owner's connection says so.
+    pub(crate) fn delete_online(&self) -> bool {
+        self.bots_online() && self.delete_supported
     }
 
     pub(crate) fn bot_daily(&self, bot: &str) -> Option<&BotDaily> {
@@ -661,6 +674,7 @@ impl Machine {
             runs_supported: false,
             assignment_runs: HashMap::new(),
             activations_supported: false,
+            delete_supported: false,
             daily: HashMap::new(),
             sessions_listed: 0,
             terminals: None,
@@ -774,6 +788,80 @@ pub(crate) fn create_bot(
         .map_err(|_| NotSent)?;
     machine.bots.creating = Some((id, answer));
     Ok(replies)
+}
+
+/// Ask the server to delete `bot`, which the owner confirmed. Its answer
+/// drops the bot from the list; a refusal is kept for [`take_bot_delete_refusal`].
+pub(crate) fn request_bot_delete(
+    fingerprint: &str,
+    bot: &str,
+    cx: &mut App,
+) -> Result<(), &'static str> {
+    let machine = machine(fingerprint, cx)
+        .filter(|m| {
+            m.delete_online()
+                && m.bots
+                    .listed
+                    .as_ref()
+                    .is_some_and(|bots| bots.iter().any(|b| b.id == bot))
+        })
+        .ok_or("bots.delete.failed")?;
+    if machine.bots.deleting.is_some() {
+        return Ok(());
+    }
+    let id = bot_request_id();
+    let request = json!({"type": "bot_delete", "id": id, "botId": bot});
+    DeviceMessage::parse(&request).map_err(|_| "bots.delete.failed")?;
+    machine
+        .connection
+        .as_ref()
+        .unwrap()
+        .send(&request)
+        .map_err(|_| "bots.not_sent")?;
+    machine.bots.deleting = Some((id, bot.to_owned()));
+    Ok(())
+}
+
+/// The reason a server refused a deletion, once.
+pub(crate) fn take_bot_delete_refusal(cx: &mut App) -> Option<String> {
+    if !cx.has_global::<Remote>() {
+        return None;
+    }
+    (cx.global_mut::<Remote>().machines.list.iter_mut()).find_map(|m| m.bots.delete_refused.take())
+}
+
+fn receive_bot_deleted(fingerprint: &str, message: &Value, cx: &mut App) -> bool {
+    let Some(machine) = machine(fingerprint, cx) else {
+        return false;
+    };
+    let Some((request, bot)) = machine.bots.deleting.clone() else {
+        return false;
+    };
+    if message["id"].as_str() != Some(request.as_str()) {
+        return false;
+    }
+    if message["type"] == "error"
+        && let Some(why) = message["message"].as_str()
+    {
+        machine.bots.delete_refused = Some(why.to_owned());
+    } else if message["type"] == "bot_deleted" && message["botId"].as_str() == Some(bot.as_str()) {
+        if let Some(list) = machine.bots.listed.as_mut() {
+            list.retain(|b| b.id != bot);
+        }
+        machine.assignments.remove(&bot);
+        machine.assignment_runs.remove(&bot);
+        machine.daily.remove(&bot);
+        // The list as the server has it now, in case another client changed it.
+        machine.bots.listing = None;
+        refresh_bots(fingerprint, cx);
+    } else {
+        return false;
+    }
+    if let Some(machine) = self::machine(fingerprint, cx) {
+        machine.bots.deleting = None;
+    }
+    cx.refresh_windows();
+    true
 }
 
 fn receive_bot_reply(fingerprint: &str, message: &Value, cx: &mut App) -> bool {
@@ -955,12 +1043,13 @@ fn run_status(value: &Value) -> Option<AssignmentRunStatus> {
 }
 
 /// Read the bot's daily rule (`set` is `None`), or change it: `Some(None)`
-/// turns it off. A new rule gets the fixed work key `daily`; changing the
-/// text keeps the key read, so the server keeps that rule's schedule.
+/// turns it off. The rule sent takes the work key read, or `daily` for a new
+/// one, whatever `set` names: changing the text, time or days keeps the key,
+/// so the server keeps that rule's schedule where it can.
 pub(crate) fn request_bot_daily(
     fingerprint: &str,
     bot: &str,
-    set: Option<Option<&str>>,
+    set: Option<Option<BotDailyActivation>>,
     cx: &mut App,
 ) -> Result<(), &'static str> {
     let machine = machine(fingerprint, cx)
@@ -979,10 +1068,11 @@ pub(crate) fn request_bot_daily(
     let id = bot_request_id();
     let request = match set {
         None => json!({"type": "bot_activation_daily_get", "id": id, "botId": bot}),
-        Some(text) => {
+        Some(daily) => {
             let key = state.rule.as_ref().and_then(Option::as_ref);
-            let daily = text.map(|text| {
-                json!({"workKey": key.map_or("daily", |rule| rule.work_key.as_str()), "text": text})
+            let daily = daily.map(|daily| BotDailyActivation {
+                work_key: key.map_or("daily", |rule| rule.work_key.as_str()).into(),
+                ..daily
             });
             json!({"type": "bot_activation_daily_set", "id": id, "botId": bot, "daily": daily})
         }
@@ -1030,6 +1120,9 @@ fn receive_bot_daily(fingerprint: &str, message: &Value, cx: &mut App) -> bool {
             };
             Some(rule)
         });
+        if let Some(clock) = MachineClock::parse(&message["clock"]) {
+            state.clock = Some(clock);
+        }
     } else {
         return false;
     }
@@ -1691,6 +1784,7 @@ fn attached(
     machine.assignments_supported = wire::supports_bot_assignments(hello);
     machine.runs_supported = wire::supports_bot_assignment_runs(hello);
     machine.activations_supported = hello["botActivations"] == true;
+    machine.delete_supported = wire::supports_bot_delete(hello);
     machine.reset_assignment_connection();
     machine.state = State::Connected;
     machine.last_seen = None;
@@ -1706,6 +1800,11 @@ fn attached(
 pub(super) fn route(fingerprint: &str, message: &Value, cx: &mut App) {
     // What this machine's server says of its host.
     if fingerprint == remote_machines::THIS_MACHINE && super::heard_from_this_machine(message, cx) {
+        return;
+    }
+    if matches!(message["type"].as_str(), Some("bot_deleted" | "error"))
+        && receive_bot_deleted(fingerprint, message, cx)
+    {
         return;
     }
     if matches!(
@@ -2338,6 +2437,7 @@ fn unreached(saved: Saved, state: State) -> Machine {
         runs_supported: false,
         assignment_runs: HashMap::new(),
         activations_supported: false,
+        delete_supported: false,
         daily: HashMap::new(),
         sessions_listed: 0,
         terminals: None,

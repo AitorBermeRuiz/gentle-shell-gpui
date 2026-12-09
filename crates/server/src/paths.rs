@@ -68,6 +68,21 @@ impl Paths {
         self.dir.join(format!("bot-{bot_id}-daily.json"))
     }
 
+    /// Every file the server keeps for this bot: its assignment list, replies,
+    /// run records and daily rule share the `bot-<id>-` prefix.
+    pub fn bot_files(&self, bot_id: &str) -> Result<Vec<PathBuf>> {
+        let prefix = format!("bot-{bot_id}-");
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let belongs = entry.file_name().to_string_lossy().starts_with(&prefix);
+            if belongs && entry.file_type()?.is_file() {
+                files.push(entry.path());
+            }
+        }
+        Ok(files)
+    }
+
     /// Create the folder, readable by its owner only. On Windows a folder
     /// in `%LOCALAPPDATA%` already is, by the profile's inherited access.
     pub fn create(&self) -> Result<()> {

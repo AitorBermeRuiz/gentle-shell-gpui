@@ -2402,33 +2402,87 @@ function botRunPanel(root, target, t) {
   return { load: () => read(false), close() { active = false; root.replaceChildren(); } };
 }
 
-// The bot's one daily rule. Its work key stays internal: a new rule uses
-// `daily`, an edit keeps the key read so the server keeps its schedule.
+// Weekdays as the server numbers them (0 is Sunday), shown Monday first.
+const WEEK = [1, 2, 3, 4, 5, 6, 0];
+const isTime = (time) => typeof time === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
+
+// `days` in words: every day, or Monday-first names with runs of three or more as ranges.
+function daysText(days, t) {
+  if (!days || days.length === 7) return t('daily_every_day');
+  const runs = [];
+  for (const day of WEEK.filter((day) => days.includes(day))) {
+    const last = runs.at(-1);
+    if (last && WEEK.indexOf(day) === WEEK.indexOf(last.at(-1)) + 1) last.push(day);
+    else runs.push([day]);
+  }
+  const name = (day) => t(`day_${day}`);
+  return runs.flatMap((run) => run.length >= 3 ? [`${name(run[0])}–${name(run.at(-1))}`] : run.map(name)).join(', ');
+}
+
+// The bot's one scheduled rule. Its work key stays internal: a new rule uses
+// `daily`, an edit keeps the key read so the server keeps its schedule. A
+// server that reports its `clock` takes a time and weekdays on that clock;
+// a rule without them runs at 00:00 UTC and keeps doing so until either changes.
 function botDailyPanel(root, target, t, field) {
   const path = 'api/bot-daily';
-  const valid = (daily) => daily === null ||
-    (typeof daily?.workKey === 'string' && typeof daily.text === 'string' && Object.keys(daily).length === 2);
+  const isDays = (days) => Array.isArray(days) && days.length > 0 &&
+    days.every((day, i) => Number.isInteger(day) && day >= 0 && day < 7 && (i === 0 || days[i - 1] < day));
+  const valid = (daily) => daily === null || (typeof daily?.workKey === 'string' && typeof daily.text === 'string' &&
+    Object.keys(daily).every((name) => ['workKey', 'text', 'time', 'days'].includes(name)) &&
+    (daily.time === undefined || isTime(daily.time)) && (daily.days === undefined || (daily.time !== undefined && isDays(daily.days))));
+  const validClock = (clock) => clock === undefined ||
+    (isTime(clock?.time) && Number.isInteger(clock.utcOffsetMinutes) && Object.keys(clock).length === 2);
   let active = true;
   let busy = false;
   let rule;
+  let clock;
+  let chosen = new Set();
   const input = h('textarea', { rows: 3, maxlength: 8192, oninput: draw });
+  const time = h('input', { type: 'time', oninput: draw });
+  const dayButtons = WEEK.map((day) => h('button', { type: 'button', class: 'chip-btn', 'aria-pressed': 'false', onclick: () => {
+    if (!chosen.delete(day)) chosen.add(day);
+    draw();
+  } }, t(`day_${day}`)));
+  const now = h('p', { class: 'hint' });
+  const schedule = h('div', { class: 'bot-history' }, field(t('daily_time'), time),
+    h('div', { class: 'bot-days', role: 'group', 'aria-label': t('daily_days') }, dayButtons), now);
   const save = h('button', { type: 'button', class: 'btn primary small', onclick: () => send(false) }, t('daily_save'));
   const off = h('button', { type: 'button', class: 'btn sec small', onclick: () => send(true) }, t('daily_turn_off'));
   const note = h('div', { class: 'hint bot-work', role: 'status' });
-  root.replaceChildren(h('p', { class: 'hint' }, t('daily_hint')), note, field(t('daily_text'), input), save, off);
+  const when = h('p', { class: 'hint' }, t('daily_hint'));
+  root.replaceChildren(when, note, field(t('daily_text'), input), schedule, save, off);
+  schedule.hidden = true;
 
   function draw() {
-    input.disabled = busy || rule === undefined;
-    save.disabled = busy || rule === undefined || !input.value.trim();
+    input.disabled = time.disabled = busy || rule === undefined;
+    save.disabled = busy || rule === undefined || !input.value.trim() || (!!clock && (!isTime(time.value) || !chosen.size));
     off.hidden = !rule;
     off.disabled = busy;
+    schedule.hidden = !clock;
+    WEEK.forEach((day, i) => {
+      dayButtons[i].setAttribute('aria-pressed', String(chosen.has(day)));
+      dayButtons[i].className = chosen.has(day) ? 'chip-btn live' : 'chip-btn';
+      dayButtons[i].disabled = busy || rule === undefined;
+    });
   }
 
   function show(data) {
-    if (data?.machine !== target.machine || data.botId !== target.botId || !valid(data.daily)) throw new Error();
+    if (data?.machine !== target.machine || data.botId !== target.botId || !valid(data.daily) || !validClock(data.clock)) throw new Error();
     rule = data.daily;
+    clock = data.clock ?? clock;
     input.value = rule?.text ?? '';
+    time.value = rule?.time ?? (rule ? '00:00' : '09:00');
+    chosen = new Set(rule?.days ?? WEEK);
     note.textContent = t(rule ? 'daily_on' : 'daily_off');
+    when.textContent = !clock || (rule && !rule.time) ? t('daily_hint')
+      : rule ? t('daily_when').replace('{days}', daysText(rule.days, t)).replace('{time}', rule.time) : '';
+    when.hidden = !when.textContent;
+    if (clock) {
+      const minutes = Math.abs(clock.utcOffsetMinutes);
+      const pad = (n) => String(n).padStart(2, '0');
+      const offset = `${clock.utcOffsetMinutes < 0 ? '-' : '+'}${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+      now.textContent = t('daily_clock').replace('{time}', clock.time).replace('{offset}', offset);
+    }
   }
 
   function failed(error) {
@@ -2457,11 +2511,15 @@ function botDailyPanel(root, target, t, field) {
       note.textContent = t('text_limit');
       return;
     }
+    const daily = { workKey: rule?.workKey ?? 'daily', text };
+    // A rule at 00:00 UTC stays one until its time or days change.
+    const unchanged = rule && !rule.time && time.value === '00:00' && chosen.size === 7;
+    if (clock && !unchanged) Object.assign(daily, { time: time.value, days: [...chosen].sort((a, b) => a - b) });
     busy = true;
     note.textContent = t('submitting');
     draw();
     try {
-      const data = await request(path, { ...target, daily: turnOff ? null : { workKey: rule?.workKey ?? 'daily', text } });
+      const data = await request(path, { ...target, daily: turnOff ? null : daily });
       if (active) show(data);
     } catch (error) {
       if (active) failed(error);
@@ -2471,6 +2529,47 @@ function botDailyPanel(root, target, t, field) {
   }
 
   return { load, close() { active = false; root.replaceChildren(); } };
+}
+
+// Deleting the selected bot: one button, then a confirmation in place. The
+// server removes the bot's own records and never a session's conversation;
+// it says why when it refuses. `target()` is the selected {machine, botId}.
+function botDeleteControl(t, target, deleted) {
+  const root = h('div', { class: 'bot-history' });
+  let at = '';
+  const show = (...nodes) => root.replaceChildren(...nodes);
+  const idle = (...before) => show(...before, h('button', { type: 'button', class: 'btn sec small', onclick: () => ask() }, t('delete')));
+  const ask = () => show(h('p', { class: 'hint' }, t('delete_warning')),
+    h('button', { type: 'button', class: 'btn danger small', onclick: remove }, t('delete_confirm')),
+    h('button', { type: 'button', class: 'btn sec small', onclick: () => idle() }, t('delete_cancel')));
+
+  async function remove() {
+    const { machine, botId } = target();
+    const key = `${machine} ${botId}`;
+    show(h('p', { class: 'hint', role: 'status' }, t('deleting')));
+    try {
+      const data = await request('api/bot-delete', { machine, botId });
+      if (data?.machine !== machine || data.botId !== botId || data.deleted !== true) throw new Error();
+      if (at === key) await deleted();
+    } catch (error) {
+      if (at !== key) return;
+      const why = error.status === 501 ? t('delete_unavailable') : error.refused ? error.message : t('delete_failed');
+      idle(h('p', { class: 'err', role: 'alert' }, why));
+    }
+  }
+
+  return {
+    el: root,
+    sync() {
+      const { machine, botId } = target();
+      const key = botId ? `${machine} ${botId}` : '';
+      if (key === at) return;
+      at = key;
+      root.hidden = !key;
+      if (key) idle();
+      else show();
+    },
+  };
 }
 
 // The Bots tab: each connected machine's bots and what their latest
@@ -2603,6 +2702,7 @@ export function botsScreen(root, texts, wanted = null) {
     return panel.load();
   } }, t('daily'));
   const dailySection = h('section', { class: 'bot-history' }, dailyToggle, dailyDetail);
+  const removal = t('delete') && botDeleteControl(t, () => ({ machine: currentMachine, botId: currentBot }), () => loadBots(currentMachine));
   const refresh = h('button', { type: 'button', class: 'btn sec small', onclick: () => readHistory() }, t('refresh'));
   const historyNote = h('p', { class: 'hint', role: 'status' });
   const history = h('ol', { class: 'cards' });
@@ -2610,7 +2710,7 @@ export function botsScreen(root, texts, wanted = null) {
     h('h2', { id: 'bot-history-title', class: 'label eyebrow' }, t('history')), refresh, historyNote, history);
   root.replaceChildren(navbar(texts['bots.title']), h('main', {}, h('div', { class: 'scroll bot-scroll' },
     h('div', { class: 'gform' }, field(t('machine'), machine), field(texts['bots.title'], bot), catalog, listAgain),
-    dailySection, form, historySection)));
+    dailySection, form, historySection, removal?.el)));
 
   const scope = () => key(currentMachine, currentBot);
   const selectedMachine = () => machines.find((item) => item.id === currentMachine);
@@ -2623,6 +2723,7 @@ export function botsScreen(root, texts, wanted = null) {
     const sending = attempt?.sending;
     form.hidden = historySection.hidden = !currentBot;
     dailySection.hidden = !currentBot || !dailyToggle;
+    removal?.sync();
     text.disabled = !reachable || !currentBot;
     text.readOnly = !!attempt;
     submit.disabled = historyState !== 'ready' || !!sending || !text.value?.trim();

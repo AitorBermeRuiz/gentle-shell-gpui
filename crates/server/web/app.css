@@ -111,6 +111,7 @@ h1:focus { outline: none }
 .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--petal) 86%, var(--fg)) }
 .btn.sec { background: var(--well); color: var(--fg) }
 .btn.sec:hover:not(:disabled) { background: var(--hover) }
+.btn.danger { background: var(--error); color: var(--bg) }
 .btn:disabled { opacity: .55 }
 .btn.small { min-height: 40px; width: auto; font-size: var(--tab-size) }
 .err { color: var(--error); font-size: var(--tab-size); overflow-wrap: anywhere }
@@ -190,6 +191,7 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .bot-history .label { padding: 0 }
 .bot-history .btn { justify-self: start }
 .bot-work { white-space: pre-wrap; overflow-wrap: anywhere }
+.bot-days { display: flex; flex-wrap: wrap; gap: 4px }
 
 .st { display: inline-flex; align-items: center; gap: 4px; font-size: var(--tab-size); white-space: nowrap; font-weight: 550 }
 .st svg { width: .9rem; height: .9rem }
