@@ -779,30 +779,45 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let weak = cx.entity().downgrade();
-        let (assign, settings) = (key.clone(), key.clone());
+        let (assign, settings, delete) = (key.clone(), key.clone(), key.clone());
         let can_assign = bots::machine(&key.0, cx).is_some_and(|m| m.assignments_online());
+        let can_delete = bots::machine(&key.0, cx).is_some_and(|m| m.delete_online());
         self.open_owned_menu(
             "bot-menu",
             position,
             move |menu, _, cx| {
-                let (new, open) = (weak.clone(), weak.clone());
+                let (new, open, remove) = (weak.clone(), weak.clone(), weak.clone());
+                let menu = menu
+                    .item(
+                        PopupMenuItem::new(language::text(cx, "bots.assignments.new"))
+                            .icon(Icon::new(IconName::Plus))
+                            .disabled(!can_assign)
+                            .on_click(move |_, window, cx| {
+                                let _ = new.update(cx, |this, cx| {
+                                    this.bots.expanded.insert(assign.clone());
+                                    this.open_composer(&assign, window, cx)
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(language::text(cx, "bots.settings.open"))
+                            .icon(Icon::new(IconName::Settings))
+                            .on_click(move |_, window, cx| {
+                                let _ = open.update(cx, |this, cx| {
+                                    this.open_bot_sheet(&settings, window, cx)
+                                });
+                            }),
+                    );
+                if !can_delete {
+                    return menu;
+                }
                 menu.item(
-                    PopupMenuItem::new(language::text(cx, "bots.assignments.new"))
-                        .icon(Icon::new(IconName::Plus))
-                        .disabled(!can_assign)
+                    PopupMenuItem::new(language::text(cx, "bots.delete.open"))
+                        .icon(Icon::new(IconName::Trash))
                         .on_click(move |_, window, cx| {
-                            let _ = new.update(cx, |this, cx| {
-                                this.bots.expanded.insert(assign.clone());
-                                this.open_composer(&assign, window, cx)
+                            let _ = remove.update(cx, |this, cx| {
+                                this.confirm_delete_bot(&delete, window, cx)
                             });
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(language::text(cx, "bots.settings.open"))
-                        .icon(Icon::new(IconName::Settings))
-                        .on_click(move |_, window, cx| {
-                            let _ = open
-                                .update(cx, |this, cx| this.open_bot_sheet(&settings, window, cx));
                         }),
                 )
             },
@@ -1003,6 +1018,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.settle_bot_deletions(window, cx);
         if self.bots.launches.is_empty()
             && self.bots.composer.as_ref().is_none_or(|c| c.sent.is_none())
         {
@@ -1221,14 +1237,11 @@ impl Workspace {
         let Some(machine) = bots::machine(&key.0, cx) else {
             return;
         };
-        let place = if machine.saved.is_this_machine() {
-            language::text(cx, "settings.remote.this_machine")
-        } else {
-            machine.saved.name.clone()
-        };
+        let place = Self::machine_place(machine, cx);
         let sheet = cx.new(|cx| BotSheet::new(key.0.clone(), key.1.clone(), place, cx));
         sheet.read(cx).first_focus().focus(window, cx);
         let row = Row::Bot(key.clone()).focus_key();
+        let bot = key.clone();
         let subscription = cx.subscribe_in(
             &sheet,
             window,
@@ -1238,10 +1251,76 @@ impl Workspace {
                     this.bots.focus_handle(&row, cx).focus(window, cx);
                     cx.notify();
                 }
+                BotSheetEvent::Delete => this.confirm_delete_bot(&bot, window, cx),
             },
         );
         self.bots.sheet = Some((sheet, subscription));
         cx.notify();
+    }
+
+    /// The machine as the owner reads it: "This machine" or its name.
+    fn machine_place(machine: &remote::Machine, cx: &App) -> String {
+        if machine.saved.is_this_machine() {
+            language::text(cx, "settings.remote.this_machine")
+        } else {
+            machine.saved.name.clone()
+        }
+    }
+
+    /// Ask before deleting bot `target`, saying what goes and what stays;
+    /// only the confirmation sends the request.
+    fn confirm_delete_bot(&mut self, target: &BotKey, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(machine) = bots::machine(&target.0, cx).filter(|m| m.delete_online()) else {
+            return;
+        };
+        let Some(bot) = (machine.bots.listed.iter().flatten()).find(|bot| bot.id == target.1)
+        else {
+            return;
+        };
+        let title = language::text(cx, "bots.delete.title").replace("{}", &bot.spec.name);
+        let place = Self::machine_place(machine, cx);
+        let why = language::text(cx, "bots.delete.why").replace("{}", &place);
+        let target = target.clone();
+        window.open_alert_dialog(cx, move |alert, _, cx| {
+            let target = target.clone();
+            alert
+                .title(title.clone())
+                .description(why.clone())
+                .ok_text(language::text(cx, "bots.delete.ok"))
+                .ok_variant(ButtonVariant::Danger)
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    let _ = remote::request_bot_delete(&target.0, &target.1, cx);
+                    true
+                })
+        });
+    }
+
+    /// What deleting a bot leaves behind in the sidebar: its sheet and its
+    /// field go once its server no longer lists it, and a refusal is shown.
+    fn settle_bot_deletions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gone = |target: &str, bot: &str, cx: &App| {
+            bots::machine(target, cx)
+                .and_then(|m| m.bots.listed.as_ref())
+                .is_some_and(|bots| bots.iter().all(|listed| listed.id != bot))
+        };
+        if (self.bots.sheet.as_ref()).is_some_and(|(sheet, _)| {
+            let (target, bot) = sheet.read(cx).key();
+            gone(target, bot, cx)
+        }) {
+            self.bots.sheet = None;
+        }
+        if (self.bots.composer.as_ref()).is_some_and(|c| gone(&c.key.0, &c.key.1, cx)) {
+            self.bots.composer = None;
+        }
+        if let Some(reason) = remote::take_bot_delete_refusal(cx) {
+            let title = language::text(cx, "bots.delete.failed");
+            cx.defer_in(window, move |_, window, cx| {
+                window.open_alert_dialog(cx, move |alert, _, _| {
+                    alert.title(title.clone()).description(reason.clone())
+                });
+            });
+        }
     }
 
     /// The switcher's Bots item: the navigator shows (vertical tabs,
@@ -2112,5 +2191,144 @@ mod tests {
             });
             assert!(focused, "the keyboard is on the group");
         }
+    }
+
+    /// Bot `bot`'s settings sheet of `target`, opened from its row's gear.
+    fn open_sheet(cx: &mut VisualTestContext, target: &str, bot: &str) {
+        let at = cx
+            .debug_bounds(sel(format!("bot-{target}-{bot}")))
+            .unwrap()
+            .center();
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        click(cx, &format!("bot-settings-{target}-{bot}"));
+        redraw_until(cx, |cx| drawn(cx, "bot-sheet"));
+    }
+
+    fn asking(cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    fn deletions(requests: Vec<Value>) -> usize {
+        requests
+            .iter()
+            .filter(|request| request["type"] == "bot_delete")
+            .count()
+    }
+
+    #[gpui_kit::test]
+    fn a_bot_is_deleted_only_after_the_owner_confirms_and_its_row_goes(cx: &mut TestAppContext) {
+        let (_, mut cx) = window(cx, std::env::temp_dir(), 1280., 1.);
+        let relay = attach(
+            &mut cx,
+            &studio(),
+            &json!({"botDefinitions": true, "botDelete": true}),
+        );
+        listed(
+            &mut cx,
+            &relay,
+            STUDIO,
+            &[bot(BOT, "Notes", "/srv"), bot(OTHER, "Other", "/srv")],
+        );
+        open_sheet(&mut cx, STUDIO, BOT);
+        click(&mut cx, "bot-sheet-delete");
+        redraw_until(&mut cx, asking);
+        assert_eq!(deletions(drain(&mut cx, &relay)), 0, "asking sends nothing");
+        cx.simulate_keystrokes("escape");
+        redraw_until(&mut cx, |cx| !asking(cx));
+        assert_eq!(
+            deletions(drain(&mut cx, &relay)),
+            0,
+            "cancelling sends nothing"
+        );
+        assert!(drawn(&mut cx, &format!("bot-{STUDIO}-{BOT}")));
+
+        click(&mut cx, "bot-sheet-delete");
+        redraw_until(&mut cx, asking);
+        cx.simulate_keystrokes("enter");
+        let request = next_of(&mut cx, &relay, "bot_delete");
+        assert_eq!(
+            request,
+            json!({"type": "bot_delete", "id": request["id"], "botId": BOT})
+        );
+        assert!(
+            drawn(&mut cx, &format!("bot-{STUDIO}-{BOT}")),
+            "the row waits for the server"
+        );
+        relay.send(&wire::bot_deleted(id(&request), BOT)).unwrap();
+        let again = next_of(&mut cx, &relay, "bot_list");
+        relay
+            .send(&wire::bots(id(&again), &[bot(OTHER, "Other", "/srv")]))
+            .unwrap();
+        redraw_until(&mut cx, |cx| {
+            !drawn(cx, &format!("bot-{STUDIO}-{BOT}"))
+                && drawn(cx, &format!("bot-{STUDIO}-{OTHER}"))
+                && !drawn(cx, "bot-sheet")
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_refused_deletion_keeps_the_bot_and_says_why(cx: &mut TestAppContext) {
+        let (_, mut cx) = window(cx, std::env::temp_dir(), 1280., 1.);
+        let relay = attach(
+            &mut cx,
+            &studio(),
+            &json!({"botDefinitions": true, "botDelete": true}),
+        );
+        listed(&mut cx, &relay, STUDIO, &[bot(BOT, "Notes", "/srv")]);
+        open_sheet(&mut cx, STUDIO, BOT);
+        click(&mut cx, "bot-sheet-delete");
+        redraw_until(&mut cx, asking);
+        cx.simulate_keystrokes("enter");
+        let request = next_of(&mut cx, &relay, "bot_delete");
+        redraw_until(&mut cx, |cx| !asking(cx));
+        relay
+            .send(&json!({"type": "error", "id": request["id"],
+                "message": "a private bot assignment is being launched; try again once it has started"}))
+            .unwrap();
+        redraw_until(&mut cx, asking);
+        assert!(drawn(&mut cx, &format!("bot-{STUDIO}-{BOT}")));
+        assert_eq!(deletions(drain(&mut cx, &relay)), 0, "nothing is retried");
+    }
+
+    #[gpui_kit::test]
+    fn a_server_without_bot_delete_offers_no_delete(cx: &mut TestAppContext) {
+        let (_, mut cx) = window(cx, std::env::temp_dir(), 1280., 1.);
+        let relay = attach(&mut cx, &studio(), &json!({"botDefinitions": true}));
+        listed(&mut cx, &relay, STUDIO, &[bot(BOT, "Notes", "/srv")]);
+        open_sheet(&mut cx, STUDIO, BOT);
+        assert!(drawn(&mut cx, "bot-sheet-folder"));
+        assert!(!drawn(&mut cx, "bot-sheet-delete"));
+    }
+
+    #[gpui_kit::test]
+    fn the_bot_menu_deletes_through_the_same_confirmation(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = window(cx, std::env::temp_dir(), 1280., 1.);
+        let relay = attach(
+            &mut cx,
+            &studio(),
+            &json!({"botDefinitions": true, "botDelete": true}),
+        );
+        listed(&mut cx, &relay, STUDIO, &[bot(BOT, "Notes", "/srv")]);
+        let key = (STUDIO.to_owned(), BOT.to_owned());
+        let at = cx
+            .debug_bounds(sel(format!("bot-{STUDIO}-{BOT}")))
+            .unwrap()
+            .center();
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| ws.open_bot_menu(&key, at, window, cx))
+        });
+        cx.run_until_parked();
+        // New assignment is unavailable here, so the first two items are
+        // Bot settings and Delete bot.
+        cx.simulate_keystrokes("down down enter");
+        redraw_until(&mut cx, asking);
+        assert_eq!(deletions(drain(&mut cx, &relay)), 0, "asking sends nothing");
+        cx.simulate_keystrokes("escape");
+        redraw_until(&mut cx, |cx| !asking(cx));
+        assert_eq!(
+            deletions(drain(&mut cx, &relay)),
+            0,
+            "cancelling sends nothing"
+        );
     }
 }

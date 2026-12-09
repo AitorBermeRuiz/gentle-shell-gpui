@@ -2531,6 +2531,47 @@ function botDailyPanel(root, target, t, field) {
   return { load, close() { active = false; root.replaceChildren(); } };
 }
 
+// Deleting the selected bot: one button, then a confirmation in place. The
+// server removes the bot's own records and never a session's conversation;
+// it says why when it refuses. `target()` is the selected {machine, botId}.
+function botDeleteControl(t, target, deleted) {
+  const root = h('div', { class: 'bot-history' });
+  let at = '';
+  const show = (...nodes) => root.replaceChildren(...nodes);
+  const idle = (...before) => show(...before, h('button', { type: 'button', class: 'btn sec small', onclick: () => ask() }, t('delete')));
+  const ask = () => show(h('p', { class: 'hint' }, t('delete_warning')),
+    h('button', { type: 'button', class: 'btn danger small', onclick: remove }, t('delete_confirm')),
+    h('button', { type: 'button', class: 'btn sec small', onclick: () => idle() }, t('delete_cancel')));
+
+  async function remove() {
+    const { machine, botId } = target();
+    const key = `${machine} ${botId}`;
+    show(h('p', { class: 'hint', role: 'status' }, t('deleting')));
+    try {
+      const data = await request('api/bot-delete', { machine, botId });
+      if (data?.machine !== machine || data.botId !== botId || data.deleted !== true) throw new Error();
+      if (at === key) await deleted();
+    } catch (error) {
+      if (at !== key) return;
+      const why = error.status === 501 ? t('delete_unavailable') : error.refused ? error.message : t('delete_failed');
+      idle(h('p', { class: 'err', role: 'alert' }, why));
+    }
+  }
+
+  return {
+    el: root,
+    sync() {
+      const { machine, botId } = target();
+      const key = botId ? `${machine} ${botId}` : '';
+      if (key === at) return;
+      at = key;
+      root.hidden = !key;
+      if (key) idle();
+      else show();
+    },
+  };
+}
+
 // The Bots tab: each connected machine's bots and what their latest
 // assignment is doing. It only reads; a row opens that bot's screen.
 export function botsOverview(root, texts) {
@@ -2661,6 +2702,7 @@ export function botsScreen(root, texts, wanted = null) {
     return panel.load();
   } }, t('daily'));
   const dailySection = h('section', { class: 'bot-history' }, dailyToggle, dailyDetail);
+  const removal = t('delete') && botDeleteControl(t, () => ({ machine: currentMachine, botId: currentBot }), () => loadBots(currentMachine));
   const refresh = h('button', { type: 'button', class: 'btn sec small', onclick: () => readHistory() }, t('refresh'));
   const historyNote = h('p', { class: 'hint', role: 'status' });
   const history = h('ol', { class: 'cards' });
@@ -2668,7 +2710,7 @@ export function botsScreen(root, texts, wanted = null) {
     h('h2', { id: 'bot-history-title', class: 'label eyebrow' }, t('history')), refresh, historyNote, history);
   root.replaceChildren(navbar(texts['bots.title']), h('main', {}, h('div', { class: 'scroll bot-scroll' },
     h('div', { class: 'gform' }, field(t('machine'), machine), field(texts['bots.title'], bot), catalog, listAgain),
-    dailySection, form, historySection)));
+    dailySection, form, historySection, removal?.el)));
 
   const scope = () => key(currentMachine, currentBot);
   const selectedMachine = () => machines.find((item) => item.id === currentMachine);
@@ -2681,6 +2723,7 @@ export function botsScreen(root, texts, wanted = null) {
     const sending = attempt?.sending;
     form.hidden = historySection.hidden = !currentBot;
     dailySection.hidden = !currentBot || !dailyToggle;
+    removal?.sync();
     text.disabled = !reachable || !currentBot;
     text.readOnly = !!attempt;
     submit.disabled = historyState !== 'ready' || !!sending || !text.value?.trim();

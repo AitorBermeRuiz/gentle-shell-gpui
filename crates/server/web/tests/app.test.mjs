@@ -1063,3 +1063,52 @@ test('images in user messages and tool results are kept, live and from a snapsho
   applyRecord({ type: 'tool_execution_end', toolCallId: 'r2', isError: false, result: { content: [pic('image/jpeg')] } });
   assert.deepEqual(c.tools.get('r2').images, [{ mimeType: 'image/jpeg', data: PNG }]);
 });
+
+test('phone bot deletion asks first, sends nothing on cancel, and removes only the selected bot', async (t) => {
+  const posts = [];
+  const gone = new Set();
+  const view = openBots(t, async (path, request) => {
+    if (request.method === 'POST') {
+      assert.equal(path, 'api/bot-delete');
+      const body = JSON.parse(request.body);
+      posts.push(body);
+      if (body.machine === 'one') return answer({ error: 'private bot deletion is not available on this connection' }, 501);
+      if (body.botId === thatBot) return answer({ error: 'a private bot assignment is being launched; try again once it has started' });
+      gone.add(body.botId);
+      return answer({ machine: body.machine, botId: body.botId, deleted: true });
+    }
+    const url = new URL(path, 'https://phone.invalid/');
+    if (url.pathname === '/api/bots') {
+      const machine = url.searchParams.get('machine');
+      return answer({ machine, bots: [thisBot, thatBot].filter((id) => !gone.has(id)).map((id) => ({ id, name: id })) });
+    }
+    return replyFixture(path);
+  });
+  const trigger = () => replyButton(view.root, 'Delete bot…');
+  const options = () => byTag(view.root, 'OPTION').map((option) => option.textContent);
+  await selectReplyBot(view, 'ssh://two', thisBot);
+  assert.equal(replyButton(view.root, 'Delete'), undefined, 'nothing is asked until it is chosen');
+  await trigger().click();
+  assert.match(view.root.textContent, /Its conversations are kept/);
+  assert.equal(posts.length, 0, 'asking sends nothing');
+  await replyButton(view.root, 'Cancel').click();
+  assert.equal(replyButton(view.root, 'Delete'), undefined);
+  assert.equal(posts.length, 0, 'cancelling sends nothing');
+
+  await trigger().click();
+  await replyButton(view.root, 'Delete').click();
+  assert.deepEqual(posts, [{ machine: 'ssh://two', botId: thisBot }]);
+  assert.ok(!options().includes(thisBot), 'the bot is gone from the list');
+  assert.ok(options().includes(thatBot), 'the other bot stays');
+
+  await pickOption(view.selects[1], thatBot);
+  await trigger().click();
+  await replyButton(view.root, 'Delete').click();
+  assert.match(view.root.textContent, /being launched/, 'the server’s reason shows');
+  assert.ok(options().includes(thatBot), 'a refused delete keeps the bot');
+
+  await selectReplyBot(view, 'one', thisBot);
+  await trigger().click();
+  await replyButton(view.root, 'Delete').click();
+  assert.match(view.root.textContent, /Deleting is not available on this connection/);
+});

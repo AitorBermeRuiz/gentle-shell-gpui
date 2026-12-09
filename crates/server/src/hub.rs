@@ -221,6 +221,7 @@ struct Peer {
     bot_assignment_replies: bool,
     bot_assignment_runs: bool,
     bot_activations: bool,
+    bot_delete: bool,
 }
 
 /// One machine the hub keeps connected.
@@ -283,6 +284,12 @@ impl Link {
                     self.pending.lock().unwrap().remove(id);
                     return Err(Failure::Unsupported(
                         "private bot activations are not available on this connection".into(),
+                    ));
+                }
+                if message["type"] == "bot_delete" && !peer.bot_delete {
+                    self.pending.lock().unwrap().remove(id);
+                    return Err(Failure::Unsupported(
+                        "private bot deletion is not available on this connection".into(),
                     ));
                 }
                 let allowed = match message["type"].as_str() {
@@ -612,6 +619,20 @@ impl Hub {
         run.insert("botId".into(), json!(bot));
         run.insert("assignmentId".into(), json!(assignment));
         Ok(Value::Object(run))
+    }
+
+    /// Delete the bot on `machine`; its conversations stay.
+    pub fn bot_delete(&self, machine: &str, bot: &str) -> Result<Value, Failure> {
+        let id = self.next("bot-delete");
+        let reply = self.ask_bot(
+            machine,
+            &id,
+            &json!({"type": "bot_delete", "id": id, "botId": bot}),
+        )?;
+        if reply != wire::bot_deleted(&id, bot) {
+            return Err(bad_bot_reply());
+        }
+        Ok(json!({"machine": machine, "botId": bot, "deleted": true}))
     }
 
     /// Read the bot's daily rule (with the machine's clock, when its server
@@ -1035,6 +1056,7 @@ fn keep(hub: &Weak<Hub>, link: &Arc<Link>, woken: &mpsc::Receiver<()>) {
                     bot_assignment_replies: hello["botAssignmentReplies"] == true,
                     bot_assignment_runs: wire::supports_bot_assignment_runs(&hello),
                     bot_activations: hello["botActivations"] == true,
+                    bot_delete: wire::supports_bot_delete(&hello),
                 });
                 if link.stopped.load(Ordering::SeqCst) {
                     link.connection.lock().unwrap().take();

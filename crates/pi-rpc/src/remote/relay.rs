@@ -14,6 +14,11 @@
 //!   with one `bot`, or `bots` with an array of `bots`, respectively,
 //!   and echoes the request id. Each definition adds a separate server-issued
 //!   `id`. Neither request starts a session or submits an assignment.
+//! - With `"botDelete": true` ([`supports_bot_delete`]), the owner may send
+//!   `{"type":"bot_delete","id":"…","botId":"…"}`; the server answers
+//!   `bot_deleted` (`id`, `botId`) once the bot is gone, or refuses while one
+//!   of its assignments is being launched or its delivery is unconfirmed.
+//!   Session conversations are never deleted.
 //! - With `"botActivations": true`, the owner may set a daily work rule with
 //!   `bot_activation_daily_set` (`id`, `botId`, `daily`), read it back with
 //!   `bot_activation_daily_get` (`id`, `botId`); both answer
@@ -433,6 +438,10 @@ pub enum DeviceMessage {
     BotList {
         id: String,
     },
+    BotDelete {
+        id: String,
+        bot_id: String,
+    },
     BotActivationDailySet {
         id: String,
         bot_id: String,
@@ -747,6 +756,14 @@ pub fn bot_create(id: &str, bot: &BotSpec) -> Value {
 
 pub fn bot_list(id: &str) -> Value {
     json!({"type": "bot_list", "id": id})
+}
+
+pub fn supports_bot_delete(hello: &Value) -> bool {
+    hello["botDelete"] == true
+}
+
+pub fn bot_deleted(id: &str, bot_id: &str) -> Value {
+    json!({"type": "bot_deleted", "id": id, "botId": bot_id})
 }
 
 pub fn bot_created(id: &str, bot: &BotDefinition) -> Value {
@@ -1862,6 +1879,17 @@ impl DeviceMessage {
                 }
                 Self::BotList { id }
             }
+            "bot_delete" => {
+                let request_id = id(message, "id")?;
+                let bot_id = private_bot_id(message)?;
+                if message.as_object().expect("message has a type").len() != 3 {
+                    return Err("bot_delete accepts only type, id and botId".into());
+                }
+                Self::BotDelete {
+                    id: request_id,
+                    bot_id,
+                }
+            }
             "bot_activation_daily_set" => {
                 let request_id = id(message, "id")?;
                 let bot_id = private_bot_id(message)?;
@@ -2969,6 +2997,7 @@ pub fn error(message: &Value, reason: &str) -> Value {
         Some(
             "bot_create"
                 | "bot_list"
+                | "bot_delete"
                 | "bot_activation_daily_set"
                 | "bot_activation_daily_get"
                 | "bot_activation_event"

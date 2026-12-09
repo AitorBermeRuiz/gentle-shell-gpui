@@ -111,6 +111,7 @@ h1:focus { outline: none }
 .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--petal) 86%, var(--fg)) }
 .btn.sec { background: var(--well); color: var(--fg) }
 .btn.sec:hover:not(:disabled) { background: var(--hover) }
+.btn.danger { background: var(--error); color: var(--bg) }
 .btn:disabled { opacity: .55 }
 .btn.small { min-height: 40px; width: auto; font-size: var(--tab-size) }
 .err { color: var(--error); font-size: var(--tab-size); overflow-wrap: anywhere }

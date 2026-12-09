@@ -30,7 +30,34 @@ pub fn definition(paths: &Paths, bot_id: &str) -> Result<BotDefinition, String> 
     bots::list(&paths.bots())?
         .into_iter()
         .find(|bot| bot.id == bot_id)
-        .ok_or_else(|| "private bot not found".into())
+        .ok_or_else(|| bots::NOT_FOUND.into())
+}
+
+/// Whether the bot may be deleted: none of its assignments is being launched
+/// (`launching`, held under the assignment lock) and none has an unconfirmed
+/// delivery. What can't be read is not guessed at: it refuses.
+pub fn check_deletable(
+    paths: &Paths,
+    bot_id: &str,
+    launching: &HashSet<String>,
+) -> Result<(), String> {
+    definition(paths, bot_id)?;
+    let history = paths.bot_assignments(bot_id);
+    for assignment in list(&history, bot_id)? {
+        if launching.contains(&assignment.id) {
+            return Err(
+                "a private bot assignment is being launched; try again once it has started".into(),
+            );
+        }
+        if let Some(Run {
+            outcome: Outcome::Unconfirmed,
+            ..
+        }) = run(&history, &assignment.id)?
+        {
+            return Err("a private bot assignment's delivery is unconfirmed; check its session before deleting the bot".into());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn read_history(
@@ -310,4 +337,44 @@ pub fn append_reply(
 fn save_replies(history: &Path, replies: &[BotAssignmentReply]) -> Result<(), String> {
     let json = serde_json::to_string(replies).map_err(|_| REPLY_SAVE_ERROR)?;
     saved::write_private(&reply_path(history), &json).map_err(|_| REPLY_SAVE_ERROR.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pi_rpc::remote::relay::BotSpec;
+
+    #[test]
+    fn a_bot_whose_assignment_is_being_launched_cannot_be_deleted() {
+        let dir = std::env::temp_dir().join(format!("gss-assignments-del-{}", std::process::id()));
+        let paths = Paths::in_dir(&dir);
+        paths.create().unwrap();
+        let spec = BotSpec {
+            name: "Notes".into(),
+            instructions: "Summarize notes.".into(),
+            cwd: dir.to_str().unwrap().into(),
+        };
+        let bot = bots::create(&paths.bots(), spec).unwrap().id;
+        let history = paths.bot_assignments(&bot);
+        let assignment = submit(
+            &history,
+            bot.clone(),
+            "one".into(),
+            "work".into(),
+            &|_, _| false,
+        )
+        .unwrap();
+        let mut launching = HashSet::new();
+        assert_eq!(check_deletable(&paths, &bot, &launching), Ok(()));
+        launching.insert(assignment.id);
+        assert_eq!(
+            check_deletable(&paths, &bot, &launching),
+            Err("a private bot assignment is being launched; try again once it has started".into())
+        );
+        assert_eq!(
+            check_deletable(&paths, "0123456789abcdef", &HashSet::new()),
+            Err("private bot not found".into())
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

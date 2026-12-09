@@ -1,6 +1,7 @@
 //! A bot's settings, in a small sheet below its row: its folder and what it
 //! is for, as its server keeps them (there is no editing a bot), and its
-//! scheduled work (`daily.rs`), which can be saved or turned off here.
+//! scheduled work (`daily.rs`), which can be saved or turned off here. Where
+//! its server can delete a bot, "Delete bot…" asks the sidebar to confirm.
 
 use gentle_core::list_nav;
 use gpui_kit::component::input::{IndentInline, OutdentInline, TextareaState};
@@ -12,6 +13,8 @@ use crate::shared::{button::ActionButton, language, ui, ui::ScrollArea as _};
 
 pub(crate) enum BotSheetEvent {
     Close,
+    /// The owner chose "Delete bot…"; the sidebar confirms it.
+    Delete,
 }
 
 impl EventEmitter<BotSheetEvent> for BotSheet {}
@@ -30,6 +33,7 @@ pub(crate) struct BotSheet {
     pub(super) send_error: Option<&'static str>,
     pub(super) save_focus: FocusHandle,
     pub(super) off_focus: FocusHandle,
+    delete_focus: FocusHandle,
     pub(super) close_focus: FocusHandle,
     pub(super) _subscription: Option<Subscription>,
 }
@@ -48,6 +52,7 @@ impl BotSheet {
             send_error: None,
             save_focus: cx.focus_handle(),
             off_focus: cx.focus_handle(),
+            delete_focus: cx.focus_handle(),
             close_focus: cx.focus_handle(),
             _subscription: None,
         };
@@ -69,6 +74,17 @@ impl BotSheet {
         self.close_focus.clone()
     }
 
+    /// Whether the bot can be deleted here: its server says so, and it is listed.
+    fn can_delete(&self, cx: &App) -> bool {
+        super::machine(&self.target, cx).is_some_and(|m| {
+            m.delete_online()
+                && m.bots
+                    .listed
+                    .as_ref()
+                    .is_some_and(|bots| bots.iter().any(|bot| bot.id == self.bot))
+        })
+    }
+
     /// The places that take the keyboard, in Tab's order.
     fn stops(&self, cx: &App) -> Vec<FocusHandle> {
         let mut stops = Vec::new();
@@ -82,6 +98,9 @@ impl BotSheet {
                 stops.push(self.off_focus.clone());
             }
             stops.push(self.save_focus.clone());
+        }
+        if self.can_delete(cx) {
+            stops.push(self.delete_focus.clone());
         }
         stops.push(self.close_focus.clone());
         stops
@@ -125,6 +144,7 @@ impl BotSheet {
             _ if press && self.save_focus.is_focused(window) => self.save(cx),
             _ if press && self.off_focus.is_focused(window) => self.turn_off(cx),
             _ if press && day.is_some() => self.toggle_day(day.unwrap_or_default(), cx),
+            _ if press && self.delete_focus.is_focused(window) => cx.emit(BotSheetEvent::Delete),
             _ if press && self.close_focus.is_focused(window) => cx.emit(BotSheetEvent::Close),
             _ => return,
         }
@@ -179,6 +199,23 @@ impl Render for BotSheet {
                 );
             }
         }
+        let delete = self.can_delete(cx).then(|| {
+            div()
+                .flex_none()
+                .track_focus(&self.delete_focus)
+                .rounded_lg()
+                .border_1()
+                .border_color(transparent_black())
+                .focus_visible(|s| s.border_color(ui::petal()))
+                .child(
+                    ActionButton::new("bot-sheet-delete")
+                        .ghost()
+                        .small()
+                        .label(language::text(cx, "bots.delete.open"))
+                        .debug_selector(|| "bot-sheet-delete".into())
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(BotSheetEvent::Delete))),
+                )
+        });
         let title = spec.map_or_else(|| self.bot.clone(), |spec| spec.name);
         let sheet = ui::island(cx)
             .debug_selector(|| "bot-sheet".into())
@@ -238,6 +275,7 @@ impl Render for BotSheet {
                                     ),
                             ),
                     )
+                    .children(delete)
                     .child(div().flex_1())
                     .children(actions),
             );

@@ -14,6 +14,8 @@ use crate::saved;
 const READ_ERROR: &str = "could not read private bots";
 const INVALID: &str = "private bot storage is invalid";
 const SAVE_ERROR: &str = "could not save private bot";
+pub const NOT_FOUND: &str = "private bot not found";
+const DELETE_ERROR: &str = "could not delete private bot";
 
 pub fn list(path: &Path) -> Result<Vec<BotDefinition>, String> {
     match fs::symlink_metadata(path) {
@@ -41,6 +43,18 @@ pub fn list(path: &Path) -> Result<Vec<BotDefinition>, String> {
         return Err(INVALID.into());
     }
     Ok(bots)
+}
+
+/// Drop one definition, atomically. The host holds its state lock.
+pub fn remove(path: &Path, id: &str) -> Result<(), String> {
+    let mut bots = list(path)?;
+    let count = bots.len();
+    bots.retain(|bot| bot.id != id);
+    if bots.len() == count {
+        return Err(NOT_FOUND.into());
+    }
+    let json = serde_json::to_string(&bots).map_err(|_| DELETE_ERROR)?;
+    saved::write_private(path, &json).map_err(|_| DELETE_ERROR.into())
 }
 
 pub fn create(path: &Path, spec: BotSpec) -> Result<BotDefinition, String> {

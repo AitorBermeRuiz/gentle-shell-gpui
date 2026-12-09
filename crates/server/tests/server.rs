@@ -7420,6 +7420,19 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
         http(
             port,
             "POST",
+            "/api/bot-delete",
+            None,
+            Some(&json!({"machine": "ssh://me@legacy", "botId": remote_bot}))
+        ),
+        (
+            501,
+            json!({"error": "private bot deletion is not available on this connection"})
+        )
+    );
+    assert_eq!(
+        http(
+            port,
+            "POST",
             "/api/bot-daily",
             None,
             Some(&json!({"machine": "ssh://me@legacy", "botId": remote_bot, "daily": null}))
@@ -7551,4 +7564,239 @@ fn a_listed_session_takes_its_first_prompt_then_its_name() {
         next(&later, "sessions")["sessions"][0]["title"],
         "Auth fixes"
     );
+}
+
+fn bot_delete_request(bot: &Value) -> Value {
+    json!({"type": "bot_delete", "id": "delete", "botId": bot})
+}
+
+fn bot_deleted(bot: &Value) -> Value {
+    json!({"type": "bot_deleted", "id": "delete", "botId": bot})
+}
+
+fn bot_error(message: &str) -> Value {
+    json!({"type": "error", "id": "delete", "message": message})
+}
+
+/// The files of the server's state folder that belong to `bot`.
+fn bot_files(scratch: &Scratch, bot: &Value) -> Vec<String> {
+    let prefix = format!("bot-{}-", bot.as_str().unwrap());
+    let mut names: Vec<String> = std::fs::read_dir(scratch.0.join("state"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with(&prefix))
+        .collect();
+    names.sort();
+    names
+}
+
+fn listed_bots(client: &Connection) -> Vec<Value> {
+    run_request(client, &relay::bot_list("list"))["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|bot| bot["id"].clone())
+        .collect()
+}
+
+#[test]
+fn private_bot_delete_removes_the_bot_and_its_records_but_never_its_conversations() {
+    let scratch = Scratch::new("bot-del");
+    bot_launcher(&scratch);
+    let (client, hello) = scratch.client_greeted();
+    assert_eq!(hello["botDelete"], true);
+    let bot = assignment_bot(&scratch, &client);
+    let other_request = bot_create(&scratch, "create-other");
+    let other = created_bot(&run_request(&client, &other_request), &other_request)["id"].clone();
+    let started = submitted_assignment(&client, &assignment_submit(&bot, "s1", "one", "work"));
+    let queued = submitted_assignment(&client, &assignment_submit(&bot, "s2", "two", "later"));
+    let kept = submitted_assignment(&client, &assignment_submit(&other, "s3", "three", "mine"));
+    let reply = assignment_reply_append(&bot, &started["id"], "r1", "an answer");
+    assert_eq!(
+        run_request(&client, &reply)["type"],
+        "bot_assignment_reply_appended"
+    );
+    let daily = json!({"workKey": "notes", "text": "Review the daily notes."});
+    run_request(&client, &activation_daily(&bot, daily.clone()));
+    run_request(&client, &activation_daily(&other, daily.clone()));
+    let start = bot_run("bot_assignment_start", &bot, &started);
+    let run = run_request(&client, &start);
+    let session = run["sessionId"].clone();
+    assert_eq!(run["state"], "delivered", "{run}");
+    let conversation = scratch
+        .0
+        .join("account/agent/sessions/--project--/test.jsonl");
+    assert!(conversation.is_file());
+    assert_eq!(
+        bot_files(&scratch, &bot).len(),
+        4,
+        "{:?}",
+        bot_files(&scratch, &bot)
+    );
+    let others_files = bot_files(&scratch, &other);
+
+    assert_eq!(
+        run_request(&client, &bot_delete_request(&bot)),
+        bot_deleted(&bot)
+    );
+    assert_eq!(bot_files(&scratch, &bot), Vec::<String>::new());
+    assert_eq!(bot_files(&scratch, &other), others_files);
+    assert!(conversation.is_file(), "its conversation is kept");
+    assert_eq!(listed_bots(&client), vec![other.clone()]);
+    assert_assignment_list(&client, &other, std::slice::from_ref(&kept));
+    for request in [
+        assignment_list(&bot),
+        bot_run("bot_assignment_status", &bot, &queued),
+        start.clone(),
+        activation_read(&bot),
+        assignment_submit(&bot, "s4", "four", "again"),
+    ] {
+        let reply = run_request(&client, &request);
+        assert_eq!(reply["message"], "private bot not found", "{request}");
+    }
+    assert_eq!(
+        run_request(&client, &bot_delete_request(&bot)),
+        bot_error("private bot not found")
+    );
+    // Its session was never the bot's to stop: it is an ordinary session.
+    client.send(&json!({"type": "list"})).unwrap();
+    assert_eq!(next(&client, "sessions")["sessions"][0]["id"], session);
+    client
+        .send(&relay::attach(session.as_str().unwrap()))
+        .unwrap();
+    assert_eq!(
+        next(&client, "snapshot")["messages"][0]["content"],
+        "normal snapshot"
+    );
+
+    let (client, _) = restart_activation_server(&scratch, client);
+    assert_eq!(listed_bots(&client), vec![other.clone()]);
+    assert_eq!(bot_files(&scratch, &bot), Vec::<String>::new());
+    client.send(&json!({"type": "list"})).unwrap();
+    assert_eq!(next(&client, "sessions")["sessions"][0]["id"], session);
+    assert!(conversation.is_file());
+}
+
+#[test]
+fn private_bot_delete_refuses_while_delivery_is_unconfirmed_and_removes_nothing() {
+    let scratch = Scratch::new("bot-del-open");
+    bot_launcher(&scratch);
+    std::fs::write(scratch.0.join("project/lost-ack"), "").unwrap();
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    let assignment =
+        submitted_assignment(&client, &assignment_submit(&bot, "s1", "one", "one turn"));
+    let uncertain = run_request(&client, &bot_run("bot_assignment_start", &bot, &assignment));
+    assert_eq!(uncertain["state"], "unconfirmed", "{uncertain}");
+    let files = bot_files(&scratch, &bot);
+    assert_eq!(
+        run_request(&client, &bot_delete_request(&bot)),
+        bot_error(
+            "a private bot assignment's delivery is unconfirmed; check its session before deleting the bot"
+        )
+    );
+    assert_eq!(bot_files(&scratch, &bot), files);
+    assert_eq!(listed_bots(&client), vec![bot.clone()]);
+    assert_assignment_list(&client, &bot, &[assignment]);
+}
+
+#[test]
+fn private_bot_delete_leaves_no_pending_schedule_or_event_behind() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let scratch = Scratch::new("bot-del-day");
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    let daily = json!({"workKey": "notes", "text": "Review the daily notes."});
+    run_request(&client, &activation_daily(&bot, daily));
+    let checkpoint = scratch
+        .0
+        .join("state")
+        .join(format!("bot-{}-daily.json", bot.as_str().unwrap()));
+    let rule = std::fs::read_to_string(&checkpoint).unwrap();
+    assert_eq!(
+        run_request(&client, &bot_delete_request(&bot)),
+        bot_deleted(&bot)
+    );
+    let event = run_request(&client, &activation_event(&bot, "notes", "utc-1", "late"));
+    assert_eq!(event["message"], "private bot not found");
+    // Even a rule left behind by an interrupted cleanup, with days due,
+    // queues nothing for a bot that is gone.
+    let today = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 86_400;
+    let mut record: Value = serde_json::from_str(&rule).unwrap();
+    record["nextDay"] = json!(today - 2);
+    std::fs::write(&checkpoint, record.to_string()).unwrap();
+    let (client, _) = restart_activation_server(&scratch, client);
+    assert_eq!(listed_bots(&client), Vec::<Value>::new());
+    assert_eq!(
+        bot_files(&scratch, &bot),
+        [checkpoint.file_name().unwrap().to_str().unwrap()]
+    );
+}
+
+#[test]
+fn phone_private_bot_delete_is_owner_only_and_forwards_to_the_relay() {
+    let scratch = Scratch::new("webdel");
+    let tailscale = stand_in_tailscale(&scratch);
+    tailnet_status(&scratch, json!(null));
+    let port = free_port();
+    let started = scratch
+        .command("start")
+        .arg(format!("--web={port}"))
+        .env("GENTLE_SHELL_TAILSCALE", &tailscale)
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let relay = scratch.client();
+    let bot = assignment_bot(&scratch, &relay);
+    let other_request = bot_create(&scratch, "create-other");
+    let other = created_bot(&run_request(&relay, &other_request), &other_request)["id"].clone();
+    relay.send(&relay::make_host(&[])).unwrap();
+    let web = web_of(&relay);
+    assert_eq!(web.error, None);
+    let phone = (port, web.prefix.as_str());
+    let owner = Some("me@example.com");
+    let mut events = Events::open_with_login(phone, "/api/events", owner);
+    while events.next_of("machines")[0]["status"] != "connected" {}
+
+    let route = "/api/bot-delete";
+    let delete = |bot: &Value| json!({"machine": "this", "botId": bot});
+    let denied = (
+        403,
+        json!({"error": "user8@example.com is not this machine's owner in Tailscale"}),
+    );
+    let other_login = Some("user8@example.com");
+    assert_eq!(
+        http(phone, "POST", route, other_login, Some(&delete(&bot))),
+        denied
+    );
+    assert_eq!(listed_bots(&relay), [bot.clone(), other.clone()]);
+    let mut invalid = delete(&bot);
+    invalid["force"] = json!(true);
+    assert_eq!(
+        http(phone, "POST", route, owner, Some(&invalid)),
+        (400, json!({"error": "expected only machine and botId"}))
+    );
+    assert_eq!(
+        http(phone, "GET", route, owner, None),
+        (405, json!({"error": "that method is not served there"}))
+    );
+    assert_eq!(listed_bots(&relay), [bot.clone(), other.clone()]);
+    assert_eq!(
+        http(phone, "POST", route, owner, Some(&delete(&bot))),
+        (
+            200,
+            json!({"machine": "this", "botId": bot, "deleted": true})
+        )
+    );
+    assert_eq!(listed_bots(&relay), vec![other.clone()]);
+    assert_eq!(
+        http(phone, "POST", route, owner, Some(&delete(&bot))),
+        (200, json!({"error": "private bot not found"}))
+    );
+    assert_eq!(listed_bots(&relay), [other]);
 }

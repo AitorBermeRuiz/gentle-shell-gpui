@@ -211,6 +211,11 @@ pub fn reconcile(
     queued: &mut Vec<BotAssignment>,
     running: &dyn Fn(&str, Option<&str>) -> bool,
 ) -> Result<(), String> {
+    // A bot deleted since the pass began has no work to queue, whatever is
+    // left of its rule.
+    if assignments::definition(paths, bot_id).is_err_and(|error| error == crate::bots::NOT_FOUND) {
+        return Ok(());
+    }
     let path = paths.bot_daily(bot_id);
     let Some((daily, next_day)) = read_daily(&path)? else {
         return Ok(());
@@ -293,6 +298,18 @@ mod tests {
         days.iter()
             .map(|day| format!("activation:{work}:local-{day}"))
             .collect()
+    }
+
+    #[test]
+    fn a_deleted_bot_queues_nothing_even_with_its_rule_left_behind() {
+        let bot = Bot::new("deleted");
+        bot.set(
+            &json!({"workKey": "notes", "text": "Notes."}),
+            at(MONDAY, "08:00", 0),
+        );
+        crate::bots::remove(&bot.0.bots(), &bot.1).unwrap();
+        assert!(bot.pass(at(MONDAY + 3, "08:00", 0)).is_empty());
+        assert!(!bot.0.bot_assignments(&bot.1).exists());
     }
 
     #[test]
