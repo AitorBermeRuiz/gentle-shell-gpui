@@ -523,9 +523,27 @@ struct Session {
     session_file: Option<String>,
     /// Brought back after a restart, and no run since.
     restored: bool,
+    /// Its title is the name its agent gave it, which a prompt never
+    /// replaces.
+    named: bool,
 }
 
 impl Session {
+    /// Take the name its agent gave it; whether the title changed. An empty
+    /// name keeps the title it has.
+    fn rename(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        self.named = true;
+        if self.title == name {
+            return false;
+        }
+        self.title = name.to_string();
+        true
+    }
+
     /// What it is doing now: a failure, then a question, then a run or
     /// work it left running in the background.
     fn current(&self) -> Activity {
@@ -540,6 +558,36 @@ impl Session {
         }
     }
 }
+
+/// What a session in `cwd` is called until something says what it is
+/// about: its folder's name.
+fn folder_title(cwd: &std::path::Path) -> String {
+    cwd.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| cwd.display().to_string())
+}
+
+/// A user message's first line of text, as a title: at most
+/// [`TITLE_CHARS`] characters, `…` when cut. `None` without text.
+fn prompt_title(content: &Value) -> Option<String> {
+    let text = match content {
+        Value::String(text) => text.as_str(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .find(|block| block["type"] == "text")
+            .and_then(|block| block["text"].as_str())?,
+        _ => return None,
+    };
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let mut title: String = line.chars().take(TITLE_CHARS).collect();
+    if line.chars().count() > TITLE_CHARS {
+        title.push('…');
+    }
+    Some(title)
+}
+
+/// The longest title a prompt gives a session.
+const TITLE_CHARS: usize = 80;
 
 /// Keep `background` up to date with a tool result's or notice's `details`:
 /// a Gentle Agents subagent (`gentleAgents`, by `taskId`) or a background
@@ -893,20 +941,30 @@ impl Server {
             };
             session.process.clone()
         };
-        let file = match process.request_blocking(json!({"type": "get_state"}), FILE_DEADLINE) {
-            Ok(response) => response.data["sessionFile"].as_str().map(str::to_string),
-            Err(error) => {
-                eprintln!("session {id}: could not read its conversation file: {error:#}");
-                return;
-            }
-        };
+        let (file, name) =
+            match process.request_blocking(json!({"type": "get_state"}), FILE_DEADLINE) {
+                Ok(response) => (
+                    response.data["sessionFile"].as_str().map(str::to_string),
+                    response.data["sessionName"].as_str().map(str::to_string),
+                ),
+                Err(error) => {
+                    eprintln!("session {id}: could not read its conversation file: {error:#}");
+                    return;
+                }
+            };
         let mut state = self.state.lock().unwrap();
         let Some(session) = state.session(id) else {
             return;
         };
+        let renamed = name.is_some_and(|name| session.rename(&name));
         if file.is_some() && session.session_file != file {
             session.session_file = file;
-            state.persist(&self.saved_path());
+        } else if !renamed {
+            return;
+        }
+        state.persist(&self.saved_path());
+        if renamed {
+            state.announce();
         }
     }
 
@@ -2124,10 +2182,7 @@ impl Server {
         resume: Option<String>,
     ) -> Result<String, String> {
         let cwd = folder(cwd)?;
-        let title = cwd
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| cwd.display().to_string());
+        let title = folder_title(&cwd);
         let id = saved::new_id();
         eprintln!("session {id}: started in {}", cwd.display());
         self.start(Start {
@@ -2395,6 +2450,7 @@ impl Server {
                 since: now_ms(),
                 session_file: start.resume,
                 restored: start.restored,
+                named: false,
             });
             state.parked_bots.retain(|(saved, _)| saved.id != id);
             state.persist(&self.saved_path());
@@ -2564,6 +2620,7 @@ impl Server {
                 }
                 Incoming::Event(event) => {
                     let mut state = self.state.lock().unwrap();
+                    let mut retitled = false;
                     if let Some(session) = state.live(id, generation) {
                         match event["type"].as_str() {
                             Some("agent_start") => {
@@ -2597,7 +2654,28 @@ impl Server {
                                 // file, or another one (`/new`, `/resume`).
                                 self.remember_file_later(id);
                             }
+                            Some("session_info_changed") => {
+                                retitled = event["name"]
+                                    .as_str()
+                                    .is_some_and(|name| session.rename(name));
+                            }
+                            // Until it is named, the first prompt says what
+                            // it is about.
+                            Some("message_end")
+                                if event["message"]["role"] == "user"
+                                    && !session.named
+                                    && session.title == folder_title(&session.cwd) =>
+                            {
+                                if let Some(title) = prompt_title(&event["message"]["content"]) {
+                                    session.title = title;
+                                    retitled = true;
+                                }
+                            }
                             _ => continue,
+                        }
+                        if retitled {
+                            state.persist(&self.saved_path());
+                            state.announce();
                         }
                         state.touched(id);
                     }

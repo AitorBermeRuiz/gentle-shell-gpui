@@ -21,7 +21,8 @@ const SERVER: &str = env!("CARGO_BIN_EXE_gentle-shell-server");
 /// `--session <file>`), `get_state` naming its conversation file
 /// `conversation.jsonl` in its folder, `ask` with a confirm dialog whose id
 /// is the command's `tag`, `run` and `settle` with a run's start and end,
-/// `crash` by exiting with 3, and an Agent UI event with the outcome
+/// `say` with the user's prompt "Fix the titles", `name` with the session
+/// named "Auth fixes", `crash` by exiting with 3, and an Agent UI event with the outcome
 /// widget, its `reply` back.
 const STAND_IN: &str = r#"#!/bin/sh
 message=${GENTLE_UI_MODE:-hello}
@@ -49,6 +50,8 @@ while IFS= read -r line; do
     *gentle-ui:event*)
       reply=$(printf '%s' "$line" | sed -n 's/.*\\"reply\\":\\"\(relay-[0-9]*-\)\\".*/\1/p')
       printf '{"type":"extension_ui_request","id":"w","method":"setWidget","widgetKey":"gentle-ui.outcome","widgetLines":["{\\"id\\":\\"s\\",\\"ok\\":true,\\"reply\\":\\"%s\\"}"]}\n' "$reply" ;;
+    *'"type":"say"'*) printf '{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Fix the titles\\nmore"}]}}\n' ;;
+    *'"type":"name"'*) printf '{"type":"session_info_changed","name":"Auth fixes"}\n' ;;
     *'"type":"crash"'*) exit 3 ;;
   esac
   printf '{"type":"response","id":"%s","command":"x","success":true,"data":%s}\n' "$id" "$data"
@@ -7380,4 +7383,44 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
     let status = other.command("status").output().unwrap();
     assert!(String::from_utf8_lossy(&status.stdout).starts_with("not running"));
     assert_eq!(calls(), before, "the hub reached the machine again");
+}
+
+/// A session is listed by what it is about, not its folder: its first
+/// prompt's first line until the agent names it, then that name, which a
+/// later prompt never replaces.
+#[test]
+fn a_listed_session_takes_its_first_prompt_then_its_name() {
+    let scratch = Scratch::new("title");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let client = scratch.client();
+    client
+        .send(&relay::open("o1", project.to_str().unwrap()))
+        .unwrap();
+    assert_eq!(next(&client, "sessions")["sessions"][0]["title"], "project");
+    let session = next(&client, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    client.send(&relay::attach(&session)).unwrap();
+    next(&client, "snapshot");
+    // The list goes out again when the title changes.
+    let titled = |command: &str, expected: &str| {
+        client
+            .send(&relay::request(&session, command, json!({"type": command})))
+            .unwrap();
+        while next(&client, "sessions")["sessions"][0]["title"] != expected {}
+    };
+    titled("say", "Fix the titles");
+    titled("name", "Auth fixes");
+    client
+        .send(&relay::request(&session, "say2", json!({"type": "say"})))
+        .unwrap();
+    next(&client, "response");
+    // A later client sees the name, and a new prompt did not replace it.
+    let later = scratch.client();
+    later.send(&json!({"type": "list"})).unwrap();
+    assert_eq!(
+        next(&later, "sessions")["sessions"][0]["title"],
+        "Auth fixes"
+    );
 }
