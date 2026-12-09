@@ -4402,6 +4402,9 @@ pub(in crate::features::session) mod desktop {
                             });
                             Applied::default()
                         }
+                        // A newer Gentle Shell's store this app never reads
+                        // (`pi_settings`, `mcp`, `claude_bridge`).
+                        Err(DesktopRpcError::UnknownConfigStore(_)) => Applied::default(),
                         Err(error) => report(Report::Failure(error)),
                     },
                     // The apply may have written any of these stores, and the
@@ -7720,6 +7723,28 @@ mod tests {
                 revision: Some("sha256:edited".into()),
             }]
         );
+    }
+
+    #[test]
+    fn config_change_of_a_store_the_app_does_not_read_is_ignored() {
+        // Gentle Shell 5.2 also watches `pi_settings`, `mcp` and
+        // `claude_bridge`; a change there is nothing for this app to re-read.
+        let mut desktop = config_ready();
+        let applied = desktop.config_apply(&desktop_widget(record(json!({
+            "schema": SCHEMA,
+            "kind": "event",
+            "seq": 2,
+            "event": "config_changed",
+            "data": {
+                "store": "pi_settings",
+                "scope": "global+project",
+                "revision": "sha256:edited",
+                "status": "ok",
+                "source": "external",
+            },
+        }))));
+        assert!(applied.sends.is_empty() && applied.report.is_none());
+        assert!(desktop.take_config_changes().is_empty());
     }
 
     #[test]
