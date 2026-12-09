@@ -1,6 +1,6 @@
 //! A bot's settings, in a small sheet below its row: its folder and what it
 //! is for, as its server keeps them (there is no editing a bot), and its
-//! daily work (`daily.rs`), which can be saved or turned off here.
+//! scheduled work (`daily.rs`), which can be saved or turned off here.
 
 use gentle_core::list_nav;
 use gpui_kit::component::input::{IndentInline, OutdentInline, TextareaState};
@@ -23,6 +23,10 @@ pub(crate) struct BotSheet {
     pub(super) place: String,
     /// The daily work's editor, and the rule text it was filled with.
     pub(super) editor: Option<(Option<String>, Entity<TextareaState>)>,
+    /// Its time and weekdays, where the machine takes them.
+    pub(super) schedule: Option<super::daily::Schedule>,
+    /// Each weekday toggle's, Monday first.
+    pub(super) day_focus: Vec<FocusHandle>,
     pub(super) send_error: Option<&'static str>,
     pub(super) save_focus: FocusHandle,
     pub(super) off_focus: FocusHandle,
@@ -39,6 +43,8 @@ impl BotSheet {
             bot,
             place,
             editor: None,
+            schedule: None,
+            day_focus: (0..7).map(|_| cx.focus_handle()).collect(),
             send_error: None,
             save_focus: cx.focus_handle(),
             off_focus: cx.focus_handle(),
@@ -68,6 +74,10 @@ impl BotSheet {
         let mut stops = Vec::new();
         if let Some((_, editor)) = &self.editor {
             stops.push(editor.read(cx).focus_handle(cx));
+            if let Some(schedule) = self.schedule.as_ref().filter(|_| self.clock(cx).is_some()) {
+                stops.push(schedule.time.read(cx).focus_handle(cx));
+                stops.extend(self.day_focus.iter().cloned());
+            }
             if self.daily_text(cx).is_some() {
                 stops.push(self.off_focus.clone());
             }
@@ -84,10 +94,14 @@ impl BotSheet {
             .position(|stop| stop.contains_focused(window, cx))
             .unwrap_or(stops.len() - 1);
         let next = list_nav::cycle(at, stops.len(), forward);
+        let time = self.schedule.as_ref().map(|s| s.time.clone());
         match &self.editor {
             Some((_, editor)) if next == 0 => {
                 editor.update(cx, |input, cx| input.focus(window, cx))
             }
+            Some(_) if next == 1 && time.is_some() && self.clock(cx).is_some() => time
+                .unwrap()
+                .update(cx, |input, cx| input.focus(window, cx)),
             _ => stops[next].focus(window, cx),
         }
         cx.notify();
@@ -101,12 +115,16 @@ impl BotSheet {
             keystroke.modifiers.control
         };
         let press = matches!(keystroke.key.as_str(), "enter" | "space");
+        let day = (self.day_focus.iter())
+            .position(|f| f.is_focused(window))
+            .map(|at| super::daily::WEEK[at]);
         match keystroke.key.as_str() {
             "escape" => cx.emit(BotSheetEvent::Close),
             "tab" => self.step(!keystroke.modifiers.shift, window, cx),
             "enter" if secondary => self.save(cx),
             _ if press && self.save_focus.is_focused(window) => self.save(cx),
             _ if press && self.off_focus.is_focused(window) => self.turn_off(cx),
+            _ if press && day.is_some() => self.toggle_day(day.unwrap_or_default(), cx),
             _ if press && self.close_focus.is_focused(window) => cx.emit(BotSheetEvent::Close),
             _ => return,
         }

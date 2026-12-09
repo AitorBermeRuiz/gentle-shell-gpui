@@ -1522,7 +1522,7 @@ impl Server {
                 return;
             }
         };
-        let today = activations::utc_day();
+        let clock = activations::Clock::now();
         let mut queued = Vec::new();
         for bot in bots {
             if self.stopping() {
@@ -1531,7 +1531,7 @@ impl Server {
             let launching = self.assignment_writes.lock().unwrap();
             let running = self.running_assignment(&launching);
             if let Err(error) =
-                activations::reconcile(&self.paths, &bot.id, today, &mut queued, &running)
+                activations::reconcile(&self.paths, &bot.id, clock, &mut queued, &running)
             {
                 eprintln!(
                     "could not reconcile daily activation for bot {}: {error}",
@@ -1666,7 +1666,7 @@ impl Server {
                     &self.paths,
                     &bot_id,
                     daily.as_ref(),
-                    activations::utc_day(),
+                    activations::Clock::now(),
                 )?;
                 Ok(Some(
                     json!({"type":"bot_activation_daily", "id":id, "botId":bot_id, "daily":daily}),
@@ -1678,8 +1678,10 @@ impl Server {
                     let _write = self.assignment_writes.lock().unwrap();
                     activations::current(&self.paths, &bot_id)?
                 };
+                // The machine's clock, so the owner reads the rule's times on it.
                 Ok(Some(
-                    json!({"type":"bot_activation_daily", "id":id, "botId":bot_id, "daily":daily}),
+                    json!({"type":"bot_activation_daily", "id":id, "botId":bot_id, "daily":daily,
+                        "clock":activations::Clock::now().wire()}),
                 ))
             }
             DeviceMessage::BotActivationEvent {

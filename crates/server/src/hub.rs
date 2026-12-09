@@ -614,7 +614,8 @@ impl Hub {
         Ok(Value::Object(run))
     }
 
-    /// Read the bot's daily rule, or replace it with `set` (`null` turns it off).
+    /// Read the bot's daily rule (with the machine's clock, when its server
+    /// tells it), or replace it with `set` (`null` turns it off).
     pub fn bot_daily(
         &self,
         machine: &str,
@@ -636,7 +637,12 @@ impl Hub {
         {
             return Err(bad_bot_reply());
         }
-        Ok(json!({"machine": machine, "botId": bot, "daily": daily}))
+        let mut answer = json!({"machine": machine, "botId": bot, "daily": daily});
+        // A newer server's read names its clock; an older one's doesn't.
+        if let Some(clock) = wire::MachineClock::parse(&reply["clock"]) {
+            answer["clock"] = json!(clock);
+        }
+        Ok(answer)
     }
 
     fn ask_bot(&self, machine: &str, id: &str, message: &Value) -> Result<Value, Failure> {

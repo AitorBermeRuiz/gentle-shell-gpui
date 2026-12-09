@@ -1178,6 +1178,68 @@ fn private_bot_activation_daily_catches_up_at_startup_without_repeating_event_wo
 }
 
 #[test]
+fn private_bot_activation_schedule_catches_up_its_chosen_days_once_on_the_machine_clock() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let scratch = Scratch::new("activate-schedule");
+    let project = scratch.0.join("project");
+    bot_launcher(&scratch);
+    std::fs::write(project.join("wrong-home"), "").unwrap();
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    // The machine's day, from the clock its read reports.
+    let clock = bot_request(&client, &activation_read(&bot))["clock"].clone();
+    let offset = clock["utcOffsetMinutes"].as_i64().unwrap() * 60;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let today = (now as i64 + offset) as u64 / 86_400;
+    let first = today - 2;
+    let weekday = |day: u64| (day + 4) % 7;
+    let mut days = vec![weekday(first), weekday(today)];
+    days.sort_unstable();
+    let daily = json!({"workKey":"notes", "text":"Review the notes.", "time":"00:00", "days":days});
+    assert_eq!(
+        bot_request(&client, &activation_daily(&bot, daily.clone())),
+        activation_rule(&bot, &daily)
+    );
+    // Today's 00:00 has passed: saving doesn't run it now.
+    assert_assignment_list(&client, &bot, &[]);
+
+    // A synthetic two-day outage, as in the daily catch-up above.
+    let checkpoint = scratch
+        .0
+        .join("state")
+        .join(format!("bot-{}-daily.json", bot.as_str().unwrap()));
+    let stopped = scratch.command("stop").output().unwrap();
+    assert_eq!(stopped.status.code(), Some(0));
+    drop(client);
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&checkpoint).unwrap()).unwrap();
+    record["nextDay"] = json!(first);
+    std::fs::write(&checkpoint, record.to_string()).unwrap();
+    let client = scratch.client();
+    let submissions = |client: &Connection| -> Vec<Value> {
+        bot_request(client, &assignment_list(&bot))["assignments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|assignment| assignment["submissionId"].clone())
+            .collect()
+    };
+    // The two chosen days ran, oldest first, on the machine's days; the day
+    // between them (and tomorrow, should the day turn meanwhile) did not.
+    let ran = vec![
+        json!(format!("activation:notes:local-{first}")),
+        json!(format!("activation:notes:local-{today}")),
+    ];
+    assert_eq!(submissions(&client), ran);
+    let (client, _) = restart_activation_server(&scratch, client);
+    assert_eq!(submissions(&client), ran, "each day runs once");
+    assert_eq!(read_rule(&client, &bot), activation_rule(&bot, &daily));
+}
+
+#[test]
 fn private_bot_activation_refusals_do_not_queue_work() {
     let scratch = Scratch::new("activate-invalid");
     let client = scratch.client();
@@ -1191,8 +1253,44 @@ fn private_bot_activation_refusals_do_not_queue_work() {
         ),
         (
             activation_daily(&bot, json!({"workKey":"notes"})),
-            "daily must be null or contain only workKey and text",
+            "daily must be null or contain workKey and text, and optionally time and days",
         ),
+        (
+            activation_daily(
+                &bot,
+                json!({"workKey":"notes", "text":"Notes.", "runNow":true}),
+            ),
+            "daily must be null or contain workKey and text, and optionally time and days",
+        ),
+        (
+            activation_daily(
+                &bot,
+                json!({"workKey":"notes", "text":"Notes.", "days":[1]}),
+            ),
+            "days needs a time",
+        ),
+    ] {
+        assert_bot_refusal(&client, &request, error);
+        assert_assignment_list(&client, &bot, &[]);
+    }
+    let bad_time = "time must be HH:MM, from 00:00 to 23:59";
+    let bad_days = "days must be weekdays from 0 (Sunday) to 6, ascending, at least one";
+    for (time, days, error) in [
+        (json!("9:30"), json!([1]), bad_time),
+        (json!("24:00"), json!([1]), bad_time),
+        (json!("09:60"), json!([1]), bad_time),
+        (json!(null), json!([1]), bad_time),
+        (json!("09:30"), json!([]), bad_days),
+        (json!("09:30"), json!([7]), bad_days),
+        (json!("09:30"), json!([5, 1]), bad_days),
+        (json!("09:30"), json!([1, 1]), bad_days),
+        (json!("09:30"), json!("1"), bad_days),
+    ] {
+        let daily = json!({"workKey":"notes", "text":"Notes.", "time":time, "days":days});
+        assert_bot_refusal(&client, &activation_daily(&bot, daily), error);
+        assert_assignment_list(&client, &bot, &[]);
+    }
+    for (request, error) in [
         (
             activation_event(&bot, "invalid:key", "rev-1", "Review notes."),
             "workKey must be 1 to 64 ASCII letters, digits, dots, underscores or hyphens",
@@ -1218,6 +1316,11 @@ fn private_bot_activation_refusals_do_not_queue_work() {
         assert_bot_refusal(&client, &request, error);
         assert_assignment_list(&client, &bot, &[]);
     }
+    // Nothing refused was saved.
+    assert_eq!(
+        read_rule(&client, &bot),
+        activation_rule(&bot, &Value::Null)
+    );
     assert_eq!(
         bot_request(&client, &json!({"type":"list"})),
         json!({"type":"sessions", "sessions":[]})
@@ -1232,6 +1335,25 @@ fn activation_rule(bot: &Value, daily: &Value) -> Value {
     json!({"type":"bot_activation_daily", "id":"daily", "botId":bot, "daily":daily})
 }
 
+/// Take the machine's clock out of a rule read's answer, checking it.
+fn without_clock(mut answer: Value) -> Value {
+    let clock = answer
+        .as_object_mut()
+        .and_then(|fields| fields.remove("clock"));
+    assert!(
+        clock
+            .as_ref()
+            .and_then(relay::MachineClock::parse)
+            .is_some(),
+        "{answer} {clock:?}"
+    );
+    answer
+}
+
+fn read_rule(client: &Connection, bot: &Value) -> Value {
+    without_clock(bot_request(client, &activation_read(bot)))
+}
+
 #[test]
 fn private_bot_activation_daily_reads_back_the_current_rule_per_bot() {
     let scratch = Scratch::new("activate-read");
@@ -1239,27 +1361,25 @@ fn private_bot_activation_daily_reads_back_the_current_rule_per_bot() {
     let bot = assignment_bot(&scratch, &client);
     let other = assignment_bot(&scratch, &client);
     let off = Value::Null;
-    assert_eq!(
-        bot_request(&client, &activation_read(&bot)),
-        activation_rule(&bot, &off)
-    );
+    assert_eq!(read_rule(&client, &bot), activation_rule(&bot, &off));
     let daily = json!({"workKey":"daily", "text":"Review the daily notes."});
     assert_eq!(
         bot_request(&client, &activation_daily(&bot, daily.clone())),
         activation_rule(&bot, &daily)
     );
+    assert_eq!(read_rule(&client, &bot), activation_rule(&bot, &daily));
+    assert_eq!(read_rule(&client, &other), activation_rule(&other, &off));
+    let scheduled = json!({"workKey":"daily", "text":"Weekday notes.",
+        "time":"09:30", "days":[1, 2, 3, 4, 5]});
     assert_eq!(
-        bot_request(&client, &activation_read(&bot)),
-        activation_rule(&bot, &daily)
-    );
-    assert_eq!(
-        bot_request(&client, &activation_read(&other)),
-        activation_rule(&other, &off)
+        bot_request(&client, &activation_daily(&other, scheduled.clone())),
+        activation_rule(&other, &scheduled)
     );
     let (client, _) = restart_activation_server(&scratch, client);
+    assert_eq!(read_rule(&client, &bot), activation_rule(&bot, &daily));
     assert_eq!(
-        bot_request(&client, &activation_read(&bot)),
-        activation_rule(&bot, &daily)
+        read_rule(&client, &other),
+        activation_rule(&other, &scheduled)
     );
     let mut extra = activation_read(&bot);
     extra["daily"] = Value::Null;
@@ -1283,10 +1403,7 @@ fn private_bot_activation_daily_reads_back_the_current_rule_per_bot() {
         bot_request(&client, &activation_daily(&bot, Value::Null)),
         activation_rule(&bot, &off)
     );
-    assert_eq!(
-        bot_request(&client, &activation_read(&bot)),
-        activation_rule(&bot, &off)
-    );
+    assert_eq!(read_rule(&client, &bot), activation_rule(&bot, &off));
     assert_assignment_list(&client, &bot, &[]);
 }
 
@@ -6294,7 +6411,11 @@ fn phone_private_bot_daily_rule_is_owner_only_and_forwards_to_the_relay() {
             json!({"machine": "this", "botId": bot, "daily": daily}),
         )
     };
-    let read = || http(phone, "GET", &query, owner, None);
+    // A read also carries the machine's clock.
+    let read = || {
+        let (status, answer) = http(phone, "GET", &query, owner, None);
+        (status, without_clock(answer))
+    };
     assert_eq!(read(), rule(&Value::Null));
     let other = Some("user8@example.com");
     let denied = (
@@ -6326,7 +6447,7 @@ fn phone_private_bot_daily_rule_is_owner_only_and_forwards_to_the_relay() {
         ),
         (
             200,
-            json!({"error": "daily must be null or contain only workKey and text"})
+            json!({"error": "daily must be null or contain workKey and text, and optionally time and days"})
         )
     );
     assert_eq!(
@@ -6344,10 +6465,14 @@ fn phone_private_bot_daily_rule_is_owner_only_and_forwards_to_the_relay() {
         rule(&daily)
     );
     assert_eq!(read(), rule(&daily));
+    assert_eq!(read_rule(&relay, &bot), activation_rule(&bot, &daily));
+    let scheduled = json!({"workKey": "daily", "text": "Weekend notes.",
+        "time": "18:45", "days": [0, 6]});
     assert_eq!(
-        bot_request(&relay, &activation_read(&bot)),
-        activation_rule(&bot, &daily)
+        http(phone, "POST", route, owner, Some(&set(&scheduled))),
+        rule(&scheduled)
     );
+    assert_eq!(read(), rule(&scheduled));
     assert_eq!(
         http(phone, "POST", route, owner, Some(&set(&Value::Null))),
         rule(&Value::Null)
@@ -7302,13 +7427,16 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
         unsupported_daily
     );
     assert_eq!(
-        http(
-            port,
-            "GET",
-            &daily_query.replace(legacy, remote),
-            None,
-            None
-        ),
+        {
+            let (status, answer) = http(
+                port,
+                "GET",
+                &daily_query.replace(legacy, remote),
+                None,
+                None,
+            );
+            (status, without_clock(answer))
+        },
         (
             200,
             json!({"machine": "ssh://me@box", "botId": remote_bot, "daily": null})

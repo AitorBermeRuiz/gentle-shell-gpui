@@ -44,7 +44,7 @@ use gpui_kit::*;
 use pi_rpc::Incoming;
 use pi_rpc::remote::relay::{
     self as wire, BOT_ASSIGNMENT_LIMIT, BotAssignment, BotDailyActivation, BotDefinition, BotReply,
-    BotSpec, DeviceMessage, MachineList, SessionInfo,
+    BotSpec, DeviceMessage, MachineClock, MachineList, SessionInfo,
 };
 use pi_rpc::remote::{Connection, Execs, Identity, PairingLink, RemoteSession, plain};
 use serde_json::{Value, json};
@@ -475,6 +475,9 @@ pub(crate) struct BotDaily {
     pub(crate) rule: Option<Option<BotDailyActivation>>,
     request: Option<String>,
     pub(crate) refused: Option<String>,
+    /// The machine's clock as its last read reported it; `None` from a
+    /// server that takes no time or days.
+    pub(crate) clock: Option<MachineClock>,
 }
 
 impl BotDaily {
@@ -955,12 +958,13 @@ fn run_status(value: &Value) -> Option<AssignmentRunStatus> {
 }
 
 /// Read the bot's daily rule (`set` is `None`), or change it: `Some(None)`
-/// turns it off. A new rule gets the fixed work key `daily`; changing the
-/// text keeps the key read, so the server keeps that rule's schedule.
+/// turns it off. The rule sent takes the work key read, or `daily` for a new
+/// one, whatever `set` names: changing the text, time or days keeps the key,
+/// so the server keeps that rule's schedule where it can.
 pub(crate) fn request_bot_daily(
     fingerprint: &str,
     bot: &str,
-    set: Option<Option<&str>>,
+    set: Option<Option<BotDailyActivation>>,
     cx: &mut App,
 ) -> Result<(), &'static str> {
     let machine = machine(fingerprint, cx)
@@ -979,10 +983,11 @@ pub(crate) fn request_bot_daily(
     let id = bot_request_id();
     let request = match set {
         None => json!({"type": "bot_activation_daily_get", "id": id, "botId": bot}),
-        Some(text) => {
+        Some(daily) => {
             let key = state.rule.as_ref().and_then(Option::as_ref);
-            let daily = text.map(|text| {
-                json!({"workKey": key.map_or("daily", |rule| rule.work_key.as_str()), "text": text})
+            let daily = daily.map(|daily| BotDailyActivation {
+                work_key: key.map_or("daily", |rule| rule.work_key.as_str()).into(),
+                ..daily
             });
             json!({"type": "bot_activation_daily_set", "id": id, "botId": bot, "daily": daily})
         }
@@ -1030,6 +1035,9 @@ fn receive_bot_daily(fingerprint: &str, message: &Value, cx: &mut App) -> bool {
             };
             Some(rule)
         });
+        if let Some(clock) = MachineClock::parse(&message["clock"]) {
+            state.clock = Some(clock);
+        }
     } else {
         return false;
     }

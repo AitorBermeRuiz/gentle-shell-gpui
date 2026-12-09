@@ -190,6 +190,7 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .bot-history .label { padding: 0 }
 .bot-history .btn { justify-self: start }
 .bot-work { white-space: pre-wrap; overflow-wrap: anywhere }
+.bot-days { display: flex; flex-wrap: wrap; gap: 4px }
 
 .st { display: inline-flex; align-items: center; gap: 4px; font-size: var(--tab-size); white-space: nowrap; font-weight: 550 }
 .st svg { width: .9rem; height: .9rem }

@@ -1820,7 +1820,7 @@ mod tests {
                     "botId": bot, "daily": daily}))
                 .unwrap();
         };
-        // Each bot's daily work is read once, to say "daily 00:00".
+        // Each bot's daily work is read once, to say "scheduled".
         let mut reads = [
             next_of(&mut cx, &relay, "bot_activation_daily_get"),
             next_of(&mut cx, &relay, "bot_activation_daily_get"),
@@ -1847,6 +1847,9 @@ mod tests {
         answer(&read, BOT, json!(null));
         redraw_until(&mut cx, |cx| drawn(cx, "bot-daily-none"));
         assert!(!drawn(&mut cx, "bot-daily-turn-off"));
+        // A server that reports no clock takes no time or days.
+        assert!(!drawn(&mut cx, "bot-daily-time"));
+        assert!(!drawn(&mut cx, "bot-daily-day-1"));
         // Its editor has the keyboard.
         cx.simulate_input("Check the inbox.");
         click(&mut cx, "bot-daily-save");
@@ -1870,6 +1873,105 @@ mod tests {
         redraw_until(&mut cx, |cx| drawn(cx, "bot-daily-none"));
         cx.simulate_keystrokes("escape");
         redraw_until(&mut cx, |cx| !drawn(cx, "bot-sheet"));
+    }
+
+    #[gpui_kit::test]
+    fn scheduled_work_takes_a_time_and_weekdays_on_the_machine_clock(cx: &mut TestAppContext) {
+        let (_, mut cx) = window(cx, std::env::temp_dir(), 1280., 1.);
+        let relay = attach(
+            &mut cx,
+            &studio(),
+            &json!({"botDefinitions": true, "botActivations": true}),
+        );
+        listed(
+            &mut cx,
+            &relay,
+            STUDIO,
+            &[bot(BOT, "Notes", "/srv"), bot(OTHER, "Other", "/srv")],
+        );
+        // A read names the machine's clock; a change's answer doesn't.
+        let answer = |request: &Value, daily: &Value, read: bool| {
+            let mut reply = json!({"type": "bot_activation_daily", "id": request["id"],
+                "botId": request["botId"], "daily": daily});
+            if read {
+                reply["clock"] = json!({"time": "14:05", "utcOffsetMinutes": -300});
+            }
+            relay.send(&reply).unwrap();
+        };
+        for _ in 0..2 {
+            let read = next_of(&mut cx, &relay, "bot_activation_daily_get");
+            answer(&read, &json!(null), true);
+        }
+        let open = |cx: &mut VisualTestContext, bot: &str| {
+            let at = cx.debug_bounds(sel(format!("bot-{STUDIO}-{bot}"))).unwrap();
+            cx.simulate_mouse_move(at.center(), None, Modifiers::none());
+            click(cx, &format!("bot-settings-{STUDIO}-{bot}"));
+            redraw_until(cx, |cx| drawn(cx, "bot-sheet"));
+        };
+        let select_all = if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        };
+
+        open(&mut cx, BOT);
+        let read = next_of(&mut cx, &relay, "bot_activation_daily_get");
+        let rule = json!({"workKey": "notes", "text": "Review.", "time": "09:00",
+            "days": [1, 2, 3, 4, 5]});
+        answer(&read, &rule, true);
+        redraw_until(&mut cx, |cx| drawn(cx, "bot-daily-when"));
+        assert!(drawn(&mut cx, "bot-daily-clock"));
+        assert!(!drawn(&mut cx, "bot-daily-hint"));
+        // Saturday on, Wednesday off, and 07:30.
+        click(&mut cx, "bot-daily-day-6");
+        click(&mut cx, "bot-daily-day-3");
+        click(&mut cx, "bot-daily-time");
+        cx.simulate_keystrokes(select_all);
+        cx.simulate_input("7:3");
+        click(&mut cx, "bot-daily-save");
+        assert!(
+            drain(&mut cx, &relay).is_empty(),
+            "an invalid time is not sent"
+        );
+        click(&mut cx, "bot-daily-time");
+        cx.simulate_keystrokes(select_all);
+        cx.simulate_input("07:30");
+        click(&mut cx, "bot-daily-save");
+        let saved = next_of(&mut cx, &relay, "bot_activation_daily_set");
+        let changed = json!({"workKey": "notes", "text": "Review.", "time": "07:30",
+            "days": [1, 2, 4, 5, 6]});
+        assert_eq!(saved["daily"], changed);
+        answer(&saved, &changed, false);
+        redraw_until(&mut cx, |cx| {
+            drawn(cx, "bot-daily-on") && !drawn(cx, "bot-daily-pending")
+        });
+        assert!(drawn(&mut cx, "bot-daily-when"), "the clock is still known");
+        assert!(drawn(&mut cx, "bot-daily-clock"));
+        cx.simulate_keystrokes("escape");
+        redraw_until(&mut cx, |cx| !drawn(cx, "bot-sheet"));
+
+        // A rule from before chosen times stays at 00:00 UTC until its
+        // time or days change.
+        open(&mut cx, OTHER);
+        let read = next_of(&mut cx, &relay, "bot_activation_daily_get");
+        let old = json!({"workKey": "old", "text": "Old work."});
+        answer(&read, &old, true);
+        redraw_until(&mut cx, |cx| drawn(cx, "bot-daily-on"));
+        assert!(drawn(&mut cx, "bot-daily-hint"));
+        assert!(!drawn(&mut cx, "bot-daily-when"));
+        click(&mut cx, "bot-daily-save");
+        let saved = next_of(&mut cx, &relay, "bot_activation_daily_set");
+        assert_eq!(saved["daily"], old);
+        answer(&saved, &old, false);
+        redraw_until(&mut cx, |cx| !drawn(cx, "bot-daily-pending"));
+        click(&mut cx, "bot-daily-day-0");
+        click(&mut cx, "bot-daily-save");
+        let saved = next_of(&mut cx, &relay, "bot_activation_daily_set");
+        assert_eq!(
+            saved["daily"],
+            json!({"workKey": "old", "text": "Old work.", "time": "00:00",
+                "days": [1, 2, 3, 4, 5, 6]})
+        );
     }
 
     #[gpui_kit::test]

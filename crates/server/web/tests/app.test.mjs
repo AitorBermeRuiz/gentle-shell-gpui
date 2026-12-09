@@ -892,8 +892,13 @@ test('leaving the Bots tab ignores late replies and asks nothing more', async (t
 });
 
 const dailyPath = 'api/bot-daily';
+// Whether the time and weekdays are hidden, as for a server that has none.
+const hiddenSchedule = (root) => {
+  const time = byTag(root, 'INPUT').find((input) => input.getAttribute('type') === 'time');
+  return all(root).some((node) => node.hidden && all(node).includes(time));
+};
 
-test('phone daily work shows, sets and turns off only the selected bot’s rule, ignoring late answers', async (t) => {
+test('phone scheduled work shows, sets and turns off only the selected bot’s rule, ignoring late answers', async (t) => {
   const posts = [];
   const rules = new Map([[`ssh://two ${thisBot}`, { workKey: 'nightly-key', text: 'Review the notes.' }]]);
   let lateRead, lateSave;
@@ -916,20 +921,21 @@ test('phone daily work shows, sets and turns off only the selected bot’s rule,
     if (botId === thatBot) return new Promise((resolve) => { lateRead = () => resolve(answer({ machine, botId, daily: { workKey: 'other', text: 'Late rule.' } })); });
     return answer({ machine, botId, daily: rules.get(`${machine} ${botId}`) ?? null });
   });
-  const daily = () => replyButton(view.root, 'Daily work');
+  const daily = () => replyButton(view.root, 'Scheduled work');
   const dailyInput = () => byTag(view.root, 'TEXTAREA')[0];
   await selectReplyBot(view, 'ssh://two', thisBot);
   assert.doesNotMatch(view.root.textContent, /Review the notes\./, 'reading waits for an explicit open');
   await daily().click();
   assert.match(view.root.textContent, /once a day at 00:00 UTC and starts by itself/);
-  assert.match(view.root.textContent, /Daily work is on\./);
+  assert.ok(hiddenSchedule(view.root), 'a server without chosen times keeps the fixed-time panel');
+  assert.match(view.root.textContent, /Scheduled work is on\./);
   assert.equal(dailyInput().value, 'Review the notes.');
   assert.doesNotMatch(view.root.textContent, /nightly-key/, 'the work key is not shown');
   dailyInput().value = 'Summarize yesterday.';
   await dailyInput().fire('input');
-  await replyButton(view.root, 'Save daily work').click();
+  await replyButton(view.root, 'Save scheduled work').click();
   assert.deepEqual(posts, [{ machine: 'ssh://two', botId: thisBot, daily: { workKey: 'nightly-key', text: 'Summarize yesterday.' } }]);
-  assert.match(view.root.textContent, /Daily work is on\./);
+  assert.match(view.root.textContent, /Scheduled work is on\./);
   assert.equal(dailyInput().value, 'Summarize yesterday.');
 
   const offing = replyButton(view.root, 'Turn off').click();
@@ -942,26 +948,95 @@ test('phone daily work shows, sets and turns off only the selected bot’s rule,
   lateSave();
   lateRead();
   await Promise.all([offing, reading]);
-  assert.doesNotMatch(view.root.textContent, /Late rule\.|Daily work is off|Daily work is on/);
+  assert.doesNotMatch(view.root.textContent, /Late rule\.|Scheduled work is off|Scheduled work is on/);
   assert.equal(posts.length, turningOff);
 
   await daily().click();
-  assert.match(view.root.textContent, /Daily work is on\./, 'the unconfirmed turn-off was not shown as done');
+  assert.match(view.root.textContent, /Scheduled work is on\./, 'the unconfirmed turn-off was not shown as done');
   await replyButton(view.root, 'Turn off').click();
-  assert.match(view.root.textContent, /Daily work is off\./);
+  assert.match(view.root.textContent, /Scheduled work is off\./);
   assert.equal(dailyInput().value, '');
   assert.equal(replyButton(view.root, 'Turn off').hidden, true);
-  await replyButton(view.root, 'Save daily work').click();
+  await replyButton(view.root, 'Save scheduled work').click();
   assert.equal(posts.length, turningOff + 1, 'blank text is not sent');
   dailyInput().value = 'Check the inbox.';
   await dailyInput().fire('input');
-  await replyButton(view.root, 'Save daily work').click();
+  await replyButton(view.root, 'Save scheduled work').click();
   assert.deepEqual(posts.at(-1), { machine: 'ssh://two', botId: thisBot, daily: { workKey: 'daily', text: 'Check the inbox.' } });
 
   await selectReplyBot(view, 'one', thisBot);
   await daily().click();
-  assert.match(view.root.textContent, /Daily work is not available on this connection/);
-  assert.equal(replyButton(view.root, 'Save daily work').disabled, true);
+  assert.match(view.root.textContent, /Scheduled work is not available on this connection/);
+  assert.equal(replyButton(view.root, 'Save scheduled work').disabled, true);
+});
+
+test('phone scheduled work picks a time and weekdays on the machine clock, keeping older rules as they are', async (t) => {
+  const posts = [];
+  const clock = { time: '14:05', utcOffsetMinutes: -300 };
+  const rules = new Map([
+    [`ssh://two ${thisBot}`, { workKey: 'notes', text: 'Review the notes.', time: '09:00', days: [1, 2, 3, 4, 5] }],
+    [`ssh://two ${thatBot}`, { workKey: 'old', text: 'Old rule.' }],
+  ]);
+  const view = openBots(t, async (path, request) => {
+    const fixture = replyFixture(path);
+    if (fixture) return fixture;
+    if (request.method === 'POST') {
+      const body = JSON.parse(request.body);
+      posts.push(body);
+      rules.set(`${body.machine} ${body.botId}`, body.daily);
+      return answer({ machine: body.machine, botId: body.botId, daily: body.daily });
+    }
+    const { machine, botId } = Object.fromEntries(new URL(path, 'https://phone.invalid/').searchParams);
+    return answer({ machine, botId, daily: rules.get(`${machine} ${botId}`) ?? null, clock });
+  });
+  const open = () => replyButton(view.root, 'Scheduled work').click();
+  const save = () => replyButton(view.root, 'Save scheduled work');
+  const time = () => byTag(view.root, 'INPUT').find((input) => input.getAttribute('type') === 'time');
+  const names = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const day = (name) => replyButton(view.root, name);
+  const pressed = () => names.filter((name) => day(name).getAttribute('aria-pressed') === 'true');
+  const setTime = (value) => { time().value = value; return time().fire('input'); };
+
+  await selectReplyBot(view, 'ssh://two', thisBot);
+  await open();
+  assert.match(view.root.textContent, /Runs Mon–Fri at 09:00, machine time, and starts by itself\./);
+  assert.match(view.root.textContent, /Machine time now: 14:05 \(UTC-05:00\)/);
+  assert.equal(hiddenSchedule(view.root), false);
+  assert.equal(time().value, '09:00');
+  assert.deepEqual(pressed(), ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']);
+  await setTime('07:30');
+  await day('Sat').click();
+  await day('Wed').click();
+  await save().click();
+  assert.deepEqual(posts, [{ machine: 'ssh://two', botId: thisBot,
+    daily: { workKey: 'notes', text: 'Review the notes.', time: '07:30', days: [1, 2, 4, 5, 6] } }]);
+  assert.match(view.root.textContent, /Runs Mon, Tue, Thu–Sat at 07:30, machine time/);
+  // No day, or no valid time, can't be saved; all seven is every day.
+  for (const name of ['Mon', 'Tue', 'Thu', 'Fri', 'Sat']) await day(name).click();
+  assert.equal(save().disabled, true);
+  for (const name of names) await day(name).click();
+  await setTime('');
+  assert.equal(save().disabled, true);
+  await setTime('18:00');
+  await save().click();
+  assert.deepEqual(posts.at(-1).daily, { workKey: 'notes', text: 'Review the notes.', time: '18:00', days: [0, 1, 2, 3, 4, 5, 6] });
+  assert.match(view.root.textContent, /Runs every day at 18:00, machine time/);
+
+  // A rule from before chosen times stays at 00:00 UTC until its time or days change.
+  await selectReplyBot(view, 'ssh://two', thatBot);
+  await open();
+  assert.match(view.root.textContent, /Runs once a day at 00:00 UTC and starts by itself\./);
+  assert.equal(time().value, '00:00');
+  assert.deepEqual(pressed(), names);
+  byTag(view.root, 'TEXTAREA')[0].value = 'Old rule, edited.';
+  await byTag(view.root, 'TEXTAREA')[0].fire('input');
+  await save().click();
+  assert.deepEqual(posts.at(-1).daily, { workKey: 'old', text: 'Old rule, edited.' });
+  assert.match(view.root.textContent, /00:00 UTC/);
+  await day('Sun').click();
+  await save().click();
+  assert.deepEqual(posts.at(-1).daily, { workKey: 'old', text: 'Old rule, edited.', time: '00:00', days: [1, 2, 3, 4, 5, 6] });
+  assert.match(view.root.textContent, /Runs Mon–Sat at 00:00, machine time/);
 });
 
 const PNG = 'iVBORw0KGgo=';

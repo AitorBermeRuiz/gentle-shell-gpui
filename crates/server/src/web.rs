@@ -30,7 +30,9 @@
 //! - `POST /api/bot-assignment-run` `{machine,botId,assignmentId}`: explicitly
 //!   start that assignment and return the same run status projection.
 //! - `GET /api/bot-daily?machine=<id>&botId=<id>`: `{machine,botId,daily}`,
-//!   the bot's daily rule (`{workKey,text}`) or `null`.
+//!   the bot's daily rule (`{workKey,text}`, with `time` and `days` when
+//!   chosen) or `null`, and `clock` (`{time,utcOffsetMinutes}`) when the
+//!   machine's server reports it.
 //! - `POST /api/bot-daily` `{machine,botId,daily}`: set that rule, or turn it
 //!   off with `null`; the same answer.
 //!

@@ -17,7 +17,9 @@
 //! - With `"botActivations": true`, the owner may set a daily work rule with
 //!   `bot_activation_daily_set` (`id`, `botId`, `daily`), read it back with
 //!   `bot_activation_daily_get` (`id`, `botId`); both answer
-//!   `bot_activation_daily`. It may admit a work
+//!   `bot_activation_daily`. A rule may name a `time` and `days` on the
+//!   machine's clock, which a newer server's read answer carries as `clock`
+//!   ([`MachineClock`]). It may admit a work
 //!   occurrence with `bot_activation_event` (`id`, `botId`, `workKey`,
 //!   `occurrenceId`, `text`). See the integrations docs for the shared
 //!   occurrence keys. These only configure or queue work, never execute it.
@@ -816,24 +818,100 @@ fn private_assignment_id(message: &Value) -> Result<String, String> {
 }
 
 /// The owner's single optional daily rule for a bot.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotDailyActivation {
     pub work_key: String,
     pub text: String,
+    /// `HH:MM` on the bot machine's clock; without it, 00:00 UTC.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<String>,
+    /// The weekdays it runs, ascending, 0 being Sunday; without it, every day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub days: Option<Vec<u8>>,
 }
 
 impl BotDailyActivation {
     /// Validate the same fields when reading the request or the saved rule.
     pub fn parse(daily: &Value) -> Result<Self, String> {
         if !daily.as_object().is_some_and(|fields| {
-            fields.len() == 2 && fields.contains_key("workKey") && fields.contains_key("text")
+            fields.contains_key("workKey")
+                && fields.contains_key("text")
+                && fields
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "workKey" | "text" | "time" | "days"))
         }) {
-            return Err("daily must be null or contain only workKey and text".into());
+            return Err(
+                "daily must be null or contain workKey and text, and optionally time and days"
+                    .into(),
+            );
+        }
+        let time = daily
+            .get("time")
+            .map(|time| {
+                time.as_str()
+                    .filter(|time| minute_of_day(time).is_some())
+                    .map(str::to_string)
+                    .ok_or("time must be HH:MM, from 00:00 to 23:59")
+            })
+            .transpose()?;
+        let days = daily
+            .get("days")
+            .map(|days| {
+                days.as_array()
+                    .and_then(|days| {
+                        days.iter()
+                            .map(|day| day.as_u64().filter(|day| *day < 7).map(|day| day as u8))
+                            .collect::<Option<Vec<u8>>>()
+                    })
+                    .filter(|days| !days.is_empty() && days.windows(2).all(|w| w[0] < w[1]))
+                    .ok_or("days must be weekdays from 0 (Sunday) to 6, ascending, at least one")
+            })
+            .transpose()?;
+        if days.is_some() && time.is_none() {
+            return Err("days needs a time".into());
         }
         Ok(Self {
             work_key: activation_key(daily, "workKey")?,
             text: assignment_text(daily)?,
+            time,
+            days,
+        })
+    }
+}
+
+/// The minutes since midnight of an `HH:MM` time of day.
+pub fn minute_of_day(time: &str) -> Option<u32> {
+    let (hour, minute) = time.split_once(':')?;
+    let part = |text: &str, limit: u32| {
+        (text.len() == 2 && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<u32>().ok())
+            .flatten()
+            .filter(|value| *value < limit)
+    };
+    Some(part(hour, 24)? * 60 + part(minute, 60)?)
+}
+
+/// A bot machine's clock as its server read a rule: its local `HH:MM` and
+/// how far that is from UTC.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineClock {
+    pub time: String,
+    pub utc_offset_minutes: i32,
+}
+
+impl MachineClock {
+    pub fn parse(clock: &Value) -> Option<Self> {
+        let fields = clock.as_object().filter(|fields| fields.len() == 2)?;
+        let time = fields
+            .get("time")?
+            .as_str()
+            .filter(|t| minute_of_day(t).is_some())?;
+        let offset = fields.get("utcOffsetMinutes")?.as_i64()?;
+        Some(Self {
+            time: time.to_string(),
+            utc_offset_minutes: i32::try_from(offset).ok().filter(|o| o.abs() <= 24 * 60)?,
         })
     }
 }
