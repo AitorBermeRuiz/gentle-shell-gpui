@@ -28,6 +28,7 @@ impl SessionView {
             return None;
         }
         let machine = voice.machine();
+        let transcribing = machine.phase() == VoicePhase::Transcribing;
         let (icon, color, tip, active) = if machine.installing() {
             let installing = language::text(cx, "session.voice.installing");
             let tip = match machine.download().filter(|d| d.total_bytes > 0) {
@@ -72,7 +73,7 @@ impl SessionView {
             .small()
             .text_color(color)
             .icon(Icon::new(icon))
-            .tooltip(tip)
+            .tooltip(tip.clone())
             .disabled(!active)
             .debug_selector(|| "voice-button".into())
             .on_click(move |_, _, cx| {
@@ -81,22 +82,28 @@ impl SessionView {
             .into_any_element();
         // While the mic is opening or open the button breathes, so listening
         // is visible even before the first partial (the live-indicator pulse
-        // every other live surface uses).
-        Some(
-            if matches!(
-                machine.phase(),
-                VoicePhase::Starting | VoicePhase::Recording
-            ) {
-                ui::pulse(
-                    div()
-                        .debug_selector(|| "voice-recording-pulse".into())
-                        .child(button),
-                )
+        // every other live surface uses). Transcribing spins with the repo's
+        // live spinner token: a static loader glyph read as "frozen".
+        Some(if transcribing {
+            div()
+                .id("voice-transcribing")
+                .debug_selector(|| "voice-button".into())
+                .child(ui::spinner(gpui_kit::component::Size::Small, color))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .into_any_element()
-            } else {
-                button
-            },
-        )
+        } else if matches!(
+            machine.phase(),
+            VoicePhase::Starting | VoicePhase::Recording
+        ) {
+            ui::pulse(
+                div()
+                    .debug_selector(|| "voice-recording-pulse".into())
+                    .child(button),
+            )
+            .into_any_element()
+        } else {
+            button
+        })
     }
 
     /// The quiet line above the input: the live recognized text while the
