@@ -1,4 +1,6 @@
-//! Desktop navigation and creation for the owning server's private bot definitions.
+//! Desktop navigation and manual intake for the owning server's private bots.
+
+mod assignments;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -28,6 +30,7 @@ pub(crate) struct BotsView {
     target: String,
     selected: Option<String>,
     draft: Option<Draft>,
+    assignments: assignments::Panel,
 }
 
 pub(crate) struct Close;
@@ -39,6 +42,7 @@ impl BotsView {
             target,
             selected,
             draft: None,
+            assignments: assignments::Panel::default(),
         }
     }
 
@@ -99,7 +103,7 @@ impl BotsView {
 }
 
 impl Render for BotsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let machine = machine(&self.target, cx);
         let title = match machine {
             Some(m) if !m.saved.is_this_machine() => {
@@ -128,6 +132,7 @@ impl Render for BotsView {
             .id("bots-body")
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .scroll_y()
             .p_4()
             .gap_3();
@@ -152,6 +157,7 @@ impl Render for BotsView {
                             }
                             this.draft = None;
                             this.selected = None;
+                            this.assignments = assignments::Panel::default();
                             cx.notify();
                         }))
                 },
@@ -183,6 +189,7 @@ impl Render for BotsView {
                     .debug_selector(|| "bots-close".into())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
             );
+        let mut assignment_actions = None;
         let action = if let Some(draft) = &self.draft {
             body = body
                 .child(ui::section_label(language::text(cx, "bots.new")))
@@ -244,24 +251,30 @@ impl Render for BotsView {
         } else if let Some(id) = &self.selected {
             if let Some(bot) = listed.and_then(|bots| bots.iter().find(|bot| &bot.id == id)) {
                 let selector = format!("bot-details-{}-{id}", self.target);
+                let (id, name, cwd, instructions) = (
+                    id.clone(),
+                    bot.spec.name.clone(),
+                    bot.spec.cwd.clone(),
+                    bot.spec.instructions.clone(),
+                );
+                let (intake, actions) = assignments::render(self, &id, window, cx);
+                assignment_actions = actions;
                 body = body.child(
                     v_flex()
+                        .min_w_0()
                         .gap_2()
                         .debug_selector(move || selector)
                         .child(
                             div()
                                 .text_lg()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(bot.spec.name.clone()),
+                                .child(name),
                         )
+                        .child(intake)
                         .child(ui::section_label(language::text(cx, "bots.cwd")))
-                        .child(div().child(bot.spec.cwd.clone()))
+                        .child(div().child(cwd))
                         .child(ui::section_label(language::text(cx, "bots.instructions")))
-                        .child(
-                            div()
-                                .whitespace_normal()
-                                .child(bot.spec.instructions.clone()),
-                        ),
+                        .child(div().whitespace_normal().child(instructions)),
                 );
             } else if listed.is_some() {
                 body = body.child(language::text(cx, "bots.not_found"));
@@ -305,16 +318,19 @@ impl Render for BotsView {
                 })
             }
         };
-        let footer = action.map(|action| {
-            h_flex()
-                .flex_none()
-                .justify_end()
-                .px_4()
-                .py_2()
-                .border_t_1()
-                .border_color(ui::border())
-                .child(action)
-        });
+        let footer = action
+            .map(IntoElement::into_any_element)
+            .or(assignment_actions)
+            .map(|action| {
+                h_flex()
+                    .flex_none()
+                    .justify_end()
+                    .px_4()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(ui::border())
+                    .child(action)
+            });
         let selector = format!("bots-screen-{}", self.target);
         back.occlude().child(
             panel

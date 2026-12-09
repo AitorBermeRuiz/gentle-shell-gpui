@@ -2939,6 +2939,440 @@ mod launcher_tests {
         );
     }
 
+    #[cfg(unix)]
+    const ASSIGNMENT_BOT: &str = "0000000000000001";
+    #[cfg(unix)]
+    const OTHER_ASSIGNMENT_BOT: &str = "0000000000000002";
+
+    #[cfg(unix)]
+    fn assignment_click(cx: &mut VisualTestContext, selector: &'static str) {
+        redraw_until(cx, |cx| cx.debug_bounds(selector).is_some());
+        let at = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_click(at, gpui_kit::Modifiers::none());
+    }
+
+    #[cfg(unix)]
+    fn assignment_relay(
+        cx: &mut VisualTestContext,
+        saved: &SavedMachine,
+        row: &'static str,
+    ) -> Connection {
+        use serde_json::json;
+        let (placeholder, _peer) = bot_ipc();
+        let (desktop, relay) = bot_ipc();
+        let hello = json!({"botDefinitions": true, "botAssignments": true});
+        cx.update(|_, cx| {
+            remote::serve_machine(saved.clone(), placeholder, &hello, Vec::new(), cx);
+            remote::reconnect(&saved.fingerprint, Some(desktop), &hello, cx);
+        });
+        assignment_bots(cx, &relay, row);
+        relay
+    }
+
+    #[cfg(unix)]
+    fn assignment_bots(cx: &mut VisualTestContext, relay: &Connection, row: &'static str) {
+        use pi_rpc::remote::relay as wire;
+        let list = next_bot_record(cx, relay, "bot_list");
+        let bots = [ASSIGNMENT_BOT, OTHER_ASSIGNMENT_BOT].map(|id| wire::BotDefinition {
+            id: id.into(),
+            spec: wire::BotSpec {
+                name: format!("Notes {id}"),
+                instructions: "Review the notes".into(),
+                cwd: "/tmp/workspace".into(),
+            },
+        });
+        relay
+            .send(&wire::bots(list["id"].as_str().unwrap(), &bots))
+            .unwrap();
+        redraw_until(cx, |cx| cx.debug_bounds(row).is_some());
+    }
+
+    #[cfg(unix)]
+    fn assignment_saved(
+        request: &serde_json::Value,
+        id: &str,
+    ) -> pi_rpc::remote::relay::BotAssignment {
+        use pi_rpc::remote::relay::{AssignmentState, BotAssignment};
+        BotAssignment {
+            id: id.into(),
+            bot_id: request["botId"].as_str().unwrap().into(),
+            submission_id: request["submissionId"].as_str().unwrap().into(),
+            text: request["text"].as_str().unwrap().into(),
+            state: AssignmentState::Queued,
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn bots_assignment_history_and_submission_use_only_the_selected_machine_and_bot(
+        cx: &mut TestAppContext,
+    ) {
+        use pi_rpc::remote::relay::{self as wire, AssignmentState, BotAssignment, DeviceMessage};
+        use serde_json::json;
+
+        cx.executor().allow_parking();
+        let (workspace, mut cx) = drawn_workspace(
+            cx,
+            Space::new("app".into(), std::env::temp_dir()),
+            1280.,
+            1.,
+        );
+        cx.update(|_, cx| {
+            remote::load(None, None, false, cx);
+            workspace.update(cx, |ws, cx| ws.set_tab_layout(TabLayout::Vertical, cx));
+        });
+        let local_row = "bot-local://this-machine-0000000000000001";
+        let studio_row = "bot-ssh://me@studio-0000000000000001";
+        let local = assignment_relay(&mut cx, &SavedMachine::this_machine(), local_row);
+        let studio = SavedMachine::over_ssh(&SshAddress::parse("ssh://me@studio").unwrap());
+        let relay = assignment_relay(&mut cx, &studio, studio_row);
+        let saved_id = "0000000000000003";
+        let saved_row = "bot-assignment-0000000000000003";
+        for (row, details, owner, other) in [
+            (
+                local_row,
+                "bot-details-local://this-machine-0000000000000001",
+                &local,
+                &relay,
+            ),
+            (
+                studio_row,
+                "bot-details-ssh://me@studio-0000000000000001",
+                &relay,
+                &local,
+            ),
+        ] {
+            assignment_click(&mut cx, row);
+            redraw_until(&mut cx, |cx| cx.debug_bounds(details).is_some());
+            assert!(
+                cx.debug_bounds("bot-assignment-editor").is_some(),
+                "selected bot has no assignment editor"
+            );
+            assignment_bots(&mut cx, owner, row);
+            let list = next_bot_record(&mut cx, owner, "bot_assignment_list");
+            assert!(
+                matches!(DeviceMessage::parse(&list).unwrap(), DeviceMessage::BotAssignmentList { bot_id, .. } if bot_id == ASSIGNMENT_BOT)
+            );
+            let request_id = list["id"].as_str().unwrap();
+            other
+                .send(&wire::bot_assignments(
+                    request_id,
+                    ASSIGNMENT_BOT,
+                    &[BotAssignment {
+                        id: saved_id.into(),
+                        bot_id: ASSIGNMENT_BOT.into(),
+                        submission_id: "other-machine".into(),
+                        text: "Other machine's work".into(),
+                        state: AssignmentState::Queued,
+                    }],
+                ))
+                .unwrap();
+            owner
+                .send(&wire::bot_assignments(
+                    request_id,
+                    OTHER_ASSIGNMENT_BOT,
+                    &[],
+                ))
+                .unwrap();
+            owner
+                .send(&wire::bot_assignments(request_id, ASSIGNMENT_BOT, &[]))
+                .unwrap();
+            redraw_until(&mut cx, |cx| {
+                cx.debug_bounds("bot-assignments-empty").is_some()
+            });
+            assert!(cx.debug_bounds(saved_row).is_none());
+            assignment_click(&mut cx, "bot-assignment-submit");
+            redraw_until(&mut cx, |cx| {
+                cx.debug_bounds("bot-assignment-send-error").is_some()
+            });
+            assert!(cx.debug_bounds("bot-assignments-empty").is_some());
+            assignment_click(&mut cx, "bot-assignment-editor");
+            cx.simulate_input("Review the shared notes");
+            assignment_click(&mut cx, "bot-assignment-submit");
+            let submit = next_record(&mut cx, owner);
+            assert!(
+                matches!(DeviceMessage::parse(&submit).unwrap(), DeviceMessage::BotAssignmentSubmit { bot_id, text, .. } if bot_id == ASSIGNMENT_BOT && text == "Review the shared notes")
+            );
+            redraw_until(&mut cx, |cx| {
+                cx.debug_bounds("bot-assignment-pending").is_some()
+            });
+            assert!(cx.debug_bounds(saved_row).is_none());
+            let id = submit["id"].as_str().unwrap();
+            let saved = assignment_saved(&submit, saved_id);
+            let mut wrong = assignment_saved(&submit, "0000000000000004");
+            wrong.bot_id = OTHER_ASSIGNMENT_BOT.into();
+            owner
+                .send(&wire::bot_assignment_submitted(id, &wrong))
+                .unwrap();
+            wrong.bot_id = ASSIGNMENT_BOT.into();
+            wrong.submission_id = "not-this-submission".into();
+            owner
+                .send(&wire::bot_assignment_submitted(id, &wrong))
+                .unwrap();
+            owner
+                .send(&wire::bot_assignment_submitted(id, &saved))
+                .unwrap();
+            redraw_until(&mut cx, |cx| cx.debug_bounds(saved_row).is_some());
+            assert!(cx.debug_bounds("bot-assignment-0000000000000004").is_none());
+            let refresh = next_bot_record(&mut cx, owner, "bot_assignment_list");
+            let earlier = BotAssignment {
+                id: "0000000000000001".into(),
+                bot_id: ASSIGNMENT_BOT.into(),
+                submission_id: "pwa-fixture".into(),
+                text: "Earlier work from another client".into(),
+                state: AssignmentState::Queued,
+            };
+            owner
+                .send(&wire::bot_assignments(
+                    refresh["id"].as_str().unwrap(),
+                    ASSIGNMENT_BOT,
+                    &[earlier, saved],
+                ))
+                .unwrap();
+            redraw_until(&mut cx, |cx| {
+                cx.debug_bounds("bot-assignment-0000000000000001").is_some()
+            });
+            assignment_click(&mut cx, "bots-close");
+        }
+        assignment_click(&mut cx, "bot-ssh://me@studio-0000000000000002");
+        let list = next_bot_record(&mut cx, &relay, "bot_assignment_list");
+        assert_eq!(list["botId"], OTHER_ASSIGNMENT_BOT);
+        relay
+            .send(&wire::bot_assignments(
+                list["id"].as_str().unwrap(),
+                OTHER_ASSIGNMENT_BOT,
+                &[],
+            ))
+            .unwrap();
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bot-assignments-empty").is_some()
+        });
+        assert!(cx.debug_bounds(saved_row).is_none());
+
+        let (desktop, old) = bot_ipc();
+        cx.update(|_, cx| {
+            remote::reconnect(
+                &studio.fingerprint,
+                Some(desktop),
+                &json!({"botDefinitions": true}),
+                cx,
+            )
+        });
+        assignment_bots(&mut cx, &old, studio_row);
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bot-assignments-unavailable").is_some()
+        });
+        assert!(cx.debug_bounds("bot-assignment-editor").is_none());
+        assert!(old.incoming().try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn bots_assignment_retry_is_explicit_and_survives_reopen_timeout_and_reconnect(
+        cx: &mut TestAppContext,
+    ) {
+        use pi_rpc::remote::relay as wire;
+        use serde_json::json;
+
+        cx.executor().allow_parking();
+        let (workspace, mut cx) = drawn_workspace(
+            cx,
+            Space::new("app".into(), std::env::temp_dir()),
+            720.,
+            1.5,
+        );
+        cx.update(|_, cx| {
+            remote::load(None, None, false, cx);
+            workspace.update(cx, |ws, cx| ws.set_tab_layout(TabLayout::Vertical, cx));
+        });
+        let studio = SavedMachine::over_ssh(&SshAddress::parse("ssh://me@studio").unwrap());
+        let row = "bot-ssh://me@studio-0000000000000001";
+        let relay = assignment_relay(&mut cx, &studio, row);
+        assignment_click(&mut cx, row);
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bot-details-ssh://me@studio-0000000000000001")
+                .is_some()
+        });
+        assert!(
+            cx.debug_bounds("bot-assignment-editor").is_some(),
+            "selected bot has no assignment editor"
+        );
+        assignment_bots(&mut cx, &relay, row);
+        let initial = next_bot_record(&mut cx, &relay, "bot_assignment_list");
+        relay
+            .send(&wire::bot_assignments(
+                initial["id"].as_str().unwrap(),
+                ASSIGNMENT_BOT,
+                &[],
+            ))
+            .unwrap();
+        assignment_click(&mut cx, "bot-assignment-editor");
+        cx.simulate_input("Review the shared notes");
+        assignment_click(&mut cx, "bot-assignment-submit");
+        let submit = next_record(&mut cx, &relay);
+        assert_eq!(submit["type"], "bot_assignment_submit");
+        assignment_click(&mut cx, "bots-close");
+        assignment_click(&mut cx, row);
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bot-assignment-pending").is_some()
+        });
+        assert!(cx.debug_bounds("bot-assignment-submit").is_none());
+        assert_eq!(next_record(&mut cx, &relay)["type"], "bot_list");
+        let repeat = next_record(&mut cx, &relay);
+        assert_eq!(repeat["type"], "bot_assignment_list");
+
+        cx.executor().advance_clock(Duration::from_secs(11));
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bot-assignment-unconfirmed").is_some()
+                && cx.debug_bounds("bot-assignments-failed").is_some()
+        });
+        assignment_click(&mut cx, "bot-assignments-refresh");
+        let recovered = next_record(&mut cx, &relay);
+        assert_eq!(recovered["type"], "bot_assignment_list");
+        relay
+            .send(&wire::bot_assignments(
+                recovered["id"].as_str().unwrap(),
+                ASSIGNMENT_BOT,
+                &[],
+            ))
+            .unwrap();
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bot-assignments-empty").is_some()
+        });
+        let saved = assignment_saved(&submit, "0000000000000003");
+        relay
+            .send(&wire::bot_assignment_submitted(
+                submit["id"].as_str().unwrap(),
+                &saved,
+            ))
+            .unwrap();
+        let (desktop, after) = bot_ipc();
+        cx.update(|_, cx| {
+            remote::reconnect(
+                &studio.fingerprint,
+                Some(desktop),
+                &json!({"botDefinitions": true, "botAssignments": true}),
+                cx,
+            )
+        });
+        assignment_bots(&mut cx, &after, row);
+        let history = next_record(&mut cx, &after);
+        assert_eq!(history["type"], "bot_assignment_list");
+        after
+            .send(&wire::bot_assignment_submitted(
+                submit["id"].as_str().unwrap(),
+                &saved,
+            ))
+            .unwrap();
+        after
+            .send(&wire::bot_assignments(
+                history["id"].as_str().unwrap(),
+                ASSIGNMENT_BOT,
+                &[],
+            ))
+            .unwrap();
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bot-assignments-empty").is_some()
+        });
+        assert!(cx.debug_bounds("bot-assignment-unconfirmed").is_some());
+        assert!(after.incoming().try_recv().is_err());
+        for scale in [0.8, 1., 1.5] {
+            cx.update(|window, _| window.set_rem_size(gpui_kit::px(16. * scale)));
+            redraw_until(&mut cx, |cx| {
+                cx.debug_bounds("bot-assignment-retry").is_some()
+            });
+            let panel = cx.debug_bounds("bots-screen-ssh://me@studio").unwrap();
+            for selector in [
+                "bots-close",
+                "bots-back",
+                "bot-assignment-retry",
+                "bot-assignment-new",
+            ] {
+                let button = cx.debug_bounds(selector).unwrap();
+                assert!(button.left() >= panel.left() && button.right() <= panel.right());
+                assert!(button.top() >= panel.top() && button.bottom() <= panel.bottom());
+            }
+        }
+        assignment_click(&mut cx, "bot-assignment-retry");
+        let retry = next_record(&mut cx, &after);
+        assert_eq!(retry["type"], "bot_assignment_submit");
+        assert_eq!(retry["botId"], submit["botId"]);
+        assert_eq!(retry["submissionId"], submit["submissionId"]);
+        assert_eq!(retry["text"], submit["text"]);
+        assert_ne!(retry["id"], submit["id"]);
+        after
+            .send(&wire::bot_assignment_submitted(
+                retry["id"].as_str().unwrap(),
+                &saved,
+            ))
+            .unwrap();
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bot-assignment-0000000000000003").is_some()
+        });
+        let history = next_bot_record(&mut cx, &after, "bot_assignment_list");
+        after
+            .send(&wire::bot_assignments(
+                history["id"].as_str().unwrap(),
+                ASSIGNMENT_BOT,
+                &[saved],
+            ))
+            .unwrap();
+
+        assignment_click(&mut cx, "bot-assignment-editor");
+        cx.simulate_input("Review the shared notes");
+        assignment_click(&mut cx, "bot-assignment-submit");
+        let another = next_record(&mut cx, &after);
+        assert_eq!(another["type"], "bot_assignment_submit");
+        assert_eq!(another["text"], submit["text"]);
+        assert_ne!(another["submissionId"], submit["submissionId"]);
+        after
+            .send(&json!({"type":"error", "id":another["id"], "message":"fixture refused"}))
+            .unwrap();
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bot-assignment-rejected").is_some()
+        });
+        assert!(cx.debug_bounds("bot-assignment-0000000000000003").is_some());
+        assignment_click(&mut cx, "bot-assignment-submit");
+        let resubmit = next_record(&mut cx, &after);
+        assert_eq!(
+            resubmit["text"], another["text"],
+            "refusal preserved the draft"
+        );
+        assert_ne!(resubmit["submissionId"], another["submissionId"]);
+        cx.executor().advance_clock(Duration::from_secs(11));
+        assignment_click(&mut cx, "bot-assignment-new");
+        assignment_click(&mut cx, "bot-assignment-editor");
+        cx.simulate_input("A different assignment");
+        assignment_click(&mut cx, "bot-assignment-submit");
+        let separate = next_record(&mut cx, &after);
+        assert_eq!(separate["text"], "A different assignment");
+        assert_ne!(separate["submissionId"], resubmit["submissionId"]);
+
+        // The relay can confirm a saved submission through an authoritative
+        // history read even when the immediate acknowledgement never arrives.
+        assignment_click(&mut cx, "bots-close");
+        assignment_click(&mut cx, row);
+        assert_eq!(next_record(&mut cx, &after)["type"], "bot_list");
+        let history = next_record(&mut cx, &after);
+        assert_eq!(history["type"], "bot_assignment_list");
+        let confirmed = [
+            assignment_saved(&submit, "0000000000000003"),
+            assignment_saved(&separate, "0000000000000004"),
+        ];
+        after
+            .send(&wire::bot_assignments(
+                history["id"].as_str().unwrap(),
+                ASSIGNMENT_BOT,
+                &confirmed,
+            ))
+            .unwrap();
+        redraw_until(&mut cx, |cx| {
+            cx.debug_bounds("bot-assignment-0000000000000004").is_some()
+        });
+        assert!(cx.debug_bounds("bot-assignment-pending").is_none());
+        assert!(cx.debug_bounds("bot-assignment-submit").is_some());
+    }
+
     fn relay_pair() -> (Connection, Connection) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let desktop = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
