@@ -356,7 +356,7 @@ struct Server {
     /// Where it listens, to wake the accept loop when it stops.
     paths: Paths,
     state: Mutex<State>,
-    /// Serialize assignment read-modify-write without holding session state.
+    /// Serialize assignment and reply writes and consistent reply reads without session state.
     assignment_writes: Mutex<()>,
     /// Numbers clients and attachments; sessions have saved ids.
     counter: AtomicU64,
@@ -990,6 +990,7 @@ impl Server {
         if via.is_owner() {
             hello["botDefinitions"] = json!(true);
             hello["botAssignments"] = json!(true);
+            hello["botAssignmentReplies"] = json!(true);
         }
         if connection.send(&hello).is_err() {
             return;
@@ -1448,6 +1449,33 @@ impl Server {
                 let path = crate::assignments::history_path(&self.paths, &bot_id)?;
                 let assignments = crate::assignments::list(&path, &bot_id)?;
                 Ok(Some(wire::bot_assignments(&id, &bot_id, &assignments)))
+            }
+            DeviceMessage::BotAssignmentReplyAppend { id, reply } => {
+                owner("append a private bot assignment reply")?;
+                let path = crate::assignments::history_path(&self.paths, &reply.bot_id)?;
+                let reply = {
+                    let _write = self.assignment_writes.lock().unwrap();
+                    crate::assignments::append_reply(&path, reply)?
+                };
+                Ok(Some(wire::bot_assignment_reply_appended(&id, &reply)))
+            }
+            DeviceMessage::BotAssignmentReplyList {
+                id,
+                bot_id,
+                assignment_id,
+            } => {
+                owner("list private bot assignment replies")?;
+                let path = crate::assignments::history_path(&self.paths, &bot_id)?;
+                let replies = {
+                    let _read = self.assignment_writes.lock().unwrap();
+                    crate::assignments::list_replies(&path, &bot_id, &assignment_id)?
+                };
+                Ok(Some(wire::bot_assignment_replies(
+                    &id,
+                    &bot_id,
+                    &assignment_id,
+                    &replies,
+                )))
             }
             DeviceMessage::TerminalList { .. }
             | DeviceMessage::TerminalOpen { .. }
@@ -2586,6 +2614,95 @@ mod tests {
             drop(client);
             task.join().unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_bot_replies_are_for_the_owner_not_every_session_client() {
+        let server = test_server("replies-via", None);
+        server.paths.create().unwrap();
+        struct Cleanup<'a>(&'a std::path::Path);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(self.0);
+            }
+        }
+        let _cleanup = Cleanup(&server.paths.dir);
+        let (owner, hello, owner_task) = join(&server, Via::Tailnet { owner: true });
+        let send = |client: &Connection, request: &Value| {
+            client.send(request).unwrap();
+            plain::first_message(client, HELLO_DEADLINE).unwrap()
+        };
+        let bot = send(
+            &owner,
+            &json!({"type": "bot_create", "id": "bot", "bot": {
+                "name": "Notes", "instructions": "Summarize notes.", "cwd": server.paths.dir,
+            }}),
+        );
+        let bot = &bot["bot"]["id"];
+        let assignment = send(
+            &owner,
+            &json!({"type": "bot_assignment_submit", "id": "submit",
+            "botId": bot, "submissionId": "manual-1", "text": "Summarize notes."}),
+        );
+        let assignment_id = &assignment["assignment"]["id"];
+        assert!(assignment_id.is_string(), "{assignment}");
+        let list = json!({"type": "bot_assignment_reply_list", "id": "replies",
+            "botId": bot, "assignmentId": assignment_id});
+        let append = json!({"type": "bot_assignment_reply_append", "id": "append",
+            "botId": bot, "assignmentId": assignment_id, "replyId": "continue", "text": "More notes."});
+
+        for (via, refusal) in [
+            (Via::Paired, "a paired device may not"),
+            (
+                Via::Tailnet { owner: false },
+                "only this machine's owner may",
+            ),
+        ] {
+            let (client, hello, task) = join(&server, via);
+            for (request, action) in [
+                (&list, "list private bot assignment replies"),
+                (&append, "append a private bot assignment reply"),
+            ] {
+                assert_eq!(
+                    send(&client, request),
+                    json!({"type": "error", "id": request["id"],
+                        "message": format!("{refusal} {action}")}),
+                    "{via:?}"
+                );
+            }
+            assert!(hello.get("botAssignmentReplies").is_none());
+            drop(client);
+            task.join().unwrap();
+
+            assert_eq!(
+                send(&owner, &list),
+                json!({"type": "bot_assignment_replies", "id": "replies",
+                "botId": bot, "assignmentId": assignment_id, "replies": []})
+            );
+            assert_eq!(
+                send(
+                    &owner,
+                    &json!({"type": "bot_assignment_list", "id": "history", "botId": bot})
+                ),
+                json!({"type": "bot_assignments", "id": "history", "botId": bot,
+                    "assignments": [assignment["assignment"]]})
+            );
+        }
+        assert_eq!(hello["botAssignmentReplies"], true);
+        let reply = json!({"botId": bot, "assignmentId": assignment_id,
+            "replyId": "continue", "text": "More notes."});
+        assert_eq!(
+            send(&owner, &append),
+            json!({"type": "bot_assignment_reply_appended", "id": "append", "reply": reply})
+        );
+        assert_eq!(
+            send(&owner, &list),
+            json!({"type": "bot_assignment_replies", "id": "replies",
+            "botId": bot, "assignmentId": assignment_id, "replies": [reply]})
+        );
+        drop(owner);
+        owner_task.join().unwrap();
     }
 
     /// Every terminal request, for a terminal nobody has.

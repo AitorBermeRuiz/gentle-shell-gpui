@@ -21,6 +21,15 @@
 //!   `bot_assignments` (`botId` and its `assignments`). Within one bot,
 //!   a valid replay of `submissionId` returns the original assignment.
 //!   Intake only records the work as queued; neither operation runs it.
+//! - With `"botAssignmentReplies": true`, the owner may append plain text to
+//!   an existing queued assignment with `bot_assignment_reply_append`
+//!   (`id`, `botId`, `assignmentId`, `replyId`, `text`) or read it with
+//!   `bot_assignment_reply_list` (`id`, `botId`, `assignmentId`). The server
+//!   echoes `id` in `bot_assignment_reply_appended` (one `reply`) or
+//!   `bot_assignment_replies` (`botId`, `assignmentId`, ordered `replies`).
+//!   A valid retry of the same reply id for that bot and assignment returns
+//!   the original reply. Replies do not change the legacy assignment record,
+//!   answer an approval, or start or deliver work.
 //! - `{"type":"attach","session":"…"}`: the host sends `snapshot`, then an
 //!   `event` for each record the session's backend writes, in order.
 //! - `{"type":"detach","session":"…"}`: the host answers `detached`.
@@ -422,6 +431,15 @@ pub enum DeviceMessage {
         id: String,
         bot_id: String,
     },
+    BotAssignmentReplyAppend {
+        id: String,
+        reply: BotAssignmentReply,
+    },
+    BotAssignmentReplyList {
+        id: String,
+        bot_id: String,
+        assignment_id: String,
+    },
     Attach {
         session: String,
     },
@@ -738,6 +756,24 @@ fn valid_assignment_text(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= ASSIGNMENT_TEXT_LIMIT && !text.contains('\0')
 }
 
+fn assignment_text(message: &Value) -> Result<String, String> {
+    message["text"]
+        .as_str()
+        .filter(|text| valid_assignment_text(text))
+        .map(str::to_string)
+        .ok_or_else(|| {
+            format!("text must be nonblank text of up to {ASSIGNMENT_TEXT_LIMIT} bytes without NUL")
+        })
+}
+
+fn private_bot_id(message: &Value) -> Result<String, String> {
+    message["botId"]
+        .as_str()
+        .filter(|bot_id| saved_id(bot_id))
+        .map(str::to_string)
+        .ok_or_else(|| "botId must be a private bot id".into())
+}
+
 /// Manual work recorded by a bot's owning server, separate from a session.
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -777,6 +813,46 @@ pub fn bot_assignment_submitted(id: &str, assignment: &BotAssignment) -> Value {
 
 pub fn bot_assignments(id: &str, bot_id: &str, assignments: &[BotAssignment]) -> Value {
     json!({"type": "bot_assignments", "id": id, "botId": bot_id, "assignments": assignments})
+}
+
+/// Maximum retained replies across all assignments of one bot.
+pub const BOT_ASSIGNMENT_REPLY_LIMIT: usize = 128;
+/// A bounded on-disk read and a full list both allow for worst-case JSON escaping.
+pub const BOT_ASSIGNMENT_REPLY_BYTES_LIMIT: usize =
+    BOT_ASSIGNMENT_REPLY_LIMIT * (6 * (ASSIGNMENT_TEXT_LIMIT + ID_LIMIT) + 128) + 2;
+
+/// A separately stored reply; legacy assignment records never carry it.
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct BotAssignmentReply {
+    pub bot_id: String,
+    pub assignment_id: String,
+    pub reply_id: String,
+    pub text: String,
+}
+
+impl BotAssignmentReply {
+    pub fn valid_for(&self, bot_id: &str) -> bool {
+        self.bot_id == bot_id
+            && saved_id(&self.assignment_id)
+            && !self.reply_id.is_empty()
+            && self.reply_id.len() <= ID_LIMIT
+            && valid_assignment_text(&self.text)
+    }
+}
+
+pub fn bot_assignment_reply_appended(id: &str, reply: &BotAssignmentReply) -> Value {
+    json!({"type": "bot_assignment_reply_appended", "id": id, "reply": reply})
+}
+
+pub fn bot_assignment_replies(
+    id: &str,
+    bot_id: &str,
+    assignment_id: &str,
+    replies: &[BotAssignmentReply],
+) -> Value {
+    json!({"type": "bot_assignment_replies", "id": id, "botId": bot_id,
+        "assignmentId": assignment_id, "replies": replies})
 }
 
 /// `login_open`, to a server: start its sign-in helper as `id`.
@@ -1627,11 +1703,7 @@ impl DeviceMessage {
             }
             "bot_assignment_submit" | "bot_assignment_list" => {
                 let request_id = id(message, "id")?;
-                let bot_id = message["botId"]
-                    .as_str()
-                    .filter(|bot_id| saved_id(bot_id))
-                    .ok_or("botId must be a private bot id")?
-                    .to_string();
+                let bot_id = private_bot_id(message)?;
                 let fields = message.as_object().expect("message has a type");
                 if kind == "bot_assignment_submit" {
                     if fields.len() != 5 {
@@ -1641,13 +1713,7 @@ impl DeviceMessage {
                         id: request_id,
                         bot_id,
                         submission_id: id(message, "submissionId")?,
-                        text: message["text"]
-                            .as_str()
-                            .filter(|text| valid_assignment_text(text))
-                            .ok_or_else(|| format!(
-                                "text must be nonblank text of up to {ASSIGNMENT_TEXT_LIMIT} bytes without NUL"
-                            ))?
-                            .to_string(),
+                        text: assignment_text(message)?,
                     }
                 } else {
                     if fields.len() != 3 {
@@ -1656,6 +1722,39 @@ impl DeviceMessage {
                     Self::BotAssignmentList {
                         id: request_id,
                         bot_id,
+                    }
+                }
+            }
+            "bot_assignment_reply_append" | "bot_assignment_reply_list" => {
+                let request_id = id(message, "id")?;
+                let bot_id = private_bot_id(message)?;
+                let assignment_id = message["assignmentId"]
+                    .as_str()
+                    .filter(|assignment_id| saved_id(assignment_id))
+                    .ok_or("assignmentId must be a private bot assignment id")?
+                    .to_string();
+                let fields = message.as_object().expect("message has a type");
+                if kind == "bot_assignment_reply_append" {
+                    if fields.len() != 6 {
+                        return Err("bot_assignment_reply_append accepts only type, id, botId, assignmentId, replyId and text".into());
+                    }
+                    Self::BotAssignmentReplyAppend {
+                        id: request_id,
+                        reply: BotAssignmentReply {
+                            bot_id,
+                            assignment_id,
+                            reply_id: id(message, "replyId")?,
+                            text: assignment_text(message)?,
+                        },
+                    }
+                } else {
+                    if fields.len() != 4 {
+                        return Err("bot_assignment_reply_list accepts only type, id, botId and assignmentId".into());
+                    }
+                    Self::BotAssignmentReplyList {
+                        id: request_id,
+                        bot_id,
+                        assignment_id,
                     }
                 }
             }
@@ -2649,7 +2748,14 @@ pub fn error(message: &Value, reason: &str) -> Value {
     let mut error = json!({"type": "error", "message": reason});
     if matches!(
         message["type"].as_str(),
-        Some("bot_create" | "bot_list" | "bot_assignment_submit" | "bot_assignment_list")
+        Some(
+            "bot_create"
+                | "bot_list"
+                | "bot_assignment_submit"
+                | "bot_assignment_list"
+                | "bot_assignment_reply_append"
+                | "bot_assignment_reply_list"
+        )
     ) {
         if let Ok(id) = id(message, "id") {
             error["id"] = json!(id);

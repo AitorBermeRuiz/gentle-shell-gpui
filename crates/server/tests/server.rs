@@ -649,6 +649,307 @@ fn private_bot_assignments_refuse_inaccessible_or_invalid_history_without_replac
     }
 }
 
+fn assignment_reply_append(bot: &Value, assignment: &Value, reply_id: &str, text: &str) -> Value {
+    json!({"type": "bot_assignment_reply_append", "id": "append", "botId": bot,
+        "assignmentId": assignment, "replyId": reply_id, "text": text})
+}
+
+fn assignment_reply_list(bot: &Value, assignment: &Value) -> Value {
+    json!({"type": "bot_assignment_reply_list", "id": "replies", "botId": bot,
+        "assignmentId": assignment})
+}
+
+fn appended_reply(client: &Connection, request: &Value, original_text: &str) -> Value {
+    let reply = json!({"botId": request["botId"], "assignmentId": request["assignmentId"],
+        "replyId": request["replyId"], "text": original_text});
+    assert_eq!(
+        bot_request(client, request),
+        json!({"type": "bot_assignment_reply_appended", "id": request["id"], "reply": reply})
+    );
+    reply
+}
+
+fn assert_assignment_replies(
+    client: &Connection,
+    bot: &Value,
+    assignment: &Value,
+    replies: &[Value],
+) {
+    assert_eq!(
+        bot_request(client, &assignment_reply_list(bot, assignment)),
+        json!({"type": "bot_assignment_replies", "id": "replies", "botId": bot,
+            "assignmentId": assignment, "replies": replies})
+    );
+}
+
+fn assert_bot_refusal(client: &Connection, request: &Value, message: &str) {
+    let mut expected = json!({"type": "error", "message": message});
+    if request["id"]
+        .as_str()
+        .is_some_and(|id| id.len() <= 256 && !id.is_empty())
+    {
+        expected["id"] = request["id"].clone();
+    }
+    assert_eq!(bot_request(client, request), expected);
+}
+
+#[test]
+fn private_bot_replies_keep_historical_intake_and_survive_concurrent_retry_and_restart() {
+    let scratch = Scratch::new("replies-restart");
+    let (client, hello) = scratch.client_greeted();
+    let bot = assignment_bot(&scratch, &client);
+    let id = json!("1234567890abcdef");
+    // A legacy history created before the reply capability existed.
+    let assignment = json!({"id": id, "botId": bot, "submissionId": "legacy",
+        "text": "Original assignment.", "state": "queued"});
+    std::fs::write(
+        scratch
+            .project()
+            .join("state")
+            .join(format!("bot-{}-assignments.json", bot.as_str().unwrap())),
+        json!([assignment]).to_string(),
+    )
+    .unwrap();
+    assert_assignment_list(&client, &bot, std::slice::from_ref(&assignment));
+    assert_assignment_replies(&client, &bot, &id, &[]);
+    assert_eq!(hello["botAssignmentReplies"], true);
+    assert_eq!(hello["botAssignments"], true);
+
+    let text = "  Approved? Just notes.\nKeep tabs:\tA, B.  ";
+    let request = assignment_reply_append(&bot, &id, "reply-1", text);
+    let peer = scratch.client();
+    let ready = std::sync::Barrier::new(2);
+    let first = std::thread::scope(|scope| {
+        let attempt = scope.spawn(|| {
+            ready.wait();
+            appended_reply(&peer, &request, text)
+        });
+        ready.wait();
+        let reply = appended_reply(&client, &request, text);
+        assert_eq!(attempt.join().unwrap(), reply);
+        reply
+    });
+    drop(peer);
+    assert_assignment_replies(&client, &bot, &id, std::slice::from_ref(&first));
+    assert_assignment_list(&client, &bot, std::slice::from_ref(&assignment));
+
+    let stopped = scratch.command("stop").output().unwrap();
+    assert_eq!(stopped.status.code(), Some(0));
+    assert_eq!(stopped.stdout, b"stopped\n");
+    assert!(stopped.stderr.is_empty(), "{:?}", stopped.stderr);
+    drop(client);
+
+    let (client, restarted) = scratch.client_greeted();
+    assert_ne!(hello["instance"], restarted["instance"]);
+    let mut retry = assignment_reply_append(&bot, &id, "reply-1", "Do not replace.");
+    retry["id"] = json!("retry");
+    assert_eq!(appended_reply(&client, &retry, text), first);
+    assert_assignment_replies(&client, &bot, &id, std::slice::from_ref(&first));
+
+    let second = appended_reply(
+        &client,
+        &assignment_reply_append(&bot, &id, "reply-2", text),
+        text,
+    );
+    assert_assignment_replies(&client, &bot, &id, &[first, second]);
+
+    let resubmit = assignment_submit(&bot, "retry", "legacy", "Do not replace.");
+    assert_eq!(
+        bot_request(&client, &resubmit),
+        json!({"type": "bot_assignment_submitted", "id": "retry", "assignment": assignment})
+    );
+    assert_assignment_list(&client, &bot, &[assignment]);
+    assert_eq!(
+        bot_request(&client, &json!({"type": "list"})),
+        json!({"type": "sessions", "sessions": []})
+    );
+    assert!(
+        !scratch
+            .project()
+            .join("project/conversation.jsonl")
+            .exists()
+    );
+}
+
+#[test]
+fn private_bot_replies_stay_with_their_bot_and_assignment() {
+    let scratch = Scratch::new("replies-scope");
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    let other = assignment_bot(&scratch, &client);
+    let submit =
+        |bot, key| submitted_assignment(&client, &assignment_submit(bot, "submit", key, "Notes."));
+    let first = submit(&bot, "first");
+    let second = submit(&bot, "second");
+    let third = submit(&other, "first");
+    let id = &first["id"];
+    let unknown = json!("0000000000000000");
+
+    for (target_bot, target_assignment, reason) in [
+        (&other, id, "private bot assignment not found"),
+        (&bot, &unknown, "private bot assignment not found"),
+        (&unknown, id, "private bot not found"),
+    ] {
+        for request in [
+            assignment_reply_append(target_bot, target_assignment, "same-id", "Rejected."),
+            assignment_reply_list(target_bot, target_assignment),
+        ] {
+            assert_bot_refusal(&client, &request, reason);
+        }
+        assert_assignment_replies(&client, &bot, id, &[]);
+        assert_assignment_replies(&client, &bot, &second["id"], &[]);
+        assert_assignment_replies(&client, &other, &third["id"], &[]);
+    }
+
+    let peer = scratch.client();
+    let ready = std::sync::Barrier::new(2);
+    let first_request = assignment_reply_append(&bot, id, "same-id", "First.");
+    let second_request = assignment_reply_append(&bot, &second["id"], "same-id", "Second.");
+    let (first_reply, second_reply) = std::thread::scope(|scope| {
+        let attempt = scope.spawn(|| {
+            ready.wait();
+            appended_reply(&peer, &first_request, "First.")
+        });
+        ready.wait();
+        let reply = appended_reply(&client, &second_request, "Second.");
+        (attempt.join().unwrap(), reply)
+    });
+    let third_reply = appended_reply(
+        &client,
+        &assignment_reply_append(&other, &third["id"], "same-id", "Third."),
+        "Third.",
+    );
+    assert_assignment_replies(&client, &bot, id, &[first_reply]);
+    assert_assignment_replies(&client, &bot, &second["id"], &[second_reply]);
+    assert_assignment_replies(&client, &other, &third["id"], &[third_reply]);
+    assert_assignment_list(&client, &bot, &[first, second]);
+    assert_assignment_list(&client, &other, &[third]);
+}
+
+#[test]
+fn private_bot_replies_validate_requests_and_bound_storage_without_evicting() {
+    let scratch = Scratch::new("replies-limit");
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    let first = submitted_assignment(&client, &assignment_submit(&bot, "submit", "one", "Notes."));
+    let second = submitted_assignment(
+        &client,
+        &assignment_submit(&bot, "submit", "two", "More notes."),
+    );
+    let id = &first["id"];
+    let text = "é".repeat(4096);
+    let initial = assignment_reply_append(&bot, id, &"x".repeat(256), &text);
+    let mut replies = vec![appended_reply(&client, &initial, &text)];
+    let bad_text = "text must be nonblank text of up to 8192 bytes without NUL";
+    let bad_id = "replyId must be text of 1 to 256 bytes";
+    for (field, value, reason) in [
+        ("text", json!(""), bad_text),
+        ("text", json!(" \n\t "), bad_text),
+        ("text", json!(5), bad_text),
+        ("text", json!("é".repeat(4097)), bad_text),
+        ("text", json!("x\0y"), bad_text),
+        ("replyId", json!(""), bad_id),
+        ("replyId", json!(5), bad_id),
+        ("replyId", json!("x".repeat(257)), bad_id),
+        (
+            "botId",
+            json!("../bots.json"),
+            "botId must be a private bot id",
+        ),
+        (
+            "assignmentId",
+            json!("../sessions.json"),
+            "assignmentId must be a private bot assignment id",
+        ),
+        (
+            "confirmed",
+            json!(true),
+            "bot_assignment_reply_append accepts only type, id, botId, assignmentId, replyId and text",
+        ),
+    ] {
+        let mut bad = assignment_reply_append(&bot, id, "invalid", "Valid text.");
+        bad[field] = value;
+        assert_bot_refusal(&client, &bad, reason);
+        assert_assignment_replies(&client, &bot, id, &replies);
+    }
+    let mut malformed = assignment_reply_list(&bot, id);
+    malformed["session"] = json!("must not be echoed");
+    assert_bot_refusal(
+        &client,
+        &malformed,
+        "bot_assignment_reply_list accepts only type, id, botId and assignmentId",
+    );
+    malformed["id"] = json!("x".repeat(257));
+    assert_bot_refusal(&client, &malformed, "id must be text of 1 to 256 bytes");
+
+    for i in 1..128 {
+        let request = assignment_reply_append(&bot, id, &format!("reply-{i}"), "Notes.");
+        replies.push(appended_reply(&client, &request, "Notes."));
+    }
+    let over = assignment_reply_append(&bot, &second["id"], "extra", "One more.");
+    assert_bot_refusal(
+        &client,
+        &over,
+        "at most 128 assignment replies can be stored per private bot",
+    );
+    assert_eq!(appended_reply(&client, &initial, &text), replies[0]);
+    assert_assignment_replies(&client, &bot, id, &replies);
+    assert_assignment_replies(&client, &bot, &second["id"], &[]);
+    assert_assignment_list(&client, &bot, &[first, second]);
+}
+
+#[test]
+fn private_bot_replies_keep_last_good_data_on_storage_failure() {
+    let scratch = Scratch::new("replies-save");
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    let assignment =
+        submitted_assignment(&client, &assignment_submit(&bot, "submit", "one", "Notes."));
+    let id = &assignment["id"];
+    let first = assignment_reply_append(&bot, id, "reply-1", "First.");
+    let reply = appended_reply(&client, &first, "First.");
+    let later = assignment_reply_append(&bot, id, "reply-2", "Second.");
+
+    let state = scratch.project().join("state");
+    let path = state.join(format!(
+        "bot-{}-assignments.replies.json",
+        bot.as_str().unwrap()
+    ));
+    let parked = scratch.project().join("replies");
+    std::fs::rename(&path, &parked).unwrap();
+    std::fs::write(&path, "{not json").unwrap();
+    assert_bot_refusal(
+        &client,
+        &later,
+        "private bot assignment reply storage is invalid",
+    );
+    assert_bot_refusal(
+        &client,
+        &assignment_reply_list(&bot, id),
+        "private bot assignment reply storage is invalid",
+    );
+    assert_assignment_list(&client, &bot, std::slice::from_ref(&assignment));
+    std::fs::rename(&parked, &path).unwrap();
+
+    // Root bypasses the mode bits, so force a failed save only as an ordinary user.
+    if unsafe { libc::geteuid() } != 0 {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = client
+            .send(&later)
+            .ok()
+            .and_then(|()| plain::first_message(&client, Duration::from_secs(10)));
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            refused,
+            Some(json!({"type": "error", "id": "append",
+            "message": "could not save private bot assignment reply"}))
+        );
+    }
+    assert_assignment_replies(&client, &bot, id, &[reply]);
+    assert_assignment_list(&client, &bot, &[assignment]);
+}
+
 #[test]
 fn a_session_started_over_stdio_outlives_its_client_and_answers_the_next() {
     let scratch = Scratch::new("life");
