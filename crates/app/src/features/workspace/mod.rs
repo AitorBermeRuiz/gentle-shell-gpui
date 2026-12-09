@@ -708,6 +708,18 @@ pub struct Workspace {
 impl EventEmitter<WorkspaceEvent> for Workspace {}
 
 impl Workspace {
+    /// A screen's field that took the keyboard can vanish when it closes
+    /// (Profiles' model search when its picker closes, its name field):
+    /// nothing in the window has focus then, so the screen's own handle takes
+    /// the keyboard back and Esc still reaches CloseOverlay.
+    fn watch_lost_focus(window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+        cx.on_focus_lost(window, |this, window, cx| {
+            if this.overlay.is_some() {
+                this.focus.focus(window, cx);
+            }
+        })
+    }
+
     /// Restores the saved workspaces. `folder` (the command-line argument)
     /// selects the workspace rooted there, creating it when new; `prompt`
     /// opens in a new agent tab.
@@ -818,6 +830,7 @@ impl Workspace {
             }),
         );
         lifecycle.push(leader::watch_leader_keys(cx.weak_entity(), cx));
+        lifecycle.push(Self::watch_lost_focus(window, cx));
         // The which-key panel follows the window's pending key sequence.
         lifecycle.push(cx.observe_pending_input(window, |this, window, cx| {
             let hint = which_key::pending_hint(window, cx);
