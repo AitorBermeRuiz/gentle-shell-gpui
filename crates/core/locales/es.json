@@ -2037,6 +2037,8 @@
   "phone.bots.back": "Volver a Bots",
   "phone.bots.settings": "Ajustes del bot",
   "phone.bots.settings_title": "Ajustes",
+  "phone.bots.folder": "Carpeta",
+  "phone.bots.instructions": "Instrucciones",
   "phone.bots.compose": "Dale trabajo a {}…",
   "phone.bots.compose_label": "Trabajo para este bot",
   "phone.bots.send": "Enviar",

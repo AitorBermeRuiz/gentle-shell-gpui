@@ -435,7 +435,8 @@ impl Hub {
             .ok_or_else(|| Failure::Unknown(format!("there is no machine {machine:?}")))
     }
 
-    /// Only ids and names go to the phone, not private workspace paths or instructions.
+    /// The owner's phone sees each bot's folder and instructions, as validated
+    /// from the relay's list; non-owners never reach this.
     pub fn bots(&self, machine: &str) -> Result<Value, Failure> {
         let id = self.next("bots");
         let reply = self.ask_bot(machine, &id, &wire::bot_list(&id))?;
@@ -444,7 +445,12 @@ impl Hub {
         };
         let bots: Vec<_> = bots
             .into_iter()
-            .map(|bot| json!({"id": bot.id, "name": bot.spec.name}))
+            .map(|bot| {
+                json!({
+                    "id": bot.id, "name": bot.spec.name,
+                    "cwd": bot.spec.cwd, "instructions": bot.spec.instructions,
+                })
+            })
             .collect();
         Ok(json!({"machine": machine, "bots": bots}))
     }

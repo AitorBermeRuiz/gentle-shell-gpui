@@ -2437,6 +2437,11 @@ const BOT_GROUPS = ['need', 'working', 'waiting', 'rest'];
 // composer that queues new work and starts it. The list reads itself again
 // when that machine's sessions change, when the app comes back, and after
 // every action; never twice at once. The gear opens what is not daily use.
+// A folder as the reader knows it: the user's home folder (macOS, Linux or Windows) as `~`.
+function fromHome(path) {
+  return path.replace(/^(?:\/Users\/|\/home\/)[^/]+(?=\/|$)|^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?=[\\/]|$)/, '~');
+}
+
 export function botsScreen(root, texts, target) {
   const t = (name) => texts[`phone.bots.${name}`];
   const field = (label, input) => h('label', { class: 'field' }, h('span', { class: 'flabel' }, label), input);
@@ -2609,7 +2614,9 @@ export function botsScreen(root, texts, target) {
 
   function draw() {
     title.textContent = bot?.name || texts['bots.title'];
-    refill(chips, h('span', { class: 'chip' }, icon(osIcon(machine?.os)), machine?.name || machineId));
+    const cwd = typeof bot?.cwd === 'string' && bot.cwd ? bot.cwd : null; // older servers omit it
+    refill(chips, [h('span', { class: 'chip' }, icon(osIcon(machine?.os)), machine?.name || machineId),
+      cwd ? h('span', { class: 'chip', title: cwd, 'aria-label': cwd }, icon('folder'), fromHome(cwd)) : null]);
     gear.disabled = !bot;
     const problem = (listed && !reachable()) || botState === 'missing' ? t('machine_unavailable')
       : botState === 'unsupported' ? texts['bots.unavailable']
@@ -2711,7 +2718,10 @@ export function botsScreen(root, texts, target) {
     const heading = h('h1', { tabindex: '-1' }, t('settings_title'));
     root.replaceChildren(
       h('header', { class: 'navbar' }, h('button', { class: 'back', type: 'button', onclick: closeSettings }, icon('back'), h('span', {}, bot.name)), heading, h('span', { class: 'pad' })),
-      h('main', {}, h('div', { class: 'scroll bot-scroll' }, h('section', { class: 'bot-history' }, h('h2', { class: 'label eyebrow' }, t('daily')), daily))));
+      h('main', {}, h('div', { class: 'scroll bot-scroll' }, h('section', { class: 'bot-history' },
+        ...[['folder', bot.cwd], ['instructions', bot.instructions]].flatMap(([name, value]) => typeof value === 'string' && value
+          ? [h('h2', { class: 'label eyebrow' }, t(name)), h('p', { class: 'bot-readonly' }, value)] : []),
+        h('h2', { class: 'label eyebrow' }, t('daily')), daily))));
     heading.focus();
     settings = botDailyPanel(daily, { machine: machineId, botId }, t, field);
     return settings.load();

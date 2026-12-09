@@ -199,6 +199,7 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .bot-history { display: grid; gap: var(--gap) }
 .bot-history .label { padding: 0 }
 .bot-history .btn { justify-self: start }
+.bot-readonly { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere }
 .bot-work { white-space: pre-wrap; overflow-wrap: anywhere }
 
 .st { display: inline-flex; align-items: center; gap: 4px; font-size: var(--tab-size); white-space: nowrap; font-weight: 550 }

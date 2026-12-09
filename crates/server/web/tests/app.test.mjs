@@ -753,6 +753,39 @@ test('the bot’s settings show, set and turn off its daily work, ignoring answe
   assert.equal(dailyInput().value, '');
 });
 
+test('the bot screen shows its folder beside the machine and, in Settings, folder and instructions read-only; older servers show nothing', async (t) => {
+  const full = { id: thisBot, name: 'Notes', cwd: '/Users/me/work/notes', instructions: 'Summarize notes.\nKeep the links.' };
+  const make = (entry) => openBot(t, {
+    list: ({ machine, botId }) => answer({ machine, botId, assignments: [] }),
+    other: async () => answer({ machine: two, botId: thisBot, daily: null }),
+    bots: (machine) => answer({ machine, bots: [entry] }),
+  });
+  let view = make(full);
+  await settle();
+  const folder = () => ofClass(view.root, 'chip').filter((chip) => chip.textContent.includes('notes'));
+  assert.equal(ofClass(view.root, 'chips')[0].childNodes.length, 2);
+  assert.equal(folder().length, 1);
+  assert.equal(folder()[0].textContent, '~/work/notes');
+  assert.equal(folder()[0].getAttribute('title'), '/Users/me/work/notes');
+  assert.equal(folder()[0].getAttribute('aria-label'), '/Users/me/work/notes');
+  await buttonNamed(view.root, 'Bot settings').click();
+  await settle();
+  const text = view.root.textContent;
+  assert.ok(text.indexOf('Folder') < text.indexOf('Daily work'));
+  assert.ok(text.indexOf('Instructions') < text.indexOf('Daily work'));
+  assert.match(text, /\/Users\/me\/work\/notes/);
+  assert.match(text, /Summarize notes\.\nKeep the links\./);
+  assert.equal(byTag(view.root, 'TEXTAREA').length, 1, 'only the daily work is editable');
+
+  delete globalThis.document; delete globalThis.Node;
+  view = make({ id: thisBot, name: 'Notes' });
+  await settle();
+  assert.equal(ofClass(view.root, 'chips')[0].childNodes.length, 1);
+  await buttonNamed(view.root, 'Bot settings').click();
+  await settle();
+  assert.doesNotMatch(view.root.textContent, /Folder|Instructions/);
+});
+
 const PNG = 'iVBORw0KGgo=';
 const pic = (mimeType = 'image/png', data = PNG) => ({ type: 'image', mimeType, data });
 
