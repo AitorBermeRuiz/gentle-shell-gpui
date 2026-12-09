@@ -45,10 +45,9 @@ use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
-use pi_rpc::desktop_rpc::{self, DesktopRecord, DesktopRequest, PermissionMode};
 use pi_rpc::remote::relay::{self as wire, Activity, DeviceMessage, Launch, SessionInfo};
 use pi_rpc::remote::{Connection, Stream, plain};
-use pi_rpc::{Incoming, LaunchSpec, PiProcess, Record, UiAnswer, UiRequest};
+use pi_rpc::{Incoming, LaunchSpec, PiProcess, UiAnswer, UiRequest};
 use serde_json::{Value, json};
 
 use crate::activations;
@@ -2136,8 +2135,7 @@ impl Server {
             }
         };
         // First save the native conversation path, then mark the send as
-        // uncertain before touching stdin. Clients cannot attach until after
-        // this send, so none can change the verified mode in between.
+        // uncertain before touching stdin.
         save_outcome(&mut run, Outcome::Unconfirmed)?;
         if self.stopping() {
             let reason = "the server is stopping";
@@ -2189,10 +2187,9 @@ impl Server {
         Ok(())
     }
 
-    /// Start the agent from `spec`, the account's ordinary launch, and check
-    /// its conversation file and permission mode before exposing it or
-    /// sending any assignment text. Boot cannot obtain approval by changing
-    /// the mode, using a launch flag, or guessing.
+    /// Start the agent from `spec`, the account's ordinary launch, in the
+    /// permission mode any session of the account starts in, and check its
+    /// conversation file before exposing it or sending any assignment text.
     fn spawn_bot(
         &self,
         spec: &LaunchSpec,
@@ -2223,56 +2220,6 @@ impl Server {
                     && resume.is_none_or(|want| want == *file)
             })
             .ok_or(file_error)?;
-
-        let mode_error = "the bot runner did not confirm Normal permission mode";
-        let commands = process
-            .request_blocking(json!({"type":"get_commands"}), FILE_DEADLINE)
-            .map_err(|_| mode_error)?;
-        if !commands.data["commands"]
-            .as_array()
-            .is_some_and(|commands| {
-                commands.iter().any(|command| {
-                    command["source"] == "extension"
-                        && command["name"]
-                            .as_str()
-                            .is_some_and(|name| name.trim_start_matches('/') == "gentle:desktop")
-                })
-            })
-        {
-            return Err(mode_error.into());
-        }
-        let request =
-            DesktopRequest::get_permission_mode(saved::new_id()).map_err(|_| mode_error)?;
-        let (tap, records) = async_channel::bounded(BACKLOG);
-        process.tap(tap);
-        let outer = process
-            .request_blocking(request.prompt_command(), FILE_DEADLINE)
-            .map_err(|_| mode_error)?;
-        if outer.data["disposition"] != "handled" {
-            return Err(mode_error.into());
-        }
-        // The native handler emits its widget before completing the outer
-        // command. Keep those records on the normal Incoming stream as well.
-        let normal = std::iter::from_fn(|| records.try_recv().ok()).find_map(|value| {
-            let Ok(Record::Ui(ui)) = pi_rpc::parse_record(value.to_string().as_bytes()) else {
-                return None;
-            };
-            let Some(DesktopRecord::Response(response)) = desktop_rpc::decode_widget(&ui).ok()?
-            else {
-                return None;
-            };
-            if response.request_id() != Some(request.request_id()) {
-                return None;
-            }
-            Some(
-                response
-                    .permission_mode()
-                    .is_ok_and(|state| state.mode == PermissionMode::Normal),
-            )
-        });
-        if normal != Some(true) {
-            return Err(mode_error.into());
-        }
         Ok((process, incoming, file.to_owned()))
     }
 

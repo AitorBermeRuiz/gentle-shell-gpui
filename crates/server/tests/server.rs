@@ -78,17 +78,9 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
   data='{}'
   case "$line" in
-    *'"type":"get_commands"'*)
-      data='{"commands":[]}'
-      [ -f no-desktop ] || data='{"commands":[{"name":"gentle:desktop","source":"extension"}]}' ;;
+    *'"type":"get_commands"'*|*gentle:desktop*) printf '%s\n' "$line" >> bot-handshakes ;;
     *'"type":"get_state"'*) data="{\"isStreaming\":false,\"sessionFile\":\"$file\"}" ;;
     *'"type":"get_messages"'*) data='{"messages":[{"role":"user","content":"normal snapshot"}]}' ;;
-    *gentle:desktop*)
-      request=$(printf '%s' "$line" | sed -n 's/.*\\"requestId\\":\\"\([^\\]*\)\\".*/\1/p')
-      data='{"disposition":"handled"}'
-      mode=normal
-      [ ! -f elevated-mode ] || mode=super_yolo
-      printf '{"type":"extension_ui_request","id":"d","method":"setWidget","widgetKey":"gentle-desktop-rpc","widgetLines":["{\\"schema\\":\\"gentle-shell.desktop-rpc/v1\\",\\"kind\\":\\"response\\",\\"requestId\\":\\"%s\\",\\"ok\\":true,\\"data\\":{\\"mode\\":\\"%s\\",\\"default_mode\\":\\"normal\\"}}"]}\n' "$request" "$mode" ;;
     *'"type":"prompt"'*)
       printf '%s\n' "$line" >> bot-prompts
       mkdir -p "${file%/*}"
@@ -565,6 +557,8 @@ fn bot_run_delivers_only_on_owner_start_and_resumes_as_a_normal_session() {
         "launch\n"
     );
     assert!(!project.join("bot-answers").exists());
+    // It starts in the account's ordinary permission mode: no mode handshake.
+    assert!(!project.join("bot-handshakes").exists());
 
     second.send(&json!({"type": "list"})).unwrap();
     assert_eq!(next(&second, "sessions")["sessions"][0]["id"], sid);
@@ -598,78 +592,61 @@ fn bot_run_delivers_only_on_owner_start_and_resumes_as_a_normal_session() {
 }
 
 #[test]
-fn bot_run_refuses_unverified_sessions_and_modes_without_delivering() {
-    for (name, marker, reason) in [
-        (
-            "br-home",
-            "wrong-home",
-            "the bot session did not report a conversation in this account's sessions folder",
-        ),
-        (
-            "br-mode",
-            "elevated-mode",
-            "the bot runner did not confirm Normal permission mode",
-        ),
-        (
-            "br-unknown",
-            "no-desktop",
-            "the bot runner did not confirm Normal permission mode",
-        ),
-    ] {
-        let scratch = Scratch::new(name);
-        let project = scratch.0.join("project");
-        bot_launcher(&scratch);
-        let client = scratch.client();
-        let bot = assignment_bot(&scratch, &client);
-        let assignment = submitted_assignment(
-            &client,
-            &assignment_submit(&bot, "submit", "manual", "do work"),
-        );
-        let start = bot_run("bot_assignment_start", &bot, &assignment);
-        let status = bot_run("bot_assignment_status", &bot, &assignment);
-        // A missing workspace is refused before any reservation, so the
-        // owner can start it once the folder is back.
-        let held = scratch.0.join("project-held");
-        std::fs::rename(&project, &held).unwrap();
-        let missing = "the bot workspace is unavailable";
-        assert_eq!(
-            run_request(&client, &start),
-            json!({"type":"error", "id":start["id"], "message":missing})
-        );
-        assert_eq!(
-            run_request(&client, &status),
-            bot_run_refused(&status, &Value::Null, missing)
-        );
-        std::fs::rename(&held, &project).unwrap();
-        assert!(!project.join("bot-launches").exists());
-        std::fs::write(project.join(marker), "").unwrap();
-        assert_eq!(
-            run_request(&client, &start),
-            json!({"type":"error", "id":start["id"], "message":reason})
-        );
-        let retained = run_request(&client, &status);
-        assert!(retained["sessionId"].is_string(), "{retained}");
-        assert_eq!(
-            retained,
-            bot_run_refused(&status, &retained["sessionId"], reason)
-        );
-        assert_eq!(
-            run_request(&client, &start),
-            bot_run_refused(&start, &retained["sessionId"], reason)
-        );
-        client.send(&json!({"type": "list"})).unwrap();
-        assert_eq!(next(&client, "sessions")["sessions"], json!([]));
-        assert!(!project.join("bot-prompts").exists());
-        assert_eq!(
-            std::fs::read_to_string(project.join("bot-launches")).unwrap(),
-            "launch\n"
-        );
-        drop(client);
-        assert!(scratch.command("stop").output().unwrap().status.success());
-        let again = scratch.client();
-        assert_eq!(run_request(&again, &status), retained);
-        assert_assignment_list(&again, &bot, &[assignment]);
-    }
+fn bot_run_refuses_unverified_sessions_without_delivering() {
+    let reason = "the bot session did not report a conversation in this account's sessions folder";
+    let scratch = Scratch::new("br-home");
+    let project = scratch.0.join("project");
+    bot_launcher(&scratch);
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    let assignment = submitted_assignment(
+        &client,
+        &assignment_submit(&bot, "submit", "manual", "do work"),
+    );
+    let start = bot_run("bot_assignment_start", &bot, &assignment);
+    let status = bot_run("bot_assignment_status", &bot, &assignment);
+    // A missing workspace is refused before any reservation, so the
+    // owner can start it once the folder is back.
+    let held = scratch.0.join("project-held");
+    std::fs::rename(&project, &held).unwrap();
+    let missing = "the bot workspace is unavailable";
+    assert_eq!(
+        run_request(&client, &start),
+        json!({"type":"error", "id":start["id"], "message":missing})
+    );
+    assert_eq!(
+        run_request(&client, &status),
+        bot_run_refused(&status, &Value::Null, missing)
+    );
+    std::fs::rename(&held, &project).unwrap();
+    assert!(!project.join("bot-launches").exists());
+    std::fs::write(project.join("wrong-home"), "").unwrap();
+    assert_eq!(
+        run_request(&client, &start),
+        json!({"type":"error", "id":start["id"], "message":reason})
+    );
+    let retained = run_request(&client, &status);
+    assert!(retained["sessionId"].is_string(), "{retained}");
+    assert_eq!(
+        retained,
+        bot_run_refused(&status, &retained["sessionId"], reason)
+    );
+    assert_eq!(
+        run_request(&client, &start),
+        bot_run_refused(&start, &retained["sessionId"], reason)
+    );
+    client.send(&json!({"type": "list"})).unwrap();
+    assert_eq!(next(&client, "sessions")["sessions"], json!([]));
+    assert!(!project.join("bot-prompts").exists());
+    assert_eq!(
+        std::fs::read_to_string(project.join("bot-launches")).unwrap(),
+        "launch\n"
+    );
+    drop(client);
+    assert!(scratch.command("stop").output().unwrap().status.success());
+    let again = scratch.client();
+    assert_eq!(run_request(&again, &status), retained);
+    assert_assignment_list(&again, &bot, &[assignment]);
 }
 
 fn prepare_bot_run(scratch: &Scratch) -> (Connection, Value, Value) {
@@ -1016,7 +993,7 @@ fn private_bot_activation_daily_catches_up_at_startup_without_repeating_event_wo
     let scratch = Scratch::new("activate-daily");
     let project = scratch.0.join("project");
     bot_launcher(&scratch);
-    std::fs::write(project.join("elevated-mode"), "").unwrap();
+    std::fs::write(project.join("wrong-home"), "").unwrap();
     let client = scratch.client();
     let bot = assignment_bot(&scratch, &client);
     let daily = json!({"workKey":"notes", "text":"Review the daily notes."});
@@ -1079,9 +1056,10 @@ fn private_bot_activation_daily_catches_up_at_startup_without_repeating_event_wo
             "text":daily["text"], "state":"queued"})
         );
     }
-    // Each was started once, automatically, and refused by the account's
-    // permission mode: it stays not delivered, with its reason, unretried.
-    let reason = "the bot runner did not confirm Normal permission mode";
+    // Each was started once, automatically, and refused because its
+    // conversation is outside the account's sessions folder: it stays not
+    // delivered, with its reason, unretried.
+    let reason = "the bot session did not report a conversation in this account's sessions folder";
     let refused: Vec<Value> = assignments
         .iter()
         .map(|assignment| {
