@@ -349,11 +349,11 @@ function route() {
   const parts = routeParts(location.hash);
   if (parts[0] === 's' && parts.length === 3) view = conversation(parts[1], parts[2]);
   else if (parts[0] === 'machines') view = machinesScreen();
-  else if (parts[0] === 'all-bots' && botTexts) {
-    view = botsOverview(screen, botTexts);
+  else if (parts[0] === 'bots' && parts.length === 3 && botTexts) {
+    view = botsScreen(screen, botTexts, { machine: parts[1], bot: parts[2] });
     view.machines(state.machines);
-  } else if (parts[0] === 'bots' && botTexts) {
-    view = botsScreen(screen, botTexts, parts.length === 3 ? { machine: parts[1], bot: parts[2] } : null);
+  } else if ((parts[0] === 'all-bots' || parts[0] === 'bots') && botTexts) {
+    view = botsOverview(screen, botTexts);
     view.machines(state.machines);
   } else if (parts[0] === 'settings') view = settingsScreen();
   else if (parts[0] === 'stats') view = statsScreen();
@@ -2028,7 +2028,7 @@ function machinesScreen() {
   screen.replaceChildren(
     navbar('Machines'),
     h('main', {}, h('div', { class: 'scroll' },
-      botTexts && h('a', { class: 'btn sec', href: '#/bots' }, icon('agents'), botTexts['bots.title']),
+      botTexts && h('a', { class: 'btn sec', href: '#/all-bots' }, icon('agents'), botTexts['bots.title']),
       machineList, folders), h('div', { class: 'foot' }, openError, startButton)),
   );
 
@@ -2198,7 +2198,7 @@ function machinesScreen() {
 }
 
 // ---------------------------------------------------------------------------
-// Private bots: scope assignments, replies and runs to the owning machine.
+// Private bots: one bot's assignments on its owning machine, as Inbox cards.
 
 const botTexts = (() => {
   const source = globalThis.document?.getElementById('bot-text');
@@ -2210,17 +2210,14 @@ const botTexts = (() => {
 })();
 
 // Deliberately page-memory only: private text never goes in browser storage.
-const pendingBots = new Map();
-const replyDrafts = new Map();
+const pendingBots = new Map(); // key(machine, bot) -> the submission not yet confirmed
+const startingBots = new Map(); // [machine, bot, assignment] -> its start in flight
 const newSubmissionId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
 const queuedFor = (item, bot) => item?.botId === bot && item.state === 'queued' &&
   typeof item.id === 'string' && typeof item.submissionId === 'string' && typeof item.text === 'string';
-const runStates = {
-  queued: 'run_queued', notDelivered: 'run_not_delivered',
-  unconfirmed: 'run_unconfirmed', delivered: 'run_delivered',
-};
-// A run as the server reports it: a status read, or a history row's summary.
-const validRun = (run) => Object.hasOwn(runStates, run?.state) && typeof run.sessionAvailable === 'boolean' &&
+const RUN_STATES = new Set(['queued', 'notDelivered', 'unconfirmed', 'delivered']);
+// A run as the server reports it: a start's answer, or a list row's summary.
+const validRun = (run) => RUN_STATES.has(run?.state) && typeof run.sessionAvailable === 'boolean' &&
   (run.sessionId === null ? !run.sessionAvailable : typeof run.sessionId === 'string' && /^[0-9a-f]{16}$/.test(run.sessionId));
 // A row's one short label: a delivered run says what its live session does
 // now; idle only says it rests, never that the work succeeded.
@@ -2228,178 +2225,51 @@ const runLabel = (run) => run.state !== 'delivered'
   ? { queued: 'queued', notDelivered: 'not_delivered', unconfirmed: 'unconfirmed' }[run.state]
   : !run.sessionAvailable ? 'session_unavailable'
     : ['working', 'waiting', 'idle'].includes(run.activity) ? run.activity : 'delivered';
-// That label as a history row shows it; the catalog can be older than the script.
+// That label as a row shows it; the catalog can be older than the script.
 const assignmentLabel = (texts, run) => (validRun(run) && texts[`bots.status.${runLabel(run)}`]) ||
   texts['phone.bots.assignment_recorded'] || texts['phone.bots.queued'];
 
-function botReplyPanel(root, target, t, field) {
-  const scope = JSON.stringify([target.machine, target.botId, target.assignmentId]);
-  const draft = replyDrafts.get(scope) ?? { text: '' };
-  const path = 'api/bot-assignment-replies';
-  const matches = (reply) => reply?.botId === target.botId && reply.assignmentId === target.assignmentId &&
-    typeof reply.replyId === 'string' && typeof reply.text === 'string';
-  let active = true;
-  let ready = false;
-  let reading;
-  const input = h('textarea', { rows: 4, required: true, maxlength: 8192, oninput: () => {
-    draft.text = input.value;
-    if (draft.text) replyDrafts.set(scope, draft);
-    else replyDrafts.delete(scope);
-    draw();
-  } });
-  const button = h('button', { type: 'submit', class: 'btn primary' });
-  const refresh = h('button', { type: 'button', class: 'btn sec small', onclick: load }, t('replies_refresh'));
-  const listNote = h('p', { class: 'hint', role: 'status' });
-  const list = h('ol', { class: 'cards', 'aria-label': t('replies') });
-  const notice = h('p', { class: 'hint', role: 'status' });
-  root.replaceChildren(refresh, listNote, list,
-    h('form', { class: 'gform', onsubmit: send }, field(t('reply'), input), button, notice));
-  input.value = draft.text;
-  if (draft.replyId && !draft.sending) notice.textContent = t('reply_unconfirmed');
-
-  function draw() {
-    input.disabled = !ready;
-    input.readOnly = !!draft.replyId;
-    button.disabled = !ready || !!draft.sending || !draft.text.trim();
-    button.textContent = draft.sending ? t('submitting') : draft.replyId ? t('retry') : t('reply_submit');
-    refresh.disabled = !!reading || !!draft.sending;
-  }
-
-  function clearDraft() {
-    replyDrafts.delete(scope);
-    draft.text = '';
-    delete draft.replyId;
-  }
-
-  async function load() {
-    if (!active) return;
-    const read = reading = request(`${path}?${new URLSearchParams(target)}`);
-    ready = false;
-    list.replaceChildren();
-    listNote.textContent = t('replies_loading');
-    draw();
-    try {
-      const data = await read;
-      if (!active || reading !== read) return;
-      if (data?.machine !== target.machine || data.botId !== target.botId || data.assignmentId !== target.assignmentId ||
-          !Array.isArray(data.replies) || !data.replies.every(matches) ||
-          new Set(data.replies.map((reply) => reply.replyId)).size !== data.replies.length) throw new Error();
-      if (draft.replyId && !draft.sending && data.replies.some((reply) => reply.replyId === draft.replyId)) {
-        clearDraft();
-        input.value = '';
-        notice.textContent = t('reply_confirmed');
-      }
-      append(list, data.replies.map((reply) => h('li', { class: 'bot-work' }, h('span', { class: 'chip' }, t('queued')), h('p', {}, reply.text))));
-      listNote.textContent = '';
-      ready = true;
-    } catch (error) {
-      if (!active || reading !== read) return;
-      listNote.textContent = t(error.status === 501 ? 'replies_unavailable' : 'replies_failed');
-    }
-    reading = null;
-    draw();
-  }
-
-  async function send(event) {
-    event.preventDefault();
-    if (!active || button.disabled) return;
-    const text = draft.text;
-    if (text.includes('\0') || new TextEncoder().encode(text).length > 8192) {
-      notice.textContent = t('text_limit');
-      return;
-    }
-    const previous = draft.replyId;
-    const replyId = previous ?? newSubmissionId();
-    draft.replyId = replyId;
-    draft.sending = true;
-    replyDrafts.set(scope, draft);
-    notice.textContent = '';
-    draw();
-    let status;
-    try {
-      const data = await request(path, { ...target, replyId, text });
-      if (data?.machine !== target.machine || !matches(data.reply) || data.reply.replyId !== replyId) throw new Error();
-      clearDraft();
-      status = 'reply_confirmed';
-    } catch (error) {
-      const unavailable = error.status === 501;
-      if (!previous && (error.refused || [400, 403, 413, 415, 501].includes(error.status))) {
-        delete draft.replyId;
-        status = unavailable ? 'replies_unavailable' : 'reply_refused';
-      } else {
-        status = 'reply_unconfirmed';
-      }
-    }
-    draft.sending = false;
-    return draft.settled?.(status);
-  }
-
-  // A POST can finish after this card was closed. Only a card currently
-  // showing the exact same scope can render the result.
-  draft.settled = (status) => {
-    notice.textContent = t(status);
-    if (status === 'reply_confirmed') {
-      input.value = '';
-      return load();
-    }
-    if (status === 'replies_unavailable') ready = false;
-    draw();
-  };
-
-  return {
-    load,
-    close() {
-      active = false;
-      delete draft.settled;
-      root.replaceChildren();
-    },
-  };
+// An assignment as a card shows it: its group on the bot screen, the Inbox
+// mark (`need`, `working`, `error`, `open`, or `off`) and one status line.
+// Its session in the machines stream wins over the list's activity, so the
+// card follows the session without reading the list again.
+function assignmentState(texts, run, live) {
+  if (!validRun(run)) return { group: 'rest', mark: 'open', line: assignmentLabel(texts, run) };
+  const activity = ['working', 'waiting', 'idle'].includes(live?.state) ? live.state : run.activity;
+  const label = runLabel({ ...run, activity });
+  const line = [texts[`bots.status.${label}`] || assignmentLabel(texts, run), run.reason, !run.sessionAvailable && run.unavailableReason]
+    .filter((text) => typeof text === 'string' && text).join(' · ');
+  if (label === 'waiting') return { group: 'need', mark: 'need', line };
+  if (label === 'working') return { group: 'working', mark: 'working', line };
+  if (run.state === 'queued') return { group: 'waiting', mark: 'open', line };
+  if (run.state === 'notDelivered') return { group: 'waiting', mark: 'error', line };
+  return { group: 'rest', mark: label === 'session_unavailable' ? 'off' : 'open', line };
 }
 
-function botRunPanel(root, target, t) {
-  const path = 'api/bot-assignment-run';
-  const statusPath = `${path}?${new URLSearchParams(target)}`;
-  let active = true;
-  let busy = false;
-  let run;
-  const canStart = () => run?.state === 'queued' || (run?.state === 'notDelivered' && run.sessionId === null);
-  const refresh = h('button', { type: 'button', class: 'btn sec small', onclick: () => read(false) }, t('run_refresh'));
-  const note = h('div', { class: 'hint bot-work', role: 'status' });
-  const action = h('div', {});
-  root.replaceChildren(refresh, note, action);
+// Only queued work, or work that failed before a session was reserved.
+const startable = (run) => validRun(run) && (run.state === 'queued' || (run.state === 'notDelivered' && run.sessionId === null));
 
-  async function read(start) {
-    if (!active || busy || (start && !canStart())) return;
-    busy = refresh.disabled = true;
-    run = null;
-    action.replaceChildren();
-    note.textContent = t(start ? 'run_starting' : 'run_loading');
-    try {
-      const data = await (start ? request(path, target) : request(statusPath));
-      if (!active) return;
-      if (data?.machine !== target.machine || data.botId !== target.botId || data.assignmentId !== target.assignmentId ||
-          !validRun(data)) throw new Error();
-      run = data;
-      note.replaceChildren(h('p', {}, t(runStates[data.state])),
-        ...(typeof data.reason === 'string' ? [h('p', {}, data.reason)] : []),
-        ...(data.sessionId !== null && !data.sessionAvailable ? [h('p', {}, t('run_session_unavailable'))] : []),
-        ...(typeof data.unavailableReason === 'string' ? [h('p', {}, data.unavailableReason)] : []));
-      if (data.sessionAvailable) {
-        action.append(h('a', { class: 'btn sec small', href: sessionHref(target.machine, data.sessionId) }, t('run_open_session')));
-      } else if (canStart()) {
-        action.append(h('button', { type: 'button', class: 'btn primary small', onclick: () => read(true) }, t('run_start')));
+// One start per assignment at a time, whichever screen asked: its failure as
+// {key, detail}, or null once the server confirmed it.
+function startBot(target) {
+  const id = JSON.stringify([target.machine, target.botId, target.assignmentId]);
+  if (!startingBots.has(id)) {
+    startingBots.set(id, (async () => {
+      try {
+        const data = await request('api/bot-assignment-run', target);
+        if (data?.machine !== target.machine || data.botId !== target.botId || data.assignmentId !== target.assignmentId ||
+            !validRun(data)) throw new Error();
+        return null;
+      } catch (error) {
+        const key = error.status === 501 ? 'run_unsupported'
+          : error.refused || [400, 403, 404, 415].includes(error.status) ? 'start_refused' : 'start_unconfirmed';
+        return { key, detail: error.refused ? error.message : '' };
+      } finally {
+        startingBots.delete(id);
       }
-    } catch (error) {
-      if (!active) return;
-      const label = error.status === 501 ? 'run_unsupported' : !start ? 'run_failed' :
-        error.refused || [400, 403, 404, 415].includes(error.status) ? 'run_refused' : 'run_start_unconfirmed';
-      note.replaceChildren(h('p', {}, t(label)), ...(error.refused ? [h('p', {}, error.message)] : []));
-    } finally {
-      if (active) busy = refresh.disabled = false;
-    }
+    })());
   }
-
-  return { load: () => read(false), close() { active = false; root.replaceChildren(); } };
+  return startingBots.get(id);
 }
 
 // The bot's one daily rule. Its work key stays internal: a new rule uses
@@ -2474,7 +2344,8 @@ function botDailyPanel(root, target, t, field) {
 }
 
 // The Bots tab: each connected machine's bots and what their latest
-// assignment is doing. It only reads; a row opens that bot's screen.
+// assignment is doing, as Inbox cards. It only reads; a card opens that
+// bot's screen.
 export function botsOverview(root, texts) {
   const t = (name) => texts[`phone.bots.${name}`];
   const asked = new Map(); // connected machine id -> {bots: null while reading, failed}
@@ -2499,9 +2370,9 @@ export function botsOverview(root, texts) {
           if (list?.machine !== machine.id || list.botId !== bot.id || !Array.isArray(list.assignments) ||
               !list.assignments.every((item) => queuedFor(item, bot.id))) throw new Error();
           const last = list.assignments.at(-1);
-          return { ...bot, label: last ? assignmentLabel(texts, list.runs?.[last.id]) : t('history_empty') };
+          return { ...bot, last, run: last && list.runs?.[last.id] };
         } catch {
-          return { ...bot, label: t('history_failed') };
+          return { ...bot, failed: true };
         }
       }));
     } catch (error) {
@@ -2512,6 +2383,17 @@ export function botsOverview(root, texts) {
     if (current()) draw();
   }
 
+  function botCard(machine, bot) {
+    const live = machine.sessions?.find((s) => s.id === bot.run?.sessionId);
+    const { mark, line } = bot.failed ? { mark: 'off', line: t('history_failed') }
+      : !bot.last ? { mark: 'open', line: t('history_empty') } : assignmentState(texts, bot.run, live);
+    return h('a', {
+      class: `card ${mark}`, href: `#/bots/${encodeURIComponent(machine.id)}/${encodeURIComponent(bot.id)}`, 'data-key': key(machine.id, bot.id),
+    }, h('span', { class: 'ct' }, bot.name), h('span', { class: 'ca' }, line),
+    h('span', { class: 'mark', 'aria-hidden': 'true' }, stateMark(mark, mark === 'off')),
+    h('span', { class: 'chips' }, h('span', { class: 'chip' }, icon(osIcon(machine.os)), machine.name)));
+  }
+
   function draw() {
     if (!machines) {
       refill(body, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), texts['bots.loading']));
@@ -2520,12 +2402,10 @@ export function botsOverview(root, texts) {
     const groups = machines.flatMap((machine) => {
       const entry = asked.get(machine.id);
       if (!entry?.failed && !entry?.bots?.length) return [];
-      return [h('h2', { class: 'label eyebrow' }, machine.name), entry.failed
+      return [h('h2', { class: 'shead' }, h('span', { class: 'eyebrow' }, machine.name),
+        entry.failed ? null : h('span', { class: 'count' }, String(entry.bots.length))), entry.failed
         ? h('p', { class: 'hint' }, texts['bots.list_failed'])
-        : h('ul', { class: 'opts' }, entry.bots.map((bot) => h('li', {}, h('a', {
-          class: 'opt', href: `#/bots/${encodeURIComponent(machine.id)}/${encodeURIComponent(bot.id)}`, 'data-key': key(machine.id, bot.id),
-        }, h('span', { class: 'oi' }, icon('agents')), h('span', { class: 'ol' }, h('b', {}, bot.name), h('span', {}, machine.name)),
-        h('span', { class: 'chip' }, bot.label)))))];
+        : h('ul', { class: 'cards' }, entry.bots.map((bot) => h('li', {}, botCard(machine, bot))))];
     });
     if ([...asked.values()].some((entry) => !entry.bots)) {
       groups.push(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), texts['bots.loading']));
@@ -2549,292 +2429,326 @@ export function botsOverview(root, texts) {
   };
 }
 
-// `wanted` {machine, bot}: the bot a Bots tab row opens, chosen once listed.
-export function botsScreen(root, texts, wanted = null) {
+// The bot screen's groups, in the Inbox's order: what needs the owner first.
+const BOT_GROUPS = ['need', 'working', 'waiting', 'rest'];
+
+// One bot of one machine (`target` {machine, bot}, from `#/bots/<machine>/<bot>`):
+// its assignments as Inbox cards grouped by state, newest first, and a
+// composer that queues new work and starts it. The list reads itself again
+// when that machine's sessions change, when the app comes back, and after
+// every action; never twice at once. The gear opens what is not daily use.
+export function botsScreen(root, texts, target) {
   const t = (name) => texts[`phone.bots.${name}`];
-  const option = (value, label) => h('option', { value }, label);
   const field = (label, input) => h('label', { class: 'field' }, h('span', { class: 'flabel' }, label), input);
-  let machines = [];
-  let currentMachine = '';
-  let currentBot = '';
-  let load = 0;
+  const machineId = target.machine;
+  const botId = target.bot;
+  const scope = key(machineId, botId);
+  let machine = null; // as the machines stream last listed it
+  let listed = false; // the stream listed the machines at least once
+  let seen; // that machine's status and sessions as last seen
+  let bot = null; // {id, name} once its machine lists it
+  let botState = 'idle'; // loading, ready, gone, missing, unsupported or failed
+  let items = null; // the assignments as last read, oldest first
+  let runs = {};
+  let listError = '';
+  let reading = false;
+  let again = false;
   let left = false;
-  let reachable = false;
-  let historyState = 'idle';
-  let followedSubmission;
-  let closeReply;
-  let closeRun;
-  let closeDaily;
+  let settings = null; // the open settings' daily panel
+  let followedSubmission = null;
+  const notes = new Map(); // assignment id -> why its start did not go through
+  const expanded = new Set(); // cards whose whole text the reader opened
+  const followed = new Set(); // starts this screen waits for
 
-  const machine = h('select', { onchange: () => {
-    wanted = null;
-    return loadBots(machine.value);
+  const reachable = () => machine?.status === 'connected';
+  const ready = () => reachable() && botState === 'ready';
+
+  const title = h('h1', { tabindex: '-1' });
+  const chips = h('p', { class: 'chips' });
+  const gear = h('button', { class: 'iconbtn', type: 'button', 'aria-label': t('settings'), onclick: openSettings }, icon('gear'));
+  const header = h('header', { class: 'convhead' },
+    h('a', { class: 'back', href: '#/all-bots', 'aria-label': t('back') }, icon('back'), texts['bots.title']),
+    h('div', { class: 'tw' }, title, chips), gear);
+  const notice = h('div', {});
+  const list = h('div', { class: 'scroll' });
+  const input = h('textarea', { id: 'bot-composer', rows: '1', autocomplete: 'off', maxlength: 8192, oninput: () => {
+    input.style.height = 'auto';
+    input.style.height = `${input.scrollHeight}px`;
+    drawComposer();
+  }, onkeydown: (e) => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      send();
+    }
   } });
-  const bot = h('select', { onchange: () => {
-    wanted = null;
-    return openBot();
-  } });
-  const catalog = h('p', { class: 'hint', role: 'status' });
-  const listAgain = h('button', { type: 'button', class: 'btn sec small', onclick: () => loadBots(currentMachine) }, texts['bots.reload']);
-  const text = h('textarea', { rows: 4, required: true, maxlength: 8192, oninput: drawControls });
-  const submit = h('button', { type: 'submit', class: 'btn primary' });
-  const startNew = h('button', { type: 'button', class: 'btn sec', onclick: () => {
-    pendingBots.delete(scope());
-    text.value = '';
-    notice.textContent = '';
-    drawControls();
-    text.focus();
-  } }, t('new'));
-  const notice = h('p', { class: 'hint', role: 'status' });
-  const form = h('form', { class: 'gform', onsubmit: send }, field(t('assignment'), text), submit, startNew, notice);
-  const dailyDetail = h('div', { class: 'bot-history' });
-  // The script can be newer than the catalog in a cached shell.
-  const dailyToggle = t('daily') && h('button', { type: 'button', class: 'btn sec small', 'aria-expanded': 'false', onclick: () => {
-    const wasOpen = dailyToggle.getAttribute('aria-expanded') === 'true';
-    closeDaily?.();
-    if (wasOpen || !currentBot) return;
-    const panel = botDailyPanel(dailyDetail, { machine: currentMachine, botId: currentBot }, t, field);
-    dailyToggle.setAttribute('aria-expanded', 'true');
-    closeDaily = () => {
-      closeDaily = null;
-      dailyToggle.setAttribute('aria-expanded', 'false');
-      panel.close();
-    };
-    return panel.load();
-  } }, t('daily'));
-  const dailySection = h('section', { class: 'bot-history' }, dailyToggle, dailyDetail);
-  const refresh = h('button', { type: 'button', class: 'btn sec small', onclick: () => readHistory() }, t('refresh'));
-  const historyNote = h('p', { class: 'hint', role: 'status' });
-  const history = h('ol', { class: 'cards' });
-  const historySection = h('section', { class: 'bot-history', 'aria-labelledby': 'bot-history-title' },
-    h('h2', { id: 'bot-history-title', class: 'label eyebrow' }, t('history')), refresh, historyNote, history);
-  root.replaceChildren(navbar(texts['bots.title']), h('main', {}, h('div', { class: 'scroll bot-scroll' },
-    h('div', { class: 'gform' }, field(t('machine'), machine), field(texts['bots.title'], bot), catalog, listAgain),
-    dailySection, form, historySection)));
+  const sendButton = h('button', { class: 'round send', type: 'submit', 'aria-label': t('send') }, icon('up'));
+  const sendNote = h('p', { class: 'err', role: 'alert' });
+  const form = h('form', { class: 'composer bot', onsubmit: (e) => {
+    e.preventDefault();
+    return send();
+  } }, h('div', { class: 'box' }, h('label', { class: 'sr', for: 'bot-composer' }, t('compose_label')), input, sendButton), sendNote);
+  const main = h('main', {}, notice, list, form);
+  root.replaceChildren(header, main);
 
-  const scope = () => key(currentMachine, currentBot);
-  const selectedMachine = () => machines.find((item) => item.id === currentMachine);
-  const unavailable = () => t('machine_unavailable');
-  const readError = (error, fallback) => error.status === 501 ? texts['bots.unavailable']
-    : error.status === 404 ? unavailable() : fallback;
-
-  function drawControls() {
-    const attempt = pendingBots.get(scope());
-    const sending = attempt?.sending;
-    form.hidden = historySection.hidden = !currentBot;
-    dailySection.hidden = !currentBot || !dailyToggle;
-    text.disabled = !reachable || !currentBot;
-    text.readOnly = !!attempt;
-    submit.disabled = historyState !== 'ready' || !!sending || !text.value?.trim();
-    submit.textContent = sending ? t('submitting') : attempt ? t('retry') : t('submit');
-    startNew.hidden = !attempt || !!sending;
-    refresh.disabled = !reachable || !!sending || historyState === 'loading';
+  // An unconfirmed submission of this bot, from before the screen was left.
+  const waiting = pendingBots.get(scope);
+  if (waiting) {
+    input.value = waiting.text;
+    if (waiting.sending) followSubmission(waiting);
+    else sendNote.textContent = t('unconfirmed');
   }
 
-  async function loadBots(id) {
-    currentMachine = id;
-    reachable = selectedMachine()?.status === 'connected';
-    bot.replaceChildren(option('', t('choose_bot')));
-    bot.value = '';
-    bot.disabled = true;
-    openBot();
-    const seq = load;
-    listAgain.hidden = true;
-    catalog.textContent = !id ? '' : reachable ? texts['bots.loading'] : unavailable();
-    if (!reachable) return;
+  async function loadBot() {
+    botState = 'loading';
+    draw();
     try {
-      const data = await request(`api/bots?machine=${encodeURIComponent(id)}`);
-      if (left || seq !== load) return;
-      if (data?.machine !== id || !Array.isArray(data.bots) ||
+      const data = await request(`api/bots?machine=${encodeURIComponent(machineId)}`);
+      if (left) return;
+      if (data?.machine !== machineId || !Array.isArray(data.bots) ||
           !data.bots.every((entry) => typeof entry?.id === 'string' && typeof entry.name === 'string')) throw new Error();
-      append(bot, data.bots.map((entry) => option(entry.id, entry.name)));
-      bot.disabled = !data.bots.length;
-      catalog.textContent = data.bots.length ? '' : texts['bots.empty'];
-      if (wanted?.machine === id && data.bots.some((entry) => entry.id === wanted.bot)) {
-        bot.value = wanted.bot;
-        wanted = null;
-        return openBot();
+      bot = data.bots.find((entry) => entry.id === botId) || null;
+      botState = bot ? 'ready' : 'gone';
+    } catch (error) {
+      if (left) return;
+      // 404: the hub no longer knows the machine.
+      botState = error.status === 501 ? 'unsupported' : error.status === 404 ? 'missing' : 'failed';
+    }
+    draw();
+    reload();
+  }
+
+  // One read at a time; whatever asks meanwhile gets one more read after it.
+  function reload() {
+    if (left || !ready()) return;
+    if (reading) {
+      again = true;
+      return;
+    }
+    reading = true;
+    readList().finally(() => {
+      reading = false;
+      if (again) {
+        again = false;
+        reload();
+      }
+    });
+  }
+
+  async function readList() {
+    try {
+      const data = await request(`api/bot-assignments?machine=${encodeURIComponent(machineId)}&botId=${encodeURIComponent(botId)}`);
+      if (left) return;
+      if (data?.machine !== machineId || data.botId !== botId || !Array.isArray(data.assignments) ||
+          !data.assignments.every((item) => queuedFor(item, botId))) throw new Error();
+      items = data.assignments;
+      runs = data.runs && typeof data.runs === 'object' ? data.runs : {};
+      listError = '';
+      // The list confirms a submission whose answer was lost.
+      const attempt = pendingBots.get(scope);
+      if (attempt && !attempt.sending && items.some((item) => item.submissionId === attempt.submissionId)) {
+        pendingBots.delete(scope);
+        if (input.value === attempt.text) input.value = '';
+        sendNote.textContent = '';
       }
     } catch (error) {
-      if (left || seq !== load) return;
-      catalog.textContent = readError(error, texts['bots.list_failed']);
-      listAgain.hidden = false;
+      if (left) return;
+      listError = error.status === 501 ? texts['bots.unavailable'] : error.status === 404 ? t('machine_unavailable') : t('history_failed');
     }
+    draw();
   }
 
-  // An in-flight attempt can outlive its screen. Only the screen currently
-  // showing that machine and bot should get its completion.
+  function start(assignmentId) {
+    if (startingBots.has(JSON.stringify([machineId, botId, assignmentId]))) return;
+    notes.delete(assignmentId);
+    const started = startBot({ machine: machineId, botId, assignmentId });
+    draw();
+    return follow(assignmentId, started);
+  }
+
+  // Once a start settles, its card says why it failed, and the list is read again.
+  function follow(assignmentId, started) {
+    if (followed.has(assignmentId)) return started;
+    followed.add(assignmentId);
+    return started.then((failure) => {
+      followed.delete(assignmentId);
+      if (left) return;
+      if (failure) notes.set(assignmentId, [t(failure.key), failure.detail].filter(Boolean).join(' '));
+      reload();
+    });
+  }
+
+  function card(item) {
+    const run = runs[item.id];
+    const live = validRun(run) ? machine?.sessions?.find((s) => s.id === run.sessionId) : null;
+    const { mark, line } = assignmentState(texts, run, live);
+    const href = validRun(run) && run.sessionAvailable ? sessionHref(machineId, run.sessionId) : null;
+    const open = expanded.has(item.id);
+    const text = href ? h('span', { class: 'ct clamp' }, item.text)
+      : h('button', { class: open ? 'ct' : 'ct clamp', type: 'button', 'aria-expanded': String(open), 'data-key': `text-${item.id}`, onclick: () => {
+        const now = !expanded.delete(item.id);
+        if (now) expanded.add(item.id);
+        text.className = now ? 'ct' : 'ct clamp';
+        text.setAttribute('aria-expanded', String(now));
+      } }, item.text);
+    const starting = startingBots.get(JSON.stringify([machineId, botId, item.id]));
+    if (starting) follow(item.id, starting);
+    const note = notes.get(item.id);
+    let action = null;
+    if (startable(run) && !href) {
+      action = h('button', { class: 'btn sec small start', type: 'button', 'data-key': `start-${item.id}`, onclick: () => start(item.id) },
+        starting ? t('starting') : t('start'));
+      action.disabled = !!starting || !reachable();
+    }
+    return h(href ? 'a' : 'div', { class: `card ${mark}`, href, 'data-key': href ? item.id : null },
+      text,
+      h('span', { class: 'ca' }, note ? `${line} · ${note}` : line),
+      h('span', { class: 'mark', 'aria-hidden': 'true' }, stateMark(mark, mark === 'off')),
+      validTime(live?.since) ? h('span', { class: 'chips' }, h('time', { class: 'time', datetime: new Date(live.since).toISOString() }, ago(live.since))) : null,
+      action);
+  }
+
+  function draw() {
+    title.textContent = bot?.name || texts['bots.title'];
+    refill(chips, h('span', { class: 'chip' }, icon(osIcon(machine?.os)), machine?.name || machineId));
+    gear.disabled = !bot;
+    const problem = (listed && !reachable()) || botState === 'missing' ? t('machine_unavailable')
+      : botState === 'unsupported' ? texts['bots.unavailable']
+        : botState === 'gone' ? t('gone')
+          : botState === 'failed' ? texts['bots.list_failed'] : '';
+    refill(notice, problem ? h('p', { class: 'notice', role: 'status' }, icon('off'), h('span', {}, problem)) : null);
+    if (!items) {
+      const loading = !listed || (reachable() && (botState === 'loading' || (botState === 'ready' && !listError)));
+      refill(list, loading ? h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('history_loading'))
+        : listError ? h('p', { class: 'hint', role: 'status' }, listError) : null);
+    } else if (!items.length) {
+      refill(list, h('div', { class: 'empty' }, h('p', {}, t('empty'))));
+    } else {
+      const shown = items.map((item) => ({ item, group: assignmentState(texts, runs[item.id], machine?.sessions?.find((s) => s.id === runs[item.id]?.sessionId)).group }));
+      refill(list, [listError ? h('p', { class: 'hint', role: 'status' }, listError) : null, BOT_GROUPS.flatMap((group) => {
+        const cards = shown.filter((x) => x.group === group).reverse();
+        if (!cards.length) return [];
+        return [h('h2', { class: 'shead' }, h('span', { class: `eyebrow ${group}` }, t(`group_${group}`)), h('span', { class: 'count' }, String(cards.length))),
+          h('ul', { class: 'cards' }, cards.map(({ item }) => h('li', {}, card(item))))];
+      })]);
+    }
+    drawComposer();
+  }
+
+  function drawComposer() {
+    const attempt = pendingBots.get(scope);
+    input.disabled = !ready();
+    input.readOnly = !!attempt?.sending;
+    input.setAttribute('placeholder', bot ? t('compose').replace('{}', bot.name) : '');
+    sendButton.disabled = !ready() || !!attempt?.sending || !input.value?.trim();
+    sendButton.setAttribute('aria-label', attempt?.sending ? t('submitting') : t('send'));
+  }
+
+  // Queue the text, then start it. A submission the server didn't confirm
+  // keeps its id: sending the same text again retries it, so the server
+  // records it once; other text is new work.
+  async function send() {
+    if (sendButton.disabled) return;
+    const text = input.value;
+    if (text.includes('\0') || new TextEncoder().encode(text).length > 8192) {
+      sendNote.textContent = t('text_limit');
+      return;
+    }
+    const previous = pendingBots.get(scope);
+    const retry = previous?.text === text ? previous : null;
+    const attempt = retry ?? { text, submissionId: newSubmissionId() };
+    attempt.sending = true;
+    pendingBots.set(scope, attempt);
+    followSubmission(attempt);
+    sendNote.textContent = '';
+    drawComposer();
+    let status;
+    let assignment;
+    try {
+      const data = await request('api/bot-assignments', { machine: machineId, botId, submissionId: attempt.submissionId, text });
+      if (data?.machine !== machineId || !queuedFor(data.assignment, botId) || data.assignment.submissionId !== attempt.submissionId) throw new Error();
+      assignment = data.assignment;
+      pendingBots.delete(scope);
+    } catch (error) {
+      if (!retry && (error.refused || [400, 403, 413, 415, 501].includes(error.status))) {
+        status = error.status === 501 ? 'unavailable' : 'refused';
+        pendingBots.delete(scope);
+      } else {
+        status = 'unconfirmed';
+      }
+    }
+    attempt.sending = false;
+    // Queued work starts right away, also when its screen was left meanwhile.
+    const started = assignment && startBot({ machine: machineId, botId, assignmentId: assignment.id });
+    attempt.settled?.(status, assignment, started);
+    await started;
+  }
+
+  // A submission can outlive its screen. Only the screen currently showing
+  // that bot gets its outcome.
   function followSubmission(attempt) {
     if (followedSubmission?.settled === finishSubmission) delete followedSubmission.settled;
     followedSubmission = attempt;
     if (attempt) attempt.settled = finishSubmission;
   }
 
-  function openBot() {
-    closeDaily?.();
-    currentBot = bot.value;
-    const attempt = pendingBots.get(scope());
-    followSubmission(attempt?.sending ? attempt : null);
-    text.value = attempt?.text ?? '';
-    notice.textContent = attempt && !attempt.sending ? t('unconfirmed') : '';
-    return readHistory();
-  }
-
-  async function readHistory() {
-    const seq = ++load;
-    const machineId = currentMachine, botId = currentBot;
-    historyState = botId ? 'loading' : 'idle';
-    closeReply?.();
-    closeRun?.();
-    history.replaceChildren();
-    historyNote.textContent = botId ? t('history_loading') : '';
-    drawControls();
-    if (!botId) return;
-    try {
-      const data = await request(`api/bot-assignments?machine=${encodeURIComponent(machineId)}&botId=${encodeURIComponent(botId)}`);
-      if (left || seq !== load) return;
-      if (data?.machine !== machineId || data.botId !== botId || !Array.isArray(data.assignments) ||
-          !data.assignments.every((item) => queuedFor(item, botId))) throw new Error();
-      const attempt = pendingBots.get(scope());
-      if (attempt && !attempt.sending && data.assignments.some((item) => item.submissionId === attempt.submissionId)) {
-        pendingBots.delete(scope());
-        text.value = '';
-        notice.textContent = t('confirmed');
-      }
-      append(history, data.assignments.map((item) => {
-        // Servers before run summaries send none; the catalog can be older too.
-        const run = data.runs?.[item.id];
-        const label = validRun(run) && texts[`bots.status.${runLabel(run)}`];
-        const why = label ? [run.reason, !run.sessionAvailable && run.unavailableReason].filter((text) => typeof text === 'string') : [];
-        const card = h('li', { class: 'kb-card' },
-          h('div', {}, h('span', { class: 'chip' }, assignmentLabel(texts, run))), h('p', { class: 'bot-work' }, item.text),
-          why.map((text) => h('p', { class: 'hint' }, text)),
-          label && run.sessionAvailable && h('a', { class: 'btn sec small', href: sessionHref(machineId, run.sessionId) }, t('run_open_session')));
-        // The script can be newer than the catalog in a cached shell.
-        if (t('run_status')) {
-          const detail = h('div', { class: 'bot-history' });
-          const toggle = h('button', { type: 'button', class: 'btn sec small', 'aria-expanded': 'false', onclick: () => {
-            if (left || seq !== load) return;
-            const wasOpen = toggle.getAttribute('aria-expanded') === 'true';
-            closeRun?.();
-            if (wasOpen) return;
-            const panel = botRunPanel(detail, { machine: machineId, botId, assignmentId: item.id }, t);
-            toggle.setAttribute('aria-expanded', 'true');
-            closeRun = () => {
-              closeRun = null;
-              toggle.setAttribute('aria-expanded', 'false');
-              panel.close();
-            };
-            return panel.load();
-          } }, t('run_status'));
-          append(card, [toggle, detail]);
-        }
-        if (!t('reply')) return card;
-        const detail = h('div', { class: 'bot-history' });
-        const toggle = h('button', { type: 'button', class: 'btn sec small', 'aria-expanded': 'false', onclick: () => {
-          const wasOpen = toggle.getAttribute('aria-expanded') === 'true';
-          closeReply?.();
-          if (wasOpen) return;
-          const panel = botReplyPanel(detail, { machine: machineId, botId, assignmentId: item.id }, t, field);
-          toggle.setAttribute('aria-expanded', 'true');
-          closeReply = () => {
-            closeReply = null;
-            toggle.setAttribute('aria-expanded', 'false');
-            panel.close();
-          };
-          return panel.load();
-        } }, t('reply'));
-        append(card, [toggle, detail]);
-        return card;
-      }));
-      historyNote.textContent = data.assignments.length ? '' : t('history_empty');
-      historyState = 'ready';
-    } catch (error) {
-      if (left || seq !== load) return;
-      historyState = 'failed';
-      historyNote.textContent = readError(error, t('history_failed'));
-    }
-    drawControls();
-  }
-
-  async function send(event) {
-    event.preventDefault();
-    if (submit.disabled) return;
-    const target = scope();
-    const previous = pendingBots.get(target);
-    const draft = previous?.text ?? text.value;
-    if (!draft.trim() || draft.includes('\0') || new TextEncoder().encode(draft).length > 8192) {
-      notice.textContent = t('text_limit');
-      return;
-    }
-    const attempt = previous ?? {
-      machine: currentMachine, botId: currentBot, text: draft,
-      submissionId: newSubmissionId(),
-    };
-    attempt.sending = true;
-    pendingBots.set(target, attempt);
-    followSubmission(attempt);
-    notice.textContent = '';
-    drawControls();
-    const { machine, botId, submissionId } = attempt;
-    let status;
-    try {
-      const data = await request('api/bot-assignments', { machine, botId, submissionId, text: draft });
-      if (data?.machine !== machine || !queuedFor(data.assignment, botId) || data.assignment.submissionId !== submissionId) throw new Error();
-      status = 'confirmed';
-      pendingBots.delete(target);
-    } catch (error) {
-      if (!previous && (error.refused || [400, 403, 413, 415, 501].includes(error.status))) {
-        status = error.status === 501 ? 'unavailable' : 'refused';
-        pendingBots.delete(target);
-      } else {
-        status = 'unconfirmed';
-      }
-    }
-    attempt.sending = false;
-    return attempt.settled?.(status);
-  }
-
-  function finishSubmission(status) {
+  function finishSubmission(status, assignment, started) {
     followSubmission(null);
-    notice.textContent = status === 'unavailable' ? texts['bots.unavailable'] : t(status);
-    if (status === 'unavailable') historyState = 'failed';
-    if (status === 'confirmed') {
-      text.value = '';
-      return readHistory();
+    if (assignment) {
+      input.value = '';
+      sendNote.textContent = '';
+      reload();
+      follow(assignment.id, started);
+    } else {
+      sendNote.textContent = status === 'unavailable' ? texts['bots.unavailable'] : t(status);
     }
-    drawControls();
+    drawComposer();
   }
 
-  drawControls();
-  let listedMachines;
+  // Settings: what is not daily use, in its own view over the bot's.
+  function openSettings() {
+    if (!bot || settings) return;
+    const daily = h('div', { class: 'gform' });
+    const heading = h('h1', { tabindex: '-1' }, t('settings_title'));
+    root.replaceChildren(
+      h('header', { class: 'navbar' }, h('button', { class: 'back', type: 'button', onclick: closeSettings }, icon('back'), h('span', {}, bot.name)), heading, h('span', { class: 'pad' })),
+      h('main', {}, h('div', { class: 'scroll bot-scroll' }, h('section', { class: 'bot-history' }, h('h2', { class: 'label eyebrow' }, t('daily')), daily))));
+    heading.focus();
+    settings = botDailyPanel(daily, { machine: machineId, botId }, t, field);
+    return settings.load();
+  }
+
+  function closeSettings() {
+    settings?.close();
+    settings = null;
+    root.replaceChildren(header, main);
+    draw();
+    title.focus();
+  }
+
+  draw();
   return {
-    machines(list) {
-      machines = list ?? [];
-      const names = JSON.stringify(machines.map(({ id, name }) => [id, name]));
-      if (names !== listedMachines) {
-        listedMachines = names;
-        machine.replaceChildren(option('', t('choose_machine')), ...machines.map(({ id, name }) => option(id, name)));
-        machine.value = selectedMachine() ? currentMachine : '';
+    machines(machines) {
+      if (left) return;
+      listed = !!machines;
+      machine = (machines || []).find((m) => m.id === machineId) || null;
+      const now = JSON.stringify([machine?.status, (machine?.sessions || []).map((s) => [s.id, s.state, s.since])]);
+      const changed = now !== seen;
+      seen = now;
+      if (reachable()) {
+        if (botState === 'idle' || (changed && botState === 'failed')) loadBot();
+        else if (changed) reload();
       }
-      machine.disabled = !machines.length;
-      if (wanted && !currentMachine && machines.some((item) => item.id === wanted.machine)) {
-        machine.value = wanted.machine;
-        return loadBots(wanted.machine);
-      }
-      if (currentMachine && (machine.value !== currentMachine || reachable !== (selectedMachine()?.status === 'connected'))) {
-        if (machine.value !== currentMachine) {
-          loadBots('');
-          catalog.textContent = unavailable();
-        } else loadBots(currentMachine);
-      }
+      draw();
+    },
+    revive() {
+      if (!reachable()) return;
+      if (botState === 'failed') loadBot();
+      else reload();
     },
     leave() {
       left = true;
       followSubmission(null);
-      closeReply?.();
-      closeRun?.();
-      closeDaily?.();
+      settings?.close();
     },
   };
 }
