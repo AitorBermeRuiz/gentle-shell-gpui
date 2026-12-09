@@ -33,7 +33,7 @@ pub fn definition(paths: &Paths, bot_id: &str) -> Result<BotDefinition, String> 
         .ok_or_else(|| "private bot not found".into())
 }
 
-fn read_history(
+pub(crate) fn read_history(
     path: &Path,
     limit: usize,
     read_error: &str,
