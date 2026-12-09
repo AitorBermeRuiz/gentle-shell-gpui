@@ -4091,15 +4091,22 @@ fn raw(port: u16, request: &str) -> String {
 struct Events(std::io::BufReader<std::net::TcpStream>);
 
 impl Events {
-    fn open((port, prefix): (u16, &str), target: &str) -> Self {
+    fn open(phone: (u16, &str), target: &str) -> Self {
+        Self::open_with_login(phone, target, None)
+    }
+
+    fn open_with_login((port, prefix): (u16, &str), target: &str, login: Option<&str>) -> Self {
         use std::io::{BufRead as _, Write as _};
+        let login = login
+            .map(|login| format!("Tailscale-User-Login: {login}\r\n"))
+            .unwrap_or_default();
         let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(20)))
             .unwrap();
         write!(
             socket,
-            "GET /{prefix}{target} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+            "GET /{prefix}{target} HTTP/1.1\r\nHost: localhost:{port}\r\n{login}\r\n"
         )
         .unwrap();
         let mut reader = std::io::BufReader::new(socket);
@@ -4562,6 +4569,176 @@ fn phone_access_has_no_way_to_open_a_terminal() {
     assert_eq!(
         next(&client, "terminals"),
         json!({"type": "terminals", "id": "l1", "terminals": []})
+    );
+}
+
+#[test]
+fn phone_private_bot_intake_is_owner_only_and_only_records_queued_work() {
+    let scratch = Scratch::new("webbots");
+    let tailscale = stand_in_tailscale(&scratch);
+    tailnet_status(&scratch, json!(null));
+    let port = free_port();
+    let started = scratch
+        .command("start")
+        .arg(format!("--web={port}"))
+        .env("GENTLE_SHELL_TAILSCALE", &tailscale)
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    client.send(&relay::make_host(&[])).unwrap();
+    let web = web_of(&client);
+    assert_eq!(web.error, None);
+    let phone = (port, web.prefix.as_str());
+    let owner = Some("me@example.com");
+    let mut events = Events::open_with_login(phone, "/api/events", owner);
+    while events.next_of("machines")[0]["status"] != "connected" {}
+    let index = raw(
+        port,
+        &format!(
+            "GET /{}/ HTTP/1.1\r\nHost: localhost:{port}\r\nTailscale-User-Login: me@example.com\r\n\r\n",
+            web.prefix
+        ),
+    );
+    let (_, texts) = index
+        .split_once("<script id=\"bot-text\" type=\"application/json\">")
+        .unwrap();
+    let texts: Value = serde_json::from_str(texts.split_once("</script>").unwrap().0).unwrap();
+    assert_eq!(texts["en"]["phone.bots.queued"], "Queued");
+    assert_eq!(texts["es"]["phone.bots.queued"], "En cola");
+
+    let bots = "/api/bots?machine=this";
+    let assignments = "/api/bot-assignments";
+    let history = format!("{assignments}?machine=this&botId={}", bot.as_str().unwrap());
+    let empty = (
+        200,
+        json!({"machine": "this", "botId": bot, "assignments": []}),
+    );
+    let payload = json!({"machine": "this", "botId": bot, "submissionId": "phone-1", "text": "Notes for later."});
+    let get = |path| http(phone, "GET", path, owner, None);
+    let submit = |body: &Value| http(phone, "POST", assignments, owner, Some(body));
+    assert_eq!(
+        get(bots),
+        (
+            200,
+            json!({"machine": "this", "bots": [{"id": bot, "name": "Notes"}]})
+        )
+    );
+    assert_eq!(get(&history), empty);
+    let non_owner = Some("user8@example.com");
+    let denied = (
+        403,
+        json!({"error": "user8@example.com is not this machine's owner in Tailscale"}),
+    );
+    assert_eq!(http(phone, "GET", bots, non_owner, None), denied);
+    assert_eq!(http(phone, "GET", &history, non_owner, None), denied);
+    assert_eq!(
+        http(phone, "POST", assignments, non_owner, Some(&payload)),
+        denied
+    );
+    assert_eq!(
+        http(phone, "GET", bots, None, None),
+        (
+            403,
+            json!({"error": "phone access answers through tailscale serve, to this machine's owner"})
+        )
+    );
+    assert_eq!(
+        http((port, "api"), "GET", "/bots?machine=this", owner, None).0,
+        404
+    );
+
+    let raw_post = |headers: &str, body: &str, length: usize| {
+        let response = raw(
+            port,
+            &format!(
+                "POST /{}{assignments} HTTP/1.1\r\nHost: localhost:{port}\r\nTailscale-User-Login: me@example.com\r\n{headers}\
+             Content-Length: {length}\r\n\r\n{body}",
+                web.prefix
+            ),
+        );
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(head.contains("Cache-Control: no-store"));
+        (
+            head.split(' ').nth(1).unwrap().parse::<u16>().unwrap(),
+            serde_json::from_str::<Value>(body).unwrap(),
+        )
+    };
+    let body = payload.to_string();
+    let json_header = "Content-Type: application/json\r\n";
+    assert_eq!(
+        raw_post(
+            &format!("{json_header}Origin: https://elsewhere.invalid\r\n"),
+            &body,
+            body.len()
+        ),
+        (
+            403,
+            json!({"error": "phone access answers only its own pages"})
+        )
+    );
+    assert_eq!(
+        raw_post("Content-Type: text/plain\r\n", &body, body.len()),
+        (
+            415,
+            json!({"error": "a request body must be application/json"})
+        )
+    );
+    assert_eq!(
+        raw_post(json_header, "", 1024 * 1024 + 1),
+        (413, json!({"error": "a body may be at most 1048576 bytes"}))
+    );
+
+    let mut invalid = payload.clone();
+    invalid["command"] = json!({"type": "open"});
+    assert_eq!(
+        submit(&invalid),
+        (
+            400,
+            json!({"error": "expected only machine, botId, submissionId and text"})
+        )
+    );
+    let mut invalid = payload.clone();
+    invalid["text"] = json!(" ");
+    assert_eq!(
+        submit(&invalid),
+        (
+            200,
+            json!({"error": "text must be nonblank text of up to 8192 bytes without NUL"})
+        )
+    );
+    assert_eq!(get(&history), empty);
+
+    let (status, confirmed) = submit(&payload);
+    assert_eq!(status, 200);
+    let assignment = confirmed["assignment"].clone();
+    assert_eq!(assignment["id"].as_str().unwrap().len(), 16);
+    assert_eq!(
+        confirmed,
+        json!({"machine": "this", "assignment": {
+            "id": assignment["id"], "botId": bot, "submissionId": "phone-1",
+            "text": "Notes for later.", "state": "queued"
+        }})
+    );
+    assert_eq!(submit(&payload), (200, confirmed));
+    let mut deliberate = payload.clone();
+    deliberate["submissionId"] = json!("phone-2");
+    let (status, second) = submit(&deliberate);
+    assert_eq!(status, 200);
+    assert_ne!(second["assignment"]["id"], assignment["id"]);
+    assert_eq!(
+        get(&history),
+        (
+            200,
+            json!({"machine": "this", "botId": bot,
+        "assignments": [assignment, second["assignment"]]})
+        )
+    );
+    assert_assignment_list(&client, &bot, &[assignment, second["assignment"].clone()]);
+    assert_eq!(
+        bot_request(&client, &json!({"type": "list"})),
+        json!({"type": "sessions", "sessions": []})
     );
 }
 
@@ -5041,7 +5218,15 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
         &ssh,
         format!(
             "#!/bin/sh\necho \"$*\" >> '{log}'\nfor last; do :; done\n\
-             case \"$*\" in *me@self*) state='{host}' ;; *) state='{other}' ;; esac\n\
+             case \"$*\" in\n\
+               *me@legacy*)\n\
+                 read -r hello || exit 1\n\
+                 printf '%s\\n' '{{\"type\":\"hello\",\"version\":1}}'\n\
+                 read -r list || exit 1\n\
+                 printf '%s\\n' '{{\"type\":\"sessions\",\"sessions\":[]}}'\n\
+                 if read -r unexpected; then echo \"unexpected relay: $unexpected\" >> '{log}'; fi\n\
+                 exit 0 ;;\n\
+               *me@self*) state='{host}' ;; *) state='{other}' ;; esac\n\
              export GENTLE_SHELL_SERVER_DIR=\"$state\" GENTLE_SHELL_BIN='{agent}'\n\
              exec sh -c \"$last\"\n",
             log = bin.join("ssh.log").display(),
@@ -5067,6 +5252,7 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
     }
 
     let box_client = other.client();
+    let remote_bot = assignment_bot(&other, &box_client);
     let project = other.project().join("project");
     box_client
         .send(&relay::open("o1", project.to_str().unwrap()))
@@ -5086,12 +5272,17 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
     let started = start.output().unwrap();
     assert!(started.status.success(), "{started:?}");
     let client = host.client();
+    let local_bot = assignment_bot(&host, &client);
     let entry = |name: &str| {
         json!({"name": name, "host": format!("me@{name}"), "port": 22,
             "fingerprint": format!("ssh://me@{name}")})
     };
     client
-        .send(&relay::make_host(&[entry("box"), entry("self")]))
+        .send(&relay::make_host(&[
+            entry("box"),
+            entry("self"),
+            entry("legacy"),
+        ]))
         .unwrap();
     let web = web_of(&client);
     assert_eq!(web.error, None);
@@ -5105,8 +5296,15 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
             .iter()
             .map(|m| &m["id"])
             .collect();
-        if ids == [&json!("this"), &json!("ssh://me@box")]
+        if ids
+            == [
+                &json!("this"),
+                &json!("ssh://me@box"),
+                &json!("ssh://me@legacy"),
+            ]
+            && machines[0]["status"] == "connected"
             && machines[1]["sessions"][0]["id"] == session.as_str()
+            && machines[2]["status"] == "connected"
         {
             break machines;
         }
@@ -5124,6 +5322,97 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
             &json!("connected"),
             &json!(false),
             &json!(std::env::consts::OS)
+        )
+    );
+
+    // Identically named bots stay with their own machines, not the hub.
+    let list = |machine| {
+        http(
+            port,
+            "GET",
+            &format!("/api/bots?machine={machine}"),
+            None,
+            None,
+        )
+    };
+    assert_eq!(
+        list("this"),
+        (
+            200,
+            json!({"machine": "this", "bots": [{"id": local_bot, "name": "Notes"}]})
+        )
+    );
+    let remote = "ssh%3A%2F%2Fme%40box";
+    assert_eq!(
+        list(remote),
+        (
+            200,
+            json!({"machine": "ssh://me@box", "bots": [{"id": remote_bot, "name": "Notes"}]})
+        )
+    );
+    assert_eq!(
+        list("missing"),
+        (404, json!({"error": "there is no machine \"missing\""}))
+    );
+    let history = |machine, bot: &Value| {
+        http(
+            port,
+            "GET",
+            &format!(
+                "/api/bot-assignments?machine={machine}&botId={}",
+                bot.as_str().unwrap()
+            ),
+            None,
+            None,
+        )
+    };
+    assert_eq!(
+        history("this", &remote_bot),
+        (200, json!({"error": "private bot not found"}))
+    );
+    let unsupported = (
+        501,
+        json!({"error": "private bots are not available on this connection"}),
+    );
+    let legacy = "ssh%3A%2F%2Fme%40legacy";
+    assert_eq!(list(legacy), unsupported);
+    assert_eq!(history(legacy, &local_bot), unsupported);
+    assert_eq!(
+        http(
+            port,
+            "POST",
+            "/api/bot-assignments",
+            None,
+            Some(&json!({
+                "machine": "ssh://me@legacy", "botId": local_bot, "submissionId": "old-1", "text": "Not accepted"
+            }))
+        ),
+        unsupported
+    );
+    let (status, reply) = http(
+        port,
+        "POST",
+        "/api/bot-assignments",
+        None,
+        Some(&json!({
+            "machine": "ssh://me@box", "botId": remote_bot, "submissionId": "remote-1", "text": "Only on box"
+        })),
+    );
+    assert_eq!(status, 200);
+    assert_eq!(reply["machine"], "ssh://me@box");
+    assert_eq!(reply["assignment"]["state"], "queued");
+    assert_eq!(
+        history(remote, &remote_bot),
+        (
+            200,
+            json!({"machine": "ssh://me@box", "botId": remote_bot, "assignments": [reply["assignment"]]})
+        )
+    );
+    assert_eq!(
+        history("this", &local_bot),
+        (
+            200,
+            json!({"machine": "this", "botId": local_bot, "assignments": []})
         )
     );
 
@@ -5165,6 +5454,7 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
     assert!(!web_of(&client).on);
     let calls = || std::fs::read_to_string(bin.join("ssh.log")).unwrap();
     let before = calls();
+    assert!(!before.contains("unexpected relay:"), "{before}");
     assert!(other.command("stop").output().unwrap().status.success());
     let status = other.command("status").output().unwrap();
     assert!(String::from_utf8_lossy(&status.stdout).starts_with("not running"));
