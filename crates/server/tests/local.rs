@@ -349,9 +349,11 @@ fn job(client: &Connection, terminal: &str, input: &str) -> u32 {
         .send(&json!({"type":"terminal_input","id":"i","terminal":terminal,"data":input}))
         .unwrap();
     let out = terminal_output_until(client, terminal, b"-end\r\n");
+    // The shell's prompt may land on the same line when the input arrives
+    // before it is printed (`$ job-8302-end`): take what follows the marker.
     let pid: u32 = String::from_utf8_lossy(&out)
         .lines()
-        .find_map(|l| l.strip_prefix("job-")?.strip_suffix("-end")?.parse().ok())
+        .find_map(|l| l.rsplit_once("job-")?.1.strip_suffix("-end")?.parse().ok())
         .expect("job PID");
     assert!(alive(pid));
     pid
