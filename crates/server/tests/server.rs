@@ -649,6 +649,307 @@ fn private_bot_assignments_refuse_inaccessible_or_invalid_history_without_replac
     }
 }
 
+fn assignment_reply_append(bot: &Value, assignment: &Value, reply_id: &str, text: &str) -> Value {
+    json!({"type": "bot_assignment_reply_append", "id": "append", "botId": bot,
+        "assignmentId": assignment, "replyId": reply_id, "text": text})
+}
+
+fn assignment_reply_list(bot: &Value, assignment: &Value) -> Value {
+    json!({"type": "bot_assignment_reply_list", "id": "replies", "botId": bot,
+        "assignmentId": assignment})
+}
+
+fn appended_reply(client: &Connection, request: &Value, original_text: &str) -> Value {
+    let reply = json!({"botId": request["botId"], "assignmentId": request["assignmentId"],
+        "replyId": request["replyId"], "text": original_text});
+    assert_eq!(
+        bot_request(client, request),
+        json!({"type": "bot_assignment_reply_appended", "id": request["id"], "reply": reply})
+    );
+    reply
+}
+
+fn assert_assignment_replies(
+    client: &Connection,
+    bot: &Value,
+    assignment: &Value,
+    replies: &[Value],
+) {
+    assert_eq!(
+        bot_request(client, &assignment_reply_list(bot, assignment)),
+        json!({"type": "bot_assignment_replies", "id": "replies", "botId": bot,
+            "assignmentId": assignment, "replies": replies})
+    );
+}
+
+fn assert_bot_refusal(client: &Connection, request: &Value, message: &str) {
+    let mut expected = json!({"type": "error", "message": message});
+    if request["id"]
+        .as_str()
+        .is_some_and(|id| id.len() <= 256 && !id.is_empty())
+    {
+        expected["id"] = request["id"].clone();
+    }
+    assert_eq!(bot_request(client, request), expected);
+}
+
+#[test]
+fn private_bot_replies_keep_historical_intake_and_survive_concurrent_retry_and_restart() {
+    let scratch = Scratch::new("replies-restart");
+    let (client, hello) = scratch.client_greeted();
+    let bot = assignment_bot(&scratch, &client);
+    let id = json!("1234567890abcdef");
+    // A legacy history created before the reply capability existed.
+    let assignment = json!({"id": id, "botId": bot, "submissionId": "legacy",
+        "text": "Original assignment.", "state": "queued"});
+    std::fs::write(
+        scratch
+            .project()
+            .join("state")
+            .join(format!("bot-{}-assignments.json", bot.as_str().unwrap())),
+        json!([assignment]).to_string(),
+    )
+    .unwrap();
+    assert_assignment_list(&client, &bot, std::slice::from_ref(&assignment));
+    assert_assignment_replies(&client, &bot, &id, &[]);
+    assert_eq!(hello["botAssignmentReplies"], true);
+    assert_eq!(hello["botAssignments"], true);
+
+    let text = "  Approved? Just notes.\nKeep tabs:\tA, B.  ";
+    let request = assignment_reply_append(&bot, &id, "reply-1", text);
+    let peer = scratch.client();
+    let ready = std::sync::Barrier::new(2);
+    let first = std::thread::scope(|scope| {
+        let attempt = scope.spawn(|| {
+            ready.wait();
+            appended_reply(&peer, &request, text)
+        });
+        ready.wait();
+        let reply = appended_reply(&client, &request, text);
+        assert_eq!(attempt.join().unwrap(), reply);
+        reply
+    });
+    drop(peer);
+    assert_assignment_replies(&client, &bot, &id, std::slice::from_ref(&first));
+    assert_assignment_list(&client, &bot, std::slice::from_ref(&assignment));
+
+    let stopped = scratch.command("stop").output().unwrap();
+    assert_eq!(stopped.status.code(), Some(0));
+    assert_eq!(stopped.stdout, b"stopped\n");
+    assert!(stopped.stderr.is_empty(), "{:?}", stopped.stderr);
+    drop(client);
+
+    let (client, restarted) = scratch.client_greeted();
+    assert_ne!(hello["instance"], restarted["instance"]);
+    let mut retry = assignment_reply_append(&bot, &id, "reply-1", "Do not replace.");
+    retry["id"] = json!("retry");
+    assert_eq!(appended_reply(&client, &retry, text), first);
+    assert_assignment_replies(&client, &bot, &id, std::slice::from_ref(&first));
+
+    let second = appended_reply(
+        &client,
+        &assignment_reply_append(&bot, &id, "reply-2", text),
+        text,
+    );
+    assert_assignment_replies(&client, &bot, &id, &[first, second]);
+
+    let resubmit = assignment_submit(&bot, "retry", "legacy", "Do not replace.");
+    assert_eq!(
+        bot_request(&client, &resubmit),
+        json!({"type": "bot_assignment_submitted", "id": "retry", "assignment": assignment})
+    );
+    assert_assignment_list(&client, &bot, &[assignment]);
+    assert_eq!(
+        bot_request(&client, &json!({"type": "list"})),
+        json!({"type": "sessions", "sessions": []})
+    );
+    assert!(
+        !scratch
+            .project()
+            .join("project/conversation.jsonl")
+            .exists()
+    );
+}
+
+#[test]
+fn private_bot_replies_stay_with_their_bot_and_assignment() {
+    let scratch = Scratch::new("replies-scope");
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    let other = assignment_bot(&scratch, &client);
+    let submit =
+        |bot, key| submitted_assignment(&client, &assignment_submit(bot, "submit", key, "Notes."));
+    let first = submit(&bot, "first");
+    let second = submit(&bot, "second");
+    let third = submit(&other, "first");
+    let id = &first["id"];
+    let unknown = json!("0000000000000000");
+
+    for (target_bot, target_assignment, reason) in [
+        (&other, id, "private bot assignment not found"),
+        (&bot, &unknown, "private bot assignment not found"),
+        (&unknown, id, "private bot not found"),
+    ] {
+        for request in [
+            assignment_reply_append(target_bot, target_assignment, "same-id", "Rejected."),
+            assignment_reply_list(target_bot, target_assignment),
+        ] {
+            assert_bot_refusal(&client, &request, reason);
+        }
+        assert_assignment_replies(&client, &bot, id, &[]);
+        assert_assignment_replies(&client, &bot, &second["id"], &[]);
+        assert_assignment_replies(&client, &other, &third["id"], &[]);
+    }
+
+    let peer = scratch.client();
+    let ready = std::sync::Barrier::new(2);
+    let first_request = assignment_reply_append(&bot, id, "same-id", "First.");
+    let second_request = assignment_reply_append(&bot, &second["id"], "same-id", "Second.");
+    let (first_reply, second_reply) = std::thread::scope(|scope| {
+        let attempt = scope.spawn(|| {
+            ready.wait();
+            appended_reply(&peer, &first_request, "First.")
+        });
+        ready.wait();
+        let reply = appended_reply(&client, &second_request, "Second.");
+        (attempt.join().unwrap(), reply)
+    });
+    let third_reply = appended_reply(
+        &client,
+        &assignment_reply_append(&other, &third["id"], "same-id", "Third."),
+        "Third.",
+    );
+    assert_assignment_replies(&client, &bot, id, &[first_reply]);
+    assert_assignment_replies(&client, &bot, &second["id"], &[second_reply]);
+    assert_assignment_replies(&client, &other, &third["id"], &[third_reply]);
+    assert_assignment_list(&client, &bot, &[first, second]);
+    assert_assignment_list(&client, &other, &[third]);
+}
+
+#[test]
+fn private_bot_replies_validate_requests_and_bound_storage_without_evicting() {
+    let scratch = Scratch::new("replies-limit");
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    let first = submitted_assignment(&client, &assignment_submit(&bot, "submit", "one", "Notes."));
+    let second = submitted_assignment(
+        &client,
+        &assignment_submit(&bot, "submit", "two", "More notes."),
+    );
+    let id = &first["id"];
+    let text = "é".repeat(4096);
+    let initial = assignment_reply_append(&bot, id, &"x".repeat(256), &text);
+    let mut replies = vec![appended_reply(&client, &initial, &text)];
+    let bad_text = "text must be nonblank text of up to 8192 bytes without NUL";
+    let bad_id = "replyId must be text of 1 to 256 bytes";
+    for (field, value, reason) in [
+        ("text", json!(""), bad_text),
+        ("text", json!(" \n\t "), bad_text),
+        ("text", json!(5), bad_text),
+        ("text", json!("é".repeat(4097)), bad_text),
+        ("text", json!("x\0y"), bad_text),
+        ("replyId", json!(""), bad_id),
+        ("replyId", json!(5), bad_id),
+        ("replyId", json!("x".repeat(257)), bad_id),
+        (
+            "botId",
+            json!("../bots.json"),
+            "botId must be a private bot id",
+        ),
+        (
+            "assignmentId",
+            json!("../sessions.json"),
+            "assignmentId must be a private bot assignment id",
+        ),
+        (
+            "confirmed",
+            json!(true),
+            "bot_assignment_reply_append accepts only type, id, botId, assignmentId, replyId and text",
+        ),
+    ] {
+        let mut bad = assignment_reply_append(&bot, id, "invalid", "Valid text.");
+        bad[field] = value;
+        assert_bot_refusal(&client, &bad, reason);
+        assert_assignment_replies(&client, &bot, id, &replies);
+    }
+    let mut malformed = assignment_reply_list(&bot, id);
+    malformed["session"] = json!("must not be echoed");
+    assert_bot_refusal(
+        &client,
+        &malformed,
+        "bot_assignment_reply_list accepts only type, id, botId and assignmentId",
+    );
+    malformed["id"] = json!("x".repeat(257));
+    assert_bot_refusal(&client, &malformed, "id must be text of 1 to 256 bytes");
+
+    for i in 1..128 {
+        let request = assignment_reply_append(&bot, id, &format!("reply-{i}"), "Notes.");
+        replies.push(appended_reply(&client, &request, "Notes."));
+    }
+    let over = assignment_reply_append(&bot, &second["id"], "extra", "One more.");
+    assert_bot_refusal(
+        &client,
+        &over,
+        "at most 128 assignment replies can be stored per private bot",
+    );
+    assert_eq!(appended_reply(&client, &initial, &text), replies[0]);
+    assert_assignment_replies(&client, &bot, id, &replies);
+    assert_assignment_replies(&client, &bot, &second["id"], &[]);
+    assert_assignment_list(&client, &bot, &[first, second]);
+}
+
+#[test]
+fn private_bot_replies_keep_last_good_data_on_storage_failure() {
+    let scratch = Scratch::new("replies-save");
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    let assignment =
+        submitted_assignment(&client, &assignment_submit(&bot, "submit", "one", "Notes."));
+    let id = &assignment["id"];
+    let first = assignment_reply_append(&bot, id, "reply-1", "First.");
+    let reply = appended_reply(&client, &first, "First.");
+    let later = assignment_reply_append(&bot, id, "reply-2", "Second.");
+
+    let state = scratch.project().join("state");
+    let path = state.join(format!(
+        "bot-{}-assignments.replies.json",
+        bot.as_str().unwrap()
+    ));
+    let parked = scratch.project().join("replies");
+    std::fs::rename(&path, &parked).unwrap();
+    std::fs::write(&path, "{not json").unwrap();
+    assert_bot_refusal(
+        &client,
+        &later,
+        "private bot assignment reply storage is invalid",
+    );
+    assert_bot_refusal(
+        &client,
+        &assignment_reply_list(&bot, id),
+        "private bot assignment reply storage is invalid",
+    );
+    assert_assignment_list(&client, &bot, std::slice::from_ref(&assignment));
+    std::fs::rename(&parked, &path).unwrap();
+
+    // Root bypasses the mode bits, so force a failed save only as an ordinary user.
+    if unsafe { libc::geteuid() } != 0 {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = client
+            .send(&later)
+            .ok()
+            .and_then(|()| plain::first_message(&client, Duration::from_secs(10)));
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            refused,
+            Some(json!({"type": "error", "id": "append",
+            "message": "could not save private bot assignment reply"}))
+        );
+    }
+    assert_assignment_replies(&client, &bot, id, &[reply]);
+    assert_assignment_list(&client, &bot, &[assignment]);
+}
+
 #[test]
 fn a_session_started_over_stdio_outlives_its_client_and_answers_the_next() {
     let scratch = Scratch::new("life");
@@ -4091,15 +4392,22 @@ fn raw(port: u16, request: &str) -> String {
 struct Events(std::io::BufReader<std::net::TcpStream>);
 
 impl Events {
-    fn open((port, prefix): (u16, &str), target: &str) -> Self {
+    fn open(phone: (u16, &str), target: &str) -> Self {
+        Self::open_with_login(phone, target, None)
+    }
+
+    fn open_with_login((port, prefix): (u16, &str), target: &str, login: Option<&str>) -> Self {
         use std::io::{BufRead as _, Write as _};
+        let login = login
+            .map(|login| format!("Tailscale-User-Login: {login}\r\n"))
+            .unwrap_or_default();
         let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(20)))
             .unwrap();
         write!(
             socket,
-            "GET /{prefix}{target} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+            "GET /{prefix}{target} HTTP/1.1\r\nHost: localhost:{port}\r\n{login}\r\n"
         )
         .unwrap();
         let mut reader = std::io::BufReader::new(socket);
@@ -4562,6 +4870,176 @@ fn phone_access_has_no_way_to_open_a_terminal() {
     assert_eq!(
         next(&client, "terminals"),
         json!({"type": "terminals", "id": "l1", "terminals": []})
+    );
+}
+
+#[test]
+fn phone_private_bot_intake_is_owner_only_and_only_records_queued_work() {
+    let scratch = Scratch::new("webbots");
+    let tailscale = stand_in_tailscale(&scratch);
+    tailnet_status(&scratch, json!(null));
+    let port = free_port();
+    let started = scratch
+        .command("start")
+        .arg(format!("--web={port}"))
+        .env("GENTLE_SHELL_TAILSCALE", &tailscale)
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    client.send(&relay::make_host(&[])).unwrap();
+    let web = web_of(&client);
+    assert_eq!(web.error, None);
+    let phone = (port, web.prefix.as_str());
+    let owner = Some("me@example.com");
+    let mut events = Events::open_with_login(phone, "/api/events", owner);
+    while events.next_of("machines")[0]["status"] != "connected" {}
+    let index = raw(
+        port,
+        &format!(
+            "GET /{}/ HTTP/1.1\r\nHost: localhost:{port}\r\nTailscale-User-Login: me@example.com\r\n\r\n",
+            web.prefix
+        ),
+    );
+    let (_, texts) = index
+        .split_once("<script id=\"bot-text\" type=\"application/json\">")
+        .unwrap();
+    let texts: Value = serde_json::from_str(texts.split_once("</script>").unwrap().0).unwrap();
+    assert_eq!(texts["en"]["phone.bots.queued"], "Queued");
+    assert_eq!(texts["es"]["phone.bots.queued"], "En cola");
+
+    let bots = "/api/bots?machine=this";
+    let assignments = "/api/bot-assignments";
+    let history = format!("{assignments}?machine=this&botId={}", bot.as_str().unwrap());
+    let empty = (
+        200,
+        json!({"machine": "this", "botId": bot, "assignments": []}),
+    );
+    let payload = json!({"machine": "this", "botId": bot, "submissionId": "phone-1", "text": "Notes for later."});
+    let get = |path| http(phone, "GET", path, owner, None);
+    let submit = |body: &Value| http(phone, "POST", assignments, owner, Some(body));
+    assert_eq!(
+        get(bots),
+        (
+            200,
+            json!({"machine": "this", "bots": [{"id": bot, "name": "Notes"}]})
+        )
+    );
+    assert_eq!(get(&history), empty);
+    let non_owner = Some("user8@example.com");
+    let denied = (
+        403,
+        json!({"error": "user8@example.com is not this machine's owner in Tailscale"}),
+    );
+    assert_eq!(http(phone, "GET", bots, non_owner, None), denied);
+    assert_eq!(http(phone, "GET", &history, non_owner, None), denied);
+    assert_eq!(
+        http(phone, "POST", assignments, non_owner, Some(&payload)),
+        denied
+    );
+    assert_eq!(
+        http(phone, "GET", bots, None, None),
+        (
+            403,
+            json!({"error": "phone access answers through tailscale serve, to this machine's owner"})
+        )
+    );
+    assert_eq!(
+        http((port, "api"), "GET", "/bots?machine=this", owner, None).0,
+        404
+    );
+
+    let raw_post = |headers: &str, body: &str, length: usize| {
+        let response = raw(
+            port,
+            &format!(
+                "POST /{}{assignments} HTTP/1.1\r\nHost: localhost:{port}\r\nTailscale-User-Login: me@example.com\r\n{headers}\
+             Content-Length: {length}\r\n\r\n{body}",
+                web.prefix
+            ),
+        );
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(head.contains("Cache-Control: no-store"));
+        (
+            head.split(' ').nth(1).unwrap().parse::<u16>().unwrap(),
+            serde_json::from_str::<Value>(body).unwrap(),
+        )
+    };
+    let body = payload.to_string();
+    let json_header = "Content-Type: application/json\r\n";
+    assert_eq!(
+        raw_post(
+            &format!("{json_header}Origin: https://elsewhere.invalid\r\n"),
+            &body,
+            body.len()
+        ),
+        (
+            403,
+            json!({"error": "phone access answers only its own pages"})
+        )
+    );
+    assert_eq!(
+        raw_post("Content-Type: text/plain\r\n", &body, body.len()),
+        (
+            415,
+            json!({"error": "a request body must be application/json"})
+        )
+    );
+    assert_eq!(
+        raw_post(json_header, "", 1024 * 1024 + 1),
+        (413, json!({"error": "a body may be at most 1048576 bytes"}))
+    );
+
+    let mut invalid = payload.clone();
+    invalid["command"] = json!({"type": "open"});
+    assert_eq!(
+        submit(&invalid),
+        (
+            400,
+            json!({"error": "expected only machine, botId, submissionId and text"})
+        )
+    );
+    let mut invalid = payload.clone();
+    invalid["text"] = json!(" ");
+    assert_eq!(
+        submit(&invalid),
+        (
+            200,
+            json!({"error": "text must be nonblank text of up to 8192 bytes without NUL"})
+        )
+    );
+    assert_eq!(get(&history), empty);
+
+    let (status, confirmed) = submit(&payload);
+    assert_eq!(status, 200);
+    let assignment = confirmed["assignment"].clone();
+    assert_eq!(assignment["id"].as_str().unwrap().len(), 16);
+    assert_eq!(
+        confirmed,
+        json!({"machine": "this", "assignment": {
+            "id": assignment["id"], "botId": bot, "submissionId": "phone-1",
+            "text": "Notes for later.", "state": "queued"
+        }})
+    );
+    assert_eq!(submit(&payload), (200, confirmed));
+    let mut deliberate = payload.clone();
+    deliberate["submissionId"] = json!("phone-2");
+    let (status, second) = submit(&deliberate);
+    assert_eq!(status, 200);
+    assert_ne!(second["assignment"]["id"], assignment["id"]);
+    assert_eq!(
+        get(&history),
+        (
+            200,
+            json!({"machine": "this", "botId": bot,
+        "assignments": [assignment, second["assignment"]]})
+        )
+    );
+    assert_assignment_list(&client, &bot, &[assignment, second["assignment"].clone()]);
+    assert_eq!(
+        bot_request(&client, &json!({"type": "list"})),
+        json!({"type": "sessions", "sessions": []})
     );
 }
 
@@ -5041,7 +5519,15 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
         &ssh,
         format!(
             "#!/bin/sh\necho \"$*\" >> '{log}'\nfor last; do :; done\n\
-             case \"$*\" in *me@self*) state='{host}' ;; *) state='{other}' ;; esac\n\
+             case \"$*\" in\n\
+               *me@legacy*)\n\
+                 read -r hello || exit 1\n\
+                 printf '%s\\n' '{{\"type\":\"hello\",\"version\":1}}'\n\
+                 read -r list || exit 1\n\
+                 printf '%s\\n' '{{\"type\":\"sessions\",\"sessions\":[]}}'\n\
+                 if read -r unexpected; then echo \"unexpected relay: $unexpected\" >> '{log}'; fi\n\
+                 exit 0 ;;\n\
+               *me@self*) state='{host}' ;; *) state='{other}' ;; esac\n\
              export GENTLE_SHELL_SERVER_DIR=\"$state\" GENTLE_SHELL_BIN='{agent}'\n\
              exec sh -c \"$last\"\n",
             log = bin.join("ssh.log").display(),
@@ -5067,6 +5553,7 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
     }
 
     let box_client = other.client();
+    let remote_bot = assignment_bot(&other, &box_client);
     let project = other.project().join("project");
     box_client
         .send(&relay::open("o1", project.to_str().unwrap()))
@@ -5086,12 +5573,17 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
     let started = start.output().unwrap();
     assert!(started.status.success(), "{started:?}");
     let client = host.client();
+    let local_bot = assignment_bot(&host, &client);
     let entry = |name: &str| {
         json!({"name": name, "host": format!("me@{name}"), "port": 22,
             "fingerprint": format!("ssh://me@{name}")})
     };
     client
-        .send(&relay::make_host(&[entry("box"), entry("self")]))
+        .send(&relay::make_host(&[
+            entry("box"),
+            entry("self"),
+            entry("legacy"),
+        ]))
         .unwrap();
     let web = web_of(&client);
     assert_eq!(web.error, None);
@@ -5105,8 +5597,15 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
             .iter()
             .map(|m| &m["id"])
             .collect();
-        if ids == [&json!("this"), &json!("ssh://me@box")]
+        if ids
+            == [
+                &json!("this"),
+                &json!("ssh://me@box"),
+                &json!("ssh://me@legacy"),
+            ]
+            && machines[0]["status"] == "connected"
             && machines[1]["sessions"][0]["id"] == session.as_str()
+            && machines[2]["status"] == "connected"
         {
             break machines;
         }
@@ -5124,6 +5623,97 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
             &json!("connected"),
             &json!(false),
             &json!(std::env::consts::OS)
+        )
+    );
+
+    // Identically named bots stay with their own machines, not the hub.
+    let list = |machine| {
+        http(
+            port,
+            "GET",
+            &format!("/api/bots?machine={machine}"),
+            None,
+            None,
+        )
+    };
+    assert_eq!(
+        list("this"),
+        (
+            200,
+            json!({"machine": "this", "bots": [{"id": local_bot, "name": "Notes"}]})
+        )
+    );
+    let remote = "ssh%3A%2F%2Fme%40box";
+    assert_eq!(
+        list(remote),
+        (
+            200,
+            json!({"machine": "ssh://me@box", "bots": [{"id": remote_bot, "name": "Notes"}]})
+        )
+    );
+    assert_eq!(
+        list("missing"),
+        (404, json!({"error": "there is no machine \"missing\""}))
+    );
+    let history = |machine, bot: &Value| {
+        http(
+            port,
+            "GET",
+            &format!(
+                "/api/bot-assignments?machine={machine}&botId={}",
+                bot.as_str().unwrap()
+            ),
+            None,
+            None,
+        )
+    };
+    assert_eq!(
+        history("this", &remote_bot),
+        (200, json!({"error": "private bot not found"}))
+    );
+    let unsupported = (
+        501,
+        json!({"error": "private bots are not available on this connection"}),
+    );
+    let legacy = "ssh%3A%2F%2Fme%40legacy";
+    assert_eq!(list(legacy), unsupported);
+    assert_eq!(history(legacy, &local_bot), unsupported);
+    assert_eq!(
+        http(
+            port,
+            "POST",
+            "/api/bot-assignments",
+            None,
+            Some(&json!({
+                "machine": "ssh://me@legacy", "botId": local_bot, "submissionId": "old-1", "text": "Not accepted"
+            }))
+        ),
+        unsupported
+    );
+    let (status, reply) = http(
+        port,
+        "POST",
+        "/api/bot-assignments",
+        None,
+        Some(&json!({
+            "machine": "ssh://me@box", "botId": remote_bot, "submissionId": "remote-1", "text": "Only on box"
+        })),
+    );
+    assert_eq!(status, 200);
+    assert_eq!(reply["machine"], "ssh://me@box");
+    assert_eq!(reply["assignment"]["state"], "queued");
+    assert_eq!(
+        history(remote, &remote_bot),
+        (
+            200,
+            json!({"machine": "ssh://me@box", "botId": remote_bot, "assignments": [reply["assignment"]]})
+        )
+    );
+    assert_eq!(
+        history("this", &local_bot),
+        (
+            200,
+            json!({"machine": "this", "botId": local_bot, "assignments": []})
         )
     );
 
@@ -5165,6 +5755,7 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
     assert!(!web_of(&client).on);
     let calls = || std::fs::read_to_string(bin.join("ssh.log")).unwrap();
     let before = calls();
+    assert!(!before.contains("unexpected relay:"), "{before}");
     assert!(other.command("stop").output().unwrap().status.success());
     let status = other.command("status").output().unwrap();
     assert!(String::from_utf8_lossy(&status.stdout).starts_with("not running"));

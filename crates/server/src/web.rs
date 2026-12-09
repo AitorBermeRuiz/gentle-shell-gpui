@@ -17,6 +17,10 @@
 //!   `{ok:true}`, or `{error}`.
 //! - `GET /api/browse?machine=<id>&path=<path>`: the server's `folder`.
 //! - `POST /api/open` `{machine,cwd}`: `{session}`.
+//! - `GET /api/bots?machine=<id>`: the machine's private bot names and ids.
+//! - `GET /api/bot-assignments?machine=<id>&botId=<id>`: the bot's history.
+//! - `POST /api/bot-assignments` `{machine,botId,submissionId,text}`: the
+//!   recorded assignment, not a session or running work.
 //!
 //! Who gets in ([`admit`]): only connections from this machine, naming it
 //! (`127.0.0.1`, `localhost`, `::1`) or its own MagicDNS name as the host,
@@ -37,12 +41,12 @@
 //! before its body is, up to [`HEADERS`] headers (431 past them), and a body
 //! only with a `Content-Length` (411).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
@@ -174,6 +178,45 @@ const FILES: [(&str, &str, &[u8]); 12] = [
         include_bytes!("../web/badge.png"),
     ),
 ];
+
+/// Give the offline-capable shell only the static catalog text it uses, not
+/// private bot data. Keep both languages in the shell for browser selection.
+fn localized_index(template: &[u8]) -> &[u8] {
+    static INDEX: OnceLock<String> = OnceLock::new();
+    INDEX
+        .get_or_init(|| {
+            let catalogs = [
+                ("en", include_str!("../../core/locales/en.json")),
+                ("es", include_str!("../../core/locales/es.json")),
+            ]
+            .into_iter()
+            .map(|(language, catalog)| {
+                let mut catalog: BTreeMap<String, String> =
+                    serde_json::from_str(catalog).expect("valid interface catalog");
+                catalog.retain(|key, _| {
+                    key.starts_with("phone.bots.")
+                        || matches!(
+                            key.as_str(),
+                            "bots.title"
+                                | "bots.reload"
+                                | "bots.unavailable"
+                                | "bots.loading"
+                                | "bots.list_failed"
+                                | "bots.empty"
+                        )
+                });
+                (language, catalog)
+            })
+            .collect::<BTreeMap<_, _>>();
+            let json = serde_json::to_string(&catalogs)
+                .expect("interface texts serialize")
+                .replace('<', "\\u003c");
+            std::str::from_utf8(template)
+                .expect("index is UTF-8")
+                .replace("<!--BOT_TEXT-->", &json)
+        })
+        .as_bytes()
+}
 
 /// Phone access listening.
 pub struct Running {
@@ -747,13 +790,19 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("POST", "/api/command") => command(hub, &request),
         ("POST", "/api/answer") => answer(hub, &request),
         ("GET", "/api/browse") => browse(hub, &request),
+        ("GET", "/api/bots") => bots(hub, &request),
+        ("GET", "/api/bot-assignments") => bot_history(hub, &request),
+        ("POST", "/api/bot-assignments") => submit_bot_assignment(hub, &request),
         ("POST", "/api/open") => open(hub, &request),
         ("POST", "/api/desktop") => desktop(hub, &request),
         ("POST", "/api/approve") => approve(hub, &request),
         ("GET", "/api/push") => push_state(auth, &request),
         ("POST", "/api/push") => push_change(auth, &request),
         ("POST", "/api/close") => close(hub, &request),
-        (_, "/api/events" | "/api/session" | "/api/browse")
+        (
+            _,
+            "/api/events" | "/api/session" | "/api/browse" | "/api/bots" | "/api/bot-assignments",
+        )
         | (_, "/api/command" | "/api/answer" | "/api/open" | "/api/desktop")
         | (_, "/api/approve" | "/api/push" | "/api/close") => {
             Err((405, "that method is not served there".into()))
@@ -761,6 +810,9 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         (_, path) if path.starts_with("/api/") => Err((404, "no such API".into())),
         ("GET", path) => {
             let _ = match FILES.iter().find(|(served, _, _)| *served == path) {
+                Some(("/", kind, bytes)) => {
+                    send(&mut stream, 200, kind, localized_index(bytes), false)
+                }
                 Some((_, kind, bytes)) => send(&mut stream, 200, kind, bytes, false),
                 None => send(
                     &mut stream,
@@ -803,7 +855,42 @@ fn failed(failure: Failure) -> Answer {
         Failure::Unknown(why) => Err((404, why)),
         Failure::Unreachable(why) => Err((502, why)),
         Failure::Refused(why) => Ok(json!({"error": why})),
+        Failure::Unsupported(why) => Err((501, why)),
     }
+}
+
+fn bots(hub: &Hub, request: &Request) -> Answer {
+    let machine = request
+        .query("machine")
+        .ok_or((400, "machine is required".into()))?;
+    hub.bots(machine).or_else(failed)
+}
+
+fn bot_history(hub: &Hub, request: &Request) -> Answer {
+    let machine = request
+        .query("machine")
+        .ok_or((400, "machine is required".into()))?;
+    let bot = request
+        .query("botId")
+        .ok_or((400, "botId is required".into()))?;
+    hub.bot_history(machine, bot).or_else(failed)
+}
+
+fn submit_bot_assignment(hub: &Hub, request: &Request) -> Answer {
+    let body = body(request)?;
+    if body.as_object().is_none_or(|fields| fields.len() != 4) {
+        return Err((
+            400,
+            "expected only machine, botId, submissionId and text".into(),
+        ));
+    }
+    hub.submit_bot_assignment(
+        text(&body, "machine")?,
+        text(&body, "botId")?,
+        text(&body, "submissionId")?,
+        text(&body, "text")?,
+    )
+    .or_else(failed)
 }
 
 fn command(hub: &Hub, request: &Request) -> Answer {
@@ -1019,7 +1106,12 @@ fn session(mut stream: TcpStream, hub: &Hub, request: &Request, stop: &AtomicBoo
     };
     let watching = match hub.view(machine, session) {
         Ok(watching) => watching,
-        Err(Failure::Unknown(why) | Failure::Unreachable(why) | Failure::Refused(why)) => {
+        Err(
+            Failure::Unknown(why)
+            | Failure::Unreachable(why)
+            | Failure::Refused(why)
+            | Failure::Unsupported(why),
+        ) => {
             ended(&mut stream, &why);
             return;
         }
@@ -1117,6 +1209,7 @@ fn send(
         413 => "Payload Too Large",
         415 => "Unsupported Media Type",
         431 => "Request Header Fields Too Large",
+        501 => "Not Implemented",
         _ => "Bad Gateway",
     };
     let cache = if no_store {

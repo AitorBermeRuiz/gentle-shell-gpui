@@ -190,7 +190,7 @@ function openEvents() {
         state.linked = true;
         state.tried = true;
         showBanner();
-        view?.machines?.();
+        view?.machines?.(list);
       },
     },
     (up) => {
@@ -238,7 +238,10 @@ async function request(url, body) {
     // An empty or non-JSON body; the status says the rest.
   }
   if (!response.ok || data?.success === false || data?.error || data?.type === 'error') {
-    throw new Error(data?.error || data?.message || `${hostName()} answered ${response.status} ${response.statusText}`.trim());
+    const error = new Error(data?.error || data?.message || `${hostName()} answered ${response.status} ${response.statusText}`.trim());
+    error.status = response.status;
+    error.refused = response.ok && typeof data?.error === 'string';
+    throw error;
   }
   return data;
 }
@@ -346,7 +349,10 @@ function route() {
   const parts = routeParts(location.hash);
   if (parts[0] === 's' && parts.length === 3) view = conversation(parts[1], parts[2]);
   else if (parts[0] === 'machines') view = machinesScreen();
-  else if (parts[0] === 'settings') view = settingsScreen();
+  else if (parts[0] === 'bots' && botTexts) {
+    view = botsScreen(screen, botTexts);
+    view.machines(state.machines);
+  } else if (parts[0] === 'settings') view = settingsScreen();
   else if (parts[0] === 'stats') view = statsScreen();
   else view = inbox();
   showBanner();
@@ -2012,7 +2018,9 @@ function machinesScreen() {
   const openError = h('p', { class: 'err', role: 'alert' });
   screen.replaceChildren(
     navbar('Machines'),
-    h('main', {}, h('div', { class: 'scroll' }, machineList, folders), h('div', { class: 'foot' }, openError, startButton)),
+    h('main', {}, h('div', { class: 'scroll' },
+      botTexts && h('a', { class: 'btn sec', href: '#/bots' }, icon('agents'), botTexts['bots.title']),
+      machineList, folders), h('div', { class: 'foot' }, openError, startButton)),
   );
 
   const selected = () => (state.machines || []).find((m) => m.id === pick.machine) || null;
@@ -2176,6 +2184,226 @@ function machinesScreen() {
     leave() {
       left = true;
       pick.seq++;
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Private bot intake: scope every read and pending submission to its owner.
+
+const botTexts = (() => {
+  const source = globalThis.document?.getElementById('bot-text');
+  // An installed app may still have the older shell cached during an update.
+  if (!source) return null;
+  const catalogs = JSON.parse(source.textContent);
+  const language = navigator.language.toLowerCase().split('-')[0];
+  return { ...catalogs.en, ...catalogs[language] };
+})();
+
+// Deliberately page-memory only: assignment text never goes in browser storage.
+const pendingBots = new Map();
+const queuedFor = (item, bot) => item?.botId === bot && item.state === 'queued' &&
+  typeof item.id === 'string' && typeof item.submissionId === 'string' && typeof item.text === 'string';
+
+export function botsScreen(root, texts) {
+  const t = (name) => texts[`phone.bots.${name}`];
+  const option = (value, label) => h('option', { value }, label);
+  const field = (label, input) => h('label', { class: 'field' }, h('span', { class: 'flabel' }, label), input);
+  let machines = [];
+  let currentMachine = '';
+  let currentBot = '';
+  let load = 0;
+  let left = false;
+  let reachable = false;
+  let historyState = 'idle';
+  let followedSubmission;
+
+  const machine = h('select', { onchange: () => loadBots(machine.value) });
+  const bot = h('select', { onchange: openBot });
+  const catalog = h('p', { class: 'hint', role: 'status' });
+  const listAgain = h('button', { type: 'button', class: 'btn sec small', onclick: () => loadBots(currentMachine) }, texts['bots.reload']);
+  const text = h('textarea', { rows: 4, required: true, maxlength: 8192, oninput: drawControls });
+  const submit = h('button', { type: 'submit', class: 'btn primary' });
+  const startNew = h('button', { type: 'button', class: 'btn sec', onclick: () => {
+    pendingBots.delete(scope());
+    text.value = '';
+    notice.textContent = '';
+    drawControls();
+    text.focus();
+  } }, t('new'));
+  const notice = h('p', { class: 'hint', role: 'status' });
+  const form = h('form', { class: 'gform', onsubmit: send }, field(t('assignment'), text), submit, startNew, notice);
+  const refresh = h('button', { type: 'button', class: 'btn sec small', onclick: () => readHistory() }, t('refresh'));
+  const historyNote = h('p', { class: 'hint', role: 'status' });
+  const history = h('ol', { class: 'cards' });
+  const historySection = h('section', { class: 'bot-history', 'aria-labelledby': 'bot-history-title' },
+    h('h2', { id: 'bot-history-title', class: 'label eyebrow' }, t('history')), refresh, historyNote, history);
+  root.replaceChildren(navbar(texts['bots.title']), h('main', {}, h('div', { class: 'scroll bot-scroll' },
+    h('div', { class: 'gform' }, field(t('machine'), machine), field(texts['bots.title'], bot), catalog, listAgain),
+    form, historySection)));
+
+  const scope = () => key(currentMachine, currentBot);
+  const selectedMachine = () => machines.find((item) => item.id === currentMachine);
+  const unavailable = () => t('machine_unavailable');
+  const readError = (error, fallback) => error.status === 501 ? texts['bots.unavailable']
+    : error.status === 404 ? unavailable() : fallback;
+
+  function drawControls() {
+    const attempt = pendingBots.get(scope());
+    const sending = attempt?.sending;
+    form.hidden = historySection.hidden = !currentBot;
+    text.disabled = !reachable || !currentBot;
+    text.readOnly = !!attempt;
+    submit.disabled = historyState !== 'ready' || !!sending || !text.value?.trim();
+    submit.textContent = sending ? t('submitting') : attempt ? t('retry') : t('submit');
+    startNew.hidden = !attempt || !!sending;
+    refresh.disabled = !reachable || !!sending || historyState === 'loading';
+  }
+
+  async function loadBots(id) {
+    currentMachine = id;
+    reachable = selectedMachine()?.status === 'connected';
+    bot.replaceChildren(option('', t('choose_bot')));
+    bot.value = '';
+    bot.disabled = true;
+    openBot();
+    const seq = load;
+    listAgain.hidden = true;
+    catalog.textContent = !id ? '' : reachable ? texts['bots.loading'] : unavailable();
+    if (!reachable) return;
+    try {
+      const data = await request(`api/bots?machine=${encodeURIComponent(id)}`);
+      if (left || seq !== load) return;
+      if (data?.machine !== id || !Array.isArray(data.bots) ||
+          !data.bots.every((entry) => typeof entry?.id === 'string' && typeof entry.name === 'string')) throw new Error();
+      append(bot, data.bots.map((entry) => option(entry.id, entry.name)));
+      bot.disabled = !data.bots.length;
+      catalog.textContent = data.bots.length ? '' : texts['bots.empty'];
+    } catch (error) {
+      if (left || seq !== load) return;
+      catalog.textContent = readError(error, texts['bots.list_failed']);
+      listAgain.hidden = false;
+    }
+  }
+
+  // An in-flight attempt can outlive its screen. Only the screen currently
+  // showing that machine and bot should get its completion.
+  function followSubmission(attempt) {
+    if (followedSubmission?.settled === finishSubmission) delete followedSubmission.settled;
+    followedSubmission = attempt;
+    if (attempt) attempt.settled = finishSubmission;
+  }
+
+  function openBot() {
+    currentBot = bot.value;
+    const attempt = pendingBots.get(scope());
+    followSubmission(attempt?.sending ? attempt : null);
+    text.value = attempt?.text ?? '';
+    notice.textContent = attempt && !attempt.sending ? t('unconfirmed') : '';
+    return readHistory();
+  }
+
+  async function readHistory() {
+    const seq = ++load;
+    const machineId = currentMachine, botId = currentBot;
+    historyState = botId ? 'loading' : 'idle';
+    history.replaceChildren();
+    historyNote.textContent = botId ? t('history_loading') : '';
+    drawControls();
+    if (!botId) return;
+    try {
+      const data = await request(`api/bot-assignments?machine=${encodeURIComponent(machineId)}&botId=${encodeURIComponent(botId)}`);
+      if (left || seq !== load) return;
+      if (data?.machine !== machineId || data.botId !== botId || !Array.isArray(data.assignments) ||
+          !data.assignments.every((item) => queuedFor(item, botId))) throw new Error();
+      const attempt = pendingBots.get(scope());
+      if (attempt && !attempt.sending && data.assignments.some((item) => item.submissionId === attempt.submissionId)) {
+        pendingBots.delete(scope());
+        text.value = '';
+        notice.textContent = t('confirmed');
+      }
+      append(history, data.assignments.map((item) => h('li', { class: 'kb-card' },
+        h('div', {}, h('span', { class: 'chip' }, t('queued'))), h('p', { class: 'bot-work' }, item.text))));
+      historyNote.textContent = data.assignments.length ? '' : t('history_empty');
+      historyState = 'ready';
+    } catch (error) {
+      if (left || seq !== load) return;
+      historyState = 'failed';
+      historyNote.textContent = readError(error, t('history_failed'));
+    }
+    drawControls();
+  }
+
+  async function send(event) {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const target = scope();
+    const previous = pendingBots.get(target);
+    const draft = previous?.text ?? text.value;
+    if (!draft.trim() || draft.includes('\0') || new TextEncoder().encode(draft).length > 8192) {
+      notice.textContent = t('text_limit');
+      return;
+    }
+    const attempt = previous ?? {
+      machine: currentMachine, botId: currentBot, submissionId: crypto.randomUUID(), text: draft,
+    };
+    attempt.sending = true;
+    pendingBots.set(target, attempt);
+    followSubmission(attempt);
+    notice.textContent = '';
+    drawControls();
+    const { machine, botId, submissionId } = attempt;
+    let status;
+    try {
+      const data = await request('api/bot-assignments', { machine, botId, submissionId, text: draft });
+      if (data?.machine !== machine || !queuedFor(data.assignment, botId) || data.assignment.submissionId !== submissionId) throw new Error();
+      status = 'confirmed';
+      pendingBots.delete(target);
+    } catch (error) {
+      if (!previous && (error.refused || [400, 403, 413, 415, 501].includes(error.status))) {
+        status = error.status === 501 ? 'unavailable' : 'refused';
+        pendingBots.delete(target);
+      } else {
+        status = 'unconfirmed';
+      }
+    }
+    attempt.sending = false;
+    return attempt.settled?.(status);
+  }
+
+  function finishSubmission(status) {
+    followSubmission(null);
+    notice.textContent = status === 'unavailable' ? texts['bots.unavailable'] : t(status);
+    if (status === 'unavailable') historyState = 'failed';
+    if (status === 'confirmed') {
+      text.value = '';
+      return readHistory();
+    }
+    drawControls();
+  }
+
+  drawControls();
+  let listedMachines;
+  return {
+    machines(list) {
+      machines = list ?? [];
+      const names = JSON.stringify(machines.map(({ id, name }) => [id, name]));
+      if (names !== listedMachines) {
+        listedMachines = names;
+        machine.replaceChildren(option('', t('choose_machine')), ...machines.map(({ id, name }) => option(id, name)));
+        machine.value = selectedMachine() ? currentMachine : '';
+      }
+      machine.disabled = !machines.length;
+      if (currentMachine && (machine.value !== currentMachine || reachable !== (selectedMachine()?.status === 'connected'))) {
+        if (machine.value !== currentMachine) {
+          loadBots('');
+          catalog.textContent = unavailable();
+        } else loadBots(currentMachine);
+      }
+    },
+    leave() {
+      left = true;
+      followSubmission(null);
     },
   };
 }

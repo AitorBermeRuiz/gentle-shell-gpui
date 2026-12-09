@@ -23,7 +23,7 @@
 //! is let go ([`Watching::fell_behind`]) and comes back for a fresh
 //! snapshot.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -210,6 +210,14 @@ pub enum Failure {
     Unreachable(String),
     /// The machine's server refused, and said why.
     Refused(String),
+    /// The connection does not advertise the required private bot API.
+    Unsupported(String),
+}
+
+struct Peer {
+    relay: Connection,
+    bot_definitions: bool,
+    bot_assignments: bool,
 }
 
 /// One machine the hub keeps connected.
@@ -219,7 +227,7 @@ struct Link {
     target: Target,
     seen: Mutex<Seen>,
     /// While connected; dropping it closes the connection.
-    connection: Mutex<Option<Connection>>,
+    connection: Mutex<Option<Peer>>,
     pending: Pending,
     /// Dropped to stop it: wakes its retry wait.
     wake: Mutex<Option<mpsc::Sender<()>>>,
@@ -242,7 +250,21 @@ impl Link {
         let (answer, answered) = mpsc::channel();
         self.pending.lock().unwrap().insert(id.to_string(), answer);
         let sent = match self.connection.lock().unwrap().as_ref() {
-            Some(connection) => connection.send(message).is_ok(),
+            Some(peer) => {
+                // Check the capabilities of the very connection used to send.
+                let allowed = match message["type"].as_str() {
+                    Some("bot_list") => peer.bot_definitions,
+                    Some("bot_assignment_list" | "bot_assignment_submit") => peer.bot_assignments,
+                    _ => true,
+                };
+                if !allowed {
+                    self.pending.lock().unwrap().remove(id);
+                    return Err(Failure::Unsupported(
+                        "private bots are not available on this connection".into(),
+                    ));
+                }
+                peer.relay.send(message).is_ok()
+            }
             None => false,
         };
         let reply = if sent {
@@ -378,6 +400,85 @@ impl Hub {
             .find(|link| link.id == machine && !link.itself.load(Ordering::SeqCst))
             .cloned()
             .ok_or_else(|| Failure::Unknown(format!("there is no machine {machine:?}")))
+    }
+
+    /// Only ids and names go to the phone, not private workspace paths or instructions.
+    pub fn bots(&self, machine: &str) -> Result<Value, Failure> {
+        let id = self.next("bots");
+        let reply = self.ask_bot(machine, &id, &wire::bot_list(&id))?;
+        let Some(Ok(wire::BotReply::List(bots))) = wire::parse_bot_reply(&reply, &id) else {
+            return Err(bad_bot_reply());
+        };
+        let bots: Vec<_> = bots
+            .into_iter()
+            .map(|bot| json!({"id": bot.id, "name": bot.spec.name}))
+            .collect();
+        Ok(json!({"machine": machine, "bots": bots}))
+    }
+
+    pub fn bot_history(&self, machine: &str, bot: &str) -> Result<Value, Failure> {
+        let id = self.next("bot-history");
+        let reply = self.ask_bot(
+            machine,
+            &id,
+            &json!({"type": "bot_assignment_list", "id": id, "botId": bot}),
+        )?;
+        if reply["type"] != "bot_assignments" || reply["botId"] != bot {
+            return Err(bad_bot_reply());
+        }
+        let records = reply["assignments"]
+            .as_array()
+            .filter(|records| records.len() <= wire::BOT_ASSIGNMENT_LIMIT)
+            .ok_or_else(bad_bot_reply)?;
+        let records = records
+            .iter()
+            .map(|record| serde_json::from_value::<wire::BotAssignment>(record.clone()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| bad_bot_reply())?;
+        let (mut ids, mut submissions) = (HashSet::new(), HashSet::new());
+        if !records.iter().all(|record| {
+            record.valid_for(bot)
+                && ids.insert(&record.id)
+                && submissions.insert(&record.submission_id)
+        }) {
+            return Err(bad_bot_reply());
+        }
+        Ok(json!({"machine": machine, "botId": bot, "assignments": records}))
+    }
+
+    pub fn submit_bot_assignment(
+        &self,
+        machine: &str,
+        bot: &str,
+        submission: &str,
+        text: &str,
+    ) -> Result<Value, Failure> {
+        let id = self.next("bot-submit");
+        let reply = self.ask_bot(
+            machine,
+            &id,
+            &json!({
+                "type": "bot_assignment_submit", "id": id, "botId": bot,
+                "submissionId": submission, "text": text,
+            }),
+        )?;
+        if reply["type"] != "bot_assignment_submitted" {
+            return Err(bad_bot_reply());
+        }
+        let assignment: wire::BotAssignment =
+            serde_json::from_value(reply["assignment"].clone()).map_err(|_| bad_bot_reply())?;
+        if !assignment.valid_for(bot) || assignment.submission_id != submission {
+            return Err(bad_bot_reply());
+        }
+        Ok(json!({"machine": machine, "assignment": assignment}))
+    }
+
+    fn ask_bot(&self, machine: &str, id: &str, message: &Value) -> Result<Value, Failure> {
+        let reply = self.link(machine)?.ask(id, message)?;
+        if reply["type"] == "error" && reply["message"].is_string() {
+            return Err(refusal(&reply));
+        }
+        Ok(reply)
     }
 
     /// Start a session in `cwd` on `machine`: its id.
@@ -571,7 +672,7 @@ impl Hub {
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(|connection| connection.send(&wire::close(session)).is_ok());
+            .is_some_and(|peer| peer.relay.send(&wire::close(session)).is_ok());
         if sent {
             return Ok(());
         }
@@ -663,6 +764,10 @@ fn wanted(machines: &[Value]) -> Vec<(String, String, Target)> {
     wanted
 }
 
+fn bad_bot_reply() -> Failure {
+    Failure::Unreachable("the machine did not confirm the private bot request".into())
+}
+
 /// The refusal in `reply`, an `error`.
 fn refusal(reply: &Value) -> Failure {
     Failure::Refused(
@@ -703,7 +808,11 @@ fn keep(hub: &Weak<Hub>, link: &Arc<Link>, woken: &mpsc::Receiver<()>) {
                     Target::This => Some(std::env::consts::OS.to_string()),
                     _ => plain::server_os(&hello).map(str::to_string),
                 };
-                *link.connection.lock().unwrap() = Some(connection);
+                *link.connection.lock().unwrap() = Some(Peer {
+                    relay: connection,
+                    bot_definitions: wire::supports_bot_definitions(&hello),
+                    bot_assignments: wire::supports_bot_assignments(&hello),
+                });
                 if link.stopped.load(Ordering::SeqCst) {
                     link.connection.lock().unwrap().take();
                     return;

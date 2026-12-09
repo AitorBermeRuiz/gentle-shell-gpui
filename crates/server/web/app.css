@@ -179,6 +179,18 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .where-row { display: flex; align-items: center; gap: var(--gap); padding: 0 0 var(--gutter) var(--gutter) }
 .where-row .path { flex: 1; min-width: 0; font: var(--meta-size)/1.5 var(--mono); color: var(--muted); overflow-wrap: anywhere }
 .hint { margin: var(--gutter) var(--gutter) 0; font-size: var(--tab-size); color: var(--muted) }
+
+/* Private bot intake stacks the controls and history in the same scroll. */
+.bot-scroll { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--section) }
+.bot-scroll .gform, .bot-scroll select, .bot-scroll textarea { min-width: 0 }
+.bot-scroll .hint { margin: 0 }
+.bot-scroll .hint:empty { display: none }
+.bot-scroll .btn { white-space: normal; overflow-wrap: anywhere }
+.bot-history { display: grid; gap: var(--gap) }
+.bot-history .label { padding: 0 }
+.bot-history .btn { justify-self: start }
+.bot-work { white-space: pre-wrap; overflow-wrap: anywhere }
+
 .st { display: inline-flex; align-items: center; gap: 4px; font-size: var(--tab-size); white-space: nowrap; font-weight: 550 }
 .st svg { width: .9rem; height: .9rem }
 .st.on { color: var(--success) }
