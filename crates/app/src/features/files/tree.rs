@@ -23,7 +23,7 @@ use super::listing::{Entry, list_dir};
 use super::ops::{self, ClipMode};
 use super::refs::{RefsEvent, RefsView};
 use super::{FileDrag, file_icon, status_color};
-use crate::features::git::{self, GitSnapshot};
+use crate::features::git::{self, Folder, GitSnapshot};
 use crate::platform::{ides, trash};
 use crate::shared::{language, themes, ui};
 
@@ -190,7 +190,7 @@ struct Editing {
 #[derive(Clone, PartialEq)]
 struct GitState {
     /// `git status` paths are relative to this, not to the tree root.
-    toplevel: PathBuf,
+    toplevel: Folder,
     snapshot: GitSnapshot,
     /// The state of the other worktree a focused tab works in
     /// ([`FileTreeView::followed`]): the branch and count the footer shows.
@@ -239,10 +239,18 @@ pub struct FileTreeView {
     _follow: Task<()>,
     /// The other worktree of the root's repository the focused tab works
     /// in; `None` while it works in the root's.
-    followed: Option<PathBuf>,
+    followed: Option<Folder>,
     /// Why Files and Git don't apply to the focused tab (it follows another
-    /// machine's session); shown instead of them.
+    /// machine's session); shown instead of them, or of Files only while
+    /// [`Self::remote`] shows Git.
     unavailable: Option<String>,
+    /// The folder on another machine the focused tab works in, when that
+    /// machine runs git for it: Changes and Branches show its repository
+    /// there ([`Self::follow_remote`]).
+    remote: Option<Folder>,
+    /// The window's workspace: another machine's Git pane opens docked
+    /// through it.
+    workspace: Option<WeakEntity<crate::features::workspace::Workspace>>,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -288,11 +296,15 @@ impl FileTreeView {
                     }
                 },
             ),
-            cx.subscribe(&refs, |_, _, event: &RefsEvent, cx| match event {
-                RefsEvent::OpenAgent(path) => cx.emit(FileTreeEvent::OpenAgent(path.clone())),
-                RefsEvent::OpenHistory(path) => cx.emit(FileTreeEvent::OpenHistory(path.clone())),
-                RefsEvent::Changed => cx.notify(),
-            }),
+            cx.subscribe_in(
+                &refs,
+                window,
+                |this, _, event: &RefsEvent, window, cx| match event {
+                    RefsEvent::OpenAgent(folder) => this.open_agent(folder, cx),
+                    RefsEvent::OpenHistory(folder) => this.open_history(folder, window, cx),
+                    RefsEvent::Changed => cx.notify(),
+                },
+            ),
         ];
         let mut this = Self {
             root,
@@ -320,6 +332,8 @@ impl FileTreeView {
             _follow: Task::ready(()),
             followed: None,
             unavailable: None,
+            remote: None,
+            workspace: None,
             _poll: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -338,8 +352,11 @@ impl FileTreeView {
                 // The status decorates the Files tab: only while it is shown
                 // and the window is in front.
                 let Ok(due) = this.update_in(cx, |this, window, _| {
-                    (this.visible && this.tab == Tab::Files && window.is_window_active())
-                        .then(|| this.git_job())
+                    (this.visible
+                        && this.tab == Tab::Files
+                        && this.remote.is_none()
+                        && window.is_window_active())
+                    .then(|| this.git_job())
                 }) else {
                     break;
                 };
@@ -372,14 +389,83 @@ impl FileTreeView {
         workspace: WeakEntity<crate::features::workspace::Workspace>,
         cx: &mut Context<Self>,
     ) {
+        self.workspace = Some(workspace.clone());
         self.refs
             .update(cx, |refs, _| refs.set_workspace(workspace));
     }
 
+    /// An agent in `folder`: a tab here, or a session on the other machine
+    /// it is on.
+    fn open_agent(&mut self, folder: &Folder, cx: &mut Context<Self>) {
+        let Some(machine) = folder.machine() else {
+            cx.emit(FileTreeEvent::OpenAgent(folder.to_path_buf()));
+            return;
+        };
+        let started = crate::features::remote::open_session(
+            machine.fingerprint(),
+            &folder.to_string_lossy(),
+            cx,
+        );
+        if let Err(why) = started {
+            self.refs.update(cx, |refs, cx| refs.show_error(why, cx));
+        }
+    }
+
+    /// The Git pane of the repository at `folder`: on another machine, the
+    /// docked one, which reads it there.
+    fn open_history(&mut self, folder: &Folder, window: &mut Window, cx: &mut Context<Self>) {
+        if !folder.is_remote() {
+            cx.emit(FileTreeEvent::OpenHistory(folder.to_path_buf()));
+            return;
+        }
+        if let Some(workspace) = self.workspace.as_ref().and_then(WeakEntity::upgrade) {
+            let folder = folder.clone();
+            window.defer(cx, move |window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.show_git_history(folder, window, cx)
+                });
+            });
+        }
+    }
+
+    /// Point Changes and Branches at `folder`, on another machine, where the
+    /// focused tab works; `None` when it works here again (the next
+    /// [`Self::follow_cwd`] points them back).
+    pub fn follow_remote(&mut self, folder: Option<Folder>, cx: &mut Context<Self>) {
+        if self.remote == folder {
+            return;
+        }
+        self.remote = folder.clone();
+        cx.notify();
+        let Some(folder) = folder else {
+            return;
+        };
+        self._follow = cx.spawn(async move |this, cx| {
+            let found = folder.clone();
+            let toplevel = cx
+                .background_executor()
+                .spawn(async move { git::toplevel(&found) })
+                .await
+                .unwrap_or_else(|| folder.clone());
+            let _ = this.update(cx, |this, cx| {
+                // The focused tab moved on meanwhile.
+                if this.remote.as_ref() != Some(&folder) {
+                    return;
+                }
+                this.changes.update(cx, |changes, cx| {
+                    changes.show_worktree(toplevel.clone(), false, cx)
+                });
+                this.refs
+                    .update(cx, |refs, cx| refs.show_worktree(toplevel, cx));
+            });
+        });
+    }
+
     /// Point Changes and Branches at the work tree of `cwd`, the focused
     /// tab's folder: another worktree of the root's repository when the tab
-    /// works in one, else the root's. A newer folder replaces one still
-    /// resolving.
+    /// works in one, else the root's; the root itself when it is in no
+    /// repository, so they never stay on another machine's repository shown
+    /// before. A newer folder replaces one still resolving.
     pub fn follow_cwd(&mut self, cwd: PathBuf, cx: &mut Context<Self>) {
         let root = self.root.clone();
         let known = self
@@ -388,22 +474,22 @@ impl FileTreeView {
             .and_then(|g| g.as_ref())
             .map(|g| g.toplevel.clone());
         self._follow = cx.spawn(async move |this, cx| {
-            let shown = cx
+            let (toplevel, other) = cx
                 .background_executor()
                 .spawn(async move {
-                    let toplevel = known.or_else(|| git::toplevel(&root))?;
+                    let Some(toplevel) = known.or_else(|| git::toplevel(&Folder::here(&root)))
+                    else {
+                        return (Folder::here(root), false);
+                    };
                     let other = (cwd != root)
                         .then(|| git::other_worktree_at(&toplevel, &cwd))
                         .flatten();
-                    Some(match other {
-                        Some(tree) => (tree, true),
+                    match other {
+                        Some(tree) => (toplevel.at(tree), true),
                         None => (toplevel, false),
-                    })
+                    }
                 })
                 .await;
-            let Some((toplevel, other)) = shown else {
-                return;
-            };
             let _ = this.update(cx, |this, cx| {
                 let followed = other.then(|| toplevel.clone());
                 if this.followed != followed {
@@ -470,6 +556,22 @@ impl FileTreeView {
     #[cfg(test)]
     pub fn unavailable(&self) -> Option<&str> {
         self.unavailable.as_deref()
+    }
+
+    /// The folder on another machine Changes and Branches show, while they
+    /// do.
+    #[cfg(all(test, unix))]
+    pub fn remote_git(&self) -> Option<&Folder> {
+        self.remote.as_ref()
+    }
+
+    /// The work trees Changes and Branches show, in that order.
+    #[cfg(all(test, unix))]
+    pub fn git_worktrees(&self, cx: &App) -> (Option<Folder>, Option<Folder>) {
+        (
+            self.changes.read(cx).shown_worktree().cloned(),
+            self.refs.read(cx).shown_worktree().cloned(),
+        )
     }
 
     /// Show `reason` instead of Files and Git, or them again with `None`.
@@ -613,7 +715,7 @@ impl FileTreeView {
         let followed = self.followed.clone();
         async move {
             let toplevel = toplevel.or_else(|| show_toplevel(&root))?;
-            let snapshot = crate::features::git::snapshot(&root)?;
+            let snapshot = crate::features::git::snapshot(&Folder::here(&root))?;
             let followed = followed.and_then(|tree| crate::features::git::snapshot(&tree));
             Some(GitState {
                 toplevel,
@@ -1721,8 +1823,8 @@ impl FileTreeView {
 
 impl Render for FileTreeView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(reason) = self.unavailable.clone() {
-            return v_flex()
+        let unavailable = |reason: String| {
+            v_flex()
                 .size_full()
                 .min_h_0()
                 .p_4()
@@ -1730,9 +1832,16 @@ impl Render for FileTreeView {
                 .text_xs()
                 .text_color(ui::muted())
                 .child(Icon::new(IconName::Monitor).small())
-                .child(reason);
-        }
+                .child(reason)
+        };
+        // Git that another machine runs stays; only Files gives way.
+        let files_unavailable = match (self.unavailable.clone(), &self.remote) {
+            (Some(reason), None) => return unavailable(reason),
+            (reason, Some(_)) => reason,
+            (None, None) => None,
+        };
         let files = self.tab == Tab::Files;
+        let local_files = files && files_unavailable.is_none();
         let tree = cx.entity().downgrade();
         let change_folder = language::text(cx, "files.tree.change_folder");
         let header = h_flex()
@@ -1768,7 +1877,7 @@ impl Render for FileTreeView {
                     })
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(FileTreeEvent::ChooseFolder))),
             )
-            .when(files, |d| {
+            .when(local_files, |d| {
                 d.child(
                     Self::header_button(
                         "file-tree-new-file",
@@ -1805,6 +1914,7 @@ impl Render for FileTreeView {
         // Only the visible tab polls git, so the badge reads whichever one is
         // live: the Changes view on its tab, the tree's own snapshot elsewhere.
         let change_count = match (&self.tab, &self.git) {
+            _ if self.remote.is_some() => self.changes.read(cx).change_count(),
             (Tab::Changes, _) | (_, None) => self.changes.read(cx).change_count(),
             (_, Some(state)) => state.as_ref().map_or(0, |s| s.shown().files.len()),
         };
@@ -1838,18 +1948,19 @@ impl Render for FileTreeView {
                         0,
                         false,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let repo = this
-                            .git
-                            .as_ref()
-                            .and_then(|git| git.as_ref())
-                            .map_or_else(|| this.root.clone(), |state| state.toplevel.clone());
-                        cx.emit(FileTreeEvent::OpenHistory(repo));
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let repo = this.git.as_ref().and_then(|git| git.as_ref()).map_or_else(
+                            || Folder::here(&this.root),
+                            |state| state.toplevel.clone(),
+                        );
+                        // Another machine's, while the focused tab works there.
+                        let repo = this.remote.clone().unwrap_or(repo);
+                        this.open_history(&repo, window, cx);
                     })),
                 )
             });
         // Finding a file, under the tabs while the tree shows.
-        let search = (self.tab == Tab::Files).then(|| {
+        let search = local_files.then(|| {
             h_flex().flex_none().px_2().pb_1p5().child(
                 ui::field()
                     .id("file-tree-search")
@@ -1872,8 +1983,12 @@ impl Render for FileTreeView {
         // click shows the branches) and what's changed (a click, the
         // changes), of the worktree the focused tab works in; the count is
         // the badge's, so the two never disagree.
-        let footer =
-            self.git.as_ref().and_then(|git| git.as_ref()).map(|state| {
+        let footer = self
+            .git
+            .as_ref()
+            .and_then(|git| git.as_ref())
+            .filter(|_| self.remote.is_none())
+            .map(|state| {
                 let branch = state
                     .shown()
                     .branch
@@ -1956,7 +2071,10 @@ impl Render for FileTreeView {
             .when(self.original_tabs || !files, |d| d.child(tabs))
             .children(search)
             .child(match self.tab {
-                Tab::Files => self.render_files(cx),
+                Tab::Files => match files_unavailable {
+                    Some(reason) => unavailable(reason).flex_1().into_any_element(),
+                    None => self.render_files(cx),
+                },
                 Tab::Changes => div()
                     .flex_1()
                     .min_h_0()
@@ -2036,8 +2154,8 @@ fn paths(state: &GitState) -> Vec<&str> {
         .collect()
 }
 
-fn show_toplevel(root: &Path) -> Option<PathBuf> {
-    crate::features::git::toplevel(root)
+fn show_toplevel(root: &Path) -> Option<Folder> {
+    crate::features::git::toplevel(&Folder::here(root))
 }
 
 /// What a click on a tree row does, by click count.

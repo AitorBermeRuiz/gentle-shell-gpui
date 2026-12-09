@@ -1,7 +1,8 @@
 //! The opening of a plain connection to a headless server, however it was
 //! reached (its local socket, SSH, the tailnet): each end sends `hello` in
 //! [`PROTOCOL_VERSION`] first; the server's adds its version,
-//! `"closeUndo": true` ([`closes_with_undo`]), the system it runs on
+//! `"closeUndo": true` ([`closes_with_undo`]), `"exec": true` (it runs
+//! `exec` for the machine's owner, [`runs_exec`]), the system it runs on
 //! (`"os"`, [`server_os`]) and whether it keeps the machine list (`"host"`,
 //! [`is_host`]; with `"hostMoved"` where the host moved once it stepped
 //! down), and the id of this run of the server (`"instance"`, which a host
@@ -53,6 +54,13 @@ pub fn closes_with_undo(hello: &Value) -> bool {
     hello["closeUndo"] == true
 }
 
+/// Whether the server whose `hello` this is runs `exec`
+/// (`"exec": true`): one that doesn't say so answers it "unknown message
+/// type".
+pub fn runs_exec(hello: &Value) -> bool {
+    hello["exec"] == true
+}
+
 /// The system the server whose `hello` this is runs on, as Rust names it
 /// (`"macos"`, `"linux"`, `"windows"`); `None` from one that doesn't say.
 pub fn server_os(hello: &Value) -> Option<&str> {
@@ -89,5 +97,15 @@ mod tests {
             check_hello(&refused).unwrap_err().to_string(),
             "the server refused: busy"
         );
+    }
+
+    #[test]
+    fn only_a_server_that_says_so_runs_exec() {
+        let mut hello = hello();
+        assert!(!runs_exec(&hello), "a server from before exec");
+        hello["exec"] = json!("yes");
+        assert!(!runs_exec(&hello));
+        hello["exec"] = json!(true);
+        assert!(runs_exec(&hello));
     }
 }

@@ -327,6 +327,66 @@ pub fn home_shell_spec() -> Result<pi_rpc::LaunchSpec> {
     }
 }
 
+/// A folder work runs in: one on this computer, run where its agents run
+/// ([`for_tab`]), or one on another machine (a path there, as its server
+/// reads it), run there by that machine's server for a tab following one
+/// of its sessions. Its path reads as the folder's ([`Path`]); a path on
+/// another machine is never one on this computer, so nothing here reads it
+/// from this computer's disk.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Folder {
+    path: PathBuf,
+    machine: Option<crate::features::remote::Runner>,
+}
+
+impl Folder {
+    /// `path`, on this computer.
+    pub fn here(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            machine: None,
+        }
+    }
+
+    /// `path` on the machine `machine` runs programs on.
+    pub fn on(machine: crate::features::remote::Runner, path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            machine: Some(machine),
+        }
+    }
+
+    /// Another path on the same machine.
+    pub fn at(&self, path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            machine: self.machine.clone(),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The other machine it is on; `None` on this computer.
+    pub fn machine(&self) -> Option<&crate::features::remote::Runner> {
+        self.machine.as_ref()
+    }
+
+    /// Whether it is on another machine.
+    pub fn is_remote(&self) -> bool {
+        self.machine.is_some()
+    }
+}
+
+impl std::ops::Deref for Folder {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
 /// `git` for the repository at `cwd`, run where `cwd`'s agents run (in a
 /// WSL distro instead of over `\\wsl.localhost`, which is slow), with `env`
 /// set; the caller adds the arguments. A folder the backend can't reach

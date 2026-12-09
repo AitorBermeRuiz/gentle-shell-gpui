@@ -241,6 +241,7 @@ impl Render for Workspace {
             tab.state.set_focused(inside);
         }
         self.sync_sidebar_cwd(cx);
+        self.sync_docked(window, cx);
         let has_files_sidebar = self.sidebar.is_some();
         let has_right_panel = self.right_sidebar_view().is_some();
         let profile = self.layout_profiles.current();

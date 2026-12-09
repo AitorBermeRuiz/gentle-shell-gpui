@@ -23,7 +23,7 @@ use gentle_core::git::ops::{CommitFile, PullMode};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
-use crate::features::git::{self, Commit, Graph, History, Scope};
+use crate::features::git::{self, Commit, Folder, Graph, History, Scope};
 use crate::platform::ides;
 use crate::shared::language;
 
@@ -98,7 +98,8 @@ pub(crate) enum GitSection {
 pub(crate) struct ChooseGitFolder;
 
 pub struct HistoryView {
-    toplevel: PathBuf,
+    /// The repository, here or on another machine (a remote tab's).
+    toplevel: Folder,
     scope: Scope,
     mode: GraphMode,
     docked: bool,
@@ -154,6 +155,9 @@ pub struct HistoryView {
     activity: Option<Rc<Activity>>,
     /// The local UTC offset (seconds), for the strip's days.
     offset: i64,
+    /// Why it shows nothing for the focused tab (docked, while that tab
+    /// follows another machine's session whose server can't run git).
+    unavailable: Option<String>,
     _load: Task<()>,
     _detail: Task<()>,
     _activity: Task<()>,
@@ -174,11 +178,20 @@ impl Focusable for HistoryView {
 impl HistoryView {
     /// `cwd` is any folder inside the repository.
     pub fn new(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_mode(cwd, false, window, cx)
+        Self::with_mode(Folder::here(cwd), false, window, cx)
     }
 
-    pub fn new_docked(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Docked in the sidebar; `cwd` may be on another machine.
+    pub fn new_docked(cwd: Folder, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::with_mode(cwd, true, window, cx)
+    }
+
+    /// Show `reason` instead of the history, or it again with `None`.
+    pub(crate) fn set_unavailable(&mut self, reason: Option<String>, cx: &mut Context<Self>) {
+        if self.unavailable != reason {
+            self.unavailable = reason;
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_integrated_git(&mut self, integrated: bool, cx: &mut Context<Self>) {
@@ -188,7 +201,7 @@ impl HistoryView {
         }
     }
 
-    fn with_mode(cwd: PathBuf, docked: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn with_mode(cwd: Folder, docked: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(language::text(cx, "history.filter.placeholder"))
@@ -248,6 +261,7 @@ impl HistoryView {
             github_loading: false,
             activity: None,
             offset: 0,
+            unavailable: None,
             _load: Task::ready(()),
             _detail: Task::ready(()),
             _activity: Task::ready(()),
@@ -401,7 +415,7 @@ impl HistoryView {
         cx.notify();
     }
 
-    fn apply(&mut self, read: Option<(PathBuf, History)>, cx: &mut Context<Self>) {
+    fn apply(&mut self, read: Option<(Folder, History)>, cx: &mut Context<Self>) {
         self.now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
@@ -646,5 +660,54 @@ impl HistoryView {
         if self.selected.as_ref() != Some(&hash) {
             self.select(hash, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::WindowExt as _;
+
+    use super::HistoryView;
+    use crate::features::git::Folder;
+
+    /// Another machine's repository, whose connection is already gone, so
+    /// its reads end at once.
+    fn gone_machine_repository() -> Folder {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        drop(listener.accept().unwrap());
+        let connection =
+            pi_rpc::remote::Connection::plain(pi_rpc::remote::Stream::Tcp(ours), "studio".into());
+        let machine = crate::features::remote::Runner::over("studio", connection.unwrap());
+        Folder::on(machine, "/home/me/app")
+    }
+
+    /// What would open here for another machine's repository (a terminal,
+    /// an agent, a commit's file diff, an editor) says why it doesn't, in a
+    /// notification.
+    #[gpui::test]
+    fn what_opens_here_says_why_not_for_another_machines_repository(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let there = gone_machine_repository();
+        let (window, view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                    gpui_kit::AppContext::new(cx, |cx| HistoryView::new_docked(there, window, cx))
+                })
+            })
+            .unwrap();
+        let cx = &mut gpui_kit::VisualTestContext::from_window(window, cx);
+        cx.update(|window, cx| {
+            let before = window.notifications(cx).len();
+            view.update(cx, |view, cx| {
+                view.open_terminal(window, cx);
+                view.explain("abc1234", "subject", window, cx);
+                view.open_file_diff("a.rs".into(), window, cx);
+                assert!(view.say_why_not_here(window, cx));
+            });
+            assert_eq!(window.notifications(cx).len(), before + 4);
+        });
     }
 }

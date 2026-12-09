@@ -39,6 +39,18 @@ fn section_color(kind: SectionKind) -> Hsla {
 
 impl Render for MemoryView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(reason) = self.unavailable.clone() {
+            return v_flex()
+                .size_full()
+                .min_h_0()
+                .p_4()
+                .gap_2()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(Icon::new(IconName::Monitor).small())
+                .child(reason)
+                .into_any_element();
+        }
         let selected = self
             .selected
             .and_then(|id| self.items.iter().find(|o| o.id == id))

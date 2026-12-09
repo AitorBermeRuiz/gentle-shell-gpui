@@ -36,6 +36,7 @@ use serde_json::Value;
 use crate::shared::{data_dir, qr::Qr, themes};
 
 mod machines;
+mod runner;
 #[cfg(test)]
 mod tests;
 
@@ -43,10 +44,11 @@ pub use gentle_core::remote_machines::Machine as SavedMachine;
 pub use machines::{
     Machine, State as MachineState, add as add_machine, browse, close as close_session, follow,
     is_server, make_host, open_session, opening as opening_session, remove as remove_machine,
-    rename as rename_machine, serves, start_here, this_machine,
+    rename as rename_machine, serves, session_folder, start_here, this_machine,
 };
 #[cfg(all(test, unix))]
 pub(crate) use machines::{serve_machine, serve_this_machine, set_this_machine};
+pub use runner::Runner;
 
 /// One of a machine's sessions, as a tab follows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +91,26 @@ pub fn conversation_only(machine: &str) -> String {
         "This tab's agent runs on {machine}. Files, Git, Terminal and Browser show this \
          computer, so they aren't available for it; its conversation is."
     )
+}
+
+/// Why a remote tab's Files, Terminal, Memory and Browser show nothing
+/// while its Git runs on `machine`, whose server runs it.
+pub fn git_only(machine: &str, cx: &App) -> String {
+    crate::shared::language::text(cx, "remote.git_only").replace("{}", machine)
+}
+
+/// Why something of a remote tab's Git can't open on this computer (a
+/// file, a diff, a terminal, an editor, an agent here): opening files and
+/// terminals on `machine` comes in a later version.
+pub fn opens_later(machine: &str, cx: &App) -> String {
+    crate::shared::language::text(cx, "remote.opens_later").replace("{}", machine)
+}
+
+/// Why a screen that reads this computer (a terminal, a file, the review of
+/// changes, Memory, sessions, Tower) is refused for a remote tab whose Git
+/// runs on `machine`: its conversation and that Git are what it has.
+pub fn here_only(machine: &str, cx: &App) -> String {
+    crate::shared::language::text(cx, "remote.here_only").replace("{}", machine)
 }
 
 /// A loopback port for a test host, free when chosen. It comes from

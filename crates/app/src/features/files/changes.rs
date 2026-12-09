@@ -18,13 +18,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{file_icon, status_color};
-use crate::features::git::{self, ChangeGroup, EntryKind, StatusEntry, WorkTree};
+use crate::features::git::{self, ChangeGroup, EntryKind, Folder, StatusEntry, WorkTree};
 use crate::shared::{language, themes, ui};
 
 const POLL: Duration = Duration::from_secs(3);
@@ -87,7 +88,7 @@ pub fn bind_keys(cx: &mut App) {
 #[derive(Clone, PartialEq)]
 struct Repo {
     /// Status paths are relative to this, not to the sidebar's root.
-    toplevel: PathBuf,
+    toplevel: Folder,
     tree: WorkTree,
     /// Shortened path of the repository when the sidebar's root sits inside a larger one.
     repository: Option<String>,
@@ -96,9 +97,9 @@ struct Repo {
 }
 
 impl Repo {
-    fn read(root: &Path, toplevel: PathBuf) -> Option<Self> {
+    fn read(root: &Path, toplevel: Folder) -> Option<Self> {
         let tree = git::work_tree(&toplevel)?;
-        let repository = git::repository_path(root, &toplevel);
+        let repository = git::repository_path(&Folder::here(root), &toplevel);
         let stashes = if tree.entries.is_empty() {
             git::stash_count(&toplevel)
         } else {
@@ -144,8 +145,8 @@ pub struct ChangesView {
     repo: Option<Option<Repo>>,
     /// The work tree shown once the sidebar picked it from the focused tab
     /// ([`Self::show_worktree`]); until then the root's, found by the first
-    /// read.
-    worktree: Option<PathBuf>,
+    /// read. Another machine's for a tab following one of its sessions.
+    worktree: Option<Folder>,
     /// [`Self::worktree`]'s shortened path when it is another worktree than
     /// the root's, named over the list.
     worktree_label: Option<String>,
@@ -330,7 +331,7 @@ impl ChangesView {
         }
     }
 
-    fn toplevel(&self) -> Option<PathBuf> {
+    fn toplevel(&self) -> Option<Folder> {
         self.repo
             .as_ref()?
             .as_ref()
@@ -338,8 +339,9 @@ impl ChangesView {
     }
 
     /// Show the work tree at `toplevel`: the root's, or (`other`) another
-    /// worktree of its repository the focused tab works in.
-    pub fn show_worktree(&mut self, toplevel: PathBuf, other: bool, cx: &mut Context<Self>) {
+    /// worktree of its repository the focused tab works in, or the one on
+    /// another machine a tab following one of its sessions works in.
+    pub fn show_worktree(&mut self, toplevel: Folder, other: bool, cx: &mut Context<Self>) {
         if self.worktree.as_ref() == Some(&toplevel) {
             return;
         }
@@ -356,6 +358,12 @@ impl ChangesView {
         cx.notify();
     }
 
+    /// The work tree shown, once one was ([`Self::show_worktree`]).
+    #[cfg(all(test, unix))]
+    pub fn shown_worktree(&self) -> Option<&Folder> {
+        self.worktree.as_ref()
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let job = self.status_job();
         cx.spawn(async move |this, cx| {
@@ -369,7 +377,7 @@ impl ChangesView {
         let root = self.root.clone();
         let known = self.worktree.clone().or_else(|| self.toplevel());
         async move {
-            let toplevel = known.or_else(|| git::toplevel(&root))?;
+            let toplevel = known.or_else(|| git::toplevel(&Folder::here(&root)))?;
             Repo::read(&root, toplevel)
         }
     }
@@ -530,7 +538,7 @@ impl ChangesView {
     /// failure shows git's message under the commit box.
     fn git_op(
         &mut self,
-        job: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
+        job: impl FnOnce(&Folder) -> Result<(), String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         let Some(toplevel) = self.toplevel() else {
@@ -567,12 +575,53 @@ impl ChangesView {
         }
     }
 
+    /// A click or Enter on a change: its diff, or why it can't open here.
+    fn open_entry(
+        &mut self,
+        path: &str,
+        group: ChangeGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.click_entry(path, group, cx);
+        self.say_why_not_here(window, cx);
+    }
+
+    /// The context menu's Open file: the change's file in the editor, or why
+    /// it can't open here.
+    fn open_file(&self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(top) = self.toplevel() else {
+            return;
+        };
+        if !self.say_why_not_here(window, cx) {
+            cx.emit(ChangesEvent::OpenFile(top.join(path)));
+        }
+    }
+
+    /// Why a change of another machine's repository doesn't open here, as a
+    /// notification; whether it is one (nothing for a repository here).
+    fn say_why_not_here(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(top) = self.toplevel() else {
+            return false;
+        };
+        let Some(machine) = top.machine() else {
+            return false;
+        };
+        let reason = crate::features::remote::opens_later(machine.name(), cx);
+        window.push_notification(Notification::info(reason), cx);
+        true
+    }
+
     fn click_entry(&mut self, path: &str, group: ChangeGroup, cx: &mut Context<Self>) {
         let Some(toplevel) = self.toplevel() else {
             return;
         };
         self.selected = Some((group, path.to_string()));
-        cx.emit(ChangesEvent::OpenDiff(toplevel.join(path)));
+        // Another machine's files don't open here: a path there isn't one
+        // on this computer.
+        if !toplevel.is_remote() {
+            cx.emit(ChangesEvent::OpenDiff(toplevel.join(path)));
+        }
         cx.notify();
     }
 
@@ -637,11 +686,11 @@ impl ChangesView {
         }
     }
 
-    fn open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
+    fn open_selected(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
         let Some((group, path)) = self.selected.clone() else {
             return;
         };
-        self.click_entry(&path, group, cx);
+        self.open_entry(&path, group, window, cx);
     }
 
     /// The entry on the highlighted row: the keys act only on what the list
@@ -1402,7 +1451,9 @@ impl ChangesView {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| this.click_entry(&path, group, cx)))
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.open_entry(&path, group, window, cx)),
+            )
             .context_menu(move |menu, _, cx| {
                 let entry = menu_entry.clone();
                 let deleted = match group {
@@ -1411,12 +1462,8 @@ impl ChangesView {
                 };
                 let open = {
                     let (weak, path) = (weak.clone(), entry.path.clone());
-                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        let _ = weak.update(cx, |this, cx| {
-                            if let Some(top) = this.toplevel() {
-                                cx.emit(ChangesEvent::OpenFile(top.join(&path)));
-                            }
-                        });
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        let _ = weak.update(cx, |this, cx| this.open_file(&path, window, cx));
                     }
                 };
                 let discard = {
@@ -1859,12 +1906,18 @@ fn commit_prompt(diff: &str) -> String {
 
 /// Run the user's Gentle Shell once, in print mode without a session or
 /// tools, on the staged diff. Blocking; call off the UI thread.
-fn generate_message(toplevel: &Path) -> Result<(String, String), String> {
+fn generate_message(toplevel: &Folder) -> Result<(String, String), String> {
     let diff = git::staged_diff(toplevel, DIFF_LIMIT)?;
     if diff.trim().is_empty() {
         return Err("Stage some changes first; the message is written from the staged diff".into());
     }
-    let spec = crate::features::backend::shell_spec(toplevel).map_err(|e| format!("{e:#}"))?;
+    // Another machine's diff is written up by this computer's Gentle Shell.
+    let spec = if toplevel.is_remote() {
+        crate::features::backend::home_shell_spec()
+    } else {
+        crate::features::backend::shell_spec(toplevel)
+    }
+    .map_err(|e| format!("{e:#}"))?;
     // Launcher options (home selectors) come before Pi's own arguments;
     // interactive-host dialogs make no sense for a one-shot print run.
     let mut command = spec.print_command(["--print", "--no-session", "--no-tools"]);
@@ -1915,7 +1968,7 @@ fn parse_commit_message(reply: &str) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChangeGroup, ChangesView, Line, Repo, parse_commit_message, read_group_by_folder,
+        ChangeGroup, ChangesView, Folder, Line, Repo, parse_commit_message, read_group_by_folder,
         write_group_by_folder,
     };
     use gentle_core::git::status::parse_status_v2;
@@ -1946,7 +1999,7 @@ mod tests {
         let (view, cx) =
             cx.add_window_view(|window, cx| ChangesView::new(root.clone(), window, cx));
         let repo = |raw: &str| Repo {
-            toplevel: root.clone(),
+            toplevel: Folder::here(&root),
             tree: parse_status_v2(raw),
             repository: None,
             stashes: 0,
@@ -2005,7 +2058,7 @@ mod tests {
         let (view, cx) =
             cx.add_window_view(|window, cx| ChangesView::new(root.clone(), window, cx));
         let repo = |toplevel: &std::path::PathBuf, file: &str| Repo {
-            toplevel: toplevel.clone(),
+            toplevel: Folder::here(toplevel),
             tree: parse_status_v2(&format!("? {file}\0")),
             repository: None,
             stashes: 0,
@@ -2022,7 +2075,7 @@ mod tests {
                 view.visible = false;
                 view.tree_mode = false;
                 view.apply(Some(repo(&root, "root.txt")), cx);
-                view.show_worktree(linked.clone(), true, cx);
+                view.show_worktree(Folder::here(&linked), true, cx);
                 // A read of the root still running when the tab moved.
                 view.apply(Some(repo(&root, "late.txt")), cx);
                 assert_eq!(files(view), ["Untracked root.txt"]);
@@ -2031,7 +2084,7 @@ mod tests {
                 let location = view.location(cx).unwrap();
                 assert!(location.starts_with("Worktree: ") && location.ends_with("login"));
                 // Back on a tab at the root.
-                view.show_worktree(root.clone(), false, cx);
+                view.show_worktree(Folder::here(&root), false, cx);
                 view.apply(Some(repo(&linked, "login-late.txt")), cx);
                 assert_eq!(files(view), ["Untracked login.txt"]);
                 view.apply(Some(repo(&root, "root.txt")), cx);
@@ -2041,6 +2094,99 @@ mod tests {
         });
     }
 
+    /// A remote tab's change can't open here: the click says why, in a
+    /// notification, and nothing opens on this computer.
+    #[gpui::test]
+    fn a_remote_change_says_why_it_does_not_open_here(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        cx.update(gpui_kit::init);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (_theirs, _) = listener.accept().unwrap();
+        let connection =
+            pi_rpc::remote::Connection::plain(pi_rpc::remote::Stream::Tcp(ours), "studio".into());
+        let machine = crate::features::remote::Runner::over("studio", connection.unwrap());
+        let there = Folder::on(machine, "/home/me/app");
+        let root = std::env::temp_dir();
+        let (window, view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                    gpui_kit::AppContext::new(cx, |cx| ChangesView::new(root, window, cx))
+                })
+            })
+            .unwrap();
+        let cx = &mut gpui_kit::VisualTestContext::from_window(window, cx);
+        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = opened.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &super::ChangesEvent, _| {
+                if matches!(
+                    event,
+                    super::ChangesEvent::OpenDiff(_) | super::ChangesEvent::OpenFile(_)
+                ) {
+                    counted.set(counted.get() + 1);
+                }
+            })
+            .detach();
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.visible = false;
+                view.apply(
+                    Some(Repo {
+                        toplevel: there,
+                        tree: parse_status_v2("? a.rs\0"),
+                        repository: None,
+                        stashes: 0,
+                    }),
+                    cx,
+                );
+                let before = window.notifications(cx).len();
+                view.open_entry("a.rs", ChangeGroup::Untracked, window, cx);
+                assert_eq!(window.notifications(cx).len(), before + 1);
+                // The context menu's Open file says why too.
+                view.open_file("a.rs", window, cx);
+                assert_eq!(window.notifications(cx).len(), before + 2);
+            });
+        });
+        assert_eq!(opened.get(), 0);
+    }
+
+    /// The context menu's Open file opens a change of a repository here.
+    #[gpui::test]
+    fn open_file_opens_a_change_here(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir();
+        let (view, cx) =
+            cx.add_window_view(|window, cx| ChangesView::new(root.clone(), window, cx));
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = opened.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &super::ChangesEvent, _| {
+                if let super::ChangesEvent::OpenFile(path) = event {
+                    seen.borrow_mut().push(path.clone());
+                }
+            })
+            .detach();
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.visible = false;
+                view.apply(
+                    Some(Repo {
+                        toplevel: Folder::here(&root),
+                        tree: parse_status_v2("? a.rs\0"),
+                        repository: None,
+                        stashes: 0,
+                    }),
+                    cx,
+                );
+                view.open_file("a.rs", window, cx);
+            });
+        });
+        assert_eq!(*opened.borrow(), [root.join("a.rs")]);
+    }
+
     #[gpui::test]
     fn keyboard_selection_follows_the_visible_rows(cx: &mut gpui_kit::TestAppContext) {
         cx.update(gpui_kit::init);
@@ -2048,7 +2194,7 @@ mod tests {
         let (view, cx) =
             cx.add_window_view(|window, cx| ChangesView::new(root.clone(), window, cx));
         let repo = |raw: &str| Repo {
-            toplevel: root.clone(),
+            toplevel: Folder::here(&root),
             tree: parse_status_v2(raw),
             repository: None,
             stashes: 0,
@@ -2160,7 +2306,7 @@ mod tests {
         let (view, cx) =
             cx.add_window_view(|window, cx| ChangesView::new(root.clone(), window, cx));
         let repo = |raw: &str| Repo {
-            toplevel: root.clone(),
+            toplevel: Folder::here(&root),
             tree: parse_status_v2(raw),
             repository: None,
             stashes: 0,

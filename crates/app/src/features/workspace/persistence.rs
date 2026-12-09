@@ -10,17 +10,30 @@ impl Workspace {
             .unwrap_or_else(|| self.root())
     }
 
-    /// The machine the focused pane's agent runs on, when it follows
-    /// another machine's session.
-    pub(super) fn focused_remote(&self, cx: &App) -> Option<String> {
+    /// Where the focused pane's Git runs when its agent follows another
+    /// machine's session: there (`Ok`, its session's folder), when that
+    /// machine's server runs it, else why not (`Err`, today's
+    /// conversation-only reason); `None` for an agent of this computer.
+    pub(super) fn focused_remote_git(
+        &self,
+        cx: &App,
+    ) -> Option<Result<crate::features::git::Folder, String>> {
         let pane = self.panes.get(&self.focused_pane()?)?;
+        let at = pane.session.as_ref()?.read(cx).remote_session()?;
         Some(
-            pane.session
-                .as_ref()?
-                .read(cx)
-                .remote_machine()?
-                .to_string(),
+            crate::features::remote::session_folder(at, cx)
+                .ok_or_else(|| crate::features::remote::conversation_only(&at.machine_name)),
         )
+    }
+
+    /// The repository the docked Git history reads: the focused remote
+    /// tab's, on its machine, when that machine runs git; else the
+    /// workspace's root here.
+    pub(super) fn history_folder(&self, cx: &App) -> crate::features::git::Folder {
+        match self.focused_remote_git(cx) {
+            Some(Ok(folder)) => folder,
+            _ => crate::features::git::Folder::here(self.root()),
+        }
     }
 
     /// The agent the screens act on: the focused pane's, else the first agent

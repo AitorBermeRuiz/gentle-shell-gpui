@@ -29,6 +29,7 @@
 //! ```
 
 mod bridge;
+mod exec;
 mod host;
 mod hub;
 mod local;

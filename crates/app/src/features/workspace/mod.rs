@@ -562,7 +562,10 @@ pub struct Workspace {
         Subscription,
     )>,
     sidebar_history_active: bool,
-    sidebar_history: Option<(PathBuf, Entity<crate::features::history::HistoryView>)>,
+    sidebar_history: Option<(
+        crate::features::git::Folder,
+        Entity<crate::features::history::HistoryView>,
+    )>,
     sidebar_visible: bool,
     layout_profiles: LayoutProfiles,
     tabs_sidebar_motion: sidebar_motion::SidebarMotion,
@@ -1019,7 +1022,7 @@ impl Workspace {
         if self.sidebar_memory_active {
             self.ensure_sidebar_memory(window, cx);
         } else if self.sidebar_history_active {
-            self.ensure_sidebar_history(self.root(), window, cx);
+            self.ensure_sidebar_history(self.history_folder(cx), window, cx);
         } else if self.sidebar_agents_active {
             self.ensure_sidebar_agents(window, cx);
         }
@@ -1031,14 +1034,32 @@ impl Workspace {
     /// changed): a tab working in another worktree of the root's repository
     /// shows that worktree. Runs on render, which every focus change brings;
     /// git only runs once the folder differs.
+    /// A tab following another machine's session whose server runs git
+    /// shows its Changes and Branches there instead, and its Files say why
+    /// they don't.
     pub(super) fn sync_sidebar_cwd(&mut self, cx: &mut App) {
         let Some(sidebar) = self.sidebar.clone() else {
             return;
         };
-        let unavailable = self
-            .focused_remote(cx)
-            .map(|machine| crate::features::remote::conversation_only(&machine));
-        sidebar.update(cx, |tree, cx| tree.set_unavailable(unavailable, cx));
+        let (unavailable, there) = match self.focused_remote_git(cx) {
+            None => (None, None),
+            Some(Ok(folder)) => {
+                let machine = folder.machine().map_or("", |machine| machine.name());
+                let reason = crate::features::remote::git_only(machine, cx);
+                (Some(reason), Some(folder))
+            }
+            Some(Err(reason)) => (Some(reason), None),
+        };
+        let remote_git = there.is_some();
+        sidebar.update(cx, |tree, cx| {
+            tree.set_unavailable(unavailable, cx);
+            tree.follow_remote(there, cx);
+        });
+        if remote_git {
+            // Back on a tab here, Changes and Branches follow it again.
+            self.sidebar_cwd = None;
+            return;
+        }
         let cwd = self.active_cwd(cx);
         if self.sidebar_cwd.as_ref() == Some(&cwd) {
             return;
@@ -1130,7 +1151,7 @@ impl Workspace {
                 self.place_preview(id, window, cx);
             }
         } else {
-            self.show_sidebar_history(cwd, window, cx);
+            self.show_sidebar_history(crate::features::git::Folder::here(cwd), window, cx);
         }
     }
 

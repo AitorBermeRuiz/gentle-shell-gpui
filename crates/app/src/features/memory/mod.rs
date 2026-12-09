@@ -43,6 +43,10 @@ pub struct MemoryView {
     list_scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
     error: Option<String>,
+    /// Why it shows nothing for the focused tab (docked, while that tab
+    /// follows another machine's session): this computer's Engram isn't
+    /// that machine's.
+    unavailable: Option<String>,
     loading: bool,
     _load: Task<()>,
     _subscription: Subscription,
@@ -89,6 +93,7 @@ impl MemoryView {
             list_scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
             error: None,
+            unavailable: None,
             loading: false,
             _load: Task::ready(()),
             _subscription: subscription,
@@ -103,6 +108,27 @@ impl MemoryView {
         let mut view = Self::new(cwd, MemoryTarget::default(), window, cx);
         view.docked = true;
         view
+    }
+
+    /// Show `reason` instead of the memories, or them again with `None`.
+    pub fn set_unavailable(&mut self, reason: Option<String>, cx: &mut Context<Self>) {
+        if self.unavailable != reason {
+            self.unavailable = reason;
+            cx.notify();
+        }
+    }
+
+    /// Why it shows no memories, while it doesn't.
+    #[cfg(all(test, unix))]
+    pub fn unavailable(&self) -> Option<&str> {
+        self.unavailable.as_deref()
+    }
+
+    /// Drop the load it started, before it asks Engram.
+    #[cfg(all(test, unix))]
+    pub(crate) fn without_engram(&mut self) {
+        self._load = Task::ready(());
+        self.loading = false;
     }
 
     /// A language chosen later: the search keeps the prompt it was made with
