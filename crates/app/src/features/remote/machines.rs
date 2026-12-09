@@ -1465,7 +1465,7 @@ fn offers(runner: &Runner, can: impl Fn(&Machine) -> bool, cx: &App) -> Option<b
 
 /// The machine whose key is `fingerprint` runs what its tabs ask over
 /// `connection` from now on (tests: a played machine).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn run_over(fingerprint: &str, connection: Connection, cx: &mut App) {
     if let Some(machine) = machine(fingerprint, cx) {
         machine.runner.answer_over(connection);

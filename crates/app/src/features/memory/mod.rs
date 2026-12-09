@@ -217,7 +217,7 @@ impl MemoryView {
     }
 
     /// The error it shows, while it does.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
