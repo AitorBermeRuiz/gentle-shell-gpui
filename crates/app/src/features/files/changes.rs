@@ -2454,7 +2454,7 @@ mod tests {
         let (view, cx) =
             cx.add_window_view(|window, cx| ChangesView::new(root.clone(), window, cx));
         let repo = |raw: &str| Repo {
-            toplevel: root.clone(),
+            toplevel: Folder::here(&root),
             tree: parse_status_v2(raw),
             repository: None,
             stashes: 0,
