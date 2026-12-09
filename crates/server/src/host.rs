@@ -1673,10 +1673,23 @@ impl Server {
                     let _state = self.state.lock().unwrap();
                     crate::bots::remove(&self.paths.bots(), &bot_id)?;
                 }
-                // Best effort: an orphan left by a failure here is never read.
-                // Sessions and their conversations are not the bot's to remove.
-                for file in self.paths.bot_files(&bot_id).unwrap_or_default() {
-                    let _ = std::fs::remove_file(file);
+                // Best effort: an orphan left by a failure here is never read,
+                // but it is logged. Sessions and their conversations are not
+                // the bot's to remove.
+                match self.paths.bot_files(&bot_id) {
+                    Ok(files) => {
+                        for file in files {
+                            if let Err(error) = std::fs::remove_file(&file) {
+                                eprintln!(
+                                    "could not remove {} of deleted private bot {bot_id}: {error}",
+                                    file.display()
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => eprintln!(
+                        "could not list the state folder to clean up deleted private bot {bot_id}: {error:#}"
+                    ),
                 }
                 Ok(Some(wire::bot_deleted(&id, &bot_id)))
             }

@@ -1290,7 +1290,10 @@ impl Workspace {
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
-                    let _ = remote::request_bot_delete(&target.0, &target.1, cx);
+                    if let Err(why) = remote::request_bot_delete(&target.0, &target.1, cx) {
+                        // Not sent, not eligible or already pending: the same dialog as a refusal.
+                        remote::refuse_bot_delete(&target.0, why, cx);
+                    }
                     true
                 })
         });
@@ -2288,6 +2291,105 @@ mod tests {
         redraw_until(&mut cx, asking);
         assert!(drawn(&mut cx, &format!("bot-{STUDIO}-{BOT}")));
         assert_eq!(deletions(drain(&mut cx, &relay)), 0, "nothing is retried");
+    }
+
+    /// Confirm the deletion of `bot` from its sheet.
+    fn confirm_deletion(cx: &mut VisualTestContext, target: &str, bot: &str) {
+        open_sheet(cx, target, bot);
+        redraw_until(cx, |cx| drawn(cx, "bot-sheet-delete"));
+        click(cx, "bot-sheet-delete");
+        redraw_until(cx, asking);
+        cx.simulate_keystrokes("enter");
+        redraw_until(cx, |cx| !asking(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_lost_reply_then_a_reconnect_allows_a_new_delete(cx: &mut TestAppContext) {
+        let (_, mut cx) = window(cx, std::env::temp_dir(), 1280., 1.);
+        let hello = json!({"botDefinitions": true, "botDelete": true});
+        let relay = attach(&mut cx, &studio(), &hello);
+        listed(&mut cx, &relay, STUDIO, &[bot(BOT, "Notes", "/srv")]);
+        confirm_deletion(&mut cx, STUDIO, BOT);
+        next_of(&mut cx, &relay, "bot_delete");
+        // The answer never comes: the machine is attached again, to a new
+        // connection (the old end stays open, so only the reattach resets it).
+        let _old = relay;
+        let (desktop, relay) = ipc();
+        cx.update(|_, cx| remote::reconnect(&studio().fingerprint, Some(desktop), &hello, cx));
+        listed(&mut cx, &relay, STUDIO, &[bot(BOT, "Notes", "/srv")]);
+        confirm_deletion(&mut cx, STUDIO, BOT);
+        let request = next_of(&mut cx, &relay, "bot_delete");
+        assert_eq!(request["botId"], BOT);
+        assert!(!asking(&mut cx), "nothing is refused");
+    }
+
+    #[gpui_kit::test]
+    fn an_answer_that_is_not_a_deletion_ends_it_and_says_so(cx: &mut TestAppContext) {
+        let (_, mut cx) = window(cx, std::env::temp_dir(), 1280., 1.);
+        let relay = attach(
+            &mut cx,
+            &studio(),
+            &json!({"botDefinitions": true, "botDelete": true}),
+        );
+        listed(&mut cx, &relay, STUDIO, &[bot(BOT, "Notes", "/srv")]);
+        for answer in [
+            |request: &Value| json!({"type": "error", "id": request["id"]}),
+            |request: &Value| wire::bot_deleted(id(request), OTHER),
+        ] {
+            confirm_deletion(&mut cx, STUDIO, BOT);
+            let request = next_of(&mut cx, &relay, "bot_delete");
+            relay.send(&answer(&request)).unwrap();
+            redraw_until(&mut cx, asking);
+            assert!(drawn(&mut cx, &format!("bot-{STUDIO}-{BOT}")));
+            cx.simulate_keystrokes("escape");
+            redraw_until(&mut cx, |cx| !asking(cx));
+        }
+        // Each one ended its deletion: a new one goes out.
+        confirm_deletion(&mut cx, STUDIO, BOT);
+        assert_eq!(deletions(drain(&mut cx, &relay)), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_second_delete_while_one_waits_says_so(cx: &mut TestAppContext) {
+        let (_, mut cx) = window(cx, std::env::temp_dir(), 1280., 1.);
+        let relay = attach(
+            &mut cx,
+            &studio(),
+            &json!({"botDefinitions": true, "botDelete": true}),
+        );
+        listed(&mut cx, &relay, STUDIO, &[bot(BOT, "Notes", "/srv")]);
+        confirm_deletion(&mut cx, STUDIO, BOT);
+        next_of(&mut cx, &relay, "bot_delete");
+        click(&mut cx, "bot-sheet-delete");
+        redraw_until(&mut cx, asking);
+        cx.simulate_keystrokes("enter");
+        redraw_until(&mut cx, asking);
+        assert_eq!(deletions(drain(&mut cx, &relay)), 0, "only one is sent");
+    }
+
+    #[gpui_kit::test]
+    fn a_delete_the_machine_can_no_longer_take_shows_the_dialog(cx: &mut TestAppContext) {
+        let (_, mut cx) = window(cx, std::env::temp_dir(), 1280., 1.);
+        let relay = attach(
+            &mut cx,
+            &studio(),
+            &json!({"botDefinitions": true, "botDelete": true}),
+        );
+        listed(&mut cx, &relay, STUDIO, &[bot(BOT, "Notes", "/srv")]);
+        open_sheet(&mut cx, STUDIO, BOT);
+        click(&mut cx, "bot-sheet-delete");
+        redraw_until(&mut cx, asking);
+        // The connection goes away while the question is open.
+        relay.finish();
+        redraw_until(&mut cx, |cx| {
+            cx.update(|_, cx| {
+                crate::features::bots::machine(STUDIO, cx).is_some_and(|m| !m.delete_online())
+            })
+        });
+        cx.simulate_keystrokes("enter");
+        // The confirmation closes and the refusal takes its place.
+        redraw_until(&mut cx, asking);
+        assert_eq!(deletions(drain(&mut cx, &relay)), 0);
     }
 
     #[gpui_kit::test]

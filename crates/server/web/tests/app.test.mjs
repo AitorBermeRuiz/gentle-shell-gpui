@@ -926,6 +926,24 @@ test('the bot’s settings delete the bot only after a confirmation, leave for t
   assert.match(view.root.textContent, /Deleting is not available on this connection/);
 });
 
+test('a reload failing after a confirmed delete still shows the bot as deleted and offers no second delete', async (t) => {
+  fakeDom();
+  t.after(() => { delete globalThis.document; delete globalThis.Node; });
+  t.mock.method(globalThis, 'fetch', async () => answer({ machine: two, botId: thisBot, deleted: true }));
+  let left = 0;
+  const control = app.botDeleteControl((name) => botCatalog[`phone.bots.${name}`],
+    () => ({ machine: two, botId: thisBot }), async () => { left += 1; throw new Error('reload failed'); });
+  control.sync();
+  await buttonNamed(control.el, 'Delete bot…').click();
+  await buttonNamed(control.el, 'Delete').click();
+  await settle();
+  assert.equal(left, 1, 'it goes back to the Bots tab');
+  assert.match(control.el.textContent, /Deleted\./);
+  assert.doesNotMatch(control.el.textContent, /Couldn’t confirm/);
+  assert.equal(buttonNamed(control.el, 'Delete bot…'), undefined, 'no Delete button comes back');
+  assert.equal(buttonNamed(control.el, 'Delete'), undefined);
+});
+
 const PNG = 'iVBORw0KGgo=';
 const pic = (mimeType = 'image/png', data = PNG) => ({ type: 'image', mimeType, data });
 

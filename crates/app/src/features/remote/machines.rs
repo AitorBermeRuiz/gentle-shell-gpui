@@ -807,7 +807,7 @@ pub(crate) fn request_bot_delete(
         })
         .ok_or("bots.delete.failed")?;
     if machine.bots.deleting.is_some() {
-        return Ok(());
+        return Err("bots.delete.in_progress");
     }
     let id = bot_request_id();
     let request = json!({"type": "bot_delete", "id": id, "botId": bot});
@@ -820,6 +820,16 @@ pub(crate) fn request_bot_delete(
         .map_err(|_| "bots.not_sent")?;
     machine.bots.deleting = Some((id, bot.to_owned()));
     Ok(())
+}
+
+/// Keep `why` (a catalog key) as the reason a deletion did not go out, so the
+/// sidebar shows it as it shows a server's refusal.
+pub(crate) fn refuse_bot_delete(fingerprint: &str, why: &'static str, cx: &mut App) {
+    let why = language::text(cx, why);
+    if let Some(machine) = machine(fingerprint, cx) {
+        machine.bots.delete_refused = Some(why);
+    }
+    cx.refresh_windows();
 }
 
 /// The reason a server refused a deletion, once.
@@ -840,11 +850,9 @@ fn receive_bot_deleted(fingerprint: &str, message: &Value, cx: &mut App) -> bool
     if message["id"].as_str() != Some(request.as_str()) {
         return false;
     }
-    if message["type"] == "error"
-        && let Some(why) = message["message"].as_str()
-    {
-        machine.bots.delete_refused = Some(why.to_owned());
-    } else if message["type"] == "bot_deleted" && message["botId"].as_str() == Some(bot.as_str()) {
+    let deleted =
+        message["type"] == "bot_deleted" && message["botId"].as_str() == Some(bot.as_str());
+    if deleted {
         if let Some(list) = machine.bots.listed.as_mut() {
             list.retain(|b| b.id != bot);
         }
@@ -855,7 +863,15 @@ fn receive_bot_deleted(fingerprint: &str, message: &Value, cx: &mut App) -> bool
         machine.bots.listing = None;
         refresh_bots(fingerprint, cx);
     } else {
-        return false;
+        // An error without a reason, or the answer for another bot, ends this
+        // deletion as unconfirmed: waiting for a better answer would block it for good.
+        let why = match message["message"].as_str() {
+            Some(why) if message["type"] == "error" => why.to_owned(),
+            _ => language::text(cx, "bots.delete.unconfirmed"),
+        };
+        if let Some(machine) = self::machine(fingerprint, cx) {
+            machine.bots.delete_refused = Some(why);
+        }
     }
     if let Some(machine) = self::machine(fingerprint, cx) {
         machine.bots.deleting = None;
@@ -2356,6 +2372,8 @@ fn lost(fingerprint: &str, cx: &mut App) {
     machine.bots.listing = None;
     // Dropping the sender means the outcome is unknown, not that the write failed.
     machine.bots.creating = None;
+    // Its answer, if it was sent, is lost with the connection.
+    machine.bots.deleting = None;
     machine.reset_assignment_connection();
     machine.runner.connect(None);
     machine.terminal_sessions = false;

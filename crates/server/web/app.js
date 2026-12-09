@@ -2404,7 +2404,7 @@ function botDailyPanel(root, target, t, field) {
 // Deleting the selected bot: one button, then a confirmation in place. The
 // server removes the bot's own records and never a session's conversation;
 // it says why when it refuses. `target()` is the selected {machine, botId}.
-function botDeleteControl(t, target, deleted) {
+export function botDeleteControl(t, target, deleted) {
   const root = h('div', { class: 'bot-history' });
   let at = '';
   const show = (...nodes) => root.replaceChildren(...nodes);
@@ -2420,11 +2420,19 @@ function botDeleteControl(t, target, deleted) {
     try {
       const data = await request('api/bot-delete', { machine, botId });
       if (data?.machine !== machine || data.botId !== botId || data.deleted !== true) throw new Error();
-      if (at === key) await deleted();
     } catch (error) {
       if (at !== key) return;
       const why = error.status === 501 ? t('delete_unavailable') : error.refused ? error.message : t('delete_failed');
       idle(h('p', { class: 'err', role: 'alert' }, why));
+      return;
+    }
+    // The server confirmed: it is deleted, whatever the follow-up does.
+    if (at !== key) return;
+    show(h('p', { class: 'hint', role: 'status' }, t('deleted')));
+    try {
+      await deleted();
+    } catch {
+      // A failed reload does not undo the deletion; the Bots tab reads again.
     }
   }
 
