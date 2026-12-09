@@ -109,6 +109,9 @@ pub struct Machine {
     /// Its server said in its `hello` that it runs `exec` for the machine's
     /// owner: its tabs' git runs there ([`session_folder`]).
     exec: bool,
+    /// Its server said in its `hello` that it reads its Engram for the
+    /// machine's owner: its tabs' Memory reads there ([`engram_folder`]).
+    engram: bool,
     /// Runs programs there through its connection, off the UI thread.
     runner: Runner,
     /// When its connection was lost (Unix ms), while it is; `None` while
@@ -377,6 +380,7 @@ impl Machine {
             terminal_refresh: 0,
             os: None,
             exec: false,
+            engram: false,
             runner,
             last_seen: None,
             listed: false,
@@ -608,7 +612,7 @@ async fn serve(
 }
 
 /// `connection` to the machine is up, its server's `hello` saying how it
-/// closes, whether it runs exec, what it runs on and whether it is the
+/// closes, whether it runs exec and reads Engram, what it runs on and whether it is the
 /// host: it is asked for its sessions, the host for the machine list, and
 /// the tabs following them attach again. The execs its runner sends over
 /// it, whose answers whoever reads it gives them ([`serve`]).
@@ -639,6 +643,7 @@ fn attached(
     let close_undo = plain::closes_with_undo(hello);
     machine.os = plain::server_os(hello).map(str::to_string);
     machine.exec = plain::runs_exec(hello);
+    machine.engram = plain::runs_engram(hello);
     machine
         .runner
         .connect(Some((connection.clone(), execs.clone())));
@@ -1281,6 +1286,7 @@ fn unreached(saved: Saved, state: State) -> Machine {
         terminal_refresh: 0,
         os: None,
         exec: false,
+        engram: false,
         runner,
         last_seen: None,
         listed: false,
@@ -1299,13 +1305,31 @@ fn unreached(saved: Saved, state: State) -> Machine {
 /// folder; `None` otherwise (a server from before exec, or a session not
 /// listed with its folder), and the tab's Git stays conversation-only.
 pub fn session_folder(at: &SessionRef, cx: &App) -> Option<crate::features::backend::Folder> {
+    listed_folder(at, |machine| machine.exec, cx)
+}
+
+/// Where Memory reads Engram for a tab following `at`: its session's folder
+/// on that machine, whose server reads its own Engram, when that server
+/// says it does and listed the folder; `None` otherwise (a server from
+/// before `engram`, or a session not listed with its folder), and the
+/// tab's Memory keeps saying why it shows nothing.
+pub fn engram_folder(at: &SessionRef, cx: &App) -> Option<crate::features::backend::Folder> {
+    listed_folder(at, |machine| machine.engram, cx)
+}
+
+/// `at`'s folder on its machine, when the machine `can` and listed it.
+fn listed_folder(
+    at: &SessionRef,
+    can: impl Fn(&Machine) -> bool,
+    cx: &App,
+) -> Option<crate::features::backend::Folder> {
     let machine = cx
         .try_global::<Remote>()?
         .machines
         .list
         .iter()
         .find(|machine| machine.saved.fingerprint == at.machine)?;
-    if !machine.exec {
+    if !can(machine) {
         return None;
     }
     let cwd = machine
@@ -1372,6 +1396,7 @@ pub(crate) fn serve_machine(
     machine.terminal_sessions = terminal_capability(&machine.saved, hello);
     machine.os = plain::server_os(hello).map(str::to_string);
     machine.exec = plain::runs_exec(hello);
+    machine.engram = plain::runs_engram(hello);
     machine.list(sessions);
     cx.global_mut::<Remote>().machines.list.push(machine);
 }

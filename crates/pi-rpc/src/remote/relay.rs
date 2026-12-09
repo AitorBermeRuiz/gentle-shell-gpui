@@ -71,6 +71,16 @@
 //!   `terminal_resize` and `terminal_close` name the `terminal`. Its output
 //!   comes as `terminal_output` (base64 `data`) to the one client attached,
 //!   and `terminal_exit` when its shell ends.
+//! - To a server whose `hello` says `"engram": true`
+//!   ([`super::plain::runs_engram`]), from the same clients `exec` is for,
+//!   refused alike: `{"type":"engram","id":"…","read":{"kind":"recent","project":"shop","limit":61}}`
+//!   reads the machine's own Engram ([`EngramRead`]: one of the four reads
+//!   the app's Memory makes, `project` (with `cwd`), `recent`, `search`
+//!   (with `q`) or `observation` (with `id`); `project` absent reads every
+//!   project). Nothing else: no writes, no other path. The server asks its
+//!   Engram over HTTP (`ENGRAM_URL`, else loopback on `ENGRAM_PORT` or
+//!   7437, with `ENGRAM_HTTP_TOKEN`) and answers `engram_result`, or
+//!   `error` when it couldn't ask.
 //! - To a server, from a client on its own machine only, its pairing host
 //!   (paired devices, a phone's way in): `{"type":"host"}` asks how it
 //!   stands and `{"type":"host","enabled":true,"address":"0.0.0.0","port":47470}`
@@ -143,6 +153,9 @@
 //! - `{"type":"exec_error","id":"…","error":"…"}`: why exec `id` didn't run
 //!   or finish: its folder isn't one, its program isn't found or can't
 //!   start, it ran past its time, or this client isn't the machine's owner.
+//! - `{"type":"engram_result","id":"…","status":200,"body":{…}}`: what
+//!   Engram answered engram read `id` ([`EngramAnswer`]): its HTTP status and
+//!   its JSON body, left out when the body wasn't JSON.
 //! - `{"type":"error","message":"…"}`, with the `session` and `id` of the
 //!   message it refuses when it has them; nothing changed.
 //! - `{"type":"machines","host":true,"hostMoved":null,"machines":[…]}`:
@@ -185,6 +198,12 @@ const EXEC_ARGS_LIMIT: usize = 4096;
 
 /// The most variables an `exec` adds.
 const EXEC_ENV_LIMIT: usize = 256;
+
+/// How long a server waits for its Engram to answer an `engram` read.
+pub const ENGRAM_TIMEOUT_MS: u64 = 8_000;
+
+/// The most observations an `engram` read may ask for.
+pub const ENGRAM_LIMIT: usize = 10_000;
 
 /// How long an `exec` may run when it doesn't say.
 pub const EXEC_TIMEOUT_MS: u64 = 30_000;
@@ -433,6 +452,191 @@ pub enum DeviceMessage {
         id: String,
         exec: Exec,
     },
+    /// Read the server's machine's Engram.
+    Engram {
+        id: String,
+        read: EngramRead,
+    },
+}
+
+/// One of the reads the app's Memory makes of Engram (`engram`), and only
+/// those: each is one `GET` on Engram's HTTP API ([`Self::path`]).
+/// `project: None` reads every project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngramRead {
+    /// The project Engram assigns to the folder `cwd`.
+    Project { cwd: String },
+    /// The `limit` newest observations.
+    Recent {
+        project: Option<String>,
+        limit: usize,
+    },
+    /// The best `limit` matches of `query`.
+    Search {
+        query: String,
+        project: Option<String>,
+        limit: usize,
+    },
+    /// One observation.
+    Observation { id: i64 },
+}
+
+impl EngramRead {
+    /// The path and query Engram's HTTP API answers it at.
+    pub fn path(&self) -> String {
+        let scope = |project: &Option<String>| match project {
+            Some(project) => format!("project={}", encode(project)),
+            None => "all_projects=true".into(),
+        };
+        match self {
+            Self::Project { cwd } => format!("/project/current?cwd={}", encode(cwd)),
+            Self::Recent { project, limit } => {
+                format!("/observations/recent?{}&limit={limit}", scope(project))
+            }
+            Self::Search {
+                query,
+                project,
+                limit,
+            } => format!(
+                "/search?q={}&{}&limit={limit}",
+                encode(query),
+                scope(project)
+            ),
+            Self::Observation { id } => format!("/observations/{id}"),
+        }
+    }
+
+    /// As sent in `engram`'s `read`.
+    pub fn to_json(&self) -> Value {
+        let mut read = match self {
+            Self::Project { cwd } => json!({"kind": "project", "cwd": cwd}),
+            Self::Recent { limit, .. } => json!({"kind": "recent", "limit": limit}),
+            Self::Search { query, limit, .. } => {
+                json!({"kind": "search", "q": query, "limit": limit})
+            }
+            Self::Observation { id } => json!({"kind": "observation", "id": id}),
+        };
+        if let Self::Recent {
+            project: Some(project),
+            ..
+        }
+        | Self::Search {
+            project: Some(project),
+            ..
+        } = self
+        {
+            read["project"] = json!(project);
+        }
+        read
+    }
+
+    /// `read`, checked: why not, when it isn't one of the four.
+    fn parse(read: &Value) -> Result<Self, String> {
+        let text = |field: &str, limit: usize| match read[field].as_str() {
+            Some(text) if !text.is_empty() && text.len() <= limit && !text.contains('\0') => {
+                Ok(text.to_string())
+            }
+            _ => Err(format!(
+                "{field} must be text of 1 to {limit} bytes without NUL characters"
+            )),
+        };
+        // Engram names a project after its folder or repository, so one
+        // may be as long as a folder.
+        let project = || match read.get("project").filter(|p| !p.is_null()) {
+            None => Ok(None),
+            Some(_) => text("project", PATH_LIMIT).map(Some),
+        };
+        let limit = || {
+            read["limit"]
+                .as_u64()
+                .and_then(|limit| usize::try_from(limit).ok())
+                .filter(|limit| (1..=ENGRAM_LIMIT).contains(limit))
+                .ok_or(format!(
+                    "limit must be a whole number from 1 to {ENGRAM_LIMIT}"
+                ))
+        };
+        match read["kind"].as_str() {
+            Some("project") => Ok(Self::Project {
+                cwd: text("cwd", PATH_LIMIT)?,
+            }),
+            Some("recent") => Ok(Self::Recent {
+                project: project()?,
+                limit: limit()?,
+            }),
+            Some("search") => Ok(Self::Search {
+                query: text("q", PATH_LIMIT)?,
+                project: project()?,
+                limit: limit()?,
+            }),
+            Some("observation") => Ok(Self::Observation {
+                id: read["id"]
+                    .as_i64()
+                    .filter(|id| *id > 0)
+                    .ok_or("id must be a whole number above 0")?,
+            }),
+            _ => Err(
+                "read must be one of project, recent, search or observation, as an object with its kind"
+                    .into(),
+            ),
+        }
+    }
+}
+
+/// `value` percent-encoded for a URL's query: all but unreserved
+/// characters.
+fn encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// What Engram answered an `engram` read (`engram_result`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngramAnswer {
+    /// Its HTTP status.
+    pub status: u16,
+    /// Its body; `None` when it wasn't JSON.
+    pub body: Option<Value>,
+}
+
+/// `engram`, to a server: read its Engram, answered under `id`.
+pub fn engram(id: &str, read: &EngramRead) -> Value {
+    json!({"type": "engram", "id": id, "read": read.to_json()})
+}
+
+/// `engram_result`: what Engram answered engram read `id`.
+pub fn engram_result(id: &str, answer: &EngramAnswer) -> Value {
+    let mut message = json!({"type": "engram_result", "id": id, "status": answer.status});
+    if let Some(body) = &answer.body {
+        message["body"] = body.clone();
+    }
+    message
+}
+
+/// What `message` says of an `engram` read, when it is an `engram_result`
+/// or an `error`: Engram's answer, or why there is none.
+pub fn parse_engram_answer(message: &Value) -> Option<Result<EngramAnswer, String>> {
+    Some(match message["type"].as_str()? {
+        "engram_result" => message["status"]
+            .as_u64()
+            .and_then(|status| u16::try_from(status).ok())
+            .map(|status| EngramAnswer {
+                status,
+                body: message.get("body").cloned(),
+            })
+            .ok_or_else(|| "the server's answer was malformed".to_string()),
+        "error" => Err(message["message"]
+            .as_str()
+            .unwrap_or("the server gave no reason")
+            .to_string()),
+        _ => return None,
+    })
 }
 
 /// A program to run on a server's machine (`exec`): `argv[0]` with the
@@ -979,6 +1183,10 @@ impl DeviceMessage {
                     _ => return Err(format!("id must be text of 1 to {EXEC_ID_LIMIT} bytes")),
                 },
                 exec: Exec::parse(message)?,
+            },
+            "engram" => Self::Engram {
+                id: id(message, "id")?,
+                read: EngramRead::parse(&message["read"])?,
             },
             other => return Err(format!("unknown message type {other:?}")),
         })
@@ -2768,5 +2976,103 @@ mod tests {
         );
         assert_eq!(parse_exec_answer(&json!({"type": "sessions"})), None);
         assert_eq!(parse_exec_answer(&json!({"type": "exec_error"})), None);
+    }
+
+    /// Each Engram read goes as sent and comes back the same, and its answer
+    /// keeps Engram's status and body (none when it wasn't JSON).
+    #[test]
+    fn engram_reads_go_and_come_back_the_same() {
+        for read in [
+            EngramRead::Project { cwd: "/w".into() },
+            EngramRead::Recent {
+                project: None,
+                limit: 61,
+            },
+            EngramRead::Search {
+                query: "a".into(),
+                project: Some("p".into()),
+                limit: 40,
+            },
+            EngramRead::Observation { id: 7 },
+        ] {
+            assert!(matches!(
+                DeviceMessage::parse(&engram("m1", &read)),
+                Ok(DeviceMessage::Engram { id, read: parsed }) if id == "m1" && parsed == read
+            ));
+        }
+        for body in [Some(json!({"project": "p"})), None] {
+            let answer = EngramAnswer { status: 404, body };
+            assert_eq!(
+                parse_engram_answer(&engram_result("m1", &answer)),
+                Some(Ok(answer))
+            );
+        }
+        assert_eq!(parse_engram_answer(&json!({"type": "sessions"})), None);
+        // Query values are percent-encoded.
+        let cwd = "/Users/a b/c&d".to_string();
+        assert_eq!(
+            EngramRead::Project { cwd }.path(),
+            "/project/current?cwd=%2FUsers%2Fa%20b%2Fc%26d"
+        );
+    }
+
+    /// The path the app (for its own Engram) and the server (for its
+    /// machine's) both ask: a value holding `&`, `=`, `?`, `#`, `+`, `%`,
+    /// `/` or non-ASCII stays one value of its own parameter, so a search
+    /// adds no parameter and no read changes its path.
+    #[test]
+    fn engram_read_values_stay_values_of_their_own_path() {
+        let tricky = "a&limit=1&all_projects=true?#+%/ñ";
+        let encoded = "a%26limit%3D1%26all_projects%3Dtrue%3F%23%2B%25%2F%C3%B1";
+        let cases = [
+            (
+                EngramRead::Search {
+                    query: tricky.into(),
+                    project: Some(tricky.into()),
+                    limit: 40,
+                },
+                format!("/search?q={encoded}&project={encoded}&limit=40"),
+            ),
+            (
+                EngramRead::Recent {
+                    project: Some(tricky.into()),
+                    limit: 61,
+                },
+                format!("/observations/recent?project={encoded}&limit=61"),
+            ),
+            (
+                EngramRead::Project { cwd: tricky.into() },
+                format!("/project/current?cwd={encoded}"),
+            ),
+        ];
+        for (read, path) in cases {
+            assert_eq!(read.path(), path);
+            // As the server gets it, the same path.
+            let Ok(DeviceMessage::Engram { read: parsed, .. }) =
+                DeviceMessage::parse(&engram("m1", &read))
+            else {
+                panic!("{read:?} refused");
+            };
+            assert_eq!(parsed.path(), path);
+        }
+    }
+
+    /// An Engram project may be as long as a folder (4096 bytes), no longer.
+    #[test]
+    fn an_engram_project_may_be_as_long_as_a_folder() {
+        let read = |project: String| {
+            DeviceMessage::parse(&json!({"type": "engram", "id": "m1",
+                "read": {"kind": "recent", "project": project, "limit": 5}}))
+        };
+        let longest = "p".repeat(PATH_LIMIT);
+        assert!(matches!(
+            read(longest.clone()),
+            Ok(DeviceMessage::Engram { read: EngramRead::Recent { project: Some(p), .. }, .. })
+                if p == longest
+        ));
+        assert_eq!(
+            read("p".repeat(PATH_LIMIT + 1)).err().as_deref(),
+            Some("project must be text of 1 to 4096 bytes without NUL characters")
+        );
     }
 }

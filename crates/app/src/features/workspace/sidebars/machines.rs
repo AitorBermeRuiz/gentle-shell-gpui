@@ -2840,11 +2840,206 @@ mod tests {
                 && !refused.contains("runs there"),
             "{refused}"
         );
+        // One that reads its Engram too: its Files say Memory reads there.
+        let (reason, _, _, name) = open(
+            "both",
+            serde_json::json!({"type": "hello", "version": 1, "exec": true, "engram": true}),
+        );
+        let reason = reason.unwrap();
+        assert!(
+            reason.contains(&name) && reason.contains("its Memory reads there"),
+            "{reason}"
+        );
         let (reason, git, refused, name) =
             open("old", serde_json::json!({"type": "hello", "version": 1}));
         assert_eq!(git, None);
         assert_eq!(reason, Some(remote::conversation_only(&name)));
         assert_eq!(refused, reason);
+    }
+
+    /// A tab following a session of a machine whose server reads its Engram
+    /// shows that machine's memory, docked and on the Memory screen, for the
+    /// session's folder there; what goes wrong there shows in the panel,
+    /// naming the machine.
+    #[gpui_kit::test]
+    fn a_remote_tabs_memory_reads_its_machines_engram(cx: &mut TestAppContext) {
+        use super::super::super::Overlay;
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-remote-engram-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let root = scratch.0.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let (workspace, mut cx) =
+            drawn_workspace(cx, Space::new("app".into(), root.clone()), 1280., 1.);
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        let saved = SavedMachine::over_ssh(&SshAddress::parse("me@far").unwrap());
+        let name = saved.name.clone();
+        let at = SessionRef {
+            machine: saved.fingerprint.clone(),
+            machine_name: saved.name.clone(),
+            session: "far".into(),
+            title: "far".into(),
+        };
+        let (connection, _) = recorded();
+        let sessions = vec![listed("far", std::path::Path::new("/home/me/app"))];
+        let hello =
+            serde_json::json!({"type": "hello", "version": 1, "exec": true, "engram": true});
+        cx.update(|window, cx| {
+            remote::load(Some(store), Some(dir), false, cx);
+            remote::serve_machine(saved, connection, &hello, sessions, cx);
+            workspace.update(cx, |ws, cx| {
+                ws.ensure_sidebar_memory(window, cx);
+                let memory = ws.sidebar_memory.as_ref().unwrap().0.clone();
+                memory.update(cx, |memory, _| memory.without_engram());
+                ws.on_open_remote_session(&remote::OpenSession(at), window, cx);
+            });
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        let docked = cx.update(|_, cx| {
+            let ws = workspace.read(cx);
+            let memory = ws.sidebar_memory.as_ref().unwrap().0.read(cx);
+            (
+                memory.unavailable().map(str::to_string),
+                memory.folder().clone(),
+                memory.error().map(str::to_string),
+            )
+        });
+        assert_eq!(docked.0, None);
+        assert!(docked.1.is_remote(), "{:?}", docked.1);
+        assert_eq!(docked.1.path(), std::path::Path::new("/home/me/app"));
+        assert_eq!(docked.2, Some(format!("{name} isn't connected")));
+
+        // The Memory screen reads there too, instead of refusing.
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                assert!(
+                    ws.remote_refusal(None, cx).is_some(),
+                    "other screens still refuse"
+                );
+                ws.open_memory(None, Default::default(), window, cx)
+            })
+        });
+        cx.run_until_parked();
+        let screen = cx.update(|_, cx| match &workspace.read(cx).overlay {
+            Some((Overlay::Memory(view), _)) => view.read(cx).folder().clone(),
+            _ => panic!("no Memory screen"),
+        });
+        assert_eq!(screen, docked.1);
+    }
+
+    /// The docked Memory follows the focused tab: a machine that reads its
+    /// Engram, then one whose server doesn't (its reason instead, never the
+    /// first machine's memories), then a tab here (this computer's Engram
+    /// again, for the root).
+    #[gpui_kit::test]
+    fn the_docked_memory_follows_the_focused_tabs_machine(cx: &mut TestAppContext) {
+        use crate::features::git::Folder;
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-docked-memory-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let root = scratch.0.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut space = Space::new("app".into(), root.clone());
+        space.tabs.push(Tab {
+            id: 1,
+            pinned: false,
+            state: TabState::Unbuilt(SavedTab {
+                layout: PaneTree::Leaf(SavedPane {
+                    kind: PaneKind::Agent,
+                    cwd: root.clone(),
+                    path: None,
+                    session: None,
+                    title: Some("here".into()),
+                    served: None,
+                }),
+                pinned: false,
+                focused: 0,
+                stamps: Default::default(),
+            }),
+        });
+        cx.update(|cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ))
+        });
+        let (workspace, mut cx) = drawn_workspace(cx, space, 1280., 1.);
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        let machine = |host: &str| {
+            let saved = SavedMachine::over_ssh(&SshAddress::parse(host).unwrap());
+            let at = SessionRef {
+                machine: saved.fingerprint.clone(),
+                machine_name: saved.name.clone(),
+                session: "s".into(),
+                title: "s".into(),
+            };
+            (saved, at)
+        };
+        let ((far, far_at), (old, old_at)) = (machine("me@far"), machine("me@old"));
+        let old_name = old.name.clone();
+        cx.update(|window, cx| {
+            remote::load(Some(store), Some(dir), false, cx);
+            for (saved, hello) in [
+                (
+                    far,
+                    serde_json::json!({"type": "hello", "version": 1, "exec": true,
+                        "engram": true}),
+                ),
+                (
+                    old,
+                    serde_json::json!({"type": "hello", "version": 1, "exec": true}),
+                ),
+            ] {
+                let sessions = vec![listed("s", std::path::Path::new("/home/me/app"))];
+                remote::serve_machine(saved, recorded().0, &hello, sessions, cx);
+            }
+            workspace.update(cx, |ws, cx| {
+                ws.activate(0, window, cx);
+                ws.ensure_sidebar_memory(window, cx);
+                let memory = ws.sidebar_memory.as_ref().unwrap().0.clone();
+                memory.update(cx, |memory, _| memory.without_engram());
+            });
+        });
+        let docked = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let ws = workspace.read(cx);
+                let memory = ws.sidebar_memory.as_ref().unwrap().0.read(cx);
+                (
+                    memory.folder().clone(),
+                    memory.unavailable().map(str::to_string),
+                )
+            })
+        };
+        let open = |at: SessionRef, cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| {
+                workspace.update(cx, |ws, cx| {
+                    ws.on_open_remote_session(&remote::OpenSession(at), window, cx)
+                })
+            })
+        };
+        assert_eq!(docked(&mut cx), (Folder::here(&root), None));
+
+        open(far_at, &mut cx);
+        let (folder, reason) = docked(&mut cx);
+        assert!(folder.is_remote(), "{folder:?}");
+        assert_eq!(folder.path(), std::path::Path::new("/home/me/app"));
+        assert_eq!(reason, None);
+
+        open(old_at, &mut cx);
+        let (_, reason) = docked(&mut cx);
+        let reason = reason.expect("the reason, not the other machine's memories");
+        assert!(reason.contains(&old_name), "{reason}");
+
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.activate(0, window, cx)));
+        assert_eq!(docked(&mut cx), (Folder::here(&root), None));
     }
 
     /// What the sidebar's Git and the docked screens read: whether Files say

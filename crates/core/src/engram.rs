@@ -1,5 +1,7 @@
-//! Engram's HTTP protocol, pure side: the observation model, decoding API
-//! answers and percent-encoding query values. The app does the requests.
+//! Engram's HTTP protocol, pure side: the observation model and decoding API
+//! answers. The app does the requests (their paths are
+//! `pi_rpc::remote::relay::EngramRead`'s, the same here and on another
+//! machine).
 //! Also what gentle-engram's session status points at ([`status_target`]).
 
 use serde::Deserialize;
@@ -24,18 +26,6 @@ pub struct Observation {
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
-}
-
-pub fn encode(value: &str) -> String {
-    value
-        .bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                (b as char).to_string()
-            }
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
 }
 
 pub fn parse_observations(value: serde_json::Value) -> Vec<Observation> {
@@ -264,8 +254,8 @@ pub fn state_text(state: &str) -> Option<(&'static str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ContentSection, MemoryTarget, SectionKind, encode, parse_observations, parse_sections,
-        recent_page, state_text, status_target,
+        ContentSection, MemoryTarget, SectionKind, parse_observations, parse_sections, recent_page,
+        state_text, status_target,
     };
 
     #[test]
@@ -355,11 +345,6 @@ mod tests {
         // Exactly a page, or less, is the end.
         assert_eq!(ids(recent_page(rows(2), 2)), (vec![1, 2], false));
         assert_eq!(ids(recent_page(rows(1), 2)), (vec![1], false));
-    }
-
-    #[test]
-    fn query_values_are_percent_encoded() {
-        assert_eq!(encode("/Users/a b/c&d"), "%2FUsers%2Fa%20b%2Fc%26d");
     }
 
     #[test]

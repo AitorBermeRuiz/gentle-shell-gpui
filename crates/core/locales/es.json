@@ -3583,6 +3583,7 @@
   "files.tree.tab.branches": "Ramas",
   "files.tree.tab.history": "Historial",
   "remote.git_only": "El agente de esta pestaña se ejecuta en {}. Su Git (cambios, ramas, historial) se ejecuta allí; Archivos, Memoria y Navegador muestran esta computadora, así que no están disponibles para ella.",
+  "remote.git_and_memory": "El agente de esta pestaña se ejecuta en {}. Su Git (cambios, ramas, historial) se ejecuta allí y su Memoria se lee allí; Archivos y Navegador muestran esta computadora, así que no están disponibles para ella.",
   "remote.opens_later": "Esto se abre en esta computadora, que aún no puede abrir los archivos de {}; abrirlos aquí llegará en una versión posterior.",
   "remote.terminal_unoffered": "El servidor de {} no ofrece terminales, así que esta pestaña no puede abrir una allí.",
   "remote.terminal_offline": "No hay conexión con {}, así que esta pestaña no puede abrir una terminal allí hasta que la haya.",

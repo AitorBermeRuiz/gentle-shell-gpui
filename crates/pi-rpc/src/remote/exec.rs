@@ -1,13 +1,15 @@
-//! The client end of `exec` ([`super::relay::Exec`]): run a program on the
-//! machine at the other end of a [`Connection`] to its `gentle-shell-server`
-//! and wait for how it ended.
+//! The client end of `exec` ([`super::relay::Exec`]) and `engram`
+//! ([`super::relay::EngramRead`]): run a program on the machine at the
+//! other end of a [`Connection`] to its `gentle-shell-server` and wait for
+//! how it ended, or read its Engram and wait for what it answered.
 //!
 //! Whoever reads the connection hands every message to [`Execs::deliver`]
-//! first, which takes the answers to execs, and calls [`Execs::lost`] once
-//! the connection ends; a caller waits in [`Execs::run`] on a thread of its
-//! own (it blocks) for its own answer.
-//! Ask only a server whose `hello` says it runs exec
-//! ([`super::plain::runs_exec`]); an older one answers "unknown message
+//! first, which takes the answers to both, and calls [`Execs::lost`] once
+//! the connection ends; a caller waits in [`Execs::run`] or
+//! [`Execs::read_engram`] on a thread of its own (it blocks) for its own
+//! answer. Ask only a server whose `hello` says it runs exec
+//! ([`super::plain::runs_exec`]) or reads Engram
+//! ([`super::plain::runs_engram`]); an older one answers "unknown message
 //! type".
 
 use std::collections::HashMap;
@@ -18,7 +20,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::Connection;
-use super::relay::{self as wire, Exec, ExecOutput};
+use super::relay::{self as wire, EngramAnswer, EngramRead, Exec, ExecOutput};
 
 /// How long past an exec's own time its answer may take to arrive: its
 /// output on the way, up to two [`wire::EXEC_OUTPUT_LIMIT`] streams.
@@ -27,7 +29,7 @@ const ANSWER_MARGIN: Duration = Duration::from_secs(30);
 /// Why a run ended without an answer once its connection was lost.
 pub const LOST: &str = "the connection to the machine was lost";
 
-/// The execs one machine connection has in flight, by id.
+/// The execs and Engram reads one machine connection has in flight, by id.
 #[derive(Default)]
 pub struct Execs {
     next: AtomicU64,
@@ -36,7 +38,8 @@ pub struct Execs {
 
 #[derive(Default)]
 struct Pending {
-    waiting: HashMap<String, mpsc::SyncSender<Result<ExecOutput, String>>>,
+    /// Each gets the message that answers it.
+    waiting: HashMap<String, mpsc::SyncSender<Result<Value, String>>>,
     /// The connection ended ([`Execs::lost`]).
     lost: bool,
 }
@@ -58,7 +61,38 @@ impl Execs {
         exec: &Exec,
         wait: Duration,
     ) -> Result<ExecOutput, String> {
-        let id = format!("exec-{}", self.next.fetch_add(1, Ordering::Relaxed) + 1);
+        let answer = self.ask(connection, "exec", |id| wire::exec(id, exec), wait)?;
+        wire::parse_exec_answer(&answer).map_or_else(
+            || Err("the server's answer was malformed".into()),
+            |(_, o)| o,
+        )
+    }
+
+    /// Read `read` from the Engram of the machine `connection` reaches and
+    /// wait, blocking, for what it answered: up to the server's own wait
+    /// for Engram and [`ANSWER_MARGIN`]. An `Err` says why there is no
+    /// answer, as [`Self::run`]'s do.
+    pub fn read_engram(
+        &self,
+        connection: &Connection,
+        read: &EngramRead,
+    ) -> Result<EngramAnswer, String> {
+        let wait = Duration::from_millis(wire::ENGRAM_TIMEOUT_MS) + ANSWER_MARGIN;
+        let answer = self.ask(connection, "engram", |id| wire::engram(id, read), wait)?;
+        wire::parse_engram_answer(&answer)
+            .unwrap_or_else(|| Err("the server's answer was malformed".into()))
+    }
+
+    /// Send what `message` makes of a new id starting with `kind`, and
+    /// wait at most `wait` for the message that answers it.
+    fn ask(
+        &self,
+        connection: &Connection,
+        kind: &str,
+        message: impl FnOnce(&str) -> Value,
+        wait: Duration,
+    ) -> Result<Value, String> {
+        let id = format!("{kind}-{}", self.next.fetch_add(1, Ordering::Relaxed) + 1);
         let (answer, answered) = mpsc::sync_channel(1);
         {
             let mut pending = self.pending.lock().unwrap();
@@ -67,7 +101,7 @@ impl Execs {
             }
             pending.waiting.insert(id.clone(), answer);
         }
-        if let Err(error) = connection.send(&wire::exec(&id, exec)) {
+        if let Err(error) = connection.send(&message(&id)) {
             self.pending.lock().unwrap().waiting.remove(&id);
             return Err(format!("could not send the command: {error:#}"));
         }
@@ -81,18 +115,21 @@ impl Execs {
         })
     }
 
-    /// Give `message` to the run waiting for it, when it answers an exec.
-    /// Whether it was one: `exec_result` and `exec_error` always are (one
-    /// nobody waits for any more is dropped), an `error` only when it names
-    /// an exec in flight.
+    /// Give `message` to the run or read waiting for it, when it answers
+    /// one. Whether it was one: `exec_result`, `exec_error` and
+    /// `engram_result` always are (one nobody waits for any more is
+    /// dropped), an `error` only when it names one in flight.
     pub fn deliver(&self, message: &Value) -> bool {
-        let Some((id, outcome)) = wire::parse_exec_answer(message) else {
+        let kind = message["type"].as_str();
+        let (Some(id), Some("exec_result" | "exec_error" | "engram_result" | "error")) =
+            (message["id"].as_str(), kind)
+        else {
             return false;
         };
-        let waiting = self.pending.lock().unwrap().waiting.remove(&id);
-        let ours = waiting.is_some() || message["type"] != "error";
+        let waiting = self.pending.lock().unwrap().waiting.remove(id);
+        let ours = waiting.is_some() || kind != Some("error");
         if let Some(waiting) = waiting {
-            let _ = waiting.try_send(outcome);
+            let _ = waiting.try_send(Ok(message.clone()));
         }
         ours
     }
@@ -208,6 +245,89 @@ mod tests {
             reader.join().unwrap(),
             [json!({"type": "sessions", "sessions": []})]
         );
+    }
+
+    #[test]
+    fn an_engram_read_waits_for_its_own_answer() {
+        let (client, server) = pair();
+        let execs = Arc::new(Execs::default());
+        let reader = read(&client, &execs);
+        let host = std::thread::spawn(move || {
+            let incoming = server.incoming();
+            let first = incoming.recv_blocking().unwrap();
+            let id = first["id"].as_str().unwrap().to_string();
+            assert_eq!(
+                first,
+                json!({"type": "engram", "id": id,
+                    "read": {"kind": "recent", "project": "shop", "limit": 61}})
+            );
+            server
+                .send(&json!({"type": "engram_result", "id": "someone-else", "status": 200}))
+                .unwrap();
+            server
+                .send(&json!({"type": "engram_result", "id": id, "status": 200, "body": [1]}))
+                .unwrap();
+            let second = incoming.recv_blocking().unwrap();
+            server
+                .send(&error(&second, "Engram is not running on this machine"))
+                .unwrap();
+            server
+        });
+        let recent = EngramRead::Recent {
+            project: Some("shop".into()),
+            limit: 61,
+        };
+        assert_eq!(
+            execs.read_engram(&client, &recent),
+            Ok(EngramAnswer {
+                status: 200,
+                body: Some(json!([1]))
+            })
+        );
+        assert_eq!(
+            execs.read_engram(&client, &EngramRead::Observation { id: 7 }),
+            Err("Engram is not running on this machine".to_string())
+        );
+        drop(host.join().unwrap());
+        drop(client);
+        assert!(reader.join().unwrap().is_empty());
+    }
+
+    /// A malformed `exec_result` or `exec_error` naming a run in flight
+    /// ends that run at once, saying so (an `exec_error` without its
+    /// `error`, that no reason was given), rather than leaving it to wait
+    /// out its time.
+    #[test]
+    fn a_malformed_answer_fails_its_run_at_once() {
+        let (client, server) = pair();
+        let execs = Arc::new(Execs::default());
+        let _reader = read(&client, &execs);
+        let host = std::thread::spawn(move || {
+            let incoming = server.incoming();
+            for malformed in [
+                json!({"type": "exec_result", "code": "zero"}),
+                json!({"type": "exec_error"}),
+            ] {
+                let sent = incoming.recv_blocking().unwrap();
+                let mut answer = malformed;
+                answer["id"] = sent["id"].clone();
+                server.send(&answer).unwrap();
+            }
+            server
+        });
+        for why in [
+            "the server's answer was malformed",
+            "the server gave no reason",
+        ] {
+            let started = std::time::Instant::now();
+            assert_eq!(
+                execs.run_within(&client, &ls(), Duration::from_secs(30)),
+                Err(why.to_string())
+            );
+            assert!(started.elapsed() < Duration::from_secs(5));
+        }
+        drop(host.join().unwrap());
+        assert!(execs.pending.lock().unwrap().waiting.is_empty());
     }
 
     #[test]

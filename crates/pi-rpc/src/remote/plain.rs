@@ -2,7 +2,9 @@
 //! reached (its local socket, SSH, the tailnet): each end sends `hello` in
 //! [`PROTOCOL_VERSION`] first; the server's adds its version,
 //! `"closeUndo": true` ([`closes_with_undo`]), `"exec": true` (it runs
-//! `exec` for the machine's owner, [`runs_exec`]), `"terminalSessions": true`
+//! `exec` for the machine's owner, [`runs_exec`]), `"engram": true` (it
+//! reads its Engram for the same clients, [`runs_engram`]),
+//! `"terminalSessions": true`
 //! (it opens terminals for the same clients, on Linux and macOS,
 //! [`supports_terminal_sessions`]), the system it runs on
 //! (`"os"`, [`server_os`]) and whether it keeps the machine list (`"host"`,
@@ -61,6 +63,13 @@ pub fn closes_with_undo(hello: &Value) -> bool {
 /// type".
 pub fn runs_exec(hello: &Value) -> bool {
     hello["exec"] == true
+}
+
+/// Whether the server whose `hello` this is reads its machine's Engram
+/// for the machine's owner (`"engram": true`): one that doesn't say so
+/// answers `engram` "unknown message type".
+pub fn runs_engram(hello: &Value) -> bool {
+    hello["engram"] == true
 }
 
 /// Whether the server whose `hello` this is opens terminals for the
@@ -147,5 +156,15 @@ mod tests {
         assert!(!runs_exec(&hello));
         hello["exec"] = json!(true);
         assert!(runs_exec(&hello));
+    }
+
+    #[test]
+    fn only_a_server_that_says_so_reads_engram() {
+        let mut hello = hello();
+        assert!(!runs_engram(&hello), "a server from before engram");
+        hello["engram"] = json!("yes");
+        assert!(!runs_engram(&hello));
+        hello["engram"] = json!(true);
+        assert!(runs_engram(&hello));
     }
 }

@@ -662,6 +662,467 @@ fn large_exec_answers_to_a_slow_reader_keep_the_connection() {
     let _ = child.wait();
 }
 
+/// A stand-in for this machine's Engram on loopback: each request's target
+/// and `Authorization` header are recorded, and it is answered by
+/// [`engram_says`]. Its port, and what it heard.
+fn stand_in_engram() -> (u16, std::sync::mpsc::Receiver<(String, Option<String>)>) {
+    stand_in_engram_answering(|target| {
+        let (status, body) = engram_says(target);
+        http_answer(status, "", body)
+    })
+}
+
+/// An HTTP answer with `status`, the extra `headers` (each ending in CRLF)
+/// and a JSON `body`.
+fn http_answer(status: u16, headers: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{headers}\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// [`stand_in_engram`], each request answered with what `answer` makes of
+/// its target (the whole HTTP answer).
+fn stand_in_engram_answering(
+    answer: impl Fn(&str) -> String + Send + 'static,
+) -> (u16, std::sync::mpsc::Receiver<(String, Option<String>)>) {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (heard, hearing) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let Some(Ok(first)) = lines.next() else {
+                continue;
+            };
+            let target = first.split(' ').nth(1).unwrap_or_default().to_string();
+            let mut auth = None;
+            for line in lines.map_while(Result::ok).take_while(|l| !l.is_empty()) {
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("authorization")
+                {
+                    auth = Some(value.trim().to_string());
+                }
+            }
+            let reply = answer(&target);
+            let _ = heard.send((format!("{} {target}", &first[..3]), auth));
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    (port, hearing)
+}
+
+/// A loopback listener that records the first line of every connection it
+/// gets and closes it: a proxy, or where a redirect points. Its port, and
+/// what it heard.
+fn listener_hearing() -> (u16, std::sync::mpsc::Receiver<String>) {
+    use std::io::{BufRead as _, BufReader};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (heard, hearing) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { break };
+            let mut first = String::new();
+            let _ = BufReader::new(stream).read_line(&mut first);
+            let _ = heard.send(first);
+        }
+    });
+    (port, hearing)
+}
+
+/// What the stand-in Engram answers for `target`.
+fn engram_says(target: &str) -> (u16, &'static str) {
+    match target {
+        t if t.starts_with("/project/current") => (200, r#"{"project":"shop"}"#),
+        t if t.starts_with("/observations/recent") => (200, r#"[{"id":1,"title":"one"}]"#),
+        t if t.starts_with("/search") => (200, r#"[{"id":2,"title":"two"}]"#),
+        "/observations/7" => (404, r#"{"error":"observation not found"}"#),
+        _ => (200, "not json"),
+    }
+}
+
+/// The next answer to an Engram read (`engram_result` or `error`).
+fn engram_answer(connection: &Connection) -> Value {
+    loop {
+        let message = plain::first_message(connection, Duration::from_secs(20))
+            .unwrap_or_else(|| panic!("no engram answer came"));
+        if matches!(message["type"].as_str(), Some("engram_result" | "error")) {
+            return message;
+        }
+    }
+}
+
+/// Each of the four reads Memory makes reaches this machine's own Engram
+/// as the app would ask it (`ENGRAM_URL`, `ENGRAM_HTTP_TOKEN`), answered
+/// with Engram's status and JSON body; anything else is refused and never
+/// reaches Engram.
+#[test]
+fn engram_reads_reach_this_machines_engram_and_nothing_else_does() {
+    let scratch = Scratch::new("engram");
+    let (port, heard) = stand_in_engram();
+    let started = scratch
+        .command("start")
+        .env("ENGRAM_URL", format!("http://127.0.0.1:{port}/"))
+        .env("ENGRAM_HTTP_TOKEN", "secret")
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let (client, hello) = scratch.client_greeted();
+    assert!(plain::runs_engram(&hello), "{hello}");
+
+    let shop = json!([{"id": 1, "title": "one"}]);
+    let found = json!([{"id": 2, "title": "two"}]);
+    let reads = [
+        (
+            json!({"kind": "project", "cwd": "/home/me/my app"}),
+            "/project/current?cwd=%2Fhome%2Fme%2Fmy%20app",
+            json!({"status": 200, "body": {"project": "shop"}}),
+        ),
+        (
+            json!({"kind": "recent", "project": "shop", "limit": 61}),
+            "/observations/recent?project=shop&limit=61",
+            json!({"status": 200, "body": shop}),
+        ),
+        (
+            json!({"kind": "recent", "limit": 61}),
+            "/observations/recent?all_projects=true&limit=61",
+            json!({"status": 200, "body": shop}),
+        ),
+        (
+            json!({"kind": "search", "q": "a&b", "project": "shop", "limit": 40}),
+            "/search?q=a%26b&project=shop&limit=40",
+            json!({"status": 200, "body": found}),
+        ),
+        (
+            json!({"kind": "search", "q": "x", "limit": 40}),
+            "/search?q=x&all_projects=true&limit=40",
+            json!({"status": 200, "body": found}),
+        ),
+        (
+            json!({"kind": "observation", "id": 7}),
+            "/observations/7",
+            json!({"status": 404, "body": {"error": "observation not found"}}),
+        ),
+        // An answer that isn't JSON comes without a body.
+        (
+            json!({"kind": "observation", "id": 8}),
+            "/observations/8",
+            json!({"status": 200}),
+        ),
+    ];
+    for (n, (read, target, answer)) in reads.into_iter().enumerate() {
+        let id = format!("m{n}");
+        client
+            .send(&json!({"type": "engram", "id": id, "read": read}))
+            .unwrap();
+        let mut expected = answer;
+        expected["type"] = json!("engram_result");
+        expected["id"] = json!(id);
+        assert_eq!(engram_answer(&client), expected, "{read}");
+        assert_eq!(
+            heard.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (format!("GET {target}"), Some("Bearer secret".to_string()))
+        );
+    }
+
+    // Not one of the four: refused, and Engram never asked.
+    for read in [
+        json!({"kind": "save", "title": "x"}),
+        json!({"kind": "delete", "id": 7}),
+        json!("/observations/7"),
+        json!({"kind": "recent"}),
+        json!({"kind": "recent", "limit": 0}),
+        json!({"kind": "search", "q": "", "limit": 40}),
+        json!({"kind": "observation", "id": -1}),
+        json!({"kind": "project", "cwd": ""}),
+    ] {
+        client
+            .send(&json!({"type": "engram", "id": "bad", "read": read}))
+            .unwrap();
+        let answer = engram_answer(&client);
+        assert_eq!(
+            (&answer["type"], &answer["id"]),
+            (&json!("error"), &json!("bad")),
+            "{read}"
+        );
+    }
+    assert!(heard.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+/// The proxy variables of the server's environment never take an Engram
+/// read (and its token) anywhere but `ENGRAM_URL`.
+#[test]
+fn engram_reads_ignore_proxy_variables() {
+    let scratch = Scratch::new("engramproxy");
+    let (port, heard) = stand_in_engram();
+    let (proxy, proxied) = listener_hearing();
+    let mut start = scratch.command("start");
+    start
+        .env("ENGRAM_URL", format!("http://127.0.0.1:{port}"))
+        .env("ENGRAM_HTTP_TOKEN", "secret");
+    for key in [
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    ] {
+        start.env(key, format!("http://127.0.0.1:{proxy}"));
+    }
+    for key in ["NO_PROXY", "no_proxy"] {
+        start.env_remove(key);
+    }
+    let started = start.output().unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = scratch.client();
+    client
+        .send(&json!({"type": "engram", "id": "m1",
+            "read": {"kind": "recent", "project": "shop", "limit": 5}}))
+        .unwrap();
+    assert_eq!(
+        engram_answer(&client),
+        json!({"type": "engram_result", "id": "m1", "status": 200,
+            "body": [{"id": 1, "title": "one"}]})
+    );
+    assert_eq!(
+        heard.recv_timeout(Duration::from_secs(5)).unwrap(),
+        (
+            "GET /observations/recent?project=shop&limit=5".to_string(),
+            Some("Bearer secret".to_string())
+        )
+    );
+    assert!(
+        proxied.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the proxy was asked"
+    );
+}
+
+/// Whatever a read's values hold, they stay values of its one fixed path:
+/// percent-encoded, they add no parameter and change no path; fields a
+/// read doesn't have are ignored; a read that isn't valid is refused and
+/// never reaches Engram.
+#[test]
+fn engram_read_values_never_choose_the_path() {
+    let scratch = Scratch::new("engrampath");
+    let (port, heard) = stand_in_engram();
+    let started = scratch
+        .command("start")
+        // Padded as an environment file may leave it: trimmed, as the app does.
+        .env("ENGRAM_URL", format!(" http://127.0.0.1:{port}/ "))
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = scratch.client();
+    let long = "p".repeat(300);
+    let reads = [
+        (
+            json!({"kind": "search", "q": "a&limit=1&all_projects=true#x",
+                "project": "p&q=b", "limit": 40}),
+            "/search?q=a%26limit%3D1%26all_projects%3Dtrue%23x&project=p%26q%3Db&limit=40"
+                .to_string(),
+        ),
+        (
+            json!({"kind": "project", "cwd": "/a?b=c/../d e+f%20"}),
+            "/project/current?cwd=%2Fa%3Fb%3Dc%2F..%2Fd%20e%2Bf%2520".to_string(),
+        ),
+        // Fields of no read's: ignored, the path stays the read's own.
+        (
+            json!({"kind": "recent", "limit": 3, "path": "/observations/1",
+                "method": "DELETE", "headers": {"X": "y"}}),
+            "/observations/recent?all_projects=true&limit=3".to_string(),
+        ),
+        // An Engram project name as long as a folder's.
+        (
+            json!({"kind": "recent", "project": long, "limit": 3}),
+            format!("/observations/recent?project={long}&limit=3"),
+        ),
+    ];
+    for (n, (read, target)) in reads.into_iter().enumerate() {
+        let id = format!("m{n}");
+        client
+            .send(&json!({"type": "engram", "id": id, "read": read}))
+            .unwrap();
+        let answer = engram_answer(&client);
+        assert_eq!(
+            (&answer["type"], &answer["id"]),
+            (&json!("engram_result"), &json!(id)),
+            "{answer}"
+        );
+        assert_eq!(
+            heard.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (format!("GET {target}"), None)
+        );
+    }
+    for read in [
+        json!({"kind": "observation", "id": "7/../../delete"}),
+        json!({"kind": "observation", "id": 1.5}),
+        json!({"kind": "search", "q": "a\u{0}b", "limit": 40}),
+        json!({"kind": "recent", "project": "p".repeat(4097), "limit": 3}),
+        json!({"kind": "recent", "project": "", "limit": 3}),
+        json!({"kind": "recent", "limit": 10_001}),
+        json!({"kind": "project", "cwd": "c".repeat(4097)}),
+        json!({"kind": "Recent", "limit": 3}),
+        json!(null),
+    ] {
+        client
+            .send(&json!({"type": "engram", "id": "bad", "read": read}))
+            .unwrap();
+        let answer = engram_answer(&client);
+        assert_eq!(
+            (&answer["type"], &answer["id"]),
+            (&json!("error"), &json!("bad")),
+            "{read}"
+        );
+    }
+    assert!(heard.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+/// A redirect from Engram is not followed: its status goes back as
+/// Engram's answer, and where it points hears nothing.
+#[test]
+fn an_engram_redirect_is_not_followed() {
+    let scratch = Scratch::new("engram302");
+    let (elsewhere, went) = listener_hearing();
+    let (port, heard) = stand_in_engram_answering(move |_| {
+        let location = format!("Location: http://127.0.0.1:{elsewhere}/observations/1\r\n");
+        http_answer(302, &location, "{}")
+    });
+    let started = scratch
+        .command("start")
+        .env("ENGRAM_URL", format!("http://127.0.0.1:{port}"))
+        .env("ENGRAM_HTTP_TOKEN", "secret")
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = scratch.client();
+    client
+        .send(&json!({"type": "engram", "id": "m1",
+            "read": {"kind": "observation", "id": 7}}))
+        .unwrap();
+    assert_eq!(
+        engram_answer(&client),
+        json!({"type": "engram_result", "id": "m1", "status": 302, "body": {}})
+    );
+    assert!(heard.recv_timeout(Duration::from_secs(5)).is_ok());
+    assert!(
+        went.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the redirect was followed"
+    );
+}
+
+/// An answer from Engram larger than one exec stream's
+/// (`relay::EXEC_OUTPUT_LIMIT`, 8 MiB) isn't sent on: the read says so.
+#[test]
+fn an_engram_answer_past_its_cap_is_refused_naming_it() {
+    let scratch = Scratch::new("engrambig");
+    let (port, _heard) = stand_in_engram_answering(|_| {
+        let body = format!("\"{}\"", "a".repeat(relay::EXEC_OUTPUT_LIMIT + 1));
+        http_answer(200, "", &body)
+    });
+    let started = scratch
+        .command("start")
+        .env("ENGRAM_URL", format!("http://127.0.0.1:{port}"))
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = scratch.client();
+    client
+        .send(&json!({"type": "engram", "id": "m1",
+            "read": {"kind": "recent", "limit": 5}}))
+        .unwrap();
+    assert_eq!(
+        engram_answer(&client),
+        json!({"type": "error", "id": "m1",
+            "message": "Engram's answer is larger than 8 MiB"})
+    );
+}
+
+/// Why an Engram read got no answer says what went wrong (Engram not
+/// answering in time, an `ENGRAM_URL` that isn't an address, a secure
+/// connection that failed), and the server's log keeps the cause.
+#[test]
+fn an_engram_read_says_why_engram_could_not_be_asked() {
+    // Takes connections and never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent_port = silent.local_addr().unwrap().port();
+    // Plain HTTP where TLS is expected: it answers before it is asked.
+    let plain = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let plain_port = plain.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        for stream in plain.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let _ = stream.write_all(http_answer(400, "", "{}").as_bytes());
+            let _ = stream.read(&mut [0; 1024]);
+        }
+    });
+    for (name, url, said) in [
+        (
+            "engramslow",
+            format!("http://127.0.0.1:{silent_port}"),
+            "Engram didn't answer in 8 s",
+        ),
+        (
+            "engramurl",
+            "http://not a host".to_string(),
+            "ENGRAM_URL on this machine is not an address Engram can be reached at",
+        ),
+        (
+            "engramtls",
+            format!("https://127.0.0.1:{plain_port}"),
+            "could not make a secure (TLS) connection to Engram on this machine",
+        ),
+    ] {
+        let scratch = Scratch::new(name);
+        let started = scratch
+            .command("start")
+            .env("ENGRAM_URL", url)
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "{started:?}");
+        let client = scratch.client();
+        client
+            .send(&json!({"type": "engram", "id": "m1",
+                "read": {"kind": "recent", "limit": 5}}))
+            .unwrap();
+        let answer = engram_answer(&client);
+        let log = std::fs::read_to_string(scratch.0.join("state/server.log")).unwrap();
+        assert_eq!(
+            answer,
+            json!({"type": "error", "id": "m1", "message": said}),
+            "{name}: {log}"
+        );
+        assert!(log.contains("engram read failed: "), "{name}: {log}");
+    }
+    drop(silent);
+}
+
+/// A read while this machine's Engram isn't running says so.
+#[test]
+fn an_engram_read_says_when_engram_is_not_running_here() {
+    let scratch = Scratch::new("engramoff");
+    let started = scratch
+        .command("start")
+        .env("ENGRAM_URL", format!("http://127.0.0.1:{}", free_port()))
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = scratch.client();
+    let read = json!({"type": "engram", "id": "m1",
+        "read": {"kind": "recent", "limit": 5}});
+    client.send(&read).unwrap();
+    assert_eq!(
+        engram_answer(&client),
+        json!({"type": "error", "id": "m1",
+            "message": "Engram is not running on this machine"})
+    );
+}
+
 #[test]
 fn stop_ends_the_server_and_its_sessions() {
     let scratch = Scratch::new("stop");
@@ -1948,9 +2409,10 @@ fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
     // not the machine list's role, which a paired device may not read.
     let paired_hello = json!({"type": "hello", "version": 1,
         "server": env!("CARGO_PKG_VERSION"), "closeUndo": true, "exec": true,
-        "terminalSessions": true, "os": std::env::consts::OS});
+        "engram": true, "terminalSessions": true, "os": std::env::consts::OS});
     assert_eq!(hello, paired_hello);
     assert!(plain::runs_exec(&hello));
+    assert!(plain::runs_engram(&hello));
     assert!(plain::supports_terminal_sessions(&hello));
     assert!(plain::closes_with_undo(&hello));
     // Told the new device, and no longer asked about it, in either order.
@@ -2817,7 +3279,8 @@ fn phone_access_streams_machines_and_sessions_and_drives_them() {
 
 /// Phone access has no way to run a program on the machine: no route of
 /// its own, and an `exec` sent as a session's command or a Desktop request
-/// runs nothing.
+/// runs nothing. Nor to read its Engram (`engram`): no route, no Desktop
+/// method.
 #[test]
 fn phone_access_has_no_way_to_run_a_program() {
     let scratch = Scratch::new("webexec");
@@ -2851,6 +3314,15 @@ fn phone_access_has_no_way_to_run_a_program() {
     assert_eq!(status, 200, "goes to the agent, as any command");
     let body = json!({"machine": "this", "session": session, "method": "exec",
         "params": sent});
+    let (status, _) = http(port, "POST", "/api/desktop", None, Some(&body));
+    assert_eq!(status, 403);
+    let read = json!({"type": "engram", "id": "m1", "read": {"kind": "recent", "limit": 5}});
+    for method in ["GET", "POST"] {
+        let (status, _) = http(port, method, "/api/engram", None, Some(&read));
+        assert_eq!(status, 404, "{method}");
+    }
+    let body = json!({"machine": "this", "session": session, "method": "engram",
+        "params": read});
     let (status, _) = http(port, "POST", "/api/desktop", None, Some(&body));
     assert_eq!(status, 403);
     // The machine's own client still runs one: had one of those run, its

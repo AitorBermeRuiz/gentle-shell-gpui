@@ -1193,7 +1193,9 @@ impl Workspace {
     }
 
     /// The Memory screen for the agent's project, or on `target`'s project and
-    /// memory (a session's Engram status).
+    /// memory (a session's Engram status). For an agent following another
+    /// machine's session, that machine's Engram, when its server reads it;
+    /// otherwise it says why not.
     pub(super) fn open_memory(
         &mut self,
         source: Option<&Entity<SessionView>>,
@@ -1201,11 +1203,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.refuse_for_remote(source, window, cx) {
-            return;
-        }
-        let cwd = source.map_or_else(|| self.active_cwd(cx), |s| s.read(cx).cwd().clone());
-        let view = cx.new(|cx| MemoryView::new(cwd, target, window, cx));
+        let folder = match self.remote_at(source, cx) {
+            Some(at) => match crate::features::remote::engram_folder(&at, cx) {
+                Some(folder) => folder,
+                None => {
+                    self.refuse_for_remote(source, window, cx);
+                    return;
+                }
+            },
+            None => crate::features::git::Folder::here(
+                source.map_or_else(|| self.active_cwd(cx), |s| s.read(cx).cwd().clone()),
+            ),
+        };
+        let view = cx.new(|cx| MemoryView::new(folder, target, window, cx));
         let subscription = cx.subscribe_in(
             &view,
             window,
