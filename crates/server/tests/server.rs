@@ -1000,6 +1000,257 @@ fn bot_run_never_replays_an_unacknowledged_prompt() {
     assert_assignment_list(&again, &bot, &[assignment]);
 }
 
+fn activation_daily(bot: &Value, daily: Value) -> Value {
+    json!({"type":"bot_activation_daily_set", "id":"daily", "botId":bot, "daily":daily})
+}
+
+fn activation_event(bot: &Value, work_key: &str, occurrence: &str, text: &str) -> Value {
+    json!({"type":"bot_activation_event", "id":"event", "botId":bot,
+        "workKey":work_key, "occurrenceId":occurrence, "text":text})
+}
+
+fn activated_assignment(client: &Connection, request: &Value) -> Value {
+    let reply = bot_request(client, request);
+    let id = reply["assignment"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"));
+    assert!(relay::saved_id(id));
+    let submission = format!(
+        "activation:{}:{}",
+        request["workKey"].as_str().unwrap(),
+        request["occurrenceId"].as_str().unwrap()
+    );
+    let assignment = json!({"id":id, "botId":request["botId"], "submissionId":submission,
+        "text":request["text"], "state":"queued"});
+    assert_eq!(
+        reply,
+        json!({"type":"bot_activation_queued", "id":"event", "assignment":assignment})
+    );
+    assignment
+}
+
+fn restart_activation_server(scratch: &Scratch, client: Connection) -> (Connection, Value) {
+    let stopped = scratch.command("stop").output().unwrap();
+    assert_eq!(stopped.status.code(), Some(0));
+    assert_eq!(stopped.stdout, b"stopped\n");
+    assert!(stopped.stderr.is_empty(), "{:?}", stopped.stderr);
+    drop(client);
+    scratch.client_greeted()
+}
+
+#[test]
+fn private_bot_activation_event_replays_after_restart_and_leaves_follow_up_possible() {
+    let scratch = Scratch::new("activate-event");
+    bot_launcher(&scratch);
+    let (client, hello) = scratch.client_greeted();
+    let bot = assignment_bot(&scratch, &client);
+    let other = assignment_bot(&scratch, &client);
+    provision_bot(&scratch, &bot);
+
+    let request = activation_event(&bot, "inventory", "revision-42", "Check inventory.");
+    let original = activated_assignment(&client, &request);
+    assert_eq!(hello["botActivations"], true);
+    assert_assignment_list(&client, &other, &[]);
+
+    let (client, restarted) = restart_activation_server(&scratch, client);
+    assert_ne!(hello["instance"], restarted["instance"]);
+    let replay = activation_event(
+        &bot,
+        "inventory",
+        "revision-42",
+        "Do not replace original text.",
+    );
+    assert_eq!(
+        bot_request(&client, &replay),
+        json!({"type":"bot_activation_queued", "id":"event", "assignment":original})
+    );
+    let unrelated = activated_assignment(
+        &client,
+        &activation_event(
+            &bot,
+            "render",
+            "revision-42",
+            "Check the rendered artifact.",
+        ),
+    );
+    let follow_up = submitted_assignment(
+        &client,
+        &assignment_submit(&bot, "follow-up", "review-again", "Check inventory."),
+    );
+    assert_ne!(follow_up["id"], original["id"]);
+    assert_assignment_list(&client, &bot, &[original.clone(), unrelated, follow_up]);
+    let status = bot_run("bot_assignment_status", &bot, &original);
+    assert_eq!(
+        bot_request(&client, &status),
+        bot_run_status(&status, "queued", &Value::Null)
+    );
+    assert_eq!(
+        bot_request(&client, &json!({"type":"list"})),
+        json!({"type":"sessions", "sessions":[]})
+    );
+    let project = scratch.0.join("project");
+    assert!(!project.join("bot-launches").exists());
+
+    // A queued activation is startable through the ordinary owner-only RPC,
+    // using the stand-in's native handshake and the ordinary pending question.
+    let start = bot_run("bot_assignment_start", &bot, &original);
+    let started = run_request(&client, &start);
+    let session = &started["sessionId"];
+    let sid = session.as_str().unwrap_or_else(|| panic!("{started}"));
+    assert!(relay::saved_id(sid));
+    assert_eq!(started, bot_run_status(&start, "delivered", session));
+    assert_eq!(run_request(&client, &start), started);
+    client.send(&relay::attach(sid)).unwrap();
+    assert_eq!(next(&client, "snapshot")["questions"][0]["id"], "consent");
+    assert!(!project.join("bot-answers").exists());
+    assert_eq!(
+        std::fs::read_to_string(project.join("bot-launches")).unwrap(),
+        "launch\n"
+    );
+    let prompts = std::fs::read_to_string(project.join("bot-prompts")).unwrap();
+    let prompt: Value = serde_json::from_str(prompts.trim_end()).unwrap();
+    assert_eq!(
+        prompt["message"],
+        "Bot instructions:\n Summarize notes.\nKeep the links. \n\nAssignment:\nCheck inventory."
+    );
+}
+
+#[test]
+fn private_bot_activation_daily_catches_up_at_startup_without_repeating_event_work() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let scratch = Scratch::new("activate-daily");
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    let daily = json!({"workKey":"notes", "text":"Review the daily notes."});
+    // Synthetic two-day outage. Seed only the persisted clock checkpoint in the
+    // disposable server; the reconciliation and every outcome use the relay.
+    let today = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 86_400;
+    let first = today - 2;
+    let event = activated_assignment(
+        &client,
+        &activation_event(
+            &bot,
+            "notes",
+            &format!("utc-{first}"),
+            "Notes arrived early.",
+        ),
+    );
+    let response = json!({"type":"bot_activation_daily", "id":"daily", "botId":bot, "daily":daily});
+    assert_eq!(
+        bot_request(&client, &activation_daily(&bot, daily.clone())),
+        response
+    );
+    let checkpoint = scratch
+        .0
+        .join("state")
+        .join(format!("bot-{}-daily.json", bot.as_str().unwrap()));
+    let stopped = scratch.command("stop").output().unwrap();
+    assert_eq!(
+        (
+            stopped.status.code(),
+            stopped.stdout.as_slice(),
+            stopped.stderr.as_slice()
+        ),
+        (Some(0), b"stopped\n".as_slice(), b"".as_slice())
+    );
+    drop(client);
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&checkpoint).unwrap()).unwrap();
+    record["nextDay"] = json!(first);
+    std::fs::write(&checkpoint, record.to_string()).unwrap();
+    let client = scratch.client();
+    let history = bot_request(&client, &assignment_list(&bot));
+    let assignments = history["assignments"].as_array().unwrap();
+    assert_eq!(assignments[0], event);
+    let last = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 86_400;
+    assert!((3..=usize::try_from(last - first + 1).unwrap()).contains(&assignments.len()));
+    for (offset, record) in assignments.iter().enumerate().skip(1) {
+        let id = record["id"].as_str().unwrap();
+        assert!(relay::saved_id(id));
+        assert_eq!(
+            *record,
+            json!({"id":id, "botId":bot,
+            "submissionId":format!("activation:notes:utc-{}", first + offset as u64),
+            "text":daily["text"], "state":"queued"})
+        );
+    }
+    let replay = activation_event(
+        &bot,
+        "notes",
+        &format!("utc-{}", first + 1),
+        "Later delivery.",
+    );
+    assert_eq!(
+        bot_request(&client, &replay),
+        json!({"type":"bot_activation_queued", "id":"event", "assignment":assignments[1]})
+    );
+    assert_eq!(
+        bot_request(&client, &activation_daily(&bot, Value::Null)),
+        json!({"type":"bot_activation_daily", "id":"daily", "botId":bot, "daily":null})
+    );
+    let (client, _) = restart_activation_server(&scratch, client);
+    assert_assignment_list(&client, &bot, assignments);
+    assert_eq!(
+        bot_request(&client, &json!({"type":"list"})),
+        json!({"type":"sessions", "sessions":[]})
+    );
+}
+
+#[test]
+fn private_bot_activation_refusals_do_not_queue_work() {
+    let scratch = Scratch::new("activate-invalid");
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    let mut extra = activation_daily(&bot, json!({"workKey":"notes", "text":"Review notes."}));
+    extra["runNow"] = json!(true);
+    for (request, error) in [
+        (
+            extra,
+            "bot_activation_daily_set accepts only type, id, botId and daily",
+        ),
+        (
+            activation_daily(&bot, json!({"workKey":"notes"})),
+            "daily must be null or contain only workKey and text",
+        ),
+        (
+            activation_event(&bot, "invalid:key", "rev-1", "Review notes."),
+            "workKey must be 1 to 64 ASCII letters, digits, dots, underscores or hyphens",
+        ),
+        (
+            activation_event(&bot, "notes", "", "Review notes."),
+            "occurrenceId must be 1 to 64 ASCII letters, digits, dots, underscores or hyphens",
+        ),
+        (
+            activation_event(&bot, "notes", "rev-1", " \t"),
+            "text must be nonblank text of up to 8192 bytes without NUL",
+        ),
+        (
+            activation_event(
+                &json!("ffffffffffffffff"),
+                "notes",
+                "rev-1",
+                "Review notes.",
+            ),
+            "private bot not found",
+        ),
+    ] {
+        assert_bot_refusal(&client, &request, error);
+        assert_assignment_list(&client, &bot, &[]);
+    }
+    assert_eq!(
+        bot_request(&client, &json!({"type":"list"})),
+        json!({"type":"sessions", "sessions":[]})
+    );
+}
+
 #[test]
 fn private_bot_assignments_survive_restart_and_replay_only_within_their_bot() {
     let scratch = Scratch::new("assignments-restart");

@@ -51,6 +51,7 @@ use pi_rpc::remote::{Connection, Stream, plain};
 use pi_rpc::{Incoming, LaunchSpec, PiProcess, Record, UiAnswer, UiRequest};
 use serde_json::{Value, json};
 
+use crate::activations;
 use crate::assignments::{self, Outcome, Run};
 use crate::hub::Hub;
 use crate::local;
@@ -246,6 +247,9 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
             retry: None,
         }),
     });
+    // Recover due intake before admitting clients. The periodic pass only
+    // queues assignments; it never enters the native execution path.
+    server.reconcile_activations();
     server.restore();
     server.apply_hosting(None);
     // Its own endpoint listens: the hub reaches this machine there.
@@ -263,10 +267,26 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         }
         None => {}
     }
+    let (activation_stop, activation_wait) = mpsc::channel::<()>();
+    let activation_server = server.clone();
+    let activation_task = std::thread::Builder::new()
+        .name("bot-activations".into())
+        .spawn(move || {
+            while activation_wait.recv_timeout(Duration::from_secs(60))
+                == Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                activation_server.reconcile_activations();
+            }
+        })
+        .inspect_err(|error| eprintln!("could not start daily bot activation checks: {error}"));
     let token: Option<Arc<str>> = listener.token().map(Arc::from);
     loop {
         let socket = listener.accept();
         if server.stopping() {
+            drop(activation_stop);
+            if let Ok(task) = activation_task {
+                let _ = task.join();
+            }
             server.stop();
             break;
         }
@@ -1036,6 +1056,7 @@ impl Server {
             hello["botAssignments"] = json!(true);
             hello["botAssignmentReplies"] = json!(true);
             hello["botAssignmentRuns"] = json!(true);
+            hello["botActivations"] = json!(true);
         }
         if connection.send(&hello).is_err() {
             return;
@@ -1391,6 +1412,30 @@ impl Server {
         }
     }
 
+    /// A failed checkpoint/history must not stop other bots or the session relay.
+    fn reconcile_activations(&self) {
+        let bots = match crate::bots::list(&self.paths.bots()) {
+            Ok(bots) => bots,
+            Err(error) => {
+                eprintln!("could not check daily bot activations: {error}");
+                return;
+            }
+        };
+        let today = activations::utc_day();
+        for bot in bots {
+            if self.stopping() {
+                break;
+            }
+            let _write = self.assignment_writes.lock().unwrap();
+            if let Err(error) = activations::reconcile(&self.paths, &bot.id, today) {
+                eprintln!(
+                    "could not reconcile daily activation for bot {}: {error}",
+                    bot.id
+                );
+            }
+        }
+    }
+
     /// Act on one message from client `number` and answer it: an error, and
     /// nothing changed, when it is malformed or can't be done. `false` once
     /// the client is gone.
@@ -1474,6 +1519,39 @@ impl Server {
                     crate::bots::list(&self.paths.bots())?
                 };
                 Ok(Some(wire::bots(&id, &bots)))
+            }
+            DeviceMessage::BotActivationDailySet { id, bot_id, daily } => {
+                owner("configure private bot activations")?;
+                let _write = self.assignment_writes.lock().unwrap();
+                activations::configure(
+                    &self.paths,
+                    &bot_id,
+                    daily.as_ref(),
+                    activations::utc_day(),
+                )?;
+                Ok(Some(
+                    json!({"type":"bot_activation_daily", "id":id, "botId":bot_id, "daily":daily}),
+                ))
+            }
+            DeviceMessage::BotActivationEvent {
+                id,
+                bot_id,
+                work_key,
+                occurrence_id,
+                text,
+            } => {
+                owner("admit a private bot activation event")?;
+                let _write = self.assignment_writes.lock().unwrap();
+                let assignment = activations::admit_event(
+                    &self.paths,
+                    &bot_id,
+                    &work_key,
+                    &occurrence_id,
+                    text,
+                )?;
+                Ok(Some(
+                    json!({"type":"bot_activation_queued", "id":id, "assignment":assignment}),
+                ))
             }
             DeviceMessage::BotAssignmentSubmit {
                 id,
@@ -2928,6 +3006,47 @@ mod tests {
         let task = std::thread::spawn(move || server.admit(accepted, via, None));
         let hello = plain::greet(&client, HELLO_DEADLINE).unwrap().unwrap();
         (client, hello, task)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_bot_activation_is_for_the_machine_owner() {
+        let server = test_server("activation-via", None);
+        let daily = json!({"type":"bot_activation_daily_set", "id":"daily",
+            "botId":"1234567890abcdef", "daily":null});
+        let event = json!({"type":"bot_activation_event", "id":"event", "botId":"1234567890abcdef",
+            "workKey":"notes", "occurrenceId":"revision-3", "text":"Review the notes."});
+        for (via, refusal) in [
+            (Via::Paired, "a paired device may not"),
+            (
+                Via::Tailnet { owner: false },
+                "only this machine's owner may",
+            ),
+        ] {
+            let (client, hello, task) = join(&server, via);
+            assert!(hello.get("botActivations").is_none());
+            for (request, action) in [
+                (&daily, "configure private bot activations"),
+                (&event, "admit a private bot activation event"),
+            ] {
+                client.send(request).unwrap();
+                assert_eq!(
+                    plain::first_message(&client, HELLO_DEADLINE).unwrap(),
+                    json!({"type":"error", "id":request["id"], "message":format!("{refusal} {action}")})
+                );
+            }
+            client.send(&json!({"type":"list"})).unwrap();
+            assert_eq!(
+                plain::first_message(&client, HELLO_DEADLINE).unwrap(),
+                json!({"type":"sessions", "sessions":[]})
+            );
+            drop(client);
+            task.join().unwrap();
+        }
+        let (client, hello, task) = join(&server, Via::Tailnet { owner: true });
+        assert_eq!(hello["botActivations"], true);
+        drop(client);
+        task.join().unwrap();
     }
 
     #[cfg(unix)]

@@ -63,6 +63,11 @@ impl Paths {
         self.dir.join(format!("bot-{bot_id}-assignments.json"))
     }
 
+    /// The owner's daily activation rule and reconciliation checkpoint for this bot.
+    pub fn bot_daily(&self, bot_id: &str) -> PathBuf {
+        self.dir.join(format!("bot-{bot_id}-daily.json"))
+    }
+
     /// Resolve the profile provisioned by the operator, not by relay clients.
     pub fn bot_profile(&self, bot_id: &str) -> Result<PathBuf, String> {
         let unavailable =

@@ -14,6 +14,11 @@
 //!   with one `bot`, or `bots` with an array of `bots`, respectively,
 //!   and echoes the request id. Each definition adds a separate server-issued
 //!   `id`. Neither request starts a session or submits an assignment.
+//! - With `"botActivations": true`, the owner may set a daily work rule with
+//!   `bot_activation_daily_set` (`id`, `botId`, `daily`) and admit a work
+//!   occurrence with `bot_activation_event` (`id`, `botId`, `workKey`,
+//!   `occurrenceId`, `text`). See the integrations docs for the shared
+//!   occurrence keys. Both only configure or queue work, never execute it.
 //! - With `"botAssignments": true` ([`supports_bot_assignments`]), the same
 //!   owner may send `{"type":"bot_assignment_submit","id":"…","botId":"…","submissionId":"…","text":"…"}`
 //!   or `{"type":"bot_assignment_list","id":"…","botId":"…"}`. The server
@@ -421,6 +426,18 @@ pub enum DeviceMessage {
     BotList {
         id: String,
     },
+    BotActivationDailySet {
+        id: String,
+        bot_id: String,
+        daily: Option<BotDailyActivation>,
+    },
+    BotActivationEvent {
+        id: String,
+        bot_id: String,
+        work_key: String,
+        occurrence_id: String,
+        text: String,
+    },
     BotAssignmentSubmit {
         id: String,
         bot_id: String,
@@ -789,7 +806,45 @@ fn private_assignment_id(message: &Value) -> Result<String, String> {
         .ok_or_else(|| "assignmentId must be a private bot assignment id".into())
 }
 
-/// Manual work recorded by a bot's owning server, separate from a session.
+/// The owner's single optional daily rule for a bot.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotDailyActivation {
+    pub work_key: String,
+    pub text: String,
+}
+
+impl BotDailyActivation {
+    /// Validate the same fields when reading the request or the saved rule.
+    pub fn parse(daily: &Value) -> Result<Self, String> {
+        if !daily.as_object().is_some_and(|fields| {
+            fields.len() == 2 && fields.contains_key("workKey") && fields.contains_key("text")
+        }) {
+            return Err("daily must be null or contain only workKey and text".into());
+        }
+        Ok(Self {
+            work_key: activation_key(daily, "workKey")?,
+            text: assignment_text(daily)?,
+        })
+    }
+}
+
+fn activation_key(message: &Value, field: &str) -> Result<String, String> {
+    message[field]
+        .as_str()
+        .filter(|key| {
+            (1..=64).contains(&key.len())
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+        .map(str::to_string)
+        .ok_or_else(|| {
+            format!("{field} must be 1 to 64 ASCII letters, digits, dots, underscores or hyphens")
+        })
+}
+
+/// Work recorded by a bot's owning server, separate from a session.
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct BotAssignment {
@@ -1719,6 +1774,40 @@ impl DeviceMessage {
                     return Err("bot_list accepts only type and id".into());
                 }
                 Self::BotList { id }
+            }
+            "bot_activation_daily_set" => {
+                let request_id = id(message, "id")?;
+                let bot_id = private_bot_id(message)?;
+                let fields = message.as_object().expect("message has a type");
+                if fields.len() != 4 || !fields.contains_key("daily") {
+                    return Err(
+                        "bot_activation_daily_set accepts only type, id, botId and daily".into(),
+                    );
+                }
+                let daily = &message["daily"];
+                Self::BotActivationDailySet {
+                    id: request_id,
+                    bot_id,
+                    daily: if daily.is_null() {
+                        None
+                    } else {
+                        Some(BotDailyActivation::parse(daily)?)
+                    },
+                }
+            }
+            "bot_activation_event" => {
+                let request_id = id(message, "id")?;
+                let bot_id = private_bot_id(message)?;
+                if message.as_object().expect("message has a type").len() != 6 {
+                    return Err("bot_activation_event accepts only type, id, botId, workKey, occurrenceId and text".into());
+                }
+                Self::BotActivationEvent {
+                    id: request_id,
+                    bot_id,
+                    work_key: activation_key(message, "workKey")?,
+                    occurrence_id: activation_key(message, "occurrenceId")?,
+                    text: assignment_text(message)?,
+                }
             }
             "bot_assignment_submit" | "bot_assignment_list" => {
                 let request_id = id(message, "id")?;
@@ -2782,6 +2871,8 @@ pub fn error(message: &Value, reason: &str) -> Value {
         Some(
             "bot_create"
                 | "bot_list"
+                | "bot_activation_daily_set"
+                | "bot_activation_event"
                 | "bot_assignment_submit"
                 | "bot_assignment_list"
                 | "bot_assignment_start"
