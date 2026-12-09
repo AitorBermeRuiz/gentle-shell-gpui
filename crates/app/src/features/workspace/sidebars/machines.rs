@@ -2771,12 +2771,12 @@ mod tests {
     /// that machine's execs. No path of this computer's keys it, so it never
     /// stands for a file here: it isn't saved (to come back as one), and
     /// splitting it opens nothing. While it is focused, the sidebar's Git
-    /// stays on that machine.
+    /// stays on that machine (one in the list).
     #[gpui_kit::test]
     fn a_remote_diff_opens_as_a_pane_of_that_machines_repository(cx: &mut TestAppContext) {
         use super::super::super::SplitAxis;
         use crate::features::files::FileView;
-        use crate::features::git::{self, Folder};
+        use crate::features::git;
 
         let Some(repo) = git::tests::stat_dirty_repo("remote-diff-pane") else {
             return;
@@ -2791,17 +2791,30 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let (workspace, mut cx) =
             drawn_workspace(cx, Space::new("app".into(), root.clone()), 1280., 1.);
-        cx.update(|window, cx| {
+        let there =
+            std::path::PathBuf::from(format!("/gs-pane-nowhere-{}/app", std::process::id()));
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        let saved = SavedMachine::over_ssh(&SshAddress::parse("me@far").unwrap());
+        let at = SessionRef {
+            machine: saved.fingerprint.clone(),
+            machine_name: saved.name.clone(),
+            session: "far".into(),
+            title: "far".into(),
+        };
+        let (connection, _) = recorded();
+        let (played, heard) = git::tests::connection_at(&there, repo.path());
+        let hello = serde_json::json!({"type": "hello", "version": 1, "exec": true});
+        let folder = cx.update(|window, cx| {
             crate::features::files::init(cx);
+            remote::load(Some(store), Some(dir), false, cx);
+            remote::serve_machine(saved, connection, &hello, vec![listed("far", &there)], cx);
+            remote::run_over(&at.machine, played, cx);
             let tree = gpui_kit::AppContext::new(cx, |cx| {
                 crate::features::files::FileTreeView::new(root.clone(), window, cx)
             });
             workspace.update(cx, |ws, cx| ws.set_sidebar(tree, window, cx));
+            remote::session_folder(&at, cx).unwrap()
         });
-        let there =
-            std::path::PathBuf::from(format!("/gs-pane-nowhere-{}/app", std::process::id()));
-        let (machine, heard) = git::tests::machine_at(&there, repo.path());
-        let folder = Folder::on(machine, &there);
         let before = workspace.read_with(&cx, |ws, _| ws.panes.len());
 
         let open = remote::OpenDiff {
@@ -2861,6 +2874,526 @@ mod tests {
             assert_eq!(ws.focused_pane(), Some(pane));
         });
         let _ = std::fs::remove_dir_all(repo.path());
+    }
+
+    /// A tab following a session of a machine whose server reads its files
+    /// lists that machine's folder in the sidebar's Files, every listing
+    /// asked there, with no reason in its place. A file opened from the
+    /// sidebar (its action dispatched from there) reaches the workspace as
+    /// a read-only pane of that machine's folder, as a change's diff from
+    /// Changes does; while one is focused, Files and Git stay on that
+    /// machine, and once the machine is removed nothing points at it.
+    #[gpui_kit::test]
+    fn a_remote_tabs_files_list_its_machines_folder_and_open_read_only(cx: &mut TestAppContext) {
+        use crate::features::files::FileView;
+        use crate::features::git;
+        use std::path::{Path, PathBuf};
+
+        let Some(repo) = git::tests::stat_dirty_repo("remote-files-pane") else {
+            return;
+        };
+        cx.executor().allow_parking();
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-remote-files-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let root = scratch.0.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let (workspace, mut cx) =
+            drawn_workspace(cx, Space::new("app".into(), root.clone()), 1280., 1.);
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        let there = PathBuf::from(format!("/gs-files-nowhere-{}/app", std::process::id()));
+        let saved = SavedMachine::over_ssh(&SshAddress::parse("me@far").unwrap());
+        let fingerprint = saved.fingerprint.clone();
+        let at = SessionRef {
+            machine: saved.fingerprint.clone(),
+            machine_name: saved.name.clone(),
+            session: "far".into(),
+            title: "far".into(),
+        };
+        let (connection, _) = recorded();
+        let (played, heard) = git::tests::connection_at(&there, repo.path());
+        let hello = serde_json::json!({"type": "hello", "version": 1,
+            "exec": true, "engram": true, "files": true});
+        let tree = cx.update(|window, cx| {
+            crate::features::files::init(cx);
+            remote::load(Some(store), Some(dir), false, cx);
+            remote::serve_machine(saved, connection, &hello, vec![listed("far", &there)], cx);
+            remote::run_over(&fingerprint, played, cx);
+            let tree = gpui_kit::AppContext::new(cx, |cx| {
+                crate::features::files::FileTreeView::new(root.clone(), window, cx)
+            });
+            workspace.update(cx, |ws, cx| {
+                ws.set_sidebar(tree.clone(), window, cx);
+                ws.sidebar_visible = true;
+                ws.on_open_remote_session(&remote::OpenSession(at), window, cx)
+            });
+            let _ = window.draw(cx);
+            tree
+        });
+        cx.run_until_parked();
+        let folder = cx.update(|_, cx| {
+            let tree = tree.read(cx);
+            assert_eq!(tree.unavailable(), None);
+            let folder = tree.files_there().cloned().expect("lists there");
+            assert_eq!(folder.path(), there.as_path());
+            folder
+        });
+        let asked = |kind: &str| -> Vec<serde_json::Value> {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|m| m["type"] == kind)
+                .map(|m| m["path"].clone())
+                .collect()
+        };
+        assert!(
+            asked("fs_list").contains(&serde_json::json!(there.to_string_lossy())),
+            "{:?}",
+            asked("fs_list")
+        );
+
+        // Opened from the sidebar: the action goes up from its Files.
+        let before = workspace.read_with(&cx, |ws, _| ws.panes.len());
+        let open = |cx: &mut gpui_kit::VisualTestContext, action: Box<dyn gpui_kit::Action>| {
+            cx.update(|window, cx| {
+                tree.update(cx, |tree, cx| tree.focus_files(window, cx));
+                window.dispatch_action(action, cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            cx.run_until_parked();
+        };
+        let file = remote::OpenFile {
+            root: folder.clone(),
+            path: there.join("edit.txt"),
+        };
+        open(&mut cx, Box::new(file));
+        let pane = workspace.read_with(&cx, |ws, cx| {
+            assert_eq!(ws.panes.len(), before + 1);
+            let id = ws.focused_pane().unwrap();
+            let pane = &ws.panes[&id];
+            assert_eq!(pane.item.kind, PaneKind::File);
+            assert_eq!(pane.path, None, "keyed by a path of this computer's");
+            let view = pane.item.view.clone().downcast::<FileView>().unwrap();
+            assert_eq!(view.read(cx).machine_folder(), Some(&folder));
+            assert!(!view.read(cx).has_unsaved());
+            assert_eq!(ws.pane_title(id), "edit.txt");
+            assert!(ws.saved_pane(id, cx).is_none(), "saved to reopen here");
+            assert_eq!(ws.focused_remote_files(cx), Some(folder.clone()));
+            assert_eq!(ws.focused_remote_git(cx), Some(Ok(folder.clone())));
+            id
+        });
+        assert!(
+            asked("fs_read").contains(&serde_json::json!(there.join("edit.txt").to_string_lossy()))
+        );
+        assert!(!Path::new(&there).exists());
+
+        // A change's diff, from Changes, reaches the workspace the same way.
+        let diff = remote::OpenDiff {
+            root: folder.clone(),
+            path: "edit.txt".into(),
+            commit: None,
+        };
+        cx.update(|window, cx| tree.update(cx, |tree, cx| tree.focus_changes(window, cx)));
+        cx.update(|window, cx| window.dispatch_action(Box::new(diff), cx));
+        cx.run_until_parked();
+        workspace.read_with(&cx, |ws, cx| {
+            let id = ws.focused_pane().unwrap();
+            assert_eq!(id, pane, "the preview pane shows it instead");
+            assert_eq!(ws.pane_title(id), "edit.txt · diff");
+            assert_eq!(ws.panes[&id].machine_folder(cx), Some(folder.clone()));
+        });
+
+        // The machine removed: its pane no longer keeps anything on it.
+        cx.update(|_, cx| remote::remove_machine(&fingerprint, cx));
+        workspace.read_with(&cx, |ws, cx| {
+            assert_eq!(ws.focused_remote_git(cx), None);
+            assert_eq!(ws.focused_remote_files(cx), None);
+        });
+        let _ = std::fs::remove_dir_all(repo.path());
+    }
+
+    /// A remote tab with the sidebar on `root`, following session "far" of
+    /// a machine whose server says `hello`, listed in `session` there and
+    /// played over `here` for `there`; with the tree and the machine's key.
+    fn remote_files_tab(
+        cx: &mut TestAppContext,
+        scratch: &Scratch,
+        hello: serde_json::Value,
+        (there, here, session): (&std::path::Path, &std::path::Path, &std::path::Path),
+    ) -> (
+        gpui_kit::Entity<super::super::super::Workspace>,
+        gpui_kit::VisualTestContext,
+        gpui_kit::Entity<crate::features::files::FileTreeView>,
+        SessionRef,
+    ) {
+        use crate::features::git;
+        let root = scratch.0.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        cx.executor().allow_parking();
+        let (workspace, mut cx) =
+            drawn_workspace(cx, Space::new("app".into(), root.clone()), 1280., 1.);
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        let saved = SavedMachine::over_ssh(&SshAddress::parse("me@far").unwrap());
+        let at = SessionRef {
+            machine: saved.fingerprint.clone(),
+            machine_name: saved.name.clone(),
+            session: "far".into(),
+            title: "far".into(),
+        };
+        let (connection, _) = recorded();
+        let (played, _) = git::tests::connection_at(there, here);
+        let tree = cx.update(|window, cx| {
+            crate::features::files::init(cx);
+            remote::load(Some(store), Some(dir), false, cx);
+            let fingerprint = saved.fingerprint.clone();
+            remote::serve_machine(saved, connection, &hello, vec![listed("far", session)], cx);
+            remote::run_over(&fingerprint, played, cx);
+            let tree = gpui_kit::AppContext::new(cx, |cx| {
+                crate::features::files::FileTreeView::new(root.clone(), window, cx)
+            });
+            workspace.update(cx, |ws, cx| {
+                ws.set_sidebar(tree.clone(), window, cx);
+                ws.sidebar_visible = true;
+                ws.on_open_remote_session(&remote::OpenSession(at.clone()), window, cx)
+            });
+            let _ = window.draw(cx);
+            tree
+        });
+        cx.run_until_parked();
+        (workspace, cx, tree, at)
+    }
+
+    /// Whether the window draws `selector` now.
+    fn drawn(cx: &mut gpui_kit::VisualTestContext, selector: &'static str) -> bool {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.debug_bounds(selector).is_some()
+    }
+
+    /// A tab following a session of a machine whose server reads its files
+    /// but runs no git for this app lists that machine's folder in Files,
+    /// with no reason over it; Git (Changes, Branches) says why it shows
+    /// nothing, in words that don't say Files aren't available.
+    #[gpui_kit::test]
+    fn files_without_git_list_there_and_only_git_says_why(cx: &mut TestAppContext) {
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-remote-files-only-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let here = scratch.0.join("there");
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::write(here.join("main.rs"), "x").unwrap();
+        let there = std::path::PathBuf::from(format!("/gs-files-only-{}/app", std::process::id()));
+        let hello = serde_json::json!({"type": "hello", "version": 1, "files": true});
+        let (_workspace, mut cx, tree, at) =
+            remote_files_tab(cx, &scratch, hello, (&there, &here, &there));
+        cx.update(|_, cx| {
+            let tree = tree.read(cx);
+            assert_eq!(
+                tree.files_there().map(|folder| folder.to_path_buf()),
+                Some(there.clone())
+            );
+            assert_eq!(tree.remote_git(), None);
+            assert_eq!(
+                tree.unavailable(),
+                Some(remote::files_only(&at.machine_name, cx).as_str())
+            );
+        });
+        assert!(drawn(&mut cx, "file-tree-row-main.rs"), "Files list there");
+        assert!(
+            !drawn(&mut cx, "file-tree-unavailable"),
+            "no reason over them"
+        );
+        cx.update(|window, cx| {
+            tree.update(cx, |tree, cx| tree.select_sidebar_tool(true, window, cx))
+        });
+        assert!(drawn(&mut cx, "file-tree-unavailable"), "Git says why");
+    }
+
+    /// A diff of the repository a remote tab's session works in, focused,
+    /// keeps Files on the session's folder there, as the tab shows it: the
+    /// repository's root, above it, doesn't re-root them.
+    #[gpui_kit::test]
+    fn a_remote_diff_keeps_files_on_the_tabs_folder(cx: &mut TestAppContext) {
+        use crate::features::git;
+        let Some(repo) = git::tests::stat_dirty_repo("remote-diff-files") else {
+            return;
+        };
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-remote-diff-files-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        std::fs::create_dir_all(repo.path().join("sub/inner")).unwrap();
+        let there = std::path::PathBuf::from(format!("/gs-diff-files-{}/app", std::process::id()));
+        let sub = there.join("sub");
+        let hello = serde_json::json!({"type": "hello", "version": 1, "exec": true, "files": true});
+        let (workspace, mut cx, tree, _) =
+            remote_files_tab(cx, &scratch, hello, (&there, repo.path(), &sub));
+        let folder = cx.update(|_, cx| tree.read(cx).files_there().cloned().expect("lists there"));
+        assert_eq!(folder.path(), sub.as_path());
+
+        let diff = remote::OpenDiff {
+            root: folder.at(&there),
+            path: "edit.txt".into(),
+            commit: None,
+        };
+        cx.update(|window, cx| tree.update(cx, |tree, cx| tree.focus_changes(window, cx)));
+        cx.update(|window, cx| window.dispatch_action(Box::new(diff), cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        workspace.read_with(&cx, |ws, cx| {
+            let id = ws.focused_pane().unwrap();
+            assert_eq!(ws.pane_title(id), "edit.txt · diff");
+            assert_eq!(ws.focused_remote_files(cx), Some(folder.clone()));
+        });
+        cx.update(|_, cx| assert_eq!(tree.read(cx).files_there(), Some(&folder)));
+        let _ = std::fs::remove_dir_all(repo.path());
+    }
+
+    /// A diff or a file of a remote tab's machine, focused, keeps the docked
+    /// Memory and the Memory screen on that machine's Engram for the tab's
+    /// session folder there, as its agent's pane does, with no reason over
+    /// it; a tab here still reads this computer's.
+    #[gpui_kit::test]
+    fn a_remote_diff_or_file_keeps_memory_on_its_machine(cx: &mut TestAppContext) {
+        use super::super::super::Overlay;
+        use crate::features::git::Folder;
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-remote-diff-memory-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let root = scratch.0.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut space = Space::new("app".into(), root.clone());
+        space.tabs.push(Tab {
+            id: 1,
+            pinned: false,
+            state: TabState::Unbuilt(SavedTab {
+                layout: PaneTree::Leaf(SavedPane {
+                    kind: PaneKind::Agent,
+                    cwd: root.clone(),
+                    path: None,
+                    session: None,
+                    title: Some("here".into()),
+                    served: None,
+                }),
+                pinned: false,
+                focused: 0,
+                stamps: Default::default(),
+            }),
+        });
+        cx.update(|cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ))
+        });
+        let (workspace, mut cx) = drawn_workspace(cx, space, 1280., 1.);
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        let there = std::path::PathBuf::from(format!("/gs-diff-memory-{}/app", std::process::id()));
+        let saved = SavedMachine::over_ssh(&SshAddress::parse("me@far").unwrap());
+        let at = SessionRef {
+            machine: saved.fingerprint.clone(),
+            machine_name: saved.name.clone(),
+            session: "far".into(),
+            title: "far".into(),
+        };
+        let (connection, _) = recorded();
+        let hello = serde_json::json!({"type": "hello", "version": 1,
+            "exec": true, "engram": true, "files": true});
+        let (engram, files) = cx.update(|window, cx| {
+            crate::features::files::init(cx);
+            remote::load(Some(store), Some(dir), false, cx);
+            remote::serve_machine(saved, connection, &hello, vec![listed("far", &there)], cx);
+            let tree = gpui_kit::AppContext::new(cx, |cx| {
+                crate::features::files::FileTreeView::new(root.clone(), window, cx)
+            });
+            workspace.update(cx, |ws, cx| {
+                ws.set_sidebar(tree, window, cx);
+                ws.activate(0, window, cx);
+                ws.ensure_sidebar_memory(window, cx);
+                let memory = ws.sidebar_memory.as_ref().unwrap().0.clone();
+                memory.update(cx, |memory, _| memory.without_engram());
+                ws.on_open_remote_session(&remote::OpenSession(at.clone()), window, cx);
+            });
+            (
+                remote::engram_folder(&at, cx).unwrap(),
+                remote::files_folder(&at, cx).unwrap(),
+            )
+        });
+        let shown = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                workspace.update(cx, |ws, cx| {
+                    let memory = ws.sidebar_memory.as_ref().unwrap().0.read(cx);
+                    let docked = (
+                        memory.folder().clone(),
+                        memory.unavailable().map(str::to_string),
+                    );
+                    ws.open_memory(None, Default::default(), window, cx);
+                    let screen = match &ws.overlay {
+                        Some((Overlay::Memory(view), _)) => Some(view.read(cx).folder().clone()),
+                        _ => None,
+                    };
+                    ws.close_overlay(window, cx);
+                    (docked, screen)
+                })
+            })
+        };
+        let on_machine = ((engram.clone(), None), Some(engram.clone()));
+        assert_eq!(shown(&mut cx), on_machine, "its agent focused");
+
+        let diff = remote::OpenDiff {
+            root: engram.clone(),
+            path: "edit.txt".into(),
+            commit: None,
+        };
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| ws.on_open_machine_diff(&diff, window, cx))
+        });
+        cx.run_until_parked();
+        workspace.read_with(&cx, |ws, cx| {
+            let id = ws.focused_pane().unwrap();
+            assert_eq!(ws.pane_title(id), "edit.txt · diff");
+            assert_eq!(ws.panes[&id].machine_folder(cx), Some(engram.clone()));
+        });
+        assert_eq!(shown(&mut cx), on_machine, "a diff focused");
+
+        let file = remote::OpenFile {
+            root: files.clone(),
+            path: there.join("edit.txt"),
+        };
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| ws.on_open_machine_file(&file, window, cx))
+        });
+        cx.run_until_parked();
+        workspace.read_with(&cx, |ws, cx| {
+            let id = ws.focused_pane().unwrap();
+            assert_eq!(ws.pane_title(id), "edit.txt");
+            assert_eq!(ws.panes[&id].machine_folder(cx), Some(files.clone()));
+        });
+        assert_eq!(shown(&mut cx), on_machine, "a file focused");
+
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.activate(0, window, cx)));
+        let here = Folder::here(&root);
+        assert_eq!(
+            shown(&mut cx),
+            ((here.clone(), None), Some(here)),
+            "a tab here"
+        );
+    }
+
+    /// A diff of a machine's repository focused with no session of that
+    /// machine in its tab: Memory reads that machine's Engram for the
+    /// repository when its server reads it; when it doesn't, the docked
+    /// Memory says why and the Memory screen is refused, never this
+    /// computer's memories instead.
+    #[gpui_kit::test]
+    fn a_machine_diff_alone_reads_its_engram_or_says_why(cx: &mut TestAppContext) {
+        use super::super::super::Overlay;
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-machine-diff-memory-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let root = scratch.0.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let (workspace, mut cx) =
+            drawn_workspace(cx, Space::new("app".into(), root.clone()), 1280., 1.);
+        let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
+        let machine = |host: &str| {
+            let saved = SavedMachine::over_ssh(&SshAddress::parse(host).unwrap());
+            let at = SessionRef {
+                machine: saved.fingerprint.clone(),
+                machine_name: saved.name.clone(),
+                session: "s".into(),
+                title: "s".into(),
+            };
+            (saved, at)
+        };
+        let ((far, far_at), (old, old_at)) = (machine("me@far"), machine("me@old"));
+        let old_name = old.name.clone();
+        let (far_repo, old_repo) = cx.update(|window, cx| {
+            crate::features::files::init(cx);
+            remote::load(Some(store), Some(dir), false, cx);
+            for (saved, hello) in [
+                (
+                    far,
+                    serde_json::json!({"type": "hello", "version": 1, "exec": true,
+                        "engram": true}),
+                ),
+                (
+                    old,
+                    serde_json::json!({"type": "hello", "version": 1, "exec": true}),
+                ),
+            ] {
+                let sessions = vec![listed("s", std::path::Path::new("/home/me/app"))];
+                remote::serve_machine(saved, recorded().0, &hello, sessions, cx);
+            }
+            workspace.update(cx, |ws, cx| {
+                ws.ensure_sidebar_memory(window, cx);
+                let memory = ws.sidebar_memory.as_ref().unwrap().0.clone();
+                memory.update(cx, |memory, _| memory.without_engram());
+            });
+            (
+                remote::session_folder(&far_at, cx).unwrap(),
+                remote::session_folder(&old_at, cx).unwrap(),
+            )
+        });
+        let focus_diff = |root: &crate::features::git::Folder,
+                          cx: &mut gpui_kit::VisualTestContext| {
+            let diff = remote::OpenDiff {
+                root: root.clone(),
+                path: "edit.txt".into(),
+                commit: None,
+            };
+            cx.update(|window, cx| {
+                workspace.update(cx, |ws, cx| ws.on_open_machine_diff(&diff, window, cx));
+                let _ = window.draw(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                workspace.update(cx, |ws, cx| {
+                    let memory = ws.sidebar_memory.as_ref().unwrap().0.read(cx);
+                    let docked = (
+                        memory.folder().clone(),
+                        memory.unavailable().map(str::to_string),
+                    );
+                    ws.open_memory(None, Default::default(), window, cx);
+                    let screen = match &ws.overlay {
+                        Some((Overlay::Memory(view), _)) => Some(view.read(cx).folder().clone()),
+                        _ => None,
+                    };
+                    ws.close_overlay(window, cx);
+                    (docked, screen)
+                })
+            })
+        };
+
+        let ((folder, reason), screen) = focus_diff(&far_repo, &mut cx);
+        assert_eq!((&folder, reason), (&far_repo, None));
+        assert_eq!(screen, Some(far_repo.clone()));
+
+        let ((_, reason), screen) = focus_diff(&old_repo, &mut cx);
+        let expected = cx.update(|_, cx| remote::git_only(&old_name, false, cx));
+        assert_eq!(reason, Some(expected));
+        assert_eq!(screen, None, "refused, not this computer's memories");
     }
 
     /// A tab following a session of a machine whose server runs exec shows

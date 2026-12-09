@@ -81,6 +81,20 @@
 //!   Engram over HTTP (`ENGRAM_URL`, else loopback on `ENGRAM_PORT` or
 //!   7437, with `ENGRAM_HTTP_TOKEN`) and answers `engram_result`, or
 //!   `error` when it couldn't ask.
+//! - To a server whose `hello` says `"files": true`
+//!   ([`super::plain::runs_files`]), from the same clients `exec` is for,
+//!   refused alike, two reads of its machine's files for a remote tab's
+//!   Files, and nothing else (no write, create, rename or delete):
+//!   `{"type":"fs_list","id":"…","path":"/abs/folder","showIgnored":false}`
+//!   lists one folder level as the app's tree does ([`listing::list_dir`]:
+//!   `.gitignore` and the other ignore files honored unless `showIgnored`,
+//!   which lists ignored entries marked, never `.git`), answered
+//!   `fs_list_result`; `{"type":"fs_read","id":"…","path":"/abs/file","limit":65536}`
+//!   reads up to `limit` bytes (at most [`FS_READ_LIMIT`]; `0` reads only
+//!   its stamp) of a file, never a folder, answered `fs_read_result`. A
+//!   path that can't be read (a folder that can't be listed, a FIFO, a
+//!   device or a socket, which a read is never opened on) is answered
+//!   `error`.
 //! - To a server, from a client on its own machine only, its pairing host
 //!   (paired devices, a phone's way in): `{"type":"host"}` asks how it
 //!   stands and `{"type":"host","enabled":true,"address":"0.0.0.0","port":47470}`
@@ -156,6 +170,14 @@
 //! - `{"type":"engram_result","id":"…","status":200,"body":{…}}`: what
 //!   Engram answered engram read `id` ([`EngramAnswer`]): its HTTP status and
 //!   its JSON body, left out when the body wasn't JSON.
+//! - `{"type":"fs_list_result","id":"…","entries":[{"name":"src","isDir":true,"hidden":false,"ignored":false}],"truncated":false}`:
+//!   folders first, then files, at most [`FOLDER_LIMIT`] ([`FsEntry`]);
+//!   `truncated` when the folder has more ([`FsListing`]; an older server
+//!   leaves it out).
+//! - `{"type":"fs_read_result","id":"…","len":1234,"modified":1765000000000,"data":"…","truncated":false}`:
+//!   the file's size, when it was last written (Unix ms, `null` when the
+//!   system doesn't say) and its first bytes, base64; `truncated` when
+//!   they aren't all of it ([`FsFile`]).
 //! - `{"type":"error","message":"…"}`, with the `session` and `id` of the
 //!   message it refuses when it has them; nothing changed.
 //! - `{"type":"machines","host":true,"hostMoved":null,"machines":[…]}`:
@@ -168,8 +190,12 @@
 
 use crate::UiAnswer;
 use crate::desktop_rpc::{MAX_REQUEST_BYTES, PROMPT_COMMAND};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
+
+pub mod listing;
 
 /// The longest session or request id a device may send.
 const ID_LIMIT: usize = 256;
@@ -177,8 +203,12 @@ const ID_LIMIT: usize = 256;
 /// The longest folder a device may ask a session to start in.
 const PATH_LIMIT: usize = 4096;
 
-/// The most entries a `folder` lists.
+/// The most entries a `folder` or an `fs_list_result` lists.
 pub const FOLDER_LIMIT: usize = 5_000;
+
+/// The most bytes of a file an `fs_read` reads: the file pane's soft size
+/// limit, so what it opens at once comes whole, in one relay line.
+pub const FS_READ_LIMIT: u64 = 8 * 1024 * 1024;
 
 /// The longest list of variables, extensions or folders a launch carries.
 const LAUNCH_LIMIT: usize = 64;
@@ -457,6 +487,156 @@ pub enum DeviceMessage {
         id: String,
         read: EngramRead,
     },
+    /// List a folder of the server's machine, as the app's tree does.
+    FsList {
+        id: String,
+        path: String,
+        show_ignored: bool,
+    },
+    /// Read up to `limit` bytes of a file of the server's machine.
+    FsRead {
+        id: String,
+        path: String,
+        limit: u64,
+    },
+}
+
+/// One entry of an `fs_list_result`, as the app's tree draws it
+/// ([`listing::Entry`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FsEntry {
+    pub name: String,
+    pub is_dir: bool,
+    /// A dotfile.
+    pub hidden: bool,
+    /// Matched by an ignore file (listed only when asked for).
+    pub ignored: bool,
+}
+
+/// What an `fs_list` listed of a folder ([`fs_list_result`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FsListing {
+    /// Its first entries, at most [`FOLDER_LIMIT`].
+    pub entries: Vec<FsEntry>,
+    /// It has more than `entries`.
+    pub truncated: bool,
+}
+
+/// What an `fs_read` read of a file ([`fs_read_result`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FsFile {
+    /// Its size, all of it.
+    pub len: u64,
+    /// When it was last written, in Unix milliseconds, when the system says.
+    pub modified: Option<u64>,
+    /// Its first bytes, up to the read's `limit`.
+    pub data: Vec<u8>,
+    /// `data` isn't all of it.
+    pub truncated: bool,
+}
+
+/// `fs_list`, to a server: list its folder `path`, answered under `id`.
+pub fn fs_list(id: &str, path: &str, show_ignored: bool) -> Value {
+    json!({"type": "fs_list", "id": id, "path": path, "showIgnored": show_ignored})
+}
+
+/// `fs_list_result`: the entries `fs_list` `id` found, at most
+/// [`FOLDER_LIMIT`], `truncated` when there were more.
+pub fn fs_list_result(id: &str, entries: &[FsEntry]) -> Value {
+    let truncated = entries.len() > FOLDER_LIMIT;
+    let entries: Vec<Value> = entries
+        .iter()
+        .take(FOLDER_LIMIT)
+        .map(|e| json!({"name": e.name, "isDir": e.is_dir, "hidden": e.hidden, "ignored": e.ignored}))
+        .collect();
+    json!({"type": "fs_list_result", "id": id, "entries": entries, "truncated": truncated})
+}
+
+/// `fs_read`, to a server: read up to `limit` bytes of its file `path`,
+/// answered under `id`.
+pub fn fs_read(id: &str, path: &str, limit: u64) -> Value {
+    json!({"type": "fs_read", "id": id, "path": path, "limit": limit})
+}
+
+/// `fs_read_result`: what `fs_read` `id` read.
+pub fn fs_read_result(id: &str, file: &FsFile) -> Value {
+    json!({"type": "fs_read_result", "id": id, "len": file.len, "modified": file.modified,
+        "data": BASE64.encode(&file.data), "truncated": file.truncated})
+}
+
+/// What `message` says of an `fs_list`, when it is an `fs_list_result` or
+/// an `error`: the entries (those without a name skipped) and whether the
+/// folder has more, or why there are none.
+pub fn parse_fs_list_answer(message: &Value) -> Option<Result<FsListing, String>> {
+    Some(match message["type"].as_str()? {
+        "fs_list_result" => message["entries"]
+            .as_array()
+            .map(|entries| FsListing {
+                entries: entries
+                    .iter()
+                    .take(FOLDER_LIMIT)
+                    .filter_map(|e| {
+                        Some(FsEntry {
+                            name: e["name"].as_str().filter(|n| !n.is_empty())?.to_string(),
+                            is_dir: e["isDir"].as_bool().unwrap_or(false),
+                            hidden: e["hidden"].as_bool().unwrap_or(false),
+                            ignored: e["ignored"].as_bool().unwrap_or(false),
+                        })
+                    })
+                    .collect(),
+                truncated: message["truncated"] == true || entries.len() > FOLDER_LIMIT,
+            })
+            .ok_or_else(|| MALFORMED.to_string()),
+        "error" => Err(refusal(message)),
+        _ => return None,
+    })
+}
+
+/// What `message` says of an `fs_read`, when it is an `fs_read_result` or
+/// an `error`: what was read, or why nothing was.
+pub fn parse_fs_read_answer(message: &Value) -> Option<Result<FsFile, String>> {
+    Some(match message["type"].as_str()? {
+        "fs_read_result" => (|| {
+            Some(FsFile {
+                len: message["len"].as_u64()?,
+                modified: message["modified"].as_u64(),
+                data: BASE64.decode(message["data"].as_str()?).ok()?,
+                truncated: message["truncated"].as_bool()?,
+            })
+        })()
+        .ok_or_else(|| MALFORMED.to_string()),
+        "error" => Err(refusal(message)),
+        _ => return None,
+    })
+}
+
+/// Why an answer couldn't be read.
+const MALFORMED: &str = "the server's answer was malformed";
+
+/// What an `error` answer says, or that it said nothing.
+fn refusal(message: &Value) -> String {
+    message["message"]
+        .as_str()
+        .unwrap_or("the server gave no reason")
+        .to_string()
+}
+
+/// `message[field]` as a path on the server's machine: absolute, of 1 to
+/// [`PATH_LIMIT`] bytes, without NUL characters.
+fn absolute_path(message: &Value, field: &str) -> Result<String, String> {
+    match message[field].as_str() {
+        Some(path)
+            if !path.is_empty()
+                && path.len() <= PATH_LIMIT
+                && !path.contains('\0')
+                && Path::new(path).is_absolute() =>
+        {
+            Ok(path.to_string())
+        }
+        _ => Err(format!(
+            "{field} must be an absolute path of 1 to {PATH_LIMIT} bytes without NUL characters"
+        )),
+    }
 }
 
 /// One of the reads the app's Memory makes of Engram (`engram`), and only
@@ -1187,6 +1367,25 @@ impl DeviceMessage {
             "engram" => Self::Engram {
                 id: id(message, "id")?,
                 read: EngramRead::parse(&message["read"])?,
+            },
+            "fs_list" => Self::FsList {
+                id: id(message, "id")?,
+                path: absolute_path(message, "path")?,
+                show_ignored: match message.get("showIgnored") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(show)) => *show,
+                    Some(_) => return Err("showIgnored must be true or false".into()),
+                },
+            },
+            "fs_read" => Self::FsRead {
+                id: id(message, "id")?,
+                path: absolute_path(message, "path")?,
+                limit: message["limit"]
+                    .as_u64()
+                    .filter(|limit| *limit <= FS_READ_LIMIT)
+                    .ok_or(format!(
+                        "limit must be a whole number of bytes from 0 to {FS_READ_LIMIT}"
+                    ))?,
             },
             other => return Err(format!("unknown message type {other:?}")),
         })
@@ -3014,6 +3213,98 @@ mod tests {
             EngramRead::Project { cwd }.path(),
             "/project/current?cwd=%2FUsers%2Fa%20b%2Fc%26d"
         );
+    }
+
+    /// The two file reads go as sent and come back the same; a path that
+    /// isn't absolute, a limit past [`FS_READ_LIMIT`] or a `showIgnored`
+    /// that isn't true or false is refused before anything is read.
+    #[test]
+    fn file_reads_go_and_come_back_the_same() {
+        let dir = if cfg!(windows) { "C:\\w" } else { "/w" };
+        for show in [false, true] {
+            assert!(matches!(
+                DeviceMessage::parse(&fs_list("m1", dir, show)),
+                Ok(DeviceMessage::FsList { id, path, show_ignored })
+                    if id == "m1" && path == dir && show_ignored == show
+            ));
+        }
+        assert!(matches!(
+            DeviceMessage::parse(&fs_read("m2", dir, FS_READ_LIMIT)),
+            Ok(DeviceMessage::FsRead {
+                limit: FS_READ_LIMIT,
+                ..
+            })
+        ));
+        for wrong in [
+            fs_list("m1", "w/relative", false),
+            fs_list("m1", "", false),
+            json!({"type": "fs_list", "id": "m1", "path": dir, "showIgnored": "yes"}),
+            fs_read("m2", "relative", 1),
+            fs_read("m2", dir, FS_READ_LIMIT + 1),
+            json!({"type": "fs_read", "id": "m2", "path": dir}),
+        ] {
+            assert!(DeviceMessage::parse(&wrong).is_err(), "{wrong}");
+        }
+        let entries = vec![
+            FsEntry {
+                name: "src".into(),
+                is_dir: true,
+                hidden: false,
+                ignored: false,
+            },
+            FsEntry {
+                name: ".env".into(),
+                is_dir: false,
+                hidden: true,
+                ignored: true,
+            },
+        ];
+        assert_eq!(
+            parse_fs_list_answer(&fs_list_result("m1", &entries)),
+            Some(Ok(FsListing {
+                entries,
+                truncated: false
+            }))
+        );
+        let file = FsFile {
+            len: 5,
+            modified: Some(1_765_000_000_000),
+            data: vec![0, 1, 2],
+            truncated: true,
+        };
+        assert_eq!(
+            parse_fs_read_answer(&fs_read_result("m2", &file)),
+            Some(Ok(file))
+        );
+        let refused = json!({"type": "error", "id": "m2", "message": "no"});
+        assert_eq!(parse_fs_read_answer(&refused), Some(Err("no".into())));
+        assert_eq!(parse_fs_list_answer(&json!({"type": "sessions"})), None);
+    }
+
+    /// A listing of more than [`FOLDER_LIMIT`] entries goes with its first
+    /// ones and says it was cut; one within it says it wasn't, and an
+    /// answer that doesn't say (an older server) reads as not cut.
+    #[test]
+    fn a_listing_past_the_limit_says_it_was_cut() {
+        let entry = |n: usize| FsEntry {
+            name: format!("f{n}"),
+            is_dir: false,
+            hidden: false,
+            ignored: false,
+        };
+        let many: Vec<FsEntry> = (0..=FOLDER_LIMIT).map(entry).collect();
+        let sent = fs_list_result("m1", &many);
+        assert_eq!(sent["entries"].as_array().map(Vec::len), Some(FOLDER_LIMIT));
+        assert_eq!(sent["truncated"], true);
+        let read = parse_fs_list_answer(&sent).unwrap().unwrap();
+        assert_eq!((read.entries.len(), read.truncated), (FOLDER_LIMIT, true));
+        assert_eq!(read.entries[..], many[..FOLDER_LIMIT]);
+        let few = fs_list_result("m2", &many[..2]);
+        assert_eq!(few["truncated"], false);
+        let read = parse_fs_list_answer(&few).unwrap().unwrap();
+        assert_eq!((read.entries.len(), read.truncated), (2, false));
+        let older = json!({"type": "fs_list_result", "id": "m3", "entries": []});
+        assert_eq!(parse_fs_list_answer(&older), Some(Ok(FsListing::default())));
     }
 
     /// The path the app (for its own Engram) and the server (for its

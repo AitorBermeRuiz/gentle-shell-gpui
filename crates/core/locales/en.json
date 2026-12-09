@@ -1524,6 +1524,7 @@
   "files.ops.already_exists": "an entry with that name already exists",
   "files.tree.empty": "This folder is empty",
   "files.tree.loading": "Loading…",
+  "files.tree.cut": "Showing the first {} entries of this folder",
   "files.tree.search": "Search files",
   "files.tree.change_folder": "Change folder",
   "files.tree.new_file": "New File",
@@ -1570,6 +1571,8 @@
   "files.viewer.line_other": "lines",
   "files.viewer.colors_off": "Syntax colors are off for content over",
   "files.viewer.saved": "Saved",
+  "files.viewer.read_only": "Read-only",
+  "files.viewer.remote_images": "Images saved on {} don't show here; images from the web and embedded ones do.",
   "files.viewer.wrap_off": "Don't wrap long lines (scroll sideways)",
   "files.viewer.wrap_on": "Wrap long lines",
   "files.viewer.save": "Save",
@@ -3583,10 +3586,12 @@
   "files.tree.tab.changes": "Changes",
   "files.tree.tab.branches": "Branches",
   "files.tree.tab.history": "History",
-  "remote.git_only": "This tab's agent runs on {}. Its Git (Changes, Branches, history) runs there; Files, Memory and Browser show this computer, so they aren't available for it.",
-  "remote.git_and_memory": "This tab's agent runs on {}. Its Git (Changes, Branches, history) runs there and its Memory reads there; Files and Browser show this computer, so they aren't available for it.",
-  "remote.opens_later": "This opens on this computer, which can't open {}'s files yet; opening them here comes in a later version.",
+  "remote.git_only": "This tab's agent runs on {}. Its Git (Changes, Branches, history) runs there, but its server doesn't read that machine's files or Engram for this app, so Files and Memory aren't available for it; neither is Browser, which shows this computer.",
+  "remote.git_and_memory": "This tab's agent runs on {}. Its Git (Changes, Branches, history) runs there and its Memory reads there, but its server doesn't read that machine's files for this app, so Files aren't available for it; neither is Browser, which shows this computer.",
+  "remote.opens_later": "This opens on this computer, and {}'s files aren't here: use this tab's agent or a terminal on {} for it.",
   "remote.terminal_unoffered": "{}'s server doesn't offer terminals, so this tab can't open one there.",
   "remote.terminal_offline": "{} isn't connected, so this tab can't open a terminal there until it is.",
-  "remote.here_only": "This tab's agent runs on {}. This reads this computer, so it isn't available for it; its conversation is, and its Git is in the sidebar (Changes, Branches, history)."
+  "remote.here_only": "This tab's agent runs on {}. This reads this computer, so it isn't available for it; its conversation is, and its Git is in the sidebar (Changes, Branches, history).",
+  "remote.files_read_only": "{}'s files are read-only here. Edit, create, rename, move or delete them with this tab's agent or a terminal on {}.",
+  "remote.files_only": "This tab's agent runs on {}. Its Files show that machine's, read-only, but its server doesn't run Git for this app, so Changes, Branches and history aren't available for it."
 }

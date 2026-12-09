@@ -1,11 +1,13 @@
 //! Running a program on another machine for a tab that follows one of its
 //! sessions (`exec`, `pi_rpc::remote::Execs`), or reading its Engram
-//! (`engram`): a [`Runner`] is the machine's way to do it off the UI
-//! thread, kept up to date with its connection by `machines.rs`.
+//! (`engram`) or its files (`fs_list`, `fs_read`): a [`Runner`] is the
+//! machine's way to do it off the UI thread, kept up to date with its
+//! connection by `machines.rs`.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use pi_rpc::remote::relay::{EngramAnswer, EngramRead, Exec, ExecOutput};
+use pi_rpc::remote::relay::{EngramAnswer, EngramRead, Exec, ExecOutput, FsFile, FsListing};
 use pi_rpc::remote::{Connection, Execs};
 
 /// A machine's way to run a program there, for work off the UI thread:
@@ -69,6 +71,33 @@ impl Runner {
             .map_err(|why| format!("{}: {why}", self.name))
     }
 
+    /// List its folder `path` as the app's tree does (ignored entries only
+    /// with `show_ignored`) and wait, blocking, for the entries and whether
+    /// it has more; why not, in [`Self::run`]'s words. Ask only a machine
+    /// whose server reads its files (`machines.rs`).
+    pub fn list(&self, path: &Path, show_ignored: bool) -> Result<FsListing, String> {
+        let (connection, execs) = self.link()?;
+        execs
+            .list_dir(&connection, &path.to_string_lossy(), show_ignored)
+            .map_err(|why| format!("{}: {why}", self.name))
+    }
+
+    /// Read up to `limit` bytes of its file `path` (`0`: only its size and
+    /// when it was written) and wait, blocking, for them; why not, as
+    /// [`Self::list`] says it.
+    pub fn read(&self, path: &Path, limit: u64) -> Result<FsFile, String> {
+        let (connection, execs) = self.link()?;
+        execs
+            .read_file(&connection, &path.to_string_lossy(), limit)
+            .map_err(|why| format!("{}: {why}", self.name))
+    }
+
+    /// Whether it is `other`, the same machine over the same connection
+    /// slot: not one removed and added again under the same key.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.link, &other.link)
+    }
+
     /// Its connection and what waits on it; why not while it isn't up.
     fn link(&self) -> Result<(Arc<Connection>, Arc<Execs>), String> {
         self.link
@@ -84,6 +113,14 @@ impl Runner {
     #[cfg(test)]
     pub(crate) fn over(name: &str, connection: Connection) -> Self {
         let runner = Self::new(name, name);
+        runner.answer_over(connection);
+        runner
+    }
+
+    /// Run over `connection` from now on, its answers read on a thread of
+    /// its own (tests).
+    #[cfg(test)]
+    pub(crate) fn answer_over(&self, connection: Connection) {
         let (connection, execs) = (Arc::new(connection), Arc::new(Execs::default()));
         let (incoming, reading) = (connection.incoming(), execs.clone());
         std::thread::spawn(move || {
@@ -92,8 +129,7 @@ impl Runner {
             }
             reading.lost();
         });
-        runner.connect(Some((connection, execs)));
-        runner
+        self.connect(Some((connection, execs)));
     }
 }
 

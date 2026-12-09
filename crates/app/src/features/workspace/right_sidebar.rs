@@ -196,14 +196,13 @@ impl Workspace {
     /// one of its sessions and its server runs git (the root here again
     /// once a tab here is focused), and says why not when that server
     /// can't; Memory reads that machine's Engram for the session's folder
-    /// there when its server reads it (this computer's again once a tab
-    /// here is focused), and otherwise says why it shows nothing.
+    /// there when its server reads it, also while a diff or file of that
+    /// machine is focused (this computer's again once a tab here is
+    /// focused), and otherwise says why it shows nothing.
     pub(super) fn sync_docked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let remote = self.focused_remote_git(cx);
         if let Some((memory, _)) = &self.sidebar_memory {
-            let there = self
-                .remote_at(None, cx)
-                .and_then(|at| crate::features::remote::engram_folder(&at, cx));
+            let there = self.focused_remote_memory(cx);
             let reason = match (&there, &remote) {
                 (Some(_), _) | (None, None) => None,
                 (None, Some(Ok(folder))) => folder

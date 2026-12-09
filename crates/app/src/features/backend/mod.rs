@@ -368,6 +368,21 @@ impl Folder {
         &self.path
     }
 
+    /// `relative` inside it, as its machine reads paths: on another
+    /// machine with `/` whatever this computer joins its own with
+    /// ([`gentle_core::remote_path`]); here as [`Path::join`] does. It
+    /// stands for the `Path` one the folder derefs to, so another machine's
+    /// folder is never joined with `\` on Windows.
+    pub fn join(&self, relative: impl AsRef<Path>) -> PathBuf {
+        if !self.is_remote() {
+            return self.path.join(relative);
+        }
+        PathBuf::from(gentle_core::remote_path::join(
+            &self.path.to_string_lossy(),
+            &relative.as_ref().to_string_lossy(),
+        ))
+    }
+
     /// The other machine it is on; `None` on this computer.
     pub fn machine(&self) -> Option<&crate::features::remote::Runner> {
         self.machine.as_ref()
@@ -979,5 +994,27 @@ mod tests {
         assert_eq!(probe.join().unwrap().as_deref(), Some("stale"));
         let fresh = cache.get_or_probe(&"wsl".to_string(), || Some("fresh".to_string()));
         assert_eq!(fresh.as_deref(), Some("fresh"));
+    }
+
+    /// Another machine's folder joins with `/` on every computer (a Windows
+    /// app following a Linux machine asked for `/home/user/demo\README.md`);
+    /// this computer's joins as its paths do.
+    #[test]
+    fn another_machines_folder_joins_with_slashes() {
+        let (machine, _) = crate::features::git::tests::played_machine(false);
+        let there = Folder::on(machine, "/home/user/demo");
+        assert_eq!(
+            there.join("README.md").to_string_lossy(),
+            "/home/user/demo/README.md"
+        );
+        assert_eq!(
+            there
+                .at("/home/user/demo/docs")
+                .join("guide.md")
+                .to_string_lossy(),
+            "/home/user/demo/docs/guide.md"
+        );
+        let here = std::env::temp_dir();
+        assert_eq!(Folder::here(&here).join("a.txt"), here.join("a.txt"));
     }
 }

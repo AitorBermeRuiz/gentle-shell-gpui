@@ -1123,6 +1123,293 @@ fn an_engram_read_says_when_engram_is_not_running_here() {
     );
 }
 
+/// The next answer to a file read (`fs_list_result`, `fs_read_result` or
+/// `error`).
+fn fs_answer(connection: &Connection) -> Value {
+    loop {
+        let message = plain::first_message(connection, Duration::from_secs(20))
+            .unwrap_or_else(|| panic!("no file answer came"));
+        if matches!(
+            message["type"].as_str(),
+            Some("fs_list_result" | "fs_read_result" | "error")
+        ) {
+            return message;
+        }
+    }
+}
+
+/// A remote tab's Files reads this machine's folders as the app's tree
+/// reads its own: one level, folders first, `.gitignore` (here and in
+/// parent folders) honored unless ignored entries are asked for, which come
+/// marked, and `.git` never; the same listing the app makes
+/// (`relay::listing::list_dir`).
+#[test]
+fn a_folder_lists_as_the_apps_tree_lists_it() {
+    let scratch = Scratch::new("fslist");
+    let (client, hello) = scratch.client_greeted();
+    assert!(plain::runs_files(&hello), "{hello}");
+    let root = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    std::fs::write(root.join(".gitignore"), "target/\n*.log\n").unwrap();
+    for dir in [".git", "target/debug", "src/nested"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    for file in ["main.rs", "debug.log", "src/lib.rs", "src/trace.log"] {
+        std::fs::write(root.join(file), "x").unwrap();
+    }
+    let list = |dir: &Path, show: bool| {
+        let id = format!("l{show}");
+        client
+            .send(&relay::fs_list(&id, dir.to_str().unwrap(), show))
+            .unwrap();
+        let answer = fs_answer(&client);
+        assert_eq!(answer["id"], id.as_str(), "{answer}");
+        let listed = relay::parse_fs_list_answer(&answer).unwrap().unwrap();
+        assert!(!listed.truncated);
+        let entries = listed.entries;
+        // The app's own listing of the same folder, entry for entry.
+        let apps: Vec<relay::FsEntry> = relay::listing::list_dir(dir, show)
+            .into_iter()
+            .map(|e| relay::FsEntry {
+                name: e.name,
+                is_dir: e.is_dir,
+                hidden: e.hidden,
+                ignored: e.ignored,
+            })
+            .collect();
+        assert_eq!(entries, apps);
+        entries
+            .into_iter()
+            .map(|e| (e.name, e.is_dir, e.ignored))
+            .collect::<Vec<_>>()
+    };
+    let shown = list(&root, false);
+    for (name, is_dir, _) in [("src", true, false), ("main.rs", false, false)] {
+        assert!(shown.contains(&(name.into(), is_dir, false)), "{shown:?}");
+    }
+    assert_eq!(shown.first(), Some(&("src".to_string(), true, false)));
+    for gone in ["target", "debug.log", ".git"] {
+        assert!(!shown.iter().any(|(name, ..)| name == gone), "{gone}");
+    }
+    let all = list(&root, true);
+    assert!(all.contains(&("target".into(), true, true)), "{all:?}");
+    assert!(all.contains(&("debug.log".into(), false, true)), "{all:?}");
+    assert!(!all.iter().any(|(name, ..)| name == ".git"));
+    // The root's `.gitignore` still applies listing a subfolder.
+    assert_eq!(
+        list(&root.join("src"), false),
+        vec![
+            ("nested".to_string(), true, false),
+            ("lib.rs".to_string(), false, false)
+        ]
+    );
+}
+
+/// A file reads whole up to the limit asked, its first bytes past it (said
+/// cut), or only its size and when it was written with `0`; a folder, a
+/// relative or missing path, and a limit past `FS_READ_LIMIT` are refused,
+/// and so is listing a file.
+#[test]
+fn a_file_reads_up_to_its_limit_and_nothing_else_does() {
+    let scratch = Scratch::new("fsread");
+    let client = scratch.client();
+    let root = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let file = root.join("main.rs");
+    std::fs::write(&file, "fn main() {}\n").unwrap();
+    let modified = std::fs::metadata(&file)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let path = file.to_str().unwrap();
+    let read = |limit: u64| {
+        client.send(&relay::fs_read("r", path, limit)).unwrap();
+        relay::parse_fs_read_answer(&fs_answer(&client))
+            .unwrap()
+            .unwrap()
+    };
+    let whole = read(relay::FS_READ_LIMIT);
+    assert_eq!(
+        whole,
+        relay::FsFile {
+            len: 13,
+            modified: Some(modified),
+            data: b"fn main() {}\n".to_vec(),
+            truncated: false
+        }
+    );
+    let cut = read(3);
+    assert_eq!(
+        (cut.len, cut.data, cut.truncated),
+        (13, b"fn ".to_vec(), true)
+    );
+    let stamp = read(0);
+    assert_eq!(
+        (stamp.len, stamp.modified, stamp.data.len()),
+        (13, Some(modified), 0)
+    );
+
+    let missing = root.join("missing.rs");
+    for (n, wrong) in [
+        relay::fs_read("w0", root.to_str().unwrap(), 10),
+        relay::fs_read("w1", missing.to_str().unwrap(), 10),
+        relay::fs_read("w2", "main.rs", 10),
+        relay::fs_read("w3", path, relay::FS_READ_LIMIT + 1),
+        relay::fs_list("w4", path, false),
+        relay::fs_list("w5", missing.to_str().unwrap(), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        client.send(&wrong).unwrap();
+        let answer = fs_answer(&client);
+        assert_eq!(
+            (&answer["type"], &answer["id"]),
+            (&json!("error"), &json!(format!("w{n}"))),
+            "{wrong}: {answer}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn main() {}\n");
+}
+
+/// A path that isn't a regular file (a FIFO, a character device) is
+/// refused before it is opened, so a read never waits on it: the answer
+/// comes at once, `error`, and the next read is answered too.
+#[test]
+fn what_isnt_a_regular_file_is_refused_without_waiting_on_it() {
+    let scratch = Scratch::new("fsfifo");
+    let client = scratch.client();
+    let root = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let fifo = root.join("pipe");
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success());
+    let file = root.join("main.rs");
+    std::fs::write(&file, "fn main() {}\n").unwrap();
+    for (n, path) in [fifo.as_path(), Path::new("/dev/null")]
+        .into_iter()
+        .enumerate()
+    {
+        let id = format!("x{n}");
+        client
+            .send(&relay::fs_read(&id, path.to_str().unwrap(), 10))
+            .unwrap();
+        let answer = fs_answer(&client);
+        assert_eq!(
+            (&answer["type"], &answer["id"]),
+            (&json!("error"), &json!(id)),
+            "{path:?}: {answer}"
+        );
+        assert!(
+            answer["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("not a regular file")),
+            "{answer}"
+        );
+    }
+    client
+        .send(&relay::fs_read("ok", file.to_str().unwrap(), 10))
+        .unwrap();
+    let answer = fs_answer(&client);
+    assert_eq!(answer["type"], "fs_read_result", "{answer}");
+}
+
+/// A folder that is there but can't be read answers why (permission
+/// denied), never an empty listing that looks like an empty folder.
+#[test]
+fn an_unreadable_folder_says_why_instead_of_listing_nothing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new("fslocked");
+    let client = scratch.client();
+    let root = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let locked = root.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("secret.txt"), "x").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Whoever reads every folder anyway (root) has nothing to refuse.
+    let readable = std::fs::read_dir(&locked).is_ok();
+    let answer = (!readable).then(|| {
+        client
+            .send(&relay::fs_list("l", locked.to_str().unwrap(), false))
+            .unwrap();
+        fs_answer(&client)
+    });
+    // Readable again, so the scratch folder goes whatever the answer was.
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if let Some(answer) = answer {
+        assert_eq!(
+            (&answer["type"], &answer["id"]),
+            (&json!("error"), &json!("l")),
+            "{answer}"
+        );
+        assert!(
+            answer["message"]
+                .as_str()
+                .is_some_and(|m| m.contains(locked.to_str().unwrap())),
+            "{answer}"
+        );
+    }
+}
+
+/// A folder of more entries than `FOLDER_LIMIT` lists its first ones and
+/// says it was cut; one within it says it wasn't.
+#[test]
+fn a_folder_past_the_limit_says_it_was_cut() {
+    let scratch = Scratch::new("fsmany");
+    let client = scratch.client();
+    let root = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let many = root.join("many");
+    std::fs::create_dir_all(&many).unwrap();
+    for n in 0..=relay::FOLDER_LIMIT {
+        std::fs::write(many.join(format!("f{n:05}")), "").unwrap();
+    }
+    for (id, dir, count, cut) in [
+        ("many", &many, relay::FOLDER_LIMIT, true),
+        ("root", &root, 1, false),
+    ] {
+        client
+            .send(&relay::fs_list(id, dir.to_str().unwrap(), false))
+            .unwrap();
+        let answer = fs_answer(&client);
+        assert_eq!(answer["id"], id, "{answer}");
+        assert_eq!(answer["entries"].as_array().map(Vec::len), Some(count));
+        assert_eq!(answer["truncated"], cut, "{id}");
+    }
+}
+
+/// The largest read (`FS_READ_LIMIT`, 8 MiB) comes through whole, in one
+/// answer, within the time a client waits for one.
+#[test]
+fn the_largest_read_arrives_whole_in_time() {
+    use std::sync::Arc;
+    let scratch = Scratch::new("fsbig");
+    let client = Arc::new(scratch.client());
+    let root = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let file = root.join("big.bin");
+    let bytes: Vec<u8> = (0..relay::FS_READ_LIMIT as usize)
+        .map(|n| (n % 251) as u8)
+        .collect();
+    std::fs::write(&file, &bytes).unwrap();
+    let execs = Arc::new(pi_rpc::remote::Execs::default());
+    let (incoming, reading) = (client.incoming(), execs.clone());
+    let reader = std::thread::spawn(move || {
+        while let Ok(message) = incoming.recv_blocking() {
+            reading.deliver(&message);
+        }
+        reading.lost();
+    });
+    let started = std::time::Instant::now();
+    let read = execs
+        .read_file(&client, file.to_str().unwrap(), relay::FS_READ_LIMIT)
+        .expect("read within the answer margin");
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert_eq!((read.len, read.truncated), (relay::FS_READ_LIMIT, false));
+    assert!(read.data == bytes, "the bytes came back as they are");
+    drop(execs);
+    drop(client);
+    drop(reader);
+}
+
 #[test]
 fn stop_ends_the_server_and_its_sessions() {
     let scratch = Scratch::new("stop");
@@ -2409,10 +2696,11 @@ fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
     // not the machine list's role, which a paired device may not read.
     let paired_hello = json!({"type": "hello", "version": 1,
         "server": env!("CARGO_PKG_VERSION"), "closeUndo": true, "exec": true,
-        "engram": true, "terminalSessions": true, "os": std::env::consts::OS});
+        "engram": true, "files": true, "terminalSessions": true, "os": std::env::consts::OS});
     assert_eq!(hello, paired_hello);
     assert!(plain::runs_exec(&hello));
     assert!(plain::runs_engram(&hello));
+    assert!(plain::runs_files(&hello));
     assert!(plain::supports_terminal_sessions(&hello));
     assert!(plain::closes_with_undo(&hello));
     // Told the new device, and no longer asked about it, in either order.
@@ -3325,6 +3613,23 @@ fn phone_access_has_no_way_to_run_a_program() {
         "params": read});
     let (status, _) = http(port, "POST", "/api/desktop", None, Some(&body));
     assert_eq!(status, 403);
+    // Nor to read its files (`fs_list`, `fs_read`).
+    let path = project.to_str().unwrap();
+    for read in [
+        relay::fs_list("f1", path, true),
+        relay::fs_read("f2", path, 10),
+    ] {
+        for route in ["/api/fs", "/api/fs_list", "/api/fs_read"] {
+            for method in ["GET", "POST"] {
+                let (status, _) = http(port, method, route, None, Some(&read));
+                assert_eq!(status, 404, "{method} {route}");
+            }
+        }
+        let body = json!({"machine": "this", "session": session,
+            "method": read["type"], "params": read});
+        let (status, _) = http(port, "POST", "/api/desktop", None, Some(&body));
+        assert_eq!(status, 403, "{read}");
+    }
     // The machine's own client still runs one: had one of those run, its
     // file would be there by now.
     client

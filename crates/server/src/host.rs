@@ -25,9 +25,11 @@
 //! caller is, when [`crate::tailnet`]'s policy allows it. A client admitted
 //! as the machine's owner (this machine's programs, SSH, a paired device,
 //! the owner over the tailnet) may also run a program here ([`crate::exec`])
-//! and, on Unix, open a terminal here ([`crate::terminal`]), and read this
-//! machine's Engram the way the app's Memory does ([`crate::engram`]);
-//! anyone else is refused all three ([`Via::runs_programs`]). Made host
+//! and, on Unix, open a terminal here ([`crate::terminal`]), read this
+//! machine's Engram the way the app's Memory does ([`crate::engram`]), and
+//! list and read its files, read-only, the way the app's Files does
+//! ([`crate::files`]); anyone else is refused all of them
+//! ([`Via::runs_programs`]). Made host
 //! (`make_host`), it keeps the owner's machine list ([`crate::role`]),
 //! keeps those machines connected ([`crate::hub`]) and, switched on
 //! (`--web`, or `web` from this machine), serves the phone on loopback
@@ -156,6 +158,7 @@ const NOT_ATTACHED: &str = "this client is not attached to that session";
 const NO_SESSION: &str = "there is no such session";
 const NOT_OWNER_EXEC: &str = "only this machine's owner may run commands on it";
 const NOT_OWNER_ENGRAM: &str = "only this machine's owner may read its memory";
+const NOT_OWNER_FILES: &str = "only this machine's owner may read its files";
 
 /// How long an agent has to say which conversation file it writes.
 const FILE_DEADLINE: Duration = Duration::from_secs(5);
@@ -301,11 +304,12 @@ pub fn hello(terminals: bool) -> Value {
     // `close` with `undo` keeps the agent that long (plain::closes_with_undo).
     hello["closeUndo"] = json!(true);
     // It runs `exec` for the machine's owner (plain::runs_exec), reads its
-    // Engram for the same clients (plain::runs_engram), and when it has
-    // terminals (Unix) opens them for them too
-    // (plain::supports_terminal_sessions).
+    // Engram (plain::runs_engram) and its files (plain::runs_files) for the
+    // same clients, and when it has terminals (Unix) opens them for them
+    // too (plain::supports_terminal_sessions).
     hello["exec"] = json!(true);
     hello["engram"] = json!(true);
+    hello["files"] = json!(true);
     if terminals {
         hello["terminalSessions"] = json!(true);
     }
@@ -423,10 +427,11 @@ impl Via {
         matches!(self, Self::Local | Self::Tailnet { owner: true })
     }
 
-    /// Whether it may run a program here (`exec`) or open a terminal: this
-    /// machine's own programs (SSH comes in as one), a device the owner
-    /// paired and confirmed, and the owner over the tailnet; not someone
-    /// let in only by `--tailnet-allow-identified`.
+    /// Whether it may run a program here (`exec`), open a terminal, or
+    /// read this machine's Engram or files: this machine's own programs
+    /// (SSH comes in as one), a device the owner paired and confirmed, and
+    /// the owner over the tailnet; not someone let in only by
+    /// `--tailnet-allow-identified`.
     fn runs_programs(self) -> bool {
         matches!(
             self,
@@ -541,8 +546,8 @@ struct Client {
     /// Only one that came in through the local endpoint may choose how an
     /// agent starts; a paired device may not touch the machine list.
     via: Via,
-    /// Held by an exec's or an Engram read's answer from waiting for the
-    /// client to catch up
+    /// Held by an exec's, an Engram read's or a file read's answer from
+    /// waiting for the client to catch up
     /// until it is sent, so answers go one at a time: however many end
     /// together, at most one large answer is queued beyond [`WINDOW`].
     exec_turn: Arc<Mutex<()>>,
@@ -1597,6 +1602,38 @@ impl Server {
                 .map(|()| None)
                 .map_err(|error| format!("could not read Engram: {error}"))
             }
+            // This machine's files are its owner's too: listed and read,
+            // never written, on a thread of their own.
+            DeviceMessage::FsList {
+                id,
+                path,
+                show_ignored,
+            } => {
+                if !via().is_some_and(Via::runs_programs) {
+                    return Err(NOT_OWNER_FILES.into());
+                }
+                self.answer_apart(number, "fs-list", move |_| {
+                    match crate::files::list(&path, show_ignored) {
+                        Ok(entries) => wire::fs_list_result(&id, &entries),
+                        Err(error) => json!({"type": "error", "id": id, "message": error}),
+                    }
+                })
+                .map(|()| None)
+                .map_err(|error| format!("could not list it: {error}"))
+            }
+            DeviceMessage::FsRead { id, path, limit } => {
+                if !via().is_some_and(Via::runs_programs) {
+                    return Err(NOT_OWNER_FILES.into());
+                }
+                self.answer_apart(number, "fs-read", move |_| {
+                    match crate::files::read(&path, limit) {
+                        Ok(file) => wire::fs_read_result(&id, &file),
+                        Err(error) => json!({"type": "error", "id": id, "message": error}),
+                    }
+                })
+                .map(|()| None)
+                .map_err(|error| format!("could not read it: {error}"))
+            }
             // Sent on a thread of its own: a slow service holds up nothing
             // else this client asked for.
             DeviceMessage::NotifyTest { channel } => {
@@ -2476,6 +2513,46 @@ mod tests {
         );
         drop(client);
         task.join().unwrap();
+    }
+
+    /// Reading this machine's files is for whoever may run a program here:
+    /// someone let in only by `--tailnet-allow-identified` is refused before
+    /// anything is read. Every client's `hello` says the server reads them.
+    #[cfg(unix)]
+    #[test]
+    fn file_reads_are_for_whoever_may_run_a_program_here() {
+        let server = test_server("files-via", None);
+        let (client, hello, task) = join(&server, Via::Tailnet { owner: false });
+        assert_eq!(hello["files"], true, "{hello}");
+        for read in [
+            wire::fs_list("l1", "/", true),
+            wire::fs_read("r1", "/etc/hosts", 10),
+        ] {
+            client.send(&read).unwrap();
+            assert_eq!(
+                plain::first_message(&client, HELLO_DEADLINE).unwrap(),
+                json!({"type":"error", "id":read["id"],
+                    "message":"only this machine's owner may read its files"})
+            );
+        }
+        drop(client);
+        task.join().unwrap();
+        for via in [Via::Local, Via::Paired, Via::Tailnet { owner: true }] {
+            let (owner, _, task) = join(&server, via);
+            owner.send(&wire::fs_read("r1", "/", 10)).unwrap();
+            let answer = plain::first_message(&owner, HELLO_DEADLINE).unwrap();
+            assert_eq!(
+                (&answer["type"], &answer["id"]),
+                (&json!("error"), &json!("r1")),
+                "{via:?}: a folder isn't read, but it was asked: {answer}"
+            );
+            assert_ne!(
+                answer["message"],
+                "only this machine's owner may read its files"
+            );
+            drop(owner);
+            task.join().unwrap();
+        }
     }
 
     /// A Unix server whose terminals couldn't start serves without them:

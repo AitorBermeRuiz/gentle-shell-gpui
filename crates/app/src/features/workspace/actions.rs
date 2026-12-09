@@ -647,6 +647,37 @@ impl Workspace {
                 cx,
             )
         });
+        self.place_machine_pane(view, window, cx);
+    }
+
+    /// A remote tab's file from its Files: shown read-only, read on its
+    /// machine, placed like a preview. Keyed by no path of this computer's,
+    /// as [`Self::on_open_machine_diff`]'s pane.
+    pub(super) fn on_open_machine_file(
+        &mut self,
+        action: &crate::features::remote::OpenFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| {
+            crate::features::files::FileView::machine_file(
+                action.root.clone(),
+                action.path.clone(),
+                window,
+                cx,
+            )
+        });
+        self.place_machine_pane(view, window, cx);
+    }
+
+    /// Another machine's diff or file `view` as a pane placed like a
+    /// preview, with nothing to save.
+    fn place_machine_pane(
+        &mut self,
+        view: Entity<crate::features::files::FileView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let title_view = view.clone();
         let item = PaneItem {
             kind: PaneKind::File,

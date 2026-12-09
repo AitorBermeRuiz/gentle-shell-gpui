@@ -1,15 +1,17 @@
-//! The client end of `exec` ([`super::relay::Exec`]) and `engram`
-//! ([`super::relay::EngramRead`]): run a program on the machine at the
-//! other end of a [`Connection`] to its `gentle-shell-server` and wait for
-//! how it ended, or read its Engram and wait for what it answered.
+//! The client end of `exec` ([`super::relay::Exec`]), `engram`
+//! ([`super::relay::EngramRead`]) and the file reads `fs_list` and
+//! `fs_read`: run a program on the machine at the other end of a
+//! [`Connection`] to its `gentle-shell-server` and wait for how it ended,
+//! or read its Engram or its files and wait for what it answered.
 //!
 //! Whoever reads the connection hands every message to [`Execs::deliver`]
-//! first, which takes the answers to both, and calls [`Execs::lost`] once
-//! the connection ends; a caller waits in [`Execs::run`] or
-//! [`Execs::read_engram`] on a thread of its own (it blocks) for its own
-//! answer. Ask only a server whose `hello` says it runs exec
-//! ([`super::plain::runs_exec`]) or reads Engram
-//! ([`super::plain::runs_engram`]); an older one answers "unknown message
+//! first, which takes the answers to all of them, and calls [`Execs::lost`]
+//! once the connection ends; a caller waits in [`Execs::run`],
+//! [`Execs::read_engram`], [`Execs::list_dir`] or [`Execs::read_file`] on
+//! a thread of its own (it blocks) for its own answer. Ask only a server
+//! whose `hello` says it runs exec ([`super::plain::runs_exec`]), reads
+//! Engram ([`super::plain::runs_engram`]) or reads files
+//! ([`super::plain::runs_files`]); an older one answers "unknown message
 //! type".
 
 use std::collections::HashMap;
@@ -20,7 +22,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::Connection;
-use super::relay::{self as wire, EngramAnswer, EngramRead, Exec, ExecOutput};
+use super::relay::{self as wire, EngramAnswer, EngramRead, Exec, ExecOutput, FsFile, FsListing};
 
 /// How long past an exec's own time its answer may take to arrive: its
 /// output on the way, up to two [`wire::EXEC_OUTPUT_LIMIT`] streams.
@@ -83,6 +85,46 @@ impl Execs {
             .unwrap_or_else(|| Err("the server's answer was malformed".into()))
     }
 
+    /// List the folder `path` of the machine `connection` reaches, as the
+    /// app's tree does (ignored entries only with `show_ignored`), and wait,
+    /// blocking, up to [`ANSWER_MARGIN`] for its entries and whether it has
+    /// more. An `Err` says why there are none, as [`Self::run`]'s do.
+    pub fn list_dir(
+        &self,
+        connection: &Connection,
+        path: &str,
+        show_ignored: bool,
+    ) -> Result<FsListing, String> {
+        let answer = self.ask(
+            connection,
+            "fs",
+            |id| wire::fs_list(id, path, show_ignored),
+            ANSWER_MARGIN,
+        )?;
+        wire::parse_fs_list_answer(&answer)
+            .unwrap_or_else(|| Err("the server's answer was malformed".into()))
+    }
+
+    /// Read up to `limit` bytes of the file `path` of the machine
+    /// `connection` reaches (`0`: only its size and when it was written),
+    /// and wait, blocking, up to [`ANSWER_MARGIN`] for them. An `Err` says
+    /// why nothing was read, as [`Self::run`]'s do.
+    pub fn read_file(
+        &self,
+        connection: &Connection,
+        path: &str,
+        limit: u64,
+    ) -> Result<FsFile, String> {
+        let answer = self.ask(
+            connection,
+            "fs",
+            |id| wire::fs_read(id, path, limit),
+            ANSWER_MARGIN,
+        )?;
+        wire::parse_fs_read_answer(&answer)
+            .unwrap_or_else(|| Err("the server's answer was malformed".into()))
+    }
+
     /// Send what `message` makes of a new id starting with `kind`, and
     /// wait at most `wait` for the message that answers it.
     fn ask(
@@ -116,13 +158,19 @@ impl Execs {
     }
 
     /// Give `message` to the run or read waiting for it, when it answers
-    /// one. Whether it was one: `exec_result`, `exec_error` and
-    /// `engram_result` always are (one nobody waits for any more is
-    /// dropped), an `error` only when it names one in flight.
+    /// one. Whether it was one: `exec_result`, `exec_error`,
+    /// `engram_result`, `fs_list_result` and `fs_read_result` always are
+    /// (one nobody waits for any more is dropped), an `error` only when it
+    /// names one in flight.
     pub fn deliver(&self, message: &Value) -> bool {
         let kind = message["type"].as_str();
-        let (Some(id), Some("exec_result" | "exec_error" | "engram_result" | "error")) =
-            (message["id"].as_str(), kind)
+        let (
+            Some(id),
+            Some(
+                "exec_result" | "exec_error" | "engram_result" | "fs_list_result"
+                | "fs_read_result" | "error",
+            ),
+        ) = (message["id"].as_str(), kind)
         else {
             return false;
         };
@@ -149,7 +197,7 @@ impl Execs {
 mod tests {
     use super::*;
     use crate::remote::Stream;
-    use crate::remote::relay::{error, exec_error, exec_result};
+    use crate::remote::relay::{FsEntry, error, exec_error, exec_result};
     use serde_json::json;
     use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
@@ -328,6 +376,68 @@ mod tests {
         }
         drop(host.join().unwrap());
         assert!(execs.pending.lock().unwrap().waiting.is_empty());
+    }
+
+    /// A listing and a file read each wait for their own answer, and a
+    /// refusal comes back in the server's words.
+    #[test]
+    fn file_reads_wait_for_their_own_answers() {
+        let (client, server) = pair();
+        let execs = Arc::new(Execs::default());
+        let reader = read(&client, &execs);
+        let host = std::thread::spawn(move || {
+            let incoming = server.incoming();
+            let list = incoming.recv_blocking().unwrap();
+            let id = list["id"].as_str().unwrap().to_string();
+            assert_eq!(
+                list,
+                json!({"type": "fs_list", "id": id, "path": "/w", "showIgnored": true})
+            );
+            let entry = FsEntry {
+                name: "src".into(),
+                is_dir: true,
+                hidden: false,
+                ignored: false,
+            };
+            server
+                .send(&wire::fs_list_result("someone-else", &[]))
+                .unwrap();
+            server.send(&wire::fs_list_result(&id, &[entry])).unwrap();
+            let read = incoming.recv_blocking().unwrap();
+            assert_eq!(read["limit"], 0);
+            let file = FsFile {
+                len: 3,
+                modified: Some(9),
+                data: Vec::new(),
+                truncated: true,
+            };
+            let id = read["id"].as_str().unwrap();
+            server.send(&wire::fs_read_result(id, &file)).unwrap();
+            let refused = incoming.recv_blocking().unwrap();
+            server
+                .send(&error(&refused, "/w/a is a folder, not a file"))
+                .unwrap();
+            server
+        });
+        assert_eq!(
+            execs
+                .list_dir(&client, "/w", true)
+                .map(|l| (l.entries.len(), l.truncated)),
+            Ok((1, false))
+        );
+        assert_eq!(
+            execs
+                .read_file(&client, "/w/f", 0)
+                .map(|f| (f.len, f.modified)),
+            Ok((3, Some(9)))
+        );
+        assert_eq!(
+            execs.read_file(&client, "/w/a", 10),
+            Err("/w/a is a folder, not a file".to_string())
+        );
+        drop(host.join().unwrap());
+        drop(client);
+        assert!(reader.join().unwrap().is_empty());
     }
 
     #[test]

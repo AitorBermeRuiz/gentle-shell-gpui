@@ -421,6 +421,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_close_viewer))
             .on_action(cx.listener(Self::on_open_commit_diff))
             .on_action(cx.listener(Self::on_open_machine_diff))
+            .on_action(cx.listener(Self::on_open_machine_file))
             .on_action(cx.listener(Self::on_ask_agent))
             .on_action(cx.listener(Self::on_open_terminal_at))
             .on_action(cx.listener(Self::on_open_machine_terminal))
