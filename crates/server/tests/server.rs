@@ -5623,6 +5623,131 @@ fn phone_private_bot_intake_is_owner_only_and_only_records_queued_work() {
 }
 
 #[test]
+fn phone_private_bot_run_requires_owner_start_and_keeps_native_consent() {
+    let scratch = Scratch::new("webrun");
+    let project = scratch.0.join("project");
+    bot_launcher(&scratch);
+    let tailscale = stand_in_tailscale(&scratch);
+    tailnet_status(&scratch, json!(null));
+    let port = free_port();
+    let started = scratch
+        .command("start")
+        .arg(format!("--web={port}"))
+        .env("GENTLE_SHELL_TAILSCALE", &tailscale)
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let relay = scratch.client();
+    let bot = assignment_bot(&scratch, &relay);
+    provision_bot(&scratch, &bot);
+    let assignment =
+        submitted_assignment(&relay, &assignment_submit(&bot, "one", "one", "Read notes"));
+    relay.send(&relay::make_host(&[])).unwrap();
+    let web = web_of(&relay);
+    assert_eq!(web.error, None);
+    let phone = (port, web.prefix.as_str());
+    let owner = Some("me@example.com");
+    let mut events = Events::open_with_login(phone, "/api/events", owner);
+    while events.next_of("machines")[0]["status"] != "connected" {}
+
+    let route = "/api/bot-assignment-run";
+    let id = assignment["id"].as_str().unwrap();
+    let query = format!(
+        "{route}?machine=this&botId={}&assignmentId={id}",
+        bot.as_str().unwrap()
+    );
+    let payload = json!({"machine": "this", "botId": bot, "assignmentId": id});
+    let status = || http(phone, "GET", &query, owner, None);
+    let start = || http(phone, "POST", route, owner, Some(&payload));
+    let run = |state: &str, session: &Value, available: bool| {
+        (
+            200,
+            json!({"machine": "this", "botId": bot, "assignmentId": id,
+            "state": state, "sessionId": session, "sessionAvailable": available}),
+        )
+    };
+    assert_eq!(status(), run("queued", &Value::Null, false));
+    let other = Some("user8@example.com");
+    let denied = (
+        403,
+        json!({"error": "user8@example.com is not this machine's owner in Tailscale"}),
+    );
+    assert_eq!(http(phone, "GET", &query, other, None), denied);
+    assert_eq!(http(phone, "POST", route, other, Some(&payload)), denied);
+    let body = payload.to_string();
+    let crossed = raw(
+        port,
+        &format!(
+            "POST /{}{route} HTTP/1.1\r\nHost: localhost:{port}\r\nTailscale-User-Login: me@example.com\r\nOrigin: https://elsewhere.invalid\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            web.prefix,
+            body.len()
+        ),
+    );
+    assert!(crossed.starts_with("HTTP/1.1 403 "), "{crossed}");
+    assert_eq!(
+        serde_json::from_str::<Value>(crossed.split_once("\r\n\r\n").unwrap().1).unwrap(),
+        json!({"error": "phone access answers only its own pages"})
+    );
+    let mut invalid = payload.clone();
+    invalid["launch"] = json!({});
+    assert_eq!(
+        http(phone, "POST", route, owner, Some(&invalid)),
+        (
+            400,
+            json!({"error": "expected only machine, botId and assignmentId"})
+        )
+    );
+    assert_eq!(
+        http(
+            phone,
+            "GET",
+            &format!("{route}?machine=this&botId={}", bot.as_str().unwrap()),
+            owner,
+            None
+        ),
+        (400, json!({"error": "assignmentId is required"}))
+    );
+    assert_eq!(
+        http(phone, "PUT", route, owner, None),
+        (405, json!({"error": "that method is not served there"}))
+    );
+    assert_eq!(status(), run("queued", &Value::Null, false));
+    assert_eq!(
+        bot_request(&relay, &json!({"type": "list"})),
+        json!({"type": "sessions", "sessions": []})
+    );
+    assert!(!project.join("bot-launches").exists());
+
+    let started = start();
+    let session = &started.1["sessionId"];
+    let sid = session.as_str().unwrap_or_else(|| panic!("{started:?}"));
+    let delivered = run("delivered", session, true);
+    assert_eq!(started, delivered);
+    assert_eq!(status(), delivered);
+    assert_eq!(start(), delivered);
+    let mut opened = Events::open_with_login(
+        phone,
+        &format!("/api/session?machine=this&session={sid}"),
+        owner,
+    );
+    let snapshot = opened.next_of("snapshot");
+    assert_eq!(snapshot["messages"][0]["content"], "normal snapshot");
+    assert_eq!(snapshot["questions"][0]["id"], "consent");
+    assert!(!project.join("bot-answers").exists());
+    assert_eq!(
+        std::fs::read_to_string(project.join("bot-launches")).unwrap(),
+        "launch\n"
+    );
+    let prompts = std::fs::read_to_string(project.join("bot-prompts")).unwrap();
+    assert_eq!(prompts.lines().count(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(prompts.trim_end()).unwrap()["message"],
+        "Bot instructions:\n Summarize notes.\nKeep the links. \n\nAssignment:\nRead notes"
+    );
+    assert_assignment_list(&scratch.client(), &bot, std::slice::from_ref(&assignment));
+}
+
+#[test]
 fn phone_private_bot_replies_are_owner_only_ordered_and_safe_to_retry() {
     use std::io::Write as _;
     use std::net::TcpStream;
@@ -6235,6 +6360,8 @@ fn phone_access_is_off_while_this_machine_is_not_the_host_and_says_why() {
 fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes() {
     let other = Scratch::new("hubbox");
     let host = Scratch::new("hubhost");
+    let tailscale = stand_in_tailscale(&host);
+    tailnet_status(&host, json!(null));
     let bin = host.0.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::os::unix::fs::symlink(SERVER, bin.join("gentle-shell-server")).unwrap();
@@ -6294,6 +6421,7 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
     // The stand-in ssh first.
     start.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
     start.env("SHELL", &shell);
+    start.env("GENTLE_SHELL_TAILSCALE", &tailscale);
     let started = start.output().unwrap();
     assert!(started.status.success(), "{started:?}");
     let client = host.client();
@@ -6507,6 +6635,63 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
         ),
         unsupported_replies
     );
+
+    let route = "/api/bot-assignment-run";
+    let query = format!(
+        "{route}?machine={{machine}}&botId={}&assignmentId={}",
+        remote_bot.as_str().unwrap(),
+        assignment.as_str().unwrap()
+    );
+    let run_status = |machine| {
+        http(
+            port,
+            "GET",
+            &query.replace("{machine}", machine),
+            None,
+            None,
+        )
+    };
+    let run_start = |machine| {
+        http(
+            port,
+            "POST",
+            route,
+            None,
+            Some(&json!({
+                "machine": machine, "botId": remote_bot, "assignmentId": assignment
+            })),
+        )
+    };
+    let unsupported_runs = (
+        501,
+        json!({"error": "private bot runs are not available on this connection"}),
+    );
+    assert_eq!(run_status(legacy), unsupported_runs);
+    assert_eq!(run_start("ssh://me@legacy"), unsupported_runs);
+    let wrong_machine = (200, json!({"error": "private bot not found"}));
+    assert_eq!(run_status("this"), wrong_machine);
+    assert_eq!(run_start("this"), wrong_machine);
+    let remote_run = |state, reason: Option<&Value>| {
+        let mut run = json!({"machine": "ssh://me@box", "botId": remote_bot,
+            "assignmentId": assignment, "state": state, "sessionId": null, "sessionAvailable": false});
+        if let Some(reason) = reason {
+            run["reason"] = reason.clone();
+        }
+        (200, run)
+    };
+    assert_eq!(run_status(remote), remote_run("queued", None));
+    let reason =
+        json!("provision the bot's home, agent/sessions and config folders before starting it");
+    assert_eq!(run_start("ssh://me@box"), (200, json!({"error": reason})));
+    assert_eq!(
+        run_status(remote),
+        remote_run("notDelivered", Some(&reason))
+    );
+    assert_eq!(
+        history(remote, &remote_bot).1["assignments"],
+        json!([reply["assignment"]])
+    );
+    assert!(!other.0.join("project/bot-launches").exists());
 
     // Driven through the host.
     let body = json!({"machine": "ssh://me@box", "session": session,

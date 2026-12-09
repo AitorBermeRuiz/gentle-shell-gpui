@@ -219,6 +219,7 @@ struct Peer {
     bot_definitions: bool,
     bot_assignments: bool,
     bot_assignment_replies: bool,
+    bot_assignment_runs: bool,
 }
 
 /// One machine the hub keeps connected.
@@ -261,6 +262,16 @@ impl Link {
                     self.pending.lock().unwrap().remove(id);
                     return Err(Failure::Unsupported(
                         "private bot replies are not available on this connection".into(),
+                    ));
+                }
+                if matches!(
+                    message["type"].as_str(),
+                    Some("bot_assignment_start" | "bot_assignment_status")
+                ) && !peer.bot_assignment_runs
+                {
+                    self.pending.lock().unwrap().remove(id);
+                    return Err(Failure::Unsupported(
+                        "private bot runs are not available on this connection".into(),
                     ));
                 }
                 let allowed = match message["type"].as_str() {
@@ -546,6 +557,56 @@ impl Hub {
             return Err(bad_bot_reply());
         }
         Ok(json!({"machine": machine, "reply": reply}))
+    }
+
+    pub fn bot_assignment_run(
+        &self,
+        machine: &str,
+        bot: &str,
+        assignment: &str,
+        start: bool,
+    ) -> Result<Value, Failure> {
+        let kind = if start {
+            "bot_assignment_start"
+        } else {
+            "bot_assignment_status"
+        };
+        let id = self.next("bot-run");
+        let reply = self.ask_bot(
+            machine,
+            &id,
+            &json!({"type": kind, "id": id, "botId": bot, "assignmentId": assignment}),
+        )?;
+        let invalid = || Failure::Unreachable("unexpected private bot run reply".into());
+        let session = match reply.get("sessionId") {
+            Some(Value::Null) => None,
+            Some(Value::String(id)) if wire::saved_id(id) => Some(id),
+            _ => return Err(invalid()),
+        };
+        let available = reply["sessionAvailable"].as_bool().ok_or_else(invalid)?;
+        let state = reply["state"].as_str().ok_or_else(invalid)?;
+        let well_formed = match state {
+            "queued" => session.is_none(),
+            "notDelivered" => reply["reason"].is_string(),
+            "unconfirmed" | "delivered" => session.is_some(),
+            _ => false,
+        };
+        if reply["type"] != "bot_assignment_run"
+            || reply["botId"] != bot
+            || reply["assignmentId"] != assignment
+            || !well_formed
+            || (available && session.is_none())
+        {
+            return Err(invalid());
+        }
+        let mut run = json!({"machine": machine, "botId": bot, "assignmentId": assignment,
+            "state": state, "sessionId": session, "sessionAvailable": available});
+        for field in ["reason", "unavailableReason"] {
+            if let Some(reason) = reply.get(field) {
+                run[field] = json!(reason.as_str().ok_or_else(invalid)?);
+            }
+        }
+        Ok(run)
     }
 
     fn ask_bot(&self, machine: &str, id: &str, message: &Value) -> Result<Value, Failure> {
@@ -901,6 +962,7 @@ fn keep(hub: &Weak<Hub>, link: &Arc<Link>, woken: &mpsc::Receiver<()>) {
                     bot_definitions: wire::supports_bot_definitions(&hello),
                     bot_assignments: wire::supports_bot_assignments(&hello),
                     bot_assignment_replies: hello["botAssignmentReplies"] == true,
+                    bot_assignment_runs: wire::supports_bot_assignment_runs(&hello),
                 });
                 if link.stopped.load(Ordering::SeqCst) {
                     link.connection.lock().unwrap().take();

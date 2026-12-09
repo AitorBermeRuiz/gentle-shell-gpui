@@ -312,7 +312,7 @@ function openBots(t, fetch) {
     const root = new FakeElement('div');
     const view = app.botsScreen(root, botCatalog);
     view.machines(machinesForBots);
-    return { root, selects: byTag(root, 'SELECT'), reopen() { view.leave(); return mount(); } };
+    return { root, selects: byTag(root, 'SELECT'), machines: view.machines, reopen() { view.leave(); return mount(); } };
   }
   return mount();
 }
@@ -379,11 +379,11 @@ test('bot intake shows a refusal or unconfirmed status, reuses only the ambiguou
   const [input] = byTag(root, 'TEXTAREA');
   await submitForm(form, input, 'Review notes.');
   assert.match(root.textContent, /The server refused the assignment/);
-  assert.doesNotMatch(root.textContent, /Queued/);
+  assert.doesNotMatch(root.textContent, /Recorded/);
   assert.equal(input.value, 'Review notes.');
   await form.fire('submit');
   assert.match(root.textContent, /The server didn’t confirm the assignment/);
-  assert.doesNotMatch(root.textContent, /Queued/);
+  assert.doesNotMatch(root.textContent, /Recorded/);
   assert.equal(input.readOnly, true);
   await pickOption(machine, 'ssh://two');
   assert.equal(input.value, '');
@@ -394,7 +394,7 @@ test('bot intake shows a refusal or unconfirmed status, reuses only the ambiguou
   assert.match(root.textContent, /The server didn’t confirm the assignment/);
   await form.fire('submit');
   assert.equal(sent[1].submissionId, sent[2].submissionId);
-  assert.match(root.textContent, /Queued.*Review notes\./s);
+  assert.match(root.textContent, /Recorded.*Review notes\./s);
   assert.equal(input.value, '');
   await submitForm(form, input, 'Review notes.');
   assert.match(root.textContent, /The server didn’t confirm the assignment/);
@@ -456,7 +456,7 @@ test('reopening a bot during submission restores refresh and retry only for that
   await beforeLeaving;
   assert.equal(original.submit.textContent, 'Submitting…', 'the abandoned screen was not updated');
   assert.match(reopened.root.textContent, /The server didn’t confirm the assignment/);
-  assert.doesNotMatch(reopened.root.textContent, /Queued/);
+  assert.doesNotMatch(reopened.root.textContent, /Recorded/);
   assert.equal(same.input.value, 'Only for One');
   assert.equal(same.submit.textContent, 'Retry same submission');
   assert.equal(same.submit.disabled, false);
@@ -475,7 +475,7 @@ test('reopening a bot during submission restores refresh and retry only for that
   await other.input.fire('input');
   rejectPost(new Error('retry answer was lost'));
   await retry;
-  assert.doesNotMatch(otherMachine.root.textContent, /didn’t confirm|Queued/);
+  assert.doesNotMatch(otherMachine.root.textContent, /didn’t confirm|Recorded/);
   assert.equal(other.input.value, 'Only for Two');
   assert.equal(other.submit.textContent, 'Queue assignment');
   assert.equal(other.submit.disabled, false);
@@ -612,6 +612,120 @@ test('a phone reply waits for a supported, scoped history and ignores a late rep
   assert.doesNotMatch(view.root.textContent, /Late private reply\./);
   assert.match(view.root.textContent, /Replies are not available on this connection/);
   assert.equal(byTag(view.root, 'TEXTAREA')[0].disabled, false, 'new assignment still works');
+});
+
+const runPath = 'api/bot-assignment-run';
+const runSession = '0000000000000010';
+const runTarget = { machine: 'ssh://two', botId: thisBot, assignmentId: firstAssignment };
+const runButton = (view, label) => replyButton(view.root, label);
+const sessionLink = (view) => byTag(view.root, 'A').find((a) => a.textContent === 'Open session');
+const runStatus = (target, state = 'queued', sessionId = null, sessionAvailable = false) =>
+  ({ ...target, state, sessionId, sessionAvailable });
+
+test('phone bot run waits for an explicit start and links to the existing session without claiming completion', async (t) => {
+  const calls = [];
+  let phase = 'queued';
+  const view = openBots(t, (path, request) => {
+    const fixture = replyFixture(path);
+    if (fixture) return fixture;
+    calls.push([path, request.method, request.body]);
+    if (request.method === 'POST') {
+      assert.equal(path, runPath);
+      assert.deepEqual(JSON.parse(request.body), runTarget);
+      phase = 'delivered';
+    } else assert.equal(path, `${runPath}?${new URLSearchParams(runTarget)}`);
+    if (phase === 'delivered') return answer(runStatus(runTarget, phase, runSession, true));
+    if (phase === 'ended') return answer({ ...runStatus(runTarget, 'delivered', runSession), unavailableReason: 'Saved conversation could not be resumed' });
+    return answer(runStatus(runTarget));
+  });
+  await selectReplyBot(view, runTarget.machine, runTarget.botId);
+  assert.deepEqual(calls, [], 'loading the bot does not start assignments');
+  assert.ok(runButton(view, 'Run status'), 'each assignment has a run status action');
+  await runButton(view, 'Run status').click();
+  assert.match(view.root.textContent, /Queued; not started/);
+  assert.equal(sessionLink(view), undefined);
+  assert.equal(calls.length, 1, 'opening status only reads');
+  await runButton(view, 'Start assignment').click();
+  assert.equal(calls.filter(([, method]) => method === 'POST').length, 1);
+  assert.match(view.root.textContent, /Assignment text acknowledged.*doesn’t confirm completion/s);
+  assert.equal(sessionLink(view)?.getAttribute('href'), '#/s/ssh%3A%2F%2Ftwo/0000000000000010');
+  assert.deepEqual(routeParts(sessionLink(view).getAttribute('href')), ['s', runTarget.machine, runSession]);
+  assert.equal(runButton(view, 'Start assignment'), undefined);
+  phase = 'ended';
+  await runButton(view, 'Refresh run status').click();
+  assert.equal(sessionLink(view), undefined);
+  assert.match(view.root.textContent, /Session unavailable.*Saved conversation could not be resumed/s);
+  view.machines(machinesForBots.map((machine) => machine.id === runTarget.machine ? { ...machine, status: 'unreachable' } : machine));
+  view.machines(machinesForBots);
+  await selectReplyBot(view, runTarget.machine, runTarget.botId);
+  assert.equal(calls.filter(([, method]) => method === 'POST').length, 1, 'reconnection never starts again');
+});
+
+test('phone bot run scopes late answers and keeps unsupported and uncertain starts from submitting again', async (t) => {
+  let lateStart, lateRead;
+  const starts = [];
+  let phase = 'queued';
+  const view = openBots(t, (path, request) => {
+    const fixture = replyFixture(path);
+    if (fixture) return fixture;
+    if (request.method === 'POST') {
+      assert.equal(path, runPath);
+      const target = JSON.parse(request.body);
+      starts.push(target);
+      assert.deepEqual(target, runTarget);
+      if (phase === 'queued') return new Promise((resolve) => { lateStart = resolve; });
+      if (phase === 'fails') return Promise.reject(new Error('lost response'));
+      assert.fail('must not resubmit');
+    }
+    const url = new URL(path, 'https://phone.invalid/');
+    assert.equal(url.pathname, `/${runPath}`);
+    const target = Object.fromEntries(url.searchParams);
+    if (target.machine === 'one') return answer({ error: 'unsupported' }, 501);
+    if (target.botId === thatBot) return new Promise((resolve) => { lateRead = resolve; });
+    if (phase === 'notDelivered') return answer({ ...runStatus(target, phase), reason: 'Missing prepared profile' });
+    if (phase === 'unconfirmed') return answer(runStatus(target, phase, runSession, true));
+    if (phase === 'mismatch') return answer(runStatus({ ...target, botId: thatBot }, 'delivered', runSession, true));
+    return answer(runStatus(target));
+  });
+  await selectReplyBot(view, runTarget.machine, thisBot);
+  assert.ok(runButton(view, 'Run status'), 'the selected assignment can read status');
+  await runButton(view, 'Run status').click();
+  const starting = runButton(view, 'Start assignment').click();
+  assert.equal(runButton(view, 'Refresh run status').disabled, true);
+  await selectReplyBot(view, runTarget.machine, thatBot);
+  const reading = runButton(view, 'Run status').click();
+  await selectReplyBot(view, 'one', thisBot);
+  await runButton(view, 'Run status').click();
+  lateStart(answer(runStatus(runTarget, 'delivered', runSession, true)));
+  lateRead(answer(runStatus({ ...runTarget, botId: thatBot }, 'delivered', runSession, true)));
+  await Promise.all([reading, starting]);
+  assert.match(view.root.textContent, /Assignment runs are not available on this connection/);
+  assert.doesNotMatch(view.root.textContent, /Assignment text acknowledged/);
+  assert.equal(sessionLink(view), undefined);
+  assert.equal(runButton(view, 'Start assignment'), undefined);
+  assert.deepEqual(starts, [runTarget]);
+
+  await selectReplyBot(view, runTarget.machine, thisBot);
+  await runButton(view, 'Run status').click();
+  phase = 'fails';
+  await runButton(view, 'Start assignment').click();
+  assert.match(view.root.textContent, /Couldn’t confirm the start.*Refresh the run status/s);
+  assert.equal(runButton(view, 'Start assignment'), undefined);
+  phase = 'notDelivered';
+  await runButton(view, 'Refresh run status').click();
+  assert.match(view.root.textContent, /Assignment text was not sent.*Missing prepared profile/s);
+  assert.ok(runButton(view, 'Start assignment'), 'a known failure without reservation may be retried explicitly');
+  phase = 'unconfirmed';
+  await runButton(view, 'Refresh run status').click();
+  assert.match(view.root.textContent, /Assignment text may have reached the session/);
+  assert.ok(sessionLink(view), 'availability is independent of delivery');
+  assert.equal(runButton(view, 'Start assignment'), undefined);
+  phase = 'mismatch';
+  await runButton(view, 'Refresh run status').click();
+  assert.match(view.root.textContent, /Couldn’t load the run status/);
+  assert.equal(sessionLink(view), undefined);
+  assert.equal(runButton(view, 'Start assignment'), undefined);
+  assert.deepEqual(starts, [runTarget, runTarget]);
 });
 
 const PNG = 'iVBORw0KGgo=';

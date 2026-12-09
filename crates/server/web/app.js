@@ -2189,7 +2189,7 @@ function machinesScreen() {
 }
 
 // ---------------------------------------------------------------------------
-// Private bot intake and replies: scope reads and drafts to the owning machine.
+// Private bots: scope assignments, replies and runs to the owning machine.
 
 const botTexts = (() => {
   const source = globalThis.document?.getElementById('bot-text');
@@ -2331,6 +2331,57 @@ function botReplyPanel(root, target, t, field) {
   };
 }
 
+function botRunPanel(root, target, t) {
+  const path = 'api/bot-assignment-run';
+  const statusPath = `${path}?${new URLSearchParams(target)}`;
+  const states = {
+    queued: 'run_queued', notDelivered: 'run_not_delivered',
+    unconfirmed: 'run_unconfirmed', delivered: 'run_delivered',
+  };
+  let active = true;
+  let busy = false;
+  let run;
+  const canStart = () => run?.state === 'queued' || (run?.state === 'notDelivered' && run.sessionId === null);
+  const refresh = h('button', { type: 'button', class: 'btn sec small', onclick: () => read(false) }, t('run_refresh'));
+  const note = h('div', { class: 'hint bot-work', role: 'status' });
+  const action = h('div', {});
+  root.replaceChildren(refresh, note, action);
+
+  async function read(start) {
+    if (!active || busy || (start && !canStart())) return;
+    busy = refresh.disabled = true;
+    run = null;
+    action.replaceChildren();
+    note.textContent = t(start ? 'run_starting' : 'run_loading');
+    try {
+      const data = await (start ? request(path, target) : request(statusPath));
+      if (!active) return;
+      if (data?.machine !== target.machine || data.botId !== target.botId || data.assignmentId !== target.assignmentId ||
+          !Object.hasOwn(states, data.state) || typeof data.sessionAvailable !== 'boolean' ||
+          (data.sessionId === null ? data.sessionAvailable : typeof data.sessionId !== 'string' || !/^[0-9a-f]{16}$/.test(data.sessionId))) throw new Error();
+      run = data;
+      note.replaceChildren(h('p', {}, t(states[data.state])),
+        ...(typeof data.reason === 'string' ? [h('p', {}, data.reason)] : []),
+        ...(data.sessionId !== null && !data.sessionAvailable ? [h('p', {}, t('run_session_unavailable'))] : []),
+        ...(typeof data.unavailableReason === 'string' ? [h('p', {}, data.unavailableReason)] : []));
+      if (data.sessionAvailable) {
+        action.append(h('a', { class: 'btn sec small', href: sessionHref(target.machine, data.sessionId) }, t('run_open_session')));
+      } else if (canStart()) {
+        action.append(h('button', { type: 'button', class: 'btn primary small', onclick: () => read(true) }, t('run_start')));
+      }
+    } catch (error) {
+      if (!active) return;
+      const label = error.status === 501 ? 'run_unsupported' : !start ? 'run_failed' :
+        error.refused || [400, 403, 404, 415].includes(error.status) ? 'run_refused' : 'run_start_unconfirmed';
+      note.replaceChildren(h('p', {}, t(label)), ...(error.refused ? [h('p', {}, error.message)] : []));
+    } finally {
+      if (active) busy = refresh.disabled = false;
+    }
+  }
+
+  return { load: () => read(false), close() { active = false; root.replaceChildren(); } };
+}
+
 export function botsScreen(root, texts) {
   const t = (name) => texts[`phone.bots.${name}`];
   const option = (value, label) => h('option', { value }, label);
@@ -2344,6 +2395,7 @@ export function botsScreen(root, texts) {
   let historyState = 'idle';
   let followedSubmission;
   let closeReply;
+  let closeRun;
 
   const machine = h('select', { onchange: () => loadBots(machine.value) });
   const bot = h('select', { onchange: openBot });
@@ -2435,6 +2487,7 @@ export function botsScreen(root, texts) {
     const machineId = currentMachine, botId = currentBot;
     historyState = botId ? 'loading' : 'idle';
     closeReply?.();
+    closeRun?.();
     history.replaceChildren();
     historyNote.textContent = botId ? t('history_loading') : '';
     drawControls();
@@ -2452,8 +2505,26 @@ export function botsScreen(root, texts) {
       }
       append(history, data.assignments.map((item) => {
         const card = h('li', { class: 'kb-card' },
-          h('div', {}, h('span', { class: 'chip' }, t('queued'))), h('p', { class: 'bot-work' }, item.text));
-        // A cached shell can still carry the old, intake-only catalog.
+          h('div', {}, h('span', { class: 'chip' }, t('assignment_recorded') || t('queued'))), h('p', { class: 'bot-work' }, item.text));
+        // The script can be newer than the catalog in a cached shell.
+        if (t('run_status')) {
+          const detail = h('div', { class: 'bot-history' });
+          const toggle = h('button', { type: 'button', class: 'btn sec small', 'aria-expanded': 'false', onclick: () => {
+            if (left || seq !== load) return;
+            const wasOpen = toggle.getAttribute('aria-expanded') === 'true';
+            closeRun?.();
+            if (wasOpen) return;
+            const panel = botRunPanel(detail, { machine: machineId, botId, assignmentId: item.id }, t);
+            toggle.setAttribute('aria-expanded', 'true');
+            closeRun = () => {
+              closeRun = null;
+              toggle.setAttribute('aria-expanded', 'false');
+              panel.close();
+            };
+            return panel.load();
+          } }, t('run_status'));
+          append(card, [toggle, detail]);
+        }
         if (!t('reply')) return card;
         const detail = h('div', { class: 'bot-history' });
         const toggle = h('button', { type: 'button', class: 'btn sec small', 'aria-expanded': 'false', onclick: () => {
@@ -2554,6 +2625,7 @@ export function botsScreen(root, texts) {
       left = true;
       followSubmission(null);
       closeReply?.();
+      closeRun?.();
     },
   };
 }
