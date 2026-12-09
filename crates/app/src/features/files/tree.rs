@@ -560,13 +560,13 @@ impl FileTreeView {
 
     /// The folder on another machine Changes and Branches show, while they
     /// do.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn remote_git(&self) -> Option<&Folder> {
         self.remote.as_ref()
     }
 
     /// The work trees Changes and Branches show, in that order.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn git_worktrees(&self, cx: &App) -> (Option<Folder>, Option<Folder>) {
         (
             self.changes.read(cx).shown_worktree().cloned(),

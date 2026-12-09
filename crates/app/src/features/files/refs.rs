@@ -212,7 +212,7 @@ impl RefsView {
     }
 
     /// The work tree shown, once one was ([`Self::show_worktree`]).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn shown_worktree(&self) -> Option<&Folder> {
         self.worktree.as_ref()
     }
