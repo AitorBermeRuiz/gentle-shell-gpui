@@ -20,7 +20,7 @@ use gentle_core::voice::VoicePhase;
 type Answer = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 impl SessionView {
-    /// The mic button beside attach: idle mic, recording stop, transcribing
+    /// The mic button beside send: idle mic, recording stop, transcribing
     /// spinner, installing progress. Nothing without the voice domain.
     pub(super) fn render_voice_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let voice = self.desktop.voice();
@@ -69,7 +69,7 @@ impl SessionView {
         let weak = cx.entity().downgrade();
         let button = ActionButton::new("voice")
             .ghost()
-            .xsmall()
+            .small()
             .text_color(color)
             .icon(Icon::new(icon))
             .tooltip(tip)
