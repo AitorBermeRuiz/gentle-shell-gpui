@@ -29,6 +29,7 @@ use crate::features::profiles::{
 };
 use crate::shared::language;
 use gentle_core::transcript::NoticeLevel;
+use gentle_core::voice::VoicePhase;
 
 /// How long a Desktop request may stay unanswered before the tab drops it.
 /// The extension answers from the same session, so this only fires when
@@ -390,9 +391,11 @@ impl SessionView {
     }
 
     /// Act on a voice decision: say what failed through the tab's report
-    /// path, notify a new error code without blocking anything, and insert
-    /// the one-shot transcript through the composer's paste path. The draft
-    /// is never touched by a failure, and nothing is ever auto-sent.
+    /// path, notify a new error code without blocking anything, write the
+    /// live partial into the draft's provisional region, and commit the
+    /// one-shot transcript over that region. A send the user asked for while
+    /// recording submits once the commit lands; an empty or failed outcome
+    /// removes the provisional, keeps the draft and never submits.
     pub(super) fn apply_voice(&mut self, applied: VoiceApplied, cx: &mut Context<Self>) {
         if let Some(report) = applied.report {
             let words = desktop::voice::Words::read(cx);
@@ -407,15 +410,42 @@ impl SessionView {
         if let Some(code) = applied.error {
             let message = language::text(cx, super::voice::error_key(code));
             self.toast(Notification::warning(message), cx);
+            // A failed outcome never submits: the provisional leaves and the
+            // user's draft stays as it was.
+            if self.voice_send_pending || self.voice_provisional.is_some() {
+                self.voice_send_pending = false;
+                self.in_window(cx, |this, window, cx| {
+                    this.voice_remove_provisional(window, cx);
+                });
+            }
+        }
+        if let Some(partial) = applied.partial {
+            self.in_window(cx, move |this, window, cx| {
+                this.voice_write_partial(partial, window, cx);
+            });
         }
         if let Some(transcript) = applied.transcript {
             let truncated = transcript.truncated;
             self.in_window(cx, move |this, window, cx| {
-                this.insert_dictation(transcript.text, window, cx);
+                let committed = this.commit_dictation(transcript.text, window, cx);
                 if truncated {
                     let note = language::text(cx, "session.voice.truncated");
                     this.toast(Notification::warning(note), cx);
                 }
+                if this.voice_send_pending {
+                    this.voice_send_pending = false;
+                    if committed {
+                        this.submit(window, cx);
+                    }
+                }
+            });
+        } else if self.desktop.voice().machine().phase() == VoicePhase::Idle
+            && self.voice_provisional.is_some()
+        {
+            // Recording ended without a delivery (a cancel, a failure, a
+            // reset): the provisional leaves with it.
+            self.in_window(cx, |this, window, cx| {
+                this.voice_remove_provisional(window, cx);
             });
         }
         cx.notify();
@@ -624,6 +654,7 @@ impl SessionView {
     /// probe.
     pub(super) fn reset_desktop_channel(&mut self) {
         self.desktop.reset();
+        self.voice_detach();
     }
 
     /// Cancel one running background job over `cancel_job`. There is no job

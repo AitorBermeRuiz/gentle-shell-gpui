@@ -1,13 +1,25 @@
 //! The composer's dictation toggle: the mic button's and keybinding's
-//! actions, the install confirmation's answer, Esc's cancel and the error
-//! codes' notices. The recording/install rules live in `gentle_core::voice`
-//! (pure, tested); the RPC state in `state::desktop::voice`; the transcript
-//! goes through `submit`'s paste path. Nothing here ever auto-sends.
+//! actions, the install confirmation's answer, Esc's cancel, the send-while-
+//! recording cut and the error codes' notices. The recording/install rules
+//! live in `gentle_core::voice` (pure, tested); the RPC state in
+//! `state::desktop::voice`; the draft's provisional region and the paste
+//! path in `submit`. Only a send the user asked for while recording
+//! auto-submits, and only the recognized text they saw.
 
 use gentle_core::voice::VoiceError;
 use gpui_kit::*;
 
 use super::{SessionView, ToggleVoice};
+
+/// The draft region voice owns while recording, in UTF-8 byte offsets:
+/// where the live partial sits, how long it is, and the exact text last
+/// written — a user edit inside it detaches the tracking, never clobbered.
+#[derive(Debug)]
+pub(super) struct Provisional {
+    pub start: usize,
+    pub len: usize,
+    pub text: String,
+}
 
 impl SessionView {
     /// `ctrl-shift-space`: the mic toggle, only while the composer has the
@@ -57,13 +69,55 @@ impl SessionView {
     }
 
     /// Esc while the mic is opening or open: the recording closes before
-    /// anything else Esc would stop (the abort chain's close step).
+    /// anything else Esc would stop (the abort chain's close step). The
+    /// provisional region leaves with it; the user's draft stays.
     pub(super) fn voice_escape(&mut self, cx: &mut Context<Self>) -> bool {
         if self.desktop.voice().recording() {
+            self.voice_send_pending = false;
+            self.in_window(cx, |this, window, cx| {
+                this.voice_remove_provisional(window, cx);
+            });
             self.cancel_voice(cx);
             true
         } else {
             false
+        }
+    }
+
+    /// Enter or send while recording: cut the transcription; its final text
+    /// commits over the provisional region and submits once. A second send
+    /// while the cut is awaiting its transcript starts nothing.
+    pub(super) fn voice_send_cut(&mut self, cx: &mut Context<Self>) {
+        if self.desktop.voice_stop() {
+            self.voice_send_pending = true;
+            self.sync_voice(cx);
+        }
+        cx.notify();
+    }
+
+    /// The backend or conversation was replaced: voice owns nothing any
+    /// more. The tracking detaches and any recognized text stays in the
+    /// draft as plain text — never clobbered on a reset.
+    pub(super) fn voice_detach(&mut self) {
+        self.voice_provisional = None;
+        self.voice_send_pending = false;
+    }
+
+    /// A composer change: if the provisional region no longer holds exactly
+    /// the text voice wrote (a user edit inside it, or before it shifting
+    /// the offsets), detach the tracking and leave the text as-is. Voice's
+    /// own writes are guarded by `voice_writing`.
+    pub(super) fn voice_provisional_check(&mut self, cx: &App) {
+        if self.voice_writing {
+            return;
+        }
+        let Some(provisional) = &self.voice_provisional else {
+            return;
+        };
+        let value = self.composer.read(cx).value();
+        let end = provisional.start + provisional.len;
+        if value.get(provisional.start..end) != Some(provisional.text.as_str()) {
+            self.voice_provisional = None;
         }
     }
 }
