@@ -165,12 +165,11 @@ impl LaunchSpec {
 
     /// Whether a failed launcher must be repaired by its own installer.
     pub fn requires_installer_repair(&self) -> bool {
+        let home = crate::home::home_dir();
         let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-        let candidates = bundled_candidates(
-            &crate::home::home_dir(),
-            local_app_data.as_deref(),
-            cfg!(windows),
-        );
+        let registered = unix_registered_managed_targets(&home);
+        let candidates =
+            bundled_candidates(&home, local_app_data.as_deref(), &registered, cfg!(windows));
         self.bundled.is_some() || protected_launcher(&self.launcher, &candidates)
     }
 }
@@ -420,27 +419,31 @@ pub fn managed_install_root() -> Option<PathBuf> {
 /// npm `gentle-pi` found on the PATH, which upgrading leaves behind and which
 /// may come first there.
 pub fn bundled_launcher() -> Option<PathBuf> {
+    let home = crate::home::home_dir();
     let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    bundled_candidates(
-        &crate::home::home_dir(),
-        local_app_data.as_deref(),
-        cfg!(windows),
-    )
-    .into_iter()
-    .find(|launcher| launcher.is_file())
+    let registered = unix_registered_managed_targets(&home);
+    bundled_candidates(&home, local_app_data.as_deref(), &registered, cfg!(windows))
+        .into_iter()
+        .find(|launcher| launcher.is_file())
 }
 
 /// Where those installs keep their launcher: on macOS and Linux
 /// `~/.gentle-shell/bin`, then gentle-ai's Unix managed installs registered in
 /// `~/.gentle-ai/shell-installs.json` (newest first, covering custom
-/// `--target` folders) and the conventional
+/// `--target` folders, passed in as `unix_registered_targets` to keep this
+/// function pure) and the conventional
 /// `~/.local/share/gentle-shell/install/bin`; on Windows
 /// `%LOCALAPPDATA%\gentle-shell\bin`, or
 /// `%USERPROFILE%\.gentle-shell-bundle\bin` when the first folder was
 /// refused, then gentle-ai's managed install (its command binding in
 /// `%LOCALAPPDATA%\gentle-shell\install\bin`, gentle-ai
 /// `DiscoverUserShellInstalls`).
-fn bundled_candidates(home: &Path, local_app_data: Option<&Path>, windows: bool) -> Vec<PathBuf> {
+fn bundled_candidates(
+    home: &Path,
+    local_app_data: Option<&Path>,
+    unix_registered_targets: &[PathBuf],
+    windows: bool,
+) -> Vec<PathBuf> {
     if windows {
         let launcher = Path::new("bin").join("gentle-shell.cmd");
         let own = local_app_data.map(|dir| dir.join("gentle-shell"));
@@ -452,7 +455,7 @@ fn bundled_candidates(home: &Path, local_app_data: Option<&Path>, windows: bool)
     } else {
         let launcher = Path::new("bin").join("gentle-shell");
         let mut candidates = vec![home.join(".gentle-shell").join(&launcher)];
-        for target in unix_registered_managed_targets(home) {
+        for target in unix_registered_targets {
             let candidate = target.join(&launcher);
             if !candidates.contains(&candidate) {
                 candidates.push(candidate);
@@ -471,23 +474,82 @@ fn bundled_candidates(home: &Path, local_app_data: Option<&Path>, windows: bool)
     }
 }
 
+/// Read a regular (non-symlink) UTF-8 file up to `max_bytes`, avoiding
+/// unbounded reads or blocking on special files.
+fn read_bounded_file(path: &Path, max_bytes: u64) -> Option<String> {
+    use std::io::Read as _;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(max_bytes + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
+/// Lexical path check mirroring gentle-ai's `privateHierarchyPath`: valid
+/// UTF-8, Unix absolute, clean (no `.`, `..`, empty `//`, or trailing `/`
+/// except `/`), no `\`, and no control characters.
+#[cfg(any(unix, test))]
+fn private_hierarchy_path(path: &str) -> bool {
+    if !path.starts_with('/') || path.contains('\\') || path.chars().any(char::is_control) {
+        return false;
+    }
+    if path == "/" {
+        return true;
+    }
+    if path.ends_with('/') {
+        return false;
+    }
+    path[1..]
+        .split('/')
+        .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+}
+
+/// Physical directory trust check mirroring gentle-ai's `privateDirectory` /
+/// `userShellStateDirectory`: `path` must be an existing directory (not a
+/// symlink) with no symlinked ancestor components, owned by the current user,
+/// and not writable by group or others (`mode & 0o022 == 0`).
+#[cfg(unix)]
+fn is_trusted_unix_target_dir(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_dir() {
+        return false;
+    }
+    let Ok(canonical) = dunce::canonicalize(path) else {
+        return false;
+    };
+    if canonical != path {
+        return false;
+    }
+    // SAFETY: POSIX `geteuid` takes no arguments and cannot fail.
+    let euid = unsafe { geteuid() };
+    meta.uid() == euid && (meta.mode() & 0o022) == 0
+}
+
 /// Targets recorded in gentle-ai's Unix registry
 /// (`~/.gentle-ai/shell-installs.json`, `ReadUserShellInstalls` /
 /// `DiscoverUserShellInstalls`), ordered newest `updated_at` first. Tolerant
 /// for discovery: a missing, oversized, or malformed registry yields no
-/// entries, and every candidate is still verified by [`managed_install`].
+/// entries, and every target must pass both [`private_hierarchy_path`] and
+/// [`is_trusted_unix_target_dir`] before it is returned.
+#[cfg(unix)]
 fn unix_registered_managed_targets(home: &Path) -> Vec<PathBuf> {
     const MAX_REGISTRY_BYTES: u64 = 1 << 20;
     const REGISTRY_SCHEMA: &str = "gentle-ai.shell-installs/v1";
 
     let path = home.join(".gentle-ai").join("shell-installs.json");
-    if std::fs::metadata(&path)
-        .ok()
-        .is_none_or(|meta| !meta.is_file() || meta.len() > MAX_REGISTRY_BYTES)
-    {
-        return Vec::new();
-    }
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Some(text) = read_bounded_file(&path, MAX_REGISTRY_BYTES) else {
         return Vec::new();
     };
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
@@ -509,18 +571,18 @@ fn unix_registered_managed_targets(home: &Path) -> Vec<PathBuf> {
             let target = entry.get("target")?.as_str()?;
             let mode = entry.get("mode")?.as_str()?;
             let channel = entry.get("channel")?.as_str()?;
-            if target.is_empty()
+            if !private_hierarchy_path(target)
                 || !matches!(mode, "separate" | "shared" | "agent")
                 || !matches!(channel, "stable" | "main-preview")
             {
                 return None;
             }
             let path = PathBuf::from(target);
-            if !path.is_absolute()
-                || path
-                    .file_name()
-                    .and_then(OsStr::to_str)
-                    .is_some_and(|name| name.contains(".replaced-"))
+            if path
+                .file_name()
+                .and_then(OsStr::to_str)
+                .is_some_and(|name| name.contains(".replaced-"))
+                || !is_trusted_unix_target_dir(&path)
             {
                 return None;
             }
@@ -540,6 +602,11 @@ fn unix_registered_managed_targets(home: &Path) -> Vec<PathBuf> {
         }
     }
     unique
+}
+
+#[cfg(not(unix))]
+fn unix_registered_managed_targets(_home: &Path) -> Vec<PathBuf> {
+    Vec::new()
 }
 
 /// The first line Gentle Shell writes into its self-contained install's
@@ -723,7 +790,9 @@ impl ManagedInstall {
                     ),
                     ("PATH", path),
                     ("NPM_CONFIG_PREFIX", self.prefix.clone().into_os_string()),
+                    ("npm_config_prefix", self.prefix.clone().into_os_string()),
                     ("NPM_CONFIG_IGNORE_SCRIPTS", "true".into()),
+                    ("npm_config_ignore_scripts", "true".into()),
                     ("NPM_CONFIG_AUDIT", "false".into()),
                     ("NPM_CONFIG_FUND", "false".into()),
                     (
@@ -764,7 +833,9 @@ impl ManagedInstall {
                     ("GENTLE_SHELL_CONFIG", self.config_file().into_os_string()),
                     ("PATH", path),
                     ("NPM_CONFIG_PREFIX", self.prefix.clone().into_os_string()),
+                    ("npm_config_prefix", self.prefix.clone().into_os_string()),
                     ("NPM_CONFIG_IGNORE_SCRIPTS", "true".into()),
+                    ("npm_config_ignore_scripts", "true".into()),
                     ("NPM_CONFIG_AUDIT", "false".into()),
                     ("NPM_CONFIG_FUND", "false".into()),
                     (
@@ -825,12 +896,17 @@ pub(crate) fn managed_install(launcher: &Path) -> Option<ManagedInstall> {
     laid_out.then_some(install)
 }
 
-/// Validate gentle-ai's Unix `installation.json` (`userManifest`) and extract
-/// its `Prefix` and `Agent` paths (defaulting to `<root>/prefix` and
-/// `<root>/agent` when omitted). Returns `None` on invalid JSON, an unknown
-/// schema, a PNPM layout, or any non-absolute `Prefix`/`Agent`.
+/// Validate gentle-ai's Unix `installation.json` (`userManifest`,
+/// `userReadInstallationManifest`) and extract its `Prefix` and `Agent` paths
+/// (defaulting to `<root>/prefix` and `<root>/agent` when omitted). Returns
+/// `None` when the file is missing, oversized (> 4096 bytes), invalid JSON,
+/// has an unknown schema or mode, has a `Destination` that does not match the
+/// canonical `root`, uses a PNPM layout, or specifies a non-absolute
+/// `Prefix`/`Agent`.
 fn parse_unix_manifest(root: &Path, manifest: &Path) -> Option<(PathBuf, PathBuf)> {
-    let text = std::fs::read_to_string(manifest).ok()?;
+    const MAX_UNIX_MANIFEST_BYTES: u64 = 4096;
+
+    let text = read_bounded_file(manifest, MAX_UNIX_MANIFEST_BYTES)?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
     let obj = value.as_object()?;
     let schema = obj
@@ -838,6 +914,21 @@ fn parse_unix_manifest(root: &Path, manifest: &Path) -> Option<(PathBuf, PathBuf
         .or_else(|| obj.get("schema"))
         .and_then(serde_json::Value::as_str)?;
     if schema != "gentle-shell-user-install/v1" {
+        return None;
+    }
+    let mode = obj
+        .get("Mode")
+        .or_else(|| obj.get("mode"))
+        .and_then(serde_json::Value::as_str)?;
+    if !matches!(mode, "separate" | "shared" | "agent") {
+        return None;
+    }
+    let destination = obj
+        .get("Destination")
+        .or_else(|| obj.get("destination"))
+        .and_then(serde_json::Value::as_str)?;
+    let canonical_root = dunce::canonicalize(root).ok()?;
+    if canonical_root.as_os_str() != OsStr::new(destination) {
         return None;
     }
     if obj.get("pnpm").is_some_and(|v| !v.is_null()) {
@@ -1922,17 +2013,33 @@ mod tests {
     fn bundled_install_lives_in_gentle_shells_own_folder() {
         let home = Path::new("/home/me");
         assert_eq!(
-            bundled_candidates(home, None, false),
+            bundled_candidates(home, None, &[], false),
             [
                 PathBuf::from("/home/me/.gentle-shell/bin/gentle-shell"),
                 PathBuf::from("/home/me/.local/share/gentle-shell/install/bin/gentle-shell"),
             ]
         );
+        // Registered Unix targets follow `~/.gentle-shell` in caller order,
+        // before the conventional default, without duplicates.
+        let registered = [
+            PathBuf::from("/home/me/.local/share/gentle-shell/shell-5.2"),
+            PathBuf::from("/home/me/.gentle-shell"),
+            PathBuf::from("/home/me/.local/share/gentle-shell/install"),
+            PathBuf::from("/home/me/.local/share/gentle-shell/shell-5.2"),
+        ];
+        assert_eq!(
+            bundled_candidates(home, None, &registered, false),
+            [
+                PathBuf::from("/home/me/.gentle-shell/bin/gentle-shell"),
+                PathBuf::from("/home/me/.local/share/gentle-shell/shell-5.2/bin/gentle-shell"),
+                PathBuf::from("/home/me/.local/share/gentle-shell/install/bin/gentle-shell"),
+            ]
+        );
         // Windows: LOCALAPPDATA first, the fallback folder after it, then
-        // gentle-ai's managed install.
+        // gentle-ai's managed install (Unix registry targets are ignored).
         let local = Path::new("/home/me/AppData/Local");
         assert_eq!(
-            bundled_candidates(home, Some(local), true),
+            bundled_candidates(home, Some(local), &registered, true),
             [
                 local
                     .join("gentle-shell")
@@ -1948,7 +2055,7 @@ mod tests {
                     .join("gentle-shell.cmd"),
             ]
         );
-        assert_eq!(bundled_candidates(home, None, true).len(), 1);
+        assert_eq!(bundled_candidates(home, None, &[], true).len(), 1);
     }
 
     fn set_mtime(path: &Path, secs: u64) {
@@ -2453,8 +2560,8 @@ mod managed_tests {
     }
 
     fn unix_layout(name: &str) -> Layout {
-        let dir =
-            std::env::temp_dir().join(format!("pi-rpc-managed-unix-{name}-{}", std::process::id()));
+        let base = dunce::canonicalize(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("pi-rpc-managed-unix-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let root = dir
             .join(".local")
@@ -2551,10 +2658,12 @@ mod managed_tests {
                 env_of(&spec, "XDG_STATE_HOME"),
                 Some(root.join("state").as_os_str())
             );
-            assert_eq!(
-                env_of(&spec, "NPM_CONFIG_PREFIX"),
-                Some(root.join("prefix").as_os_str())
-            );
+            for key in ["NPM_CONFIG_PREFIX", "npm_config_prefix"] {
+                assert_eq!(env_of(&spec, key), Some(root.join("prefix").as_os_str()));
+            }
+            for key in ["NPM_CONFIG_IGNORE_SCRIPTS", "npm_config_ignore_scripts"] {
+                assert_eq!(env_of(&spec, key), Some(OsStr::new("true")));
+            }
             let path: Vec<PathBuf> =
                 std::env::split_paths(env_of(&spec, "PATH").unwrap()).collect();
             assert_eq!(
@@ -2574,18 +2683,119 @@ mod managed_tests {
         let layout = unix_layout("partial");
         assert!(managed_install(&layout.shim).is_some());
 
-        // Corrupt, wrong-schema, PNPM, or relative-path manifests are rejected.
+        // All three canonical gentle-ai modes are accepted.
         let manifest_path = layout.root.join("installation.json");
         let original = std::fs::read_to_string(&manifest_path).unwrap();
-        for bad in [
-            "not json".to_string(),
-            serde_json::json!({ "Schema": "other/v1" }).to_string(),
-            serde_json::json!({ "Schema": "gentle-shell-user-install/v1", "pnpm": {} }).to_string(),
-            serde_json::json!({ "Schema": "gentle-shell-user-install/v1", "Prefix": "relative/prefix" }).to_string(),
-            serde_json::json!({ "Schema": "gentle-shell-user-install/v1", "Agent": "relative/agent" }).to_string(),
+        let root_str = layout.root.to_string_lossy().into_owned();
+        for mode in ["separate", "shared", "agent"] {
+            let valid = serde_json::json!({
+                "Schema": "gentle-shell-user-install/v1",
+                "Destination": &root_str,
+                "Mode": mode,
+            });
+            std::fs::write(&manifest_path, valid.to_string()).unwrap();
+            assert!(managed_install(&layout.shim).is_some(), "mode={mode}");
+        }
+
+        // Corrupt, wrong-schema, missing/invalid mode, mismatched/unclean
+        // destination, oversized (> 4096 B), PNPM, or relative-path manifests
+        // are each rejected on their own.
+        let oversized = serde_json::json!({
+            "Schema": "gentle-shell-user-install/v1",
+            "Destination": &root_str,
+            "Mode": "separate",
+            "pad": "x".repeat(4096),
+        })
+        .to_string();
+        assert!(oversized.len() > 4096);
+        for (label, bad) in [
+            ("not json", "not json".to_string()),
+            (
+                "wrong schema",
+                serde_json::json!({
+                    "Schema": "other/v1",
+                    "Destination": &root_str,
+                    "Mode": "separate",
+                })
+                .to_string(),
+            ),
+            (
+                "missing mode",
+                serde_json::json!({
+                    "Schema": "gentle-shell-user-install/v1",
+                    "Destination": &root_str,
+                })
+                .to_string(),
+            ),
+            (
+                "invalid mode",
+                serde_json::json!({
+                    "Schema": "gentle-shell-user-install/v1",
+                    "Destination": &root_str,
+                    "Mode": "custom",
+                })
+                .to_string(),
+            ),
+            (
+                "missing destination",
+                serde_json::json!({
+                    "Schema": "gentle-shell-user-install/v1",
+                    "Mode": "separate",
+                })
+                .to_string(),
+            ),
+            (
+                "moved destination",
+                serde_json::json!({
+                    "Schema": "gentle-shell-user-install/v1",
+                    "Destination": layout.dir.join("moved-install").to_string_lossy(),
+                    "Mode": "separate",
+                })
+                .to_string(),
+            ),
+            (
+                "unclean destination",
+                serde_json::json!({
+                    "Schema": "gentle-shell-user-install/v1",
+                    "Destination": format!("{root_str}/"),
+                    "Mode": "separate",
+                })
+                .to_string(),
+            ),
+            ("oversized manifest", oversized),
+            (
+                "pnpm manifest",
+                serde_json::json!({
+                    "Schema": "gentle-shell-user-install/v1",
+                    "Destination": &root_str,
+                    "Mode": "separate",
+                    "pnpm": {},
+                })
+                .to_string(),
+            ),
+            (
+                "relative prefix",
+                serde_json::json!({
+                    "Schema": "gentle-shell-user-install/v1",
+                    "Destination": &root_str,
+                    "Mode": "separate",
+                    "Prefix": "relative/prefix",
+                })
+                .to_string(),
+            ),
+            (
+                "relative agent",
+                serde_json::json!({
+                    "Schema": "gentle-shell-user-install/v1",
+                    "Destination": &root_str,
+                    "Mode": "separate",
+                    "Agent": "relative/agent",
+                })
+                .to_string(),
+            ),
         ] {
             std::fs::write(&manifest_path, bad).unwrap();
-            assert!(managed_install(&layout.shim).is_none());
+            assert!(managed_install(&layout.shim).is_none(), "{label}");
         }
         std::fs::write(&manifest_path, original).unwrap();
         assert!(managed_install(&layout.shim).is_some());
@@ -2668,10 +2878,12 @@ mod managed_tests {
             env_of(&spec, "PI_CODING_AGENT_DIR"),
             Some(custom_agent.as_os_str())
         );
-        assert_eq!(
-            env_of(&spec, "NPM_CONFIG_PREFIX"),
-            Some(custom_prefix.as_os_str())
-        );
+        for key in ["NPM_CONFIG_PREFIX", "npm_config_prefix"] {
+            assert_eq!(env_of(&spec, key), Some(custom_prefix.as_os_str()));
+        }
+        for key in ["NPM_CONFIG_IGNORE_SCRIPTS", "npm_config_ignore_scripts"] {
+            assert_eq!(env_of(&spec, key), Some(OsStr::new("true")));
+        }
         assert_eq!(
             managed_install(&layout.shim).unwrap().homes().agent,
             custom_agent
@@ -2679,9 +2891,41 @@ mod managed_tests {
     }
 
     #[test]
+    fn private_hierarchy_path_matches_gentle_ai_rules() {
+        for valid in [
+            "/",
+            "/home/me/.local/share/gentle-shell/shell-5.2",
+            "/tmp/.hidden/..name",
+        ] {
+            assert!(private_hierarchy_path(valid), "expected valid: {valid}");
+        }
+        for invalid in [
+            "",
+            "relative/shell-5.2",
+            "/home/me/",
+            "/home//me",
+            "//home/me",
+            "/home/./me",
+            "/home/../me",
+            "/home/me\\sub",
+            "/home/me\nnext",
+            "/home/me\0",
+            "/home/me\x7f",
+        ] {
+            assert!(
+                !private_hierarchy_path(invalid),
+                "expected invalid: {invalid:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn unix_bundled_candidates_discover_registered_renamed_targets() {
-        let dir =
-            std::env::temp_dir().join(format!("pi-rpc-managed-registry-{}", std::process::id()));
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let base = dunce::canonicalize(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("pi-rpc-managed-registry-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let guard = Layout {
             dir: dir.clone(),
@@ -2691,18 +2935,46 @@ mod managed_tests {
         let registry = guard.dir.join(".gentle-ai").join("shell-installs.json");
         std::fs::create_dir_all(registry.parent().unwrap()).unwrap();
 
+        let make_dir = |path: &Path, mode: u32| {
+            std::fs::create_dir_all(path).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+
         let older = guard.dir.join(".local/share/gentle-shell/shell-5.1");
         let newer = guard.dir.join(".local/share/gentle-shell/shell-5.2");
         let backup = guard
             .dir
             .join(".local/share/gentle-shell/shell-5.2.replaced-1");
         let default_root = guard.dir.join(".local/share/gentle-shell/install");
+        let group_writable = guard.dir.join(".local/share/gentle-shell/group-writable");
+        let world_writable = guard.dir.join(".local/share/gentle-shell/world-writable");
+        let file_target = guard.dir.join(".local/share/gentle-shell/regular-file");
+        let missing_target = guard.dir.join(".local/share/gentle-shell/missing");
+        let symlink_target = guard.dir.join(".local/share/gentle-shell/symlink-target");
+        let symlink_parent = guard.dir.join(".local/share/gentle-shell/symlink-parent");
+        let real_parent = guard.dir.join(".local/share/gentle-shell/real-parent");
+        let child_under_real = real_parent.join("child");
+
+        make_dir(&older, 0o700);
+        make_dir(&newer, 0o700);
+        make_dir(&backup, 0o700);
+        make_dir(&default_root, 0o700);
+        make_dir(&group_writable, 0o770);
+        make_dir(&world_writable, 0o777);
+        make_dir(&child_under_real, 0o700);
+        std::fs::write(&file_target, "").unwrap();
+        std::fs::set_permissions(&file_target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&newer, &symlink_target).unwrap();
+        std::os::unix::fs::symlink(&real_parent, &symlink_parent).unwrap();
+        let symlink_ancestor_target = symlink_parent.join("child");
+        let unclean_target = format!("{}/../shell-5.2", newer.display());
 
         // Malformed registry is ignored and falls back to the standard candidates.
         std::fs::write(&registry, "not json").unwrap();
         let launcher = Path::new("bin").join("gentle-shell");
+        assert!(unix_registered_managed_targets(&guard.dir).is_empty());
         assert_eq!(
-            bundled_candidates(&guard.dir, None, false),
+            bundled_candidates(&guard.dir, None, &[], false),
             [
                 guard.dir.join(".gentle-shell").join(&launcher),
                 default_root.join(&launcher),
@@ -2710,46 +2982,43 @@ mod managed_tests {
         );
 
         // Valid registry orders newest `updated_at` first, deduplicates, and
-        // skips `.replaced-` backups, relative paths, and unknown modes.
+        // rejects `.replaced-` backups, relative/unclean paths, group/world-
+        // writable dirs, non-directories, missing dirs, and symlinked targets
+        // or ancestors.
+        let entry = |target: &str, channel: &str, updated_at: &str| {
+            serde_json::json!({
+                "target": target,
+                "mode": "separate",
+                "channel": channel,
+                "updated_at": updated_at,
+            })
+        };
         let payload = serde_json::json!({
             "schema": "gentle-ai.shell-installs/v1",
             "installs": [
-                {
-                    "target": older.to_string_lossy(),
-                    "mode": "separate",
-                    "channel": "stable",
-                    "updated_at": "2026-12-01T10:00:00Z",
-                },
-                {
-                    "target": newer.to_string_lossy(),
-                    "mode": "separate",
-                    "channel": "stable",
-                    "updated_at": "2026-12-08T10:00:00Z",
-                },
-                {
-                    "target": backup.to_string_lossy(),
-                    "mode": "separate",
-                    "channel": "stable",
-                    "updated_at": "2026-12-09T10:00:00Z",
-                },
-                {
-                    "target": "relative/shell-5.2",
-                    "mode": "separate",
-                    "channel": "stable",
-                    "updated_at": "2026-12-09T10:00:00Z",
-                },
-                {
-                    "target": default_root.to_string_lossy(),
-                    "mode": "separate",
-                    "channel": "main-preview",
-                    "updated_at": "2026-11-30T10:00:00Z",
-                },
+                entry(&older.to_string_lossy(), "stable", "2026-12-01T10:00:00Z"),
+                entry(&newer.to_string_lossy(), "stable", "2026-12-08T10:00:00Z"),
+                entry(&backup.to_string_lossy(), "stable", "2026-12-09T10:00:00Z"),
+                entry("relative/shell-5.2", "stable", "2026-12-09T10:00:00Z"),
+                entry(&unclean_target, "stable", "2026-12-09T10:00:00Z"),
+                entry(&group_writable.to_string_lossy(), "stable", "2026-12-09T10:00:00Z"),
+                entry(&world_writable.to_string_lossy(), "stable", "2026-12-09T10:00:00Z"),
+                entry(&file_target.to_string_lossy(), "stable", "2026-12-09T10:00:00Z"),
+                entry(&missing_target.to_string_lossy(), "stable", "2026-12-09T10:00:00Z"),
+                entry(&symlink_target.to_string_lossy(), "stable", "2026-12-09T10:00:00Z"),
+                entry(&symlink_ancestor_target.to_string_lossy(), "stable", "2026-12-09T10:00:00Z"),
+                entry(&default_root.to_string_lossy(), "main-preview", "2026-11-30T10:00:00Z"),
             ],
         });
         std::fs::write(&registry, payload.to_string()).unwrap();
 
+        let registered = unix_registered_managed_targets(&guard.dir);
         assert_eq!(
-            bundled_candidates(&guard.dir, None, false),
+            registered,
+            [newer.clone(), older.clone(), default_root.clone()]
+        );
+        assert_eq!(
+            bundled_candidates(&guard.dir, None, &registered, false),
             [
                 guard.dir.join(".gentle-shell").join(&launcher),
                 newer.join(&launcher),
@@ -2789,7 +3058,7 @@ mod managed_tests {
         )
         .unwrap();
 
-        let chosen = bundled_candidates(&guard.dir, None, false)
+        let chosen = bundled_candidates(&guard.dir, None, &registered, false)
             .into_iter()
             .find(|p| p.is_file())
             .unwrap();

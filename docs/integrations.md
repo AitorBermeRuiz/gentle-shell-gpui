@@ -43,7 +43,7 @@ Common rule: every child process is created with `pi_rpc::command` (never `std::
 Program lookup order:
 
 1. `GENTLE_SHELL_BIN`, if not empty.
-2. `bundled_launcher()`: Gentle Shell installed in its own folder, the self-contained install (4.7, the one created by its installer and by `gentle-shell upgrade`) or, on Windows, gentle-ai's managed install. It wins over a global npm `gentle-pi` left on the PATH.
+2. `bundled_launcher()`: Gentle Shell installed in its own folder, the self-contained install (4.7, the one created by its installer and by `gentle-shell upgrade`) or gentle-ai's managed install. It wins over a global npm `gentle-pi` left on the PATH.
 3. `gentle-shell` on the combined PATH (`which::which_in` with `search_path()`).
 
 If nothing is found, the error asks for `npm i -g gentle-pi` or `GENTLE_SHELL_BIN`. Whichever launcher is found, `launch_spec` checks whether it belongs to gentle-ai's managed install (see below) and then starts that install's Node instead.
@@ -55,7 +55,7 @@ If nothing is found, the error asks for `npm i -g gentle-pi` or `GENTLE_SHELL_BI
 | `args` | `GENTLE_SHELL_ARGS` split by `split_args()` (spaces separate; `"…"`/`'…'` keep spaces; backslashes literal), then `--mode rpc`, then `--append-system-prompt <file>` (`set_system_prompt`) and `--extension <file>` for each of `set_extensions` (the generative UI extension). Managed install: its `gentle-shell.mjs` instead of `GENTLE_SHELL_ARGS`. |
 | `env` | `GENTLE_SHELL_INTERACTIVE_HOST=1` (enables `ask_user_question` dialogs and live helper activity) and `PATH` = combined PATH. Managed install: also its own environment (see below). An agent tab adds its own variables (`backend::launch_spec`): the Agent UI mode, the canvas file, and `GENTLE_DESIGN_OPEN_BROWSER=0` whenever the app opens the design canvas itself (see Design canvas). |
 | `cwd` | The tab's folder |
-| `launcher` | The `gentle-shell` command a person runs: what Settings shows and messages name. `program`, except for the managed install (its `bin\gentle-shell.cmd`). |
+| `launcher` | The `gentle-shell` command a person runs: what Settings shows and messages name. `program`, except for the managed install (its `bin/gentle-shell[.cmd]`). |
 | `bundled` | `BundledInstall { node, package, managed }` of a complete self-contained or managed install; `None` for npm/pnpm/yarn **and for an incomplete install** (see [The `gentle-pi` and Pi packages](#the-gentle-pi-and-pi-packages)). `managed_by_gentle_ai()` reads `managed`. |
 
 Launcher subcommands go through `spec.launcher_command(sub)`: the same program, the arguments before `--mode`, then `sub`, in `cwd` with `env`. Used by `--version` (`run_version`), `upgrade` (`settings/upgrade.rs`, `setup/gentle.rs`), `install`/`remove` (`setup::run_gentle_shell`), `setup` (`setup/gentle.rs`), `mcp` (`setup/maestro.rs`) and the commit message (`files/changes.rs`, `--print`).
@@ -66,7 +66,7 @@ Launcher subcommands go through `spec.launcher_command(sub)`: the same program, 
 
 | OS | Launcher |
 | --- | --- |
-| macOS and Linux | `~/.gentle-shell/bin/gentle-shell` |
+| macOS and Linux | `~/.gentle-shell/bin/gentle-shell`, then gentle-ai's Unix managed installs registered in `~/.gentle-ai/shell-installs.json` (newest `updated_at` first, covering custom `--target` folders), then `~/.local/share/gentle-shell/install/bin/gentle-shell` |
 | Windows | `%LOCALAPPDATA%\gentle-shell\bin\gentle-shell.cmd`, then `%USERPROFILE%\.gentle-shell-bundle\bin\gentle-shell.cmd`, then gentle-ai's managed install, `%LOCALAPPDATA%\gentle-shell\install\bin\gentle-shell.cmd` |
 
 `bundled_install(launcher) -> Option<BundledInstall { node, package, managed: false }>` recognizes the generated script by the `BUNDLED_LAUNCHER_MARK` marker (`"gentle-shell bundled launcher (generated; do not edit)"`) and derives the layout:
@@ -82,9 +82,11 @@ Launcher subcommands go through `spec.launcher_command(sub)`: the same program, 
 
 `resolve_backend` stores it in `spec.bundled`, which `gentle_pi_root` and `pi_package` (see [The `gentle-pi` and Pi packages](#the-gentle-pi-and-pi-packages)), `version_output` and `LoginHelper::spawn` (to use the install's own Node) read.
 
-### gentle-ai's managed install (Windows)
+### gentle-ai's managed install
 
-The `gentle-ai` TUI installs Gentle Shell on Windows as one folder (its "Separate" install, gentle-ai `internal/shellinstaller`), always `%LOCALAPPDATA%\gentle-shell\install`:
+The `gentle-ai` TUI installs Gentle Shell as a managed folder (`gentle-ai` `internal/shellinstaller`):
+
+- **Windows** (`%LOCALAPPDATA%\gentle-shell\install`):
 
 ```text
 <root>/
@@ -100,11 +102,34 @@ The `gentle-ai` TUI installs Gentle Shell on Windows as one folder (its "Separat
 
 It also publishes `%LOCALAPPDATA%\Microsoft\WindowsApps\gentle-shell.cmd` (on the PATH), a shim that only does `call "<root>\bin\gentle-shell.cmd" %*`.
 
-`managed_install(launcher)` recognizes the binding or that shim (`shim_target`, `supervisor_root`: pure parsers of the two `.cmd` files) and requires `supervisor.exe`, `manifest.json`, the Node and `gentle-shell.mjs` in the folder. The app does not launch through the supervisor: it builds its environment from scratch (`userWindowsLaunchEnvironment`), so `GENTLE_SHELL_INTERACTIVE_HOST` and the app's PATH would never reach Gentle Shell (no Gentle Desktop), and it forwards everything after `--` to Pi, so `--version`, `setup` or `upgrade` would not reach the launcher. Instead `program` is `runtime\node\node.exe`, `args` start with `gentle-shell.mjs`, and `ManagedInstall::env` mirrors gentle-ai's `userWindowsEnvironment(root)`: `HOME`/`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`/`TMP`, `GENTLE_PI_CONFIG_HOME`, `PI_CODING_AGENT_DIR`, `GENTLE_PI_AGENT_HOME`, `GENTLE_SHELL_HOME`, `GENTLE_SHELL_CONFIG`, `GENTLE_PI_NO_SKILL_REGISTRY`, the Go and npm variables, `NODE_USE_SYSTEM_CA`, and `PATH` = its `runtime\node`, `runtime\go\bin`, `runtime\codegraph\bin`, then the combined PATH. The rest of the app's environment is inherited. Not reproduced: the supervisor's integrity check, its Job Object and its shared-Engram decision (Gentle Shell's own Engram handling applies, as with any other install).
+- **macOS and Linux** (`~/.local/share/gentle-shell/install`, or any custom `--target` recorded in `~/.gentle-ai/shell-installs.json`):
 
-gentle-ai is what updates and repairs this install, so for it (`managed_by_gentle_ai`): Setup & requirements turns the Gentle Shell and Companion setup fixes into "Open terminal" with `gentle-ai` (a launcher without a version shows its own error there too). An incomplete managed install, not recognized as one, gets Retry with the refusal and diagnostics described below. It reports Node.js and Go as provided by the install, and Settings offers no `gentle-shell upgrade` (nor writes the update check into its `config\gentle-shell.json`, which gentle-ai verifies). Gentle AI itself is the package-local `gentle-pi\.gentle-ai\v<pin>\gentle-ai.exe`; the Companion setup check reads its pin from that package and the provisioning marker from `config\gentle-shell.json`.
+```text
+<root>/
+├── bin/gentle-shell         # POSIX shell wrapper dispatching `install` or `shell launch '<root>'`
+├── supervisor               # gentle-ai's launcher: checks the folder, then starts Node
+├── installation.json        # gentle-shell-user-install/v1 (Schema, Destination, Mode, Prefix, Agent)
+├── runtime/node/bin/node    # its Node (runtime/codegraph/bin beside it)
+├── <prefix>/lib/node_modules/gentle-pi/bin/gentle-shell.mjs
+├── <agent>/                 # Pi's agent dir (default <root>/agent, or Agent from installation.json)
+├── config/                  # Gentle AI config (GENTLE_PI_CONFIG_HOME) and gentle-shell.json (GENTLE_SHELL_CONFIG)
+└── home/, state/, tmp/      # HOME, XDG_STATE_HOME, TMPDIR of its processes
+```
 
-No tab works inside this folder, which its installer replaces whole: the first tab of a launch inside it (a shortcut may start the app there) opens the profile instead (`cli::launch_folder`), and a workspace root or tab folder an older build saved there (the install's `home` standing in for the profile turned `%LOCALAPPDATA%\Programs\Gentle Shell` into `<root>\home\AppData\Local\Programs\Gentle Shell`, a folder that never existed) comes back at the profile when `workspaces.json` loads, and such recent folders are forgotten (`workspaces::heal_installed_roots`). Folders compare as Windows does: letter case, either separator and the `\\?\` prefix don't matter (`gentle_core::paths::within`). A missing folder anywhere else still says so.
+It also publishes `~/.local/bin/gentle-shell` (on the PATH), a symlink to `<root>/bin/gentle-shell`, and records custom targets in `~/.gentle-ai/shell-installs.json` (`gentle-ai.shell-installs/v1`, owned by `gentle-ai`, read-only for the app). `unix_registered_managed_targets` caps that read at 1 MiB, orders entries newest `updated_at` first, ignores `.replaced-` backups, and mirrors `gentle-ai`'s `privateHierarchyPath` and directory checks before trusting a target (clean Unix absolute path without `\` or control characters; physical directory owned by the current user, not group- or world-writable (`mode & 0o022 == 0`), with no symlinked components).
+
+`managed_install(launcher)` recognizes the binding or its WindowsApps shim / Unix symlink (`shim_target`, `supervisor_binding`: pure parsers of the `.cmd` and POSIX shell scripts, rejecting `bin/pi` and unsupported `launch-pnpm` bindings). On Windows it requires `supervisor.exe`, `manifest.json`, the Node and `gentle-shell.mjs`; on Unix it requires `supervisor`, `installation.json` (owned by `gentle-ai`, read-only for the app, capped at 4096 bytes, validated for `Schema == "gentle-shell-user-install/v1"`, `Mode` in `separate`/`shared`/`agent`, `Destination == canonical(root)`, no `pnpm` layout, and absolute `Prefix`/`Agent` when set), `runtime/node/bin/node`, and `<prefix>/lib/node_modules/gentle-pi/bin/gentle-shell.mjs`.
+
+The app does not launch through the supervisor: it builds its environment from scratch (`userWindowsLaunchEnvironment` / `userEnvironment`), so `GENTLE_SHELL_INTERACTIVE_HOST` and the app's PATH would never reach Gentle Shell (no Gentle Desktop), and it forwards everything after `--` to Pi, so `--version`, `setup` or `upgrade` would not reach the launcher. Instead `program` is the install's Node, `args` start with `gentle-shell.mjs`, and `ManagedInstall::env` mirrors gentle-ai's environment:
+
+- **Windows (`userWindowsEnvironment(root)`):** `HOME`/`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`/`TMP`, `GENTLE_PI_CONFIG_HOME`, `PI_CODING_AGENT_DIR`, `GENTLE_PI_AGENT_HOME`, `GENTLE_SHELL_HOME`, `GENTLE_SHELL_CONFIG`, `GENTLE_PI_NO_SKILL_REGISTRY`, the Go and npm variables, `NODE_USE_SYSTEM_CA`, and `PATH` = `runtime\node`, `runtime\go\bin`, `runtime\codegraph\bin`, then the combined PATH.
+- **Unix (`userEnvironment(root, prefix, agent)`):** `HOME`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `GENTLE_PI_CONFIG_HOME`, `PI_CODING_AGENT_DIR`, `GENTLE_PI_AGENT_HOME`, `GENTLE_PI_NO_SKILL_REGISTRY`, `GENTLE_SHELL_HOME`, `GENTLE_SHELL_CONFIG`, the npm variables (including both `NPM_CONFIG_PREFIX`/`NPM_CONFIG_IGNORE_SCRIPTS` and lowercase `npm_config_prefix`/`npm_config_ignore_scripts`), `NODE_USE_SYSTEM_CA`, and `PATH` = `runtime/node/bin`, `runtime/codegraph/bin`, then the combined PATH.
+
+The rest of the app's environment is inherited. Not reproduced: the supervisor's integrity check, Windows Job Object and its shared-Engram decision (Gentle Shell's own Engram handling applies, as with any other install).
+
+gentle-ai is what updates and repairs this install, so for it (`managed_by_gentle_ai`): Setup & requirements turns the Gentle Shell and Companion setup fixes into "Open terminal" with `gentle-ai` (a launcher without a version shows its own error there too). An incomplete managed install, not recognized as one, gets Retry with the refusal and diagnostics described below. It reports Node.js and Go as provided by the install, and Settings offers no `gentle-shell upgrade` (nor writes the update check into its `config/gentle-shell.json`, which gentle-ai verifies). Gentle AI itself is the package-local `gentle-pi/.gentle-ai/v<pin>/gentle-ai[.exe]`; the Companion setup check reads its pin from that package and the provisioning marker from `config/gentle-shell.json`.
+
+No tab works inside this folder, which its installer replaces whole: the first tab of a launch inside it (a shortcut may start the app there) opens the profile instead (`cli::launch_folder`), and a workspace root or tab folder an older build saved there (on Windows, the install's `home` standing in for the profile turned `%LOCALAPPDATA%\Programs\Gentle Shell` into `<root>\home\AppData\Local\Programs\Gentle Shell`, a folder that never existed) comes back at the profile when `workspaces.json` loads, and such recent folders are forgotten (`workspaces::heal_installed_roots`). On Windows, folders compare case-insensitively with either separator and without the `\\?\` prefix (`gentle_core::paths::within`). A missing folder anywhere else still says so.
 
 ### Combined PATH
 
@@ -146,7 +171,7 @@ Agents, terminals, git and Setup can run on this computer (the default), in a WS
 
 `resolve_homes() -> Homes { agent, config }` replicates gentle-pi's `resolveHome` (`lib/gentle-shell-launcher.ts`). It is cached until the `Stamp` of the launcher config (`launcher_config_path()`: `GENTLE_SHELL_CONFIG` or `~/.gentle-shell/config.json`) changes.
 
-gentle-ai's managed install, when it is the launcher chosen without the PATH (`GENTLE_SHELL_BIN` or its own folder, `chosen_managed_install`), fixes both, whatever the app inherited, as its launch environment does: `agent` = `<root>\agent`, `config` = `<root>\config` (not `config\gentle-ai`: it sets `GENTLE_PI_CONFIG_HOME`), and the launcher config is `<root>\config\gentle-shell.json`. A managed install reached only through the PATH is launched correctly but these homes do not follow it; gentle-ai only installs it in its own folder.
+gentle-ai's managed install, when it is the launcher chosen without the PATH (`GENTLE_SHELL_BIN` or its own folder — including Unix targets registered in `~/.gentle-ai/shell-installs.json` — `chosen_managed_install`), fixes both, whatever the app inherited, as its launch environment does: `agent` = `<root>/agent` (or `Agent` from `installation.json` on Unix), `config` = `<root>/config` (not `config/gentle-ai`: it sets `GENTLE_PI_CONFIG_HOME`), and the launcher config is `<root>/config/gentle-shell.json`. A managed install reached only through the PATH is launched correctly but these homes do not follow it; gentle-ai installs it in its own folder (and registers custom Unix `--target` folders in `~/.gentle-ai/shell-installs.json`).
 
 Otherwise, `agent` (the Pi directory: `auth.json`, `models.json`, `settings.json`, `sessions/`), in order:
 
@@ -689,6 +714,8 @@ App paths: `dirs::data_dir()/gentle-shell-gpui/` (on macOS, `~/Library/Applicati
 | `<gentle-pi package>/web/tower/dist/` (only when missing: gentle-pi 4.9.0 shipped without it; every other release with Tower ships it). Settings › Integrations › Gentle Tower, or Enable in the Tower tab, downloads that version's source tarball from `codeload.github.com/Gentleman-Programming/gentle-shell` by the commit `gentle_core::tower` pins for it, refuses it unless its SHA-256 matches the pinned one (checked here, before unpacking it or copying it to a backend), builds `web/tower` with `npx -y pnpm@10` on Gentle Shell's own Node, in a scratch folder under the toolchain dir, and renames the result into place. A version without a pin is refused with a message to update Gentle Shell. Nothing else in the install changes | Gentle Shell (written by the app at the user's request) | W | `features/setup/tower.rs` |
 | Launcher `config.json` (`home`; also `provisioned` and the startup release check): `pi_rpc::launcher_config_path()`, `GENTLE_SHELL_CONFIG` or `~/.gentle-shell/config.json` | Launcher | R | `pi-rpc/home.rs` |
 | Launcher `config.json` (`startupReleaseCheck`, `skippedStartupRelease`) | Launcher, shared | R/W | `features/updates/` (same `launcher_config_path()`) |
+| `~/.gentle-ai/shell-installs.json` (`gentle-ai.shell-installs/v1`, Unix registry of managed Gentle Shell targets; capped at 1 MiB) | gentle-ai | R | `pi-rpc/launch.rs` (`unix_registered_managed_targets`) |
+| `<root>/installation.json` (`gentle-shell-user-install/v1`, Unix managed install manifest: `Schema`, `Destination`, `Mode`, `Prefix`, `Agent`; capped at 4096 B) | gentle-ai | R | `pi-rpc/launch.rs` (`parse_unix_manifest`) |
 | `<agent>/auth.json` | Pi | R (Pi writes it via `login-helper.mjs`; Configuration's Sign-ins and provider check use `get_auth_status` when the active tab's Shell advertises it) | `usage/credentials.rs`, `settings/snapshot.rs`, `setup/extras.rs` |
 | `<agent>/settings.json` | Pi | R/W | `themes.rs` (`theme`), `sessions/discovery.rs` (`sessionDir`), `profiles/files.rs` (orchestrator), `setup/gentle.rs` (`packages`) |
 | `<agent>/models.json`, `<agent>/mcp.json` | Pi | R (`mcp.json` changes only through `gentle-shell mcp add`, so Pi writes it) | `settings/snapshot.rs`, `setup/extras.rs`, `setup/maestro.rs` |
