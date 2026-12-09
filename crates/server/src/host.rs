@@ -45,10 +45,9 @@ use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
-use pi_rpc::desktop_rpc::{self, DesktopRecord, DesktopRequest, PermissionMode};
 use pi_rpc::remote::relay::{self as wire, Activity, DeviceMessage, Launch, SessionInfo};
 use pi_rpc::remote::{Connection, Stream, plain};
-use pi_rpc::{Incoming, LaunchSpec, PiProcess, Record, UiAnswer, UiRequest};
+use pi_rpc::{Incoming, LaunchSpec, PiProcess, UiAnswer, UiRequest};
 use serde_json::{Value, json};
 
 use crate::activations;
@@ -247,10 +246,11 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
             retry: None,
         }),
     });
-    // Recover due intake before admitting clients. The periodic pass only
-    // queues assignments; it never enters the native execution path.
-    server.reconcile_activations();
     server.restore();
+    // Recover due intake before admitting clients, after the restore so a
+    // session it starts is not started again. What it queues starts once,
+    // through the owner's start path.
+    server.reconcile_activations();
     server.apply_hosting(None);
     // Its own endpoint listens: the hub reaches this machine there.
     server.apply_web(None, None);
@@ -783,7 +783,7 @@ impl Server {
         for entry in saved {
             let cwd = PathBuf::from(&entry.cwd);
             // Ordinary sessions can start afresh. Bot sessions must resume
-            // the conversation within their dedicated profile.
+            // their own conversation.
             let resume = entry
                 .session_file
                 .filter(|file| entry.bot_id.is_some() || Path::new(file).is_file());
@@ -1413,7 +1413,7 @@ impl Server {
     }
 
     /// A failed checkpoint/history must not stop other bots or the session relay.
-    fn reconcile_activations(&self) {
+    fn reconcile_activations(self: &Arc<Self>) {
         let bots = match crate::bots::list(&self.paths.bots()) {
             Ok(bots) => bots,
             Err(error) => {
@@ -1422,17 +1422,40 @@ impl Server {
             }
         };
         let today = activations::utc_day();
+        let mut queued = Vec::new();
         for bot in bots {
             if self.stopping() {
                 break;
             }
             let _write = self.assignment_writes.lock().unwrap();
-            if let Err(error) = activations::reconcile(&self.paths, &bot.id, today) {
+            if let Err(error) = activations::reconcile(&self.paths, &bot.id, today, &mut queued) {
                 eprintln!(
                     "could not reconcile daily activation for bot {}: {error}",
                     bot.id
                 );
             }
+        }
+        for assignment in queued {
+            if self.stopping() {
+                break;
+            }
+            self.start_activated(&assignment.bot_id, &assignment.id);
+        }
+    }
+
+    /// Start activated work as its owner's `bot_assignment_start` would, once:
+    /// work that already has a run (started, or refused with its reason) is
+    /// left as it is, so a failure is never retried on its own.
+    fn start_activated(self: &Arc<Self>, bot_id: &str, assignment_id: &str) {
+        let history = self.paths.bot_assignments(bot_id);
+        let untried = {
+            let _write = self.assignment_writes.lock().unwrap();
+            assignments::run(&history, assignment_id).map(|run| run.is_none())
+        };
+        if untried == Ok(true)
+            && let Err(error) = self.assignment_run(bot_id, assignment_id, true)
+        {
+            eprintln!("bot {bot_id}: assignment {assignment_id} was not started: {error}");
         }
     }
 
@@ -1541,14 +1564,11 @@ impl Server {
                 text,
             } => {
                 owner("admit a private bot activation event")?;
-                let _write = self.assignment_writes.lock().unwrap();
-                let assignment = activations::admit_event(
-                    &self.paths,
-                    &bot_id,
-                    &work_key,
-                    &occurrence_id,
-                    text,
-                )?;
+                let assignment = {
+                    let _write = self.assignment_writes.lock().unwrap();
+                    activations::admit_event(&self.paths, &bot_id, &work_key, &occurrence_id, text)?
+                };
+                self.start_activated(&bot_id, &assignment.id);
                 Ok(Some(
                     json!({"type":"bot_activation_queued", "id":id, "assignment":assignment}),
                 ))
@@ -2050,7 +2070,7 @@ impl Server {
     ) -> Result<Option<Run>, String> {
         let bot = assignments::definition(&self.paths, bot_id)?;
         let history = self.paths.bot_assignments(bot_id);
-        let (assignment, mut run, cwd, profile, spec) = {
+        let (assignment, mut run, cwd, spec) = {
             let _write = self.assignment_writes.lock().unwrap();
             let assignment = assignments::list(&history, bot_id)?
                 .into_iter()
@@ -2063,12 +2083,10 @@ impl Server {
             let prepare = || {
                 let cwd = folder(&bot.spec.cwd)
                     .map_err(|_| "the bot workspace is unavailable".to_owned())?;
-                let profile = self.paths.bot_profile(bot_id)?;
-                let spec =
-                    LaunchSpec::for_bot(&cwd, &profile).map_err(|error| error.to_string())?;
-                Ok::<_, String>((cwd, profile, spec))
+                let spec = bot_backend(&cwd)?;
+                Ok::<_, String>((cwd, spec))
             };
-            let (cwd, profile, spec) = match prepare() {
+            let (cwd, spec) = match prepare() {
                 Ok(prepared) => prepared,
                 Err(reason) => {
                     assignments::save_run(
@@ -2087,7 +2105,7 @@ impl Server {
                 outcome: Outcome::NotDelivered("the assignment prompt was not sent".into()),
             };
             assignments::save_run(&history, assignment_id, &run)?;
-            (assignment, run, cwd, profile, spec)
+            (assignment, run, cwd, spec)
         };
         let session_id = run.session_id.clone().expect("the launch is reserved");
         let save_outcome = |run: &mut Run, outcome| {
@@ -2096,7 +2114,7 @@ impl Server {
             assignments::save_run(&history, assignment_id, run)
         };
         let launch = || {
-            let (process, incoming, file) = Self::spawn_bot(&spec, &profile, None)?;
+            let (process, incoming, file) = self.spawn_bot(&spec, bot_id, None)?;
             let start = Start {
                 id: session_id,
                 title: bot.spec.name,
@@ -2117,8 +2135,7 @@ impl Server {
             }
         };
         // First save the native conversation path, then mark the send as
-        // uncertain before touching stdin. Clients cannot attach until after
-        // this send, so none can change the verified mode in between.
+        // uncertain before touching stdin.
         save_outcome(&mut run, Outcome::Unconfirmed)?;
         if self.stopping() {
             let reason = "the server is stopping";
@@ -2137,6 +2154,12 @@ impl Server {
             save_outcome(&mut run, Outcome::Delivered)?;
         }
         Ok(Some(run))
+    }
+
+    /// Where an earlier version kept this bot's conversations.
+    fn legacy_bot_sessions(&self, bot_id: &str) -> Option<PathBuf> {
+        let state = dunce::canonicalize(&self.paths.dir).ok()?;
+        Some(state.join(format!("bot-profiles/{bot_id}/agent/sessions")))
     }
 
     fn save_bot_conversation(&self, start: &Start) -> Result<(), String> {
@@ -2164,86 +2187,39 @@ impl Server {
         Ok(())
     }
 
-    /// Check the running launcher's native session root and permission mode
-    /// before exposing it or sending any assignment text. Boot cannot obtain
-    /// approval by changing the mode, using a launch flag, or guessing.
+    /// Start the agent from `spec`, the account's ordinary launch, in the
+    /// permission mode any session of the account starts in, and check its
+    /// conversation file before exposing it or sending any assignment text.
     fn spawn_bot(
+        &self,
         spec: &LaunchSpec,
-        profile: &Path,
+        bot_id: &str,
         resume: Option<&str>,
     ) -> Result<(Arc<PiProcess>, async_channel::Receiver<Incoming>, String), String> {
+        let legacy = resume.and_then(|_| self.legacy_bot_sessions(bot_id));
         let mut spec = spec.clone();
         if let Some(file) = resume {
-            if !bot_session_file(profile, file, true) {
+            if !bot_conversation(legacy.as_deref(), file, true) {
                 return Err(
-                    "the bot conversation file is unavailable in its dedicated profile".into(),
+                    "the bot conversation file is unavailable in this account's sessions folder"
+                        .into(),
                 );
             }
             spec.args.extend(["--session".into(), file.to_owned()]);
         }
-        let (process, incoming) = PiProcess::spawn_with_clean_env(&spec)
-            .map_err(|_| "could not start the bot's standalone launcher")?;
-        let file_error = "the bot runner did not report a session in its dedicated profile";
+        let (process, incoming) = PiProcess::spawn(&spec).map_err(|err| format!("{err:#}"))?;
+        let file_error =
+            "the bot session did not report a conversation in this account's sessions folder";
         let state = process
             .request_blocking(json!({"type":"get_state"}), FILE_DEADLINE)
             .map_err(|_| file_error)?;
         let file = state.data["sessionFile"]
             .as_str()
             .filter(|file| {
-                bot_session_file(profile, file, resume.is_some())
+                bot_conversation(legacy.as_deref(), file, resume.is_some())
                     && resume.is_none_or(|want| want == *file)
             })
             .ok_or(file_error)?;
-
-        let mode_error = "the bot runner did not confirm Normal permission mode";
-        let commands = process
-            .request_blocking(json!({"type":"get_commands"}), FILE_DEADLINE)
-            .map_err(|_| mode_error)?;
-        if !commands.data["commands"]
-            .as_array()
-            .is_some_and(|commands| {
-                commands.iter().any(|command| {
-                    command["source"] == "extension"
-                        && command["name"]
-                            .as_str()
-                            .is_some_and(|name| name.trim_start_matches('/') == "gentle:desktop")
-                })
-            })
-        {
-            return Err(mode_error.into());
-        }
-        let request =
-            DesktopRequest::get_permission_mode(saved::new_id()).map_err(|_| mode_error)?;
-        let (tap, records) = async_channel::bounded(BACKLOG);
-        process.tap(tap);
-        let outer = process
-            .request_blocking(request.prompt_command(), FILE_DEADLINE)
-            .map_err(|_| mode_error)?;
-        if outer.data["disposition"] != "handled" {
-            return Err(mode_error.into());
-        }
-        // The native handler emits its widget before completing the outer
-        // command. Keep those records on the normal Incoming stream as well.
-        let normal = std::iter::from_fn(|| records.try_recv().ok()).find_map(|value| {
-            let Ok(Record::Ui(ui)) = pi_rpc::parse_record(value.to_string().as_bytes()) else {
-                return None;
-            };
-            let Some(DesktopRecord::Response(response)) = desktop_rpc::decode_widget(&ui).ok()?
-            else {
-                return None;
-            };
-            if response.request_id() != Some(request.request_id()) {
-                return None;
-            }
-            Some(
-                response
-                    .permission_mode()
-                    .is_ok_and(|state| state.mode == PermissionMode::Normal),
-            )
-        });
-        if normal != Some(true) {
-            return Err(mode_error.into());
-        }
         Ok((process, incoming, file.to_owned()))
     }
 
@@ -2280,11 +2256,9 @@ impl Server {
     /// follow its agent.
     fn start(self: &Arc<Self>, mut start: Start) -> Result<(), String> {
         let (process, incoming) = if let Some(bot_id) = &start.bot_id {
-            let profile = self.paths.bot_profile(bot_id)?;
-            let spec =
-                LaunchSpec::for_bot(&start.cwd, &profile).map_err(|error| error.to_string())?;
+            let spec = bot_backend(&start.cwd)?;
             let (process, incoming, file) =
-                Self::spawn_bot(&spec, &profile, start.resume.as_deref())?;
+                self.spawn_bot(&spec, bot_id, start.resume.as_deref())?;
             start.resume = Some(file);
             (process, incoming)
         } else {
@@ -2368,7 +2342,7 @@ impl Server {
         let (old, launch, bot, resume, attached) = {
             let mut state = self.state.lock().unwrap();
             let session = state.session(id).ok_or(NO_SESSION)?;
-            let (bot, resume) = if let Some(bot_id) = &session.bot_id {
+            let (bot, resume) = if let Some(bot_id) = session.bot_id.clone() {
                 if launch.is_some() {
                     return Err("a bot session does not accept a launch override".into());
                 }
@@ -2381,15 +2355,13 @@ impl Server {
                         "a bot session restarts in its original workspace and conversation".into(),
                     );
                 }
-                let profile = self.paths.bot_profile(bot_id)?;
-                if !bot_session_file(&profile, file, true) {
+                if !bot_conversation(self.legacy_bot_sessions(&bot_id).as_deref(), file, true) {
                     return Err(
-                        "the bot conversation file is unavailable in its dedicated profile".into(),
+                        "the bot conversation file is unavailable in this account's sessions folder"
+                            .into(),
                     );
                 }
-                let spec =
-                    LaunchSpec::for_bot(&cwd, &profile).map_err(|error| error.to_string())?;
-                (Some((spec, profile)), Some(file.clone()))
+                (Some((bot_backend(&cwd)?, bot_id)), Some(file.clone()))
             } else {
                 (None, resume)
             };
@@ -2425,7 +2397,8 @@ impl Server {
             std::thread::sleep(Duration::from_millis(50));
         }
         let spawned = match bot {
-            Some((spec, profile)) => Self::spawn_bot(&spec, &profile, resume.as_deref())
+            Some((spec, bot_id)) => self
+                .spawn_bot(&spec, &bot_id, resume.as_deref())
                 .map(|(process, incoming, _)| (process, incoming)),
             None => Self::spawn_agent(&cwd, launch.as_ref(), resume.as_deref()),
         };
@@ -2723,10 +2696,25 @@ pub(super) fn folder(cwd: &str) -> Result<PathBuf, String> {
     wire::resolve_folder(cwd, paths::home().as_deref())
 }
 
-/// The launcher may report a not-yet-written file for a fresh conversation.
-/// No fallback to a different profile or fresh conversation on resume.
-fn bot_session_file(profile: &Path, file: &str, existing: bool) -> bool {
-    let mut path = profile.join("agent/sessions");
+/// A bot starts as `open` starts an agent with no launch of its own: the
+/// account's `gentle-shell`, with its home and sign-ins.
+fn bot_backend(cwd: &Path) -> Result<LaunchSpec, String> {
+    pi_rpc::resolve_backend(cwd).map_err(|err| format!("{err:#}"))
+}
+
+/// [`bot_session_file`] in the account's sessions folder or, for a saved
+/// conversation, in `legacy`.
+fn bot_conversation(legacy: Option<&Path>, file: &str, existing: bool) -> bool {
+    let sessions = pi_rpc::resolve_homes().agent.join("sessions");
+    bot_session_file(&sessions, file, existing)
+        || legacy.is_some_and(|root| bot_session_file(root, file, existing))
+}
+
+/// `file` is inside the `sessions` folder. The launcher may report a
+/// not-yet-written file for a fresh conversation. No fallback to another
+/// folder or a fresh conversation on resume.
+fn bot_session_file(sessions: &Path, file: &str, existing: bool) -> bool {
+    let mut path = sessions.to_path_buf();
     let Ok(relative) = Path::new(file).strip_prefix(&path) else {
         return false;
     };
