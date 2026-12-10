@@ -50,13 +50,100 @@ const MAX_FAILURES: u32 = 3;
 /// One computed frame: `STRIDE` numbers per command, the x, y pairs its paths
 /// point into (`kit.js` documents both), where the theme's image sits in it
 /// (`[x, y, w, h]`, moved by its camera) and its effects' patches, for a
-/// window of `size`.
+/// window of `size`. `follows`: the frame before it drew the same shapes in
+/// the same order, so the window can move between the two ([`tween`]).
 pub struct Frame {
     pub commands: Vec<f64>,
     pub points: Vec<f64>,
     pub image: Option<[f32; 4]>,
     pub patches: Vec<super::effects::Patch>,
     pub size: (f32, f32),
+    pub follows: bool,
+}
+
+/// The most often a tweened scene computes: the window moves between its
+/// frames, so 15 a second look as smooth as the display's rate.
+const TWEENED: Duration = Duration::from_millis(66);
+/// The CPU share a tweened scene keeps to, Calm's.
+const TWEEN_SHARE: f64 = 0.08;
+
+/// Whether `commands` and `points` draw the same shapes, in the same order,
+/// as `before`: the same command kinds, and paths over the same points.
+fn same_shapes(before: &Frame, commands: &[f64], points: &[f64]) -> bool {
+    before.commands.len() == commands.len()
+        && before.points.len() == points.len()
+        && before
+            .commands
+            .as_chunks::<STRIDE>()
+            .0
+            .iter()
+            .zip(commands.as_chunks::<STRIDE>().0)
+            .all(|(a, b)| a[0] == b[0] && (!matches!(a[0] as u32, 7 | 8) || a[1..3] == b[1..3]))
+}
+
+/// The numbers of a command (`kit.js`) that change in steps, not smoothly:
+/// colors, characters, the bold flag and a path's points.
+fn steps(op: u32, slot: usize) -> bool {
+    match op {
+        1 | 6 => slot == 6,
+        2 => slot == 5,
+        3 => matches!(slot, 4 | 5 | 7),
+        4 => slot == 4,
+        5 => matches!(slot, 6 | 7),
+        7 => matches!(slot, 1 | 2 | 4),
+        8 => matches!(slot, 1 | 2 | 4 | 5),
+        _ => true,
+    }
+}
+
+/// `to` moved `u` (0–1) of the way from `from`, which it [`Frame::follows`]:
+/// what changes in steps (colors, characters, effects) is `to`'s.
+pub fn tween(from: &Frame, to: &Frame, u: f32) -> Frame {
+    let u = f64::from(u.clamp(0., 1.));
+    let lerp = |a: f64, b: f64| a + (b - a) * u;
+    let mut commands = to.commands.clone();
+    for (c, a) in commands
+        .as_chunks_mut::<STRIDE>()
+        .0
+        .iter_mut()
+        .zip(from.commands.as_chunks::<STRIDE>().0)
+    {
+        let op = c[0] as u32;
+        for slot in 1..STRIDE {
+            if !steps(op, slot) {
+                c[slot] = lerp(a[slot], c[slot]);
+            }
+        }
+    }
+    // A subpath's end (NaN, closed flag) stays as it is.
+    let points = from
+        .points
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(to.points.as_chunks::<2>().0)
+        .flat_map(|(a, b)| {
+            if b[0].is_nan() {
+                *b
+            } else {
+                [lerp(a[0], b[0]), lerp(a[1], b[1])]
+            }
+        })
+        .collect();
+    let image = match (from.image, to.image) {
+        (Some(a), Some(b)) => Some(std::array::from_fn(|i| {
+            lerp(f64::from(a[i]), f64::from(b[i])) as f32
+        })),
+        (_, image) => image,
+    };
+    Frame {
+        commands,
+        points,
+        image,
+        patches: to.patches.clone(),
+        size: to.size,
+        follows: to.follows,
+    }
 }
 
 /// What a scene reads of the shown conversation as `g.app` (`kit.js`).
@@ -72,10 +159,12 @@ pub struct AppState {
     pub compactions: u64,
 }
 
-/// The latest frame, and whether the window has yet to show it.
+/// The latest frame and the one before it, and whether the window has yet
+/// to show the latest.
 #[derive(Default)]
 struct Latest {
     frame: Option<Arc<Frame>>,
+    previous: Option<Arc<Frame>>,
     fresh: bool,
 }
 
@@ -98,6 +187,9 @@ struct Shared {
     interval: AtomicU64,
     /// How often the person lets scenes draw.
     pace: Mutex<Pace>,
+    /// The window moves between frames that follow one another, so such
+    /// frames are computed no more often than [`TWEENED`].
+    tweened: AtomicBool,
     /// Turns of the scene's loop, so tests can see it rest.
     #[cfg(test)]
     turns: AtomicU64,
@@ -179,6 +271,7 @@ impl Scene {
             stop: AtomicBool::default(),
             interval: AtomicU64::default(),
             pace: Mutex::new(limit),
+            tweened: AtomicBool::default(),
             #[cfg(test)]
             turns: AtomicU64::default(),
         });
@@ -233,6 +326,31 @@ impl Scene {
             }
         }
         latest.frame.clone()
+    }
+
+    /// The frame the latest one follows, and how far (0–1) the window is
+    /// along the way from it to the latest: from when the latest was first
+    /// shown, over the time until the next one. `None` when the latest
+    /// doesn't follow the one before.
+    pub fn tween_from(&self) -> Option<(Arc<Frame>, f32)> {
+        let latest = self.shared.latest.lock().unwrap();
+        let previous = latest.previous.clone()?;
+        if !latest.frame.as_ref()?.follows {
+            return None;
+        }
+        let since = self.shared.shown.lock().unwrap().elapsed();
+        let interval = Duration::from_micros(self.shared.interval.load(Ordering::Relaxed));
+        let along = if interval.is_zero() {
+            1.
+        } else {
+            since.as_secs_f32() / interval.as_secs_f32()
+        };
+        Some((previous, along.min(1.)))
+    }
+
+    /// Whether the window moves between frames that follow one another.
+    pub fn set_tweened(&self, tweened: bool) {
+        self.shared.tweened.store(tweened, Ordering::Relaxed);
     }
 
     pub fn set_size(&self, width: f32, height: f32) {
@@ -492,16 +610,24 @@ fn run(shared: &Shared, setup: Setup, ready: &async_channel::Sender<()>) -> Resu
                     .as_mut()
                     .map(|e| e.render(time, shown))
                     .unwrap_or_default();
-                *shared.latest.lock().unwrap() = Latest {
+                let mut latest = shared.latest.lock().unwrap();
+                let previous = latest.frame.take();
+                let follows = previous
+                    .as_ref()
+                    .is_some_and(|p| p.size == size && same_shapes(p, &commands, &points));
+                *latest = Latest {
                     frame: Some(Arc::new(Frame {
                         commands,
                         points,
                         image,
                         patches,
                         size,
+                        follows,
                     })),
+                    previous,
                     fresh: true,
                 };
+                drop(latest);
                 // Full: the window has yet to fetch the one it was told of.
                 let _ = ready.try_send(());
             }
@@ -518,7 +644,26 @@ fn run(shared: &Shared, setup: Setup, ready: &async_channel::Sender<()>) -> Resu
         } else {
             (cost * 7 + spent) / 8
         };
-        let interval = pace(cost, *shared.pace.lock().unwrap());
+        let limit = *shared.pace.lock().unwrap();
+        // The window fills the time between frames that follow one another,
+        // so those need computing less often, within Calm's CPU share.
+        let tweening = shared.tweened.load(Ordering::Relaxed)
+            && shared
+                .latest
+                .lock()
+                .unwrap()
+                .frame
+                .as_ref()
+                .is_some_and(|f| f.follows);
+        let limit = if tweening {
+            Pace {
+                period: limit.period.max(TWEENED),
+                share: limit.share.min(TWEEN_SHARE),
+            }
+        } else {
+            limit
+        };
+        let interval = pace(cost, limit);
         shared
             .interval
             .store(interval.as_micros() as u64, Ordering::Relaxed);
@@ -575,6 +720,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn frames_that_follow_one_another_tween_and_others_do_not() {
+        let frame = |commands: Vec<f64>, points: Vec<f64>| Frame {
+            commands,
+            points,
+            image: Some([0., 0., 100., 50.]),
+            patches: Vec::new(),
+            size: (800., 600.),
+            follows: true,
+        };
+        // A rect (x 0 → 10, color 0x111111 → 0x222222, alpha .2 → .6) and a
+        // path over two points and a subpath end.
+        let rect = |x: f64, color: f64, alpha: f64| [1., x, 0., 4., 4., 0., color, alpha, 0., 0.];
+        let path = [7., 0., 3., 1., 0xffffff as f64, 1., 0., 0., 0., 0.];
+        let a = frame(
+            [rect(0., 0x111111 as f64, 0.2), path].concat(),
+            vec![0., 0., 10., 10., f64::NAN, 1.],
+        );
+        let b = frame(
+            [rect(10., 0x222222 as f64, 0.6), path].concat(),
+            vec![20., 0., 30., 10., f64::NAN, 1.],
+        );
+        assert!(same_shapes(&a, &b.commands, &b.points));
+        let half = tween(&a, &b, 0.5);
+        assert_eq!(half.commands[1], 5.);
+        // Colors step: the frame being moved toward wins.
+        assert_eq!(half.commands[6], 0x222222 as f64);
+        assert!((half.commands[7] - 0.4).abs() < 1e-9);
+        // A path's points and line width move; its point range doesn't.
+        assert_eq!(&half.commands[10..14], &[7., 0., 3., 1.]);
+        assert_eq!(&half.points[..4], &[10., 0., 20., 10.]);
+        assert!(half.points[4].is_nan() && half.points[5] == 1.);
+        assert_eq!(half.image, Some([0., 0., 100., 50.]));
+
+        // Another shape count, or a path over other points: no tween.
+        assert!(!same_shapes(
+            &a,
+            &[rect(0., 0., 1.), rect(0., 0., 1.)].concat(),
+            &b.points
+        ));
+        let moved = [rect(10., 0., 1.), [7., 1., 2., 1., 0., 1., 0., 0., 0., 0.]].concat();
+        assert!(!same_shapes(&a, &moved, &b.points));
     }
 
     #[test]

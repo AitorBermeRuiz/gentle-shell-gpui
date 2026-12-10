@@ -262,10 +262,10 @@ struct Blurred {
 pub enum Motion {
     /// Up to 60 fps, in step with the display.
     Fluid,
-    /// Up to 24 fps.
-    Smooth,
-    /// Up to 12 fps: about half the work of Smooth, and the default.
+    /// Up to 30 fps, and the default.
     #[default]
+    Smooth,
+    /// Up to 12 fps, not tweened: the least work while moving.
     Calm,
     /// One still frame: no work while it shows.
     Still,
@@ -325,12 +325,24 @@ impl Motion {
     fn pace(self) -> Pace {
         let (fps, share) = match self {
             Motion::Fluid => (60., 0.5),
-            Motion::Smooth => (24., 0.08),
+            Motion::Smooth => (30., 0.08),
             Motion::Calm | Motion::Still => (12., 0.08),
         };
         Pace {
             period: Duration::from_secs_f64(1. / fps),
             share,
+        }
+    }
+
+    /// How often the window draws a scene whose frames follow one another,
+    /// moving the shapes between them itself ([`scene::tween`]): the scene
+    /// then computes at most 15 frames a second within Calm's share, and
+    /// motion stays smooth at this rate. Calm draws only the scene's frames.
+    fn tween_every(self) -> Option<Duration> {
+        match self {
+            Motion::Fluid => Some(Duration::from_secs_f64(1. / 60.)),
+            Motion::Smooth => Some(Duration::from_secs_f64(1. / 30.)),
+            Motion::Calm | Motion::Still => None,
         }
     }
 }
@@ -847,6 +859,7 @@ fn layer(
     let reduce = cx.reduce_motion();
     let moves = |speed| !working && scene_moves(motion, speed, idle, active, unfocused, reduce);
     let moving = moves(backdrop.speed);
+    let tween_every = motion.tween_every().filter(|_| moving);
     // A GIF plays whenever motion may run, whatever the scene's speed.
     let lively = moves(1.);
     let power = cx
@@ -974,13 +987,27 @@ fn layer(
             scene.set_moving(moving);
             scene.set_app(app);
             scene.set_pace(motion.pace());
-            scene.frame()
+            scene.set_tweened(tween_every.is_some());
+            let latest = scene.frame();
+            (latest, tween_every.and_then(|_| scene.tween_from()))
         })
     });
     if code.is_none() {
         slot.update(cx, |slot, _| slot.running = None);
     }
-    let frame = scene.flatten();
+    // Between two frames that follow one another the window moves the
+    // shapes itself, at the motion's display rate, while the scene computes
+    // its next frame.
+    let frame = match scene {
+        Some((Some(to), Some((from, along)))) if along < 1. => {
+            if let Some(every) = tween_every {
+                ui::request_frame_in(every, window, cx);
+            }
+            Some(Arc::new(scene::tween(&from, &to, along)))
+        }
+        Some((frame, _)) => frame,
+        None => None,
+    };
     let sky = backdrop.sky.clone();
     let dim = backdrop.dim;
     let veil = backdrop.veil;

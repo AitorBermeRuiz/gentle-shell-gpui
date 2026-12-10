@@ -163,7 +163,7 @@
   "settings.appearance.theme.motion_calm": "Moderado",
   "settings.appearance.theme.motion_still": "Quieto",
   "settings.appearance.theme.motion_summary_fluid": "Hasta 60 fps, al ritmo de la pantalla. Usa más CPU.",
-  "settings.appearance.theme.motion_summary_smooth": "Hasta 24 fps.",
+  "settings.appearance.theme.motion_summary_smooth": "Hasta 30 fps, suavizado entre fotogramas.",
   "settings.appearance.theme.motion_summary_calm": "La mitad de la frecuencia. Más amable con la batería.",
   "settings.appearance.theme.motion_summary_still": "Sin movimiento. No cuesta nada.",
   "settings.appearance.theme.motion_note_battery": "Con batería: el movimiento baja a Moderado.",

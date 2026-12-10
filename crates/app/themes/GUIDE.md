@@ -117,8 +117,8 @@ Built-in scenes: BUILTIN_SCENES.
 
 A scene is JavaScript, run sandboxed: no files, network, timers, DOM or
 modules, only computing and drawing. A frame may take at most 250 ms and
-memory is capped. A frame that takes 3 ms or less runs at the full rate of
-the person's Scene motion (24 fps at Smooth, 12 at Calm; Fluid's 60 needs
+memory is capped. A frame that takes 2.5 ms or less runs at the full rate of
+the person's Scene motion (30 fps at Smooth, 12 at Calm; Fluid's 60 needs
 8 ms or less); a heavier one is shown less often, so it never takes more
 than its share of the CPU (a 20 ms frame runs at 4 fps, a 100 ms one about once a
 second), and looks choppier: keep frames cheap, also on a large screen. The file
@@ -368,7 +368,7 @@ drawn scenes.
    regions that spill onto rock, buildings or sky.
 5. Add a subtle `camera`, take `bg`, `text` and `accent` from the picture's
    own colors, and only then a scene for what the picture lacks (below).
-6. Check `previews/<stem>.txt`: effects cost frame time; keep it at 24 fps.
+6. Check `previews/<stem>.txt`: effects cost frame time; keep it at 30 fps.
 
 ### Effects on the picture
 
@@ -522,6 +522,12 @@ lanterns small, dim and slow and near ones large, bright and faster.
 - A few hundred to about 2000 shapes per frame; no per-pixel loops. A frame
   keeps at most 12,000 shapes and 131,072 path points; what it draws past
   them isn't shown (the preview says so).
+- Draw the same shapes in the same order every frame: move them, and fade
+  one out (alpha 0) rather than skip it, so the count never changes. Then
+  Smooth and Fluid move the shapes between frames themselves and the scene
+  computes at most 15 frames a second: smooth motion at a quarter of the
+  work (Aurora, Panda and Fireflies do this). A frame with other shapes than
+  the last one shows as it is.
 - In ASCII scenes, `cell` runs for every cell: skip shapes by their box
   first and compute per-frame values once, not per cell (`koi-pond` does
   both). What only the window size decides (a column's ground, a cell's
@@ -532,8 +538,8 @@ lanterns small, dim and slow and near ones large, bright and faster.
   arrays (`p[0]`) instead of destructuring (`const [x, y] = p`, several
   times slower), reuse constant result objects instead of building them,
   and keep closures and spreads out of the loop.
-- Read the frame cost and frame rate in `previews/<stem>.txt`. Under 3 ms
-  runs at the full 24 fps (under 8 ms, at Fluid's 60); above that, cut
+- Read the frame cost and frame rate in `previews/<stem>.txt`. Under 2.5 ms
+  runs at the full 30 fps (under 8 ms, at Fluid's 60); above that, cut
   counts, glows or path points. Check the 3840 × 2160 line too: work that
   grows with the window (shapes per pixel of width, loops over the area)
   costs several times more there.
