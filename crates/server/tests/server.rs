@@ -24,13 +24,19 @@ const SERVER: &str = env!("CARGO_BIN_EXE_gentle-shell-server");
 /// `say` with the user's prompt "Fix the titles", `name` with the session
 /// named "Auth fixes", `crash` by exiting with 3, `job` with a background job
 /// that runs and `jobend` with that job done, `latestart` with an
-/// `agent_start` a second after it was written, `fails` with a failed
+/// `agent_start` a second after it was written, `lateturn` answering at once
+/// and starting its turn a second later from a subshell (the instant between
+/// a prompt's answer and its `agent_start`), `fails` with a failed
 /// response, a `prompt` or `steer` whose message says `reject` with a failed
 /// response and nothing else, `slow` with its answer a second later, from a
 /// subshell so the stand-in reads commands meanwhile, and an Agent UI event
-/// with the outcome widget, its `reply` back. Each start appends its pid and
-/// its arguments to `agents.pids` and `agents.args` in the server's state
-/// folder.
+/// with the outcome widget, its `reply` back. `no-state` makes every
+/// `get_state` after it fail, and `slow-state` makes it answer two seconds
+/// later from a subshell (so the stand-in reads commands meanwhile), noting
+/// that read in `slow-state-read`, both to test a conversation file that
+/// can't be read in time. Each start appends
+/// its pid and its arguments to `agents.pids` and `agents.args` in the
+/// server's state folder.
 const STAND_IN: &str = r#"#!/bin/sh
 message=${GENTLE_UI_MODE:-hello}
 prev=
@@ -53,11 +59,27 @@ while IFS= read -r line; do
   data='{}'
   case "$line" in
     *'"type":"get_messages"'*) data="{\"messages\":[{\"role\":\"user\",\"content\":\"$message\"}]}" ;;
-    *'"type":"get_state"'*) data="{\"isStreaming\":false,\"sessionFile\":\"$PWD/conversation.jsonl\"}" ;;
+    *'"type":"no-state"'*) [ -d "$GENTLE_SHELL_SERVER_DIR" ] && : > "$GENTLE_SHELL_SERVER_DIR/no-state" ;;
+    *'"type":"slow-state"'*) [ -d "$GENTLE_SHELL_SERVER_DIR" ] && : > "$GENTLE_SHELL_SERVER_DIR/slow-state" ;;
+    *'"type":"get_state"'*)
+      if [ -f "$GENTLE_SHELL_SERVER_DIR/no-state" ]; then
+        printf '{"type":"response","id":"%s","command":"x","success":false,"error":"no"}\n' "$id"
+        continue
+      fi
+      if [ -f "$GENTLE_SHELL_SERVER_DIR/slow-state" ]; then
+        [ -d "$GENTLE_SHELL_SERVER_DIR" ] && : > "$GENTLE_SHELL_SERVER_DIR/slow-state-read"
+        ( sleep 2; printf '{"type":"response","id":"%s","command":"x","success":true,"data":{"isStreaming":false,"sessionFile":"%s/conversation.jsonl"}}\n' "$id" "$PWD" ) &
+        continue
+      fi
+      data="{\"isStreaming\":false,\"sessionFile\":\"$PWD/conversation.jsonl\"}" ;;
     *'"type":"ask"'*) printf '{"type":"extension_ui_request","id":"%s","method":"confirm","title":"Go?","message":"Sure?"}\n' "$tag" ;;
     *'"type":"run"'*) printf '{"type":"agent_start"}\n' ;;
     *'"type":"settle"'*) printf '{"type":"agent_settled","aborted":false}\n' ;;
     *'"type":"latestart"'*) sleep 1; printf '{"type":"agent_start"}\n' ;;
+    *'"type":"lateturn"'*)
+      printf '{"type":"response","id":"%s","command":"x","success":true,"data":{}}\n' "$id"
+      ( sleep 1; printf '{"type":"agent_start"}\n' ) &
+      continue ;;
     *'"type":"fails"'*) printf '{"type":"response","id":"%s","command":"x","success":false,"error":"no"}\n' "$id"; continue ;;
     *'"type":"slow"'*)
       ( sleep 1; printf '{"type":"response","id":"%s","command":"x","success":true,"data":{}}\n' "$id" ) &
@@ -7861,6 +7883,14 @@ fn agent_pids(scratch: &Scratch) -> Vec<String> {
         .collect()
 }
 
+/// How many of the agents the server started still run.
+fn running_agents(scratch: &Scratch) -> usize {
+    agent_pids(scratch)
+        .iter()
+        .filter(|pid| running(pid))
+        .count()
+}
+
 /// Session `id` as the list last said it, once `holds`.
 fn entry_where(connection: &Connection, id: &str, holds: impl Fn(&Value) -> bool) -> Value {
     loop {
@@ -7921,6 +7951,14 @@ fn sent(connection: &Connection, session: &str, id: &str, command: Value, state:
     }
 }
 
+/// Wait out the server's quiet period: an explicit `hibernate` is refused
+/// while a client message or an activity change is that recent (the `QUIET`
+/// of `host.rs`), so a test that means to sleep a session which just did
+/// something waits first.
+fn quiet() {
+    std::thread::sleep(Duration::from_millis(2_500));
+}
+
 /// Put `session` to sleep and wait for the list to say so; why it was
 /// refused, when it was.
 fn hibernated(connection: &Connection, session: &str) -> Value {
@@ -7966,6 +8004,7 @@ fn hibernating_stops_the_agent_keeps_the_session_listed_and_a_prompt_wakes_it() 
     assert!(running(&pid), "{pid} does not run");
 
     // Still listed, asleep, with its agent (and whatever it started) gone.
+    quiet();
     let entry = hibernated(&client, &session);
     assert_eq!(entry["id"], session.as_str());
     assert_eq!(entry["title"], "project");
@@ -8034,6 +8073,7 @@ fn hibernation_is_refused_while_a_turn_runs_or_a_question_waits() {
         .unwrap();
     next(&client, "resolved");
     // Answered, it may sleep: the resolved question is no work of its own.
+    quiet();
     hibernated(&client, &session);
 }
 
@@ -8056,6 +8096,7 @@ fn hibernation_is_refused_with_background_work() {
     let error = refused(&client, &relay::hibernate(&session));
     assert_eq!(error["message"], "that session has background work running");
     sent(&client, &session, "2", json!({"type": "jobend"}), "idle");
+    quiet();
     hibernated(&client, &session);
 }
 
@@ -8120,6 +8161,7 @@ fn a_restarted_server_lists_a_hibernated_session_without_starting_it() {
         .unwrap();
     next(&client, "response");
     waiting_for_its_file(&scratch);
+    quiet();
     hibernated(&client, &session);
     assert_eq!(agents_started(&scratch).len(), 1);
     assert!(saved_sessions(&scratch).contains("\"hibernated\":true"));
@@ -8270,6 +8312,7 @@ fn hibernation_is_refused_while_a_request_awaits_its_answer() {
     // Its answer comes back as it would have, and then it may sleep.
     let response = next(&client, "response");
     assert_eq!(response["id"], "p1");
+    quiet();
     hibernated(&client, &session);
 }
 
@@ -8293,6 +8336,7 @@ fn a_request_answered_or_refused_leaves_the_session_able_to_sleep() {
         .send(&relay::request(&session, "1", json!({"type": "other"})))
         .unwrap();
     next(&client, "response");
+    quiet();
     hibernated(&client, &session);
 
     // Asleep, a request wakes it; its failed answer leaves nothing behind.
@@ -8301,6 +8345,7 @@ fn a_request_answered_or_refused_leaves_the_session_able_to_sleep() {
         .unwrap();
     let failed = next(&client, "response");
     assert_eq!(failed["record"]["success"], false, "{failed}");
+    quiet();
     hibernated(&client, &session);
 
     // A prompt pi refuses is answered too, and leaves nothing behind.
@@ -8313,6 +8358,7 @@ fn a_request_answered_or_refused_leaves_the_session_able_to_sleep() {
         .unwrap();
     let rejected = next(&client, "response");
     assert_eq!(rejected["record"]["success"], false, "{rejected}");
+    quiet();
     hibernated(&client, &session);
 }
 
@@ -8438,6 +8484,7 @@ fn a_hibernated_bot_session_still_counts_as_available_and_wakes_on_its_conversat
     next(&client, "resolved");
     client.send(&relay::detach(&session)).unwrap();
     next(&client, "detached");
+    quiet();
     hibernated(&client, &session);
     let pid = std::fs::read_to_string(project.join("bot-pids"))
         .unwrap()
@@ -8491,6 +8538,7 @@ fn two_clients_waking_a_hibernated_session_start_one_agent() {
         .unwrap();
     next(&client, "response");
     waiting_for_its_file(&scratch);
+    quiet();
     hibernated(&client, &session);
 
     // Two clients attach at the same time: one agent starts, both follow it.
@@ -8512,4 +8560,473 @@ fn two_clients_waking_a_hibernated_session_start_one_agent() {
         agents_started(&scratch)
     );
     assert_eq!(agent_pids(&scratch).len(), 2);
+}
+
+/// R3/R4: a session that hibernated is not woken by a message the server
+/// refuses: no agent starts for it, and it stays asleep, saved as it was.
+#[test]
+fn a_refused_request_does_not_wake_a_hibernated_session() {
+    let scratch = Scratch::new("hibrv");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let client = scratch.client();
+    client
+        .send(&relay::open("o1", project.to_str().unwrap()))
+        .unwrap();
+    let session = next(&client, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    client.send(&relay::attach(&session)).unwrap();
+    next(&client, "snapshot");
+    waiting_for_its_file(&scratch);
+    hibernated(&client, &session);
+    let started = agents_started(&scratch);
+    let pids = agent_pids(&scratch);
+    let saved = std::fs::read(state_dir(&scratch).join("sessions.json")).unwrap();
+
+    // An Agent UI event the host can't tag is refused, and nothing wakes for
+    // it: the refusal comes from the server, not from the agent.
+    let error = refused(
+        &client,
+        &relay::request(
+            &session,
+            "ui1",
+            json!({"type": "prompt", "message": "/gentle-ui:event not-an-object"}),
+        ),
+    );
+    assert_eq!(error["session"], session.as_str());
+    assert_eq!(error["message"], "an Agent UI event must be a JSON object");
+    client.send(&json!({"type": "list"})).unwrap();
+    let listed = next(&client, "sessions");
+    assert_eq!(listed["sessions"][0]["hibernated"], true, "{listed}");
+    assert_eq!(
+        agents_started(&scratch),
+        started,
+        "a refused request started an agent"
+    );
+    assert_eq!(agent_pids(&scratch), pids);
+    assert_eq!(
+        std::fs::read(state_dir(&scratch).join("sessions.json")).unwrap(),
+        saved,
+        "a refused request changed the saved sessions"
+    );
+}
+
+/// R3/R4: the same for an answer that fits no open question.
+#[test]
+fn an_answer_that_fits_no_open_question_does_not_wake_a_hibernated_session() {
+    let scratch = Scratch::new("hibav");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let client = scratch.client();
+    client
+        .send(&relay::open("o1", project.to_str().unwrap()))
+        .unwrap();
+    let session = next(&client, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    client.send(&relay::attach(&session)).unwrap();
+    next(&client, "snapshot");
+    waiting_for_its_file(&scratch);
+    hibernated(&client, &session);
+    let started = agents_started(&scratch);
+    let pids = agent_pids(&scratch);
+
+    // No question of that id was ever open, so the answer goes nowhere.
+    let error = refused(
+        &client,
+        &relay::answer_to(&session, "ghost", &pi_rpc::UiAnswer::Confirmed(true)),
+    );
+    assert_eq!(error["session"], session.as_str());
+    assert_eq!(
+        error["message"],
+        "that question was already answered, or it expired"
+    );
+    client.send(&json!({"type": "list"})).unwrap();
+    let listed = next(&client, "sessions");
+    assert_eq!(listed["sessions"][0]["hibernated"], true, "{listed}");
+    assert_eq!(
+        agents_started(&scratch),
+        started,
+        "a refused answer started an agent"
+    );
+    assert_eq!(agent_pids(&scratch), pids);
+}
+
+/// R1/R3: between a prompt's answer and its `agent_start` a session looks
+/// idle for an instant. An explicit hibernate that recent is refused, so a
+/// turn that is on its way is not slept on; once it is quiet again, it may
+/// sleep.
+#[test]
+fn hibernation_is_refused_right_after_a_prompt_until_it_goes_quiet() {
+    let scratch = Scratch::new("hibq");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let client = scratch.client();
+    client
+        .send(&relay::open("o1", project.to_str().unwrap()))
+        .unwrap();
+    let session = next(&client, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    client.send(&relay::attach(&session)).unwrap();
+    next(&client, "snapshot");
+
+    // Its turn starts a second after the prompt was answered: until then the
+    // list says idle, and it may not sleep.
+    client
+        .send(&relay::request(&session, "p1", json!({"type": "lateturn"})))
+        .unwrap();
+    next(&client, "response");
+    let error = refused(&client, &relay::hibernate(&session));
+    assert_eq!(error["message"], "that session is running a turn");
+    assert_eq!(
+        agents_started(&scratch).len(),
+        1,
+        "the refused hibernate started an agent"
+    );
+
+    // The turn starts and ends as it would, and then it may sleep.
+    entry_where(&client, &session, |entry| entry["state"] == "working");
+    sent(&client, &session, "2", json!({"type": "settle"}), "idle");
+    quiet();
+    hibernated(&client, &session);
+    assert_eq!(agents_started(&scratch).len(), 1);
+}
+
+/// R3: a Desktop request wakes a hibernated session, as the docs say, and
+/// its answer comes back to the client that asked, its `requestId` as sent.
+#[test]
+fn a_desktop_request_wakes_a_hibernated_session() {
+    let scratch = Scratch::new("hibdesk");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let client = scratch.client();
+    client
+        .send(&relay::open("o1", project.to_str().unwrap()))
+        .unwrap();
+    let session = next(&client, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    client.send(&relay::attach(&session)).unwrap();
+    next(&client, "snapshot");
+    waiting_for_its_file(&scratch);
+    hibernated(&client, &session);
+
+    let payload = json!({"requestId": "desktop-7", "method": "get_config",
+        "params": {"store": "profiles"}})
+    .to_string();
+    client
+        .send(&relay::desktop(&session, "d1", &payload))
+        .unwrap();
+    // Its answer and the widget that carries it come from threads of their
+    // own, in either order.
+    let (mut answered, mut widget) = (None, None);
+    while answered.is_none() || widget.is_none() {
+        let message = plain::first_message(&client, Duration::from_secs(10))
+            .unwrap_or_else(|| panic!("answered: {answered:?}, widget: {widget:?}"));
+        match message["type"].as_str() {
+            Some("response") if message["id"] == "d1" => answered = Some(message),
+            Some("event") if message["record"]["widgetKey"] == "gentle-desktop-rpc" => {
+                widget = Some(message)
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(answered.unwrap()["record"]["success"], true);
+    let lines = widget.unwrap()["record"]["widgetLines"].clone();
+    let line: Value = serde_json::from_str(lines[0].as_str().unwrap()).unwrap();
+    assert_eq!(line["requestId"], "desktop-7", "{line}");
+    // It woke: one more agent, and the list says awake.
+    assert_eq!(
+        agents_started(&scratch).len(),
+        2,
+        "{:?}",
+        agents_started(&scratch)
+    );
+    client.send(&json!({"type": "list"})).unwrap();
+    let listed = next(&client, "sessions");
+    assert_eq!(listed["sessions"][0].get("hibernated"), None, "{listed}");
+}
+
+/// R1: a conversation file that can't be read is never slept on: hibernation
+/// is refused with why, and the session stays awake as it was.
+#[test]
+fn hibernation_is_refused_when_its_conversation_file_cannot_be_read() {
+    let scratch = Scratch::new("hibread");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let client = scratch.client();
+    client
+        .send(&relay::open("o1", project.to_str().unwrap()))
+        .unwrap();
+    let session = next(&client, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    client.send(&relay::attach(&session)).unwrap();
+    next(&client, "snapshot");
+    // Its agent answers `get_state` with a failure from now on.
+    client
+        .send(&relay::request(&session, "s1", json!({"type": "no-state"})))
+        .unwrap();
+    assert_eq!(next(&client, "response")["id"], "s1");
+    quiet();
+
+    let error = refused(&client, &relay::hibernate(&session));
+    assert_eq!(
+        error["message"],
+        "could not read its conversation file; it was not put to sleep"
+    );
+    // Awake, as it was: nothing stopped for a file that may be stale.
+    client.send(&json!({"type": "list"})).unwrap();
+    let listed = next(&client, "sessions");
+    assert_eq!(listed["sessions"][0].get("hibernated"), None, "{listed}");
+    let pid = agent_pids(&scratch).first().cloned().unwrap();
+    assert!(running(&pid), "{pid} was stopped by a refused hibernate");
+}
+
+/// R4: the hibernate reads its conversation file under the session's wake
+/// gate, so a client's message written meanwhile waits for the sleep and is
+/// then delivered to the agent that wakes it: nothing is lost, one agent is
+/// left running and the session ends awake.
+#[test]
+fn a_client_message_during_a_hibernate_is_delivered_and_wakes_it() {
+    let scratch = Scratch::new("hibrace");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let client = scratch.client();
+    client
+        .send(&relay::open("o1", project.to_str().unwrap()))
+        .unwrap();
+    let session = next(&client, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    client.send(&relay::attach(&session)).unwrap();
+    next(&client, "snapshot");
+    let writer = scratch.client();
+    writer.send(&relay::attach(&session)).unwrap();
+    next(&writer, "snapshot");
+    // Its next `get_state` is answered two seconds later, from a subshell, so
+    // the agent reads commands meanwhile.
+    client
+        .send(&relay::request(
+            &session,
+            "s1",
+            json!({"type": "slow-state"}),
+        ))
+        .unwrap();
+    assert_eq!(next(&client, "response")["id"], "s1");
+    quiet();
+    let first = agent_pids(&scratch);
+    assert_eq!(first.len(), 1, "{first:?}");
+
+    // It goes to sleep while its file is read.
+    client.send(&relay::hibernate(&session)).unwrap();
+    // Until the agent is asked for its conversation file: from here the
+    // hibernate holds the session's wake gate.
+    let reading = state_dir(&scratch).join("slow-state-read");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !reading.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the hibernate never read its conversation file"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Another client writes meanwhile: the write waits for the sleep.
+    writer
+        .send(&relay::request(
+            &session,
+            "p1",
+            json!({"type": "prompt", "message": "hi"}),
+        ))
+        .unwrap();
+    entry_where(&client, &session, |entry| entry["hibernated"] == true);
+    // Then it reaches the agent its wake starts, and is answered as usual.
+    assert_eq!(next(&writer, "response")["id"], "p1");
+    listed_where(&client, |listed| {
+        listed["sessions"][0].get("hibernated").is_none()
+    });
+    // One agent at the end, the woken one, with the message delivered to it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let pids = agent_pids(&scratch);
+        if pids.len() == 2 && gone_now(&first[0]) && running(&pids[1]) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "agents: {pids:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(running_agents(&scratch), 1, "{:?}", agent_pids(&scratch));
+}
+
+/// R3: an asleep bot whose conversation file is gone comes back the way an
+/// awake one does: not listed, kept for a later run, and its assignment says
+/// why it isn't available.
+#[test]
+fn a_hibernated_bot_whose_conversation_is_gone_is_not_restored() {
+    let scratch = Scratch::new("br-hib-gone");
+    let project = scratch.0.join("project");
+    let (client, bot, assignment) = prepare_bot_run(&scratch);
+    drop(client);
+    assert!(scratch.command("stop").output().unwrap().status.success());
+    let state = dunce::canonicalize(scratch.0.join("state")).unwrap();
+    let bot_id = bot.as_str().unwrap();
+    let sid = "0123456789abcdef";
+    let gone = scratch
+        .0
+        .join("account/agent/sessions/--project--/gone.jsonl");
+    // Hand-written: it was asleep when the server stopped, and its
+    // conversation file is gone when the server starts again.
+    std::fs::write(
+        state.join("sessions.json"),
+        json!([{"id":sid, "title":"Notes", "cwd":project, "sessionFile":gone,
+            "launch":null, "botId":bot, "hibernated": true}])
+        .to_string(),
+    )
+    .unwrap();
+    let aid = assignment["id"].as_str().unwrap();
+    std::fs::write(
+        state.join(format!("bot-{bot_id}-assignments.{aid}.run.json")),
+        json!({"sessionId": sid, "state":"delivered", "reason":null}).to_string(),
+    )
+    .unwrap();
+    assert!(!gone.exists());
+
+    let offline = scratch.client();
+    offline.send(&json!({"type": "list"})).unwrap();
+    assert_eq!(
+        next(&offline, "sessions")["sessions"],
+        json!([]),
+        "an asleep bot without its conversation is listed"
+    );
+    let status = bot_run("bot_assignment_status", &bot, &assignment);
+    let unavailable = run_request(&offline, &status);
+    assert_eq!(unavailable["state"], "delivered");
+    assert_eq!(unavailable["sessionAvailable"], false, "{unavailable}");
+    assert_eq!(
+        unavailable["unavailableReason"],
+        "could not restore the bot session; its saved conversation was retained"
+    );
+    // Nothing starts at boot, and it stays saved for a later run.
+    assert!(!project.join("bot-pids").exists());
+    assert!(saved_sessions(&scratch).contains(sid));
+}
+
+/// R3/R4 (verifier probe): a Desktop request the server refuses does not wake
+/// a hibernated session either. A payload without a `requestId` is refused as
+/// the message is read, before any session is touched, so nothing wakes.
+#[test]
+fn a_refused_desktop_request_does_not_wake_a_hibernated_session() {
+    let scratch = Scratch::new("hibdeskv");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let client = scratch.client();
+    client
+        .send(&relay::open("o1", project.to_str().unwrap()))
+        .unwrap();
+    let session = next(&client, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    client.send(&relay::attach(&session)).unwrap();
+    next(&client, "snapshot");
+    waiting_for_its_file(&scratch);
+    hibernated(&client, &session);
+    let started = agents_started(&scratch);
+    let pids = agent_pids(&scratch);
+
+    let error = refused(
+        &client,
+        &relay::desktop(&session, "d1", "{\"method\":\"x\"}"),
+    );
+    assert_eq!(error["session"], session.as_str());
+    assert_eq!(
+        error["message"],
+        "a desktop payload's requestId must be text of 1 to 64 bytes"
+    );
+    assert_eq!(
+        agents_started(&scratch),
+        started,
+        "a refused desktop request started an agent"
+    );
+    assert_eq!(agent_pids(&scratch), pids);
+    client.send(&json!({"type": "list"})).unwrap();
+    assert_eq!(next(&client, "sessions")["sessions"][0]["hibernated"], true);
+}
+
+/// A restart holds the same per-session wake lock as hibernate and wake, so a
+/// restart that lands while a hibernate reads its conversation file waits for
+/// it: the sleep completes, the restart then starts one agent, and no session
+/// is left with two agents or following one nobody owns.
+#[test]
+fn a_restart_during_a_hibernate_leaves_one_agent_and_awake() {
+    let scratch = Scratch::new("hibrestart");
+    let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
+    let client = scratch.client();
+    client
+        .send(&relay::open("o1", project.to_str().unwrap()))
+        .unwrap();
+    let session = next(&client, "opened")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    client.send(&relay::attach(&session)).unwrap();
+    next(&client, "snapshot");
+    // Its `get_state` is answered two seconds later, so the hibernate's read
+    // is in flight while another client restarts it.
+    client
+        .send(&relay::request(
+            &session,
+            "s1",
+            json!({"type": "slow-state"}),
+        ))
+        .unwrap();
+    assert_eq!(next(&client, "response")["id"], "s1");
+    quiet();
+    let first = agent_pids(&scratch);
+    assert_eq!(first.len(), 1, "{first:?}");
+    let restarting = scratch.client();
+
+    client.send(&relay::hibernate(&session)).unwrap();
+    // Until the agent is asked for its conversation file, so the restart lands
+    // inside that read rather than before it.
+    let reading = state_dir(&scratch).join("slow-state-read");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !reading.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the hibernate never read its conversation file"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    restarting
+        .send(&relay::restart(
+            &session,
+            project.to_str().unwrap(),
+            None,
+            None,
+        ))
+        .unwrap();
+
+    // The hibernate took the gate before its read, so the restart waited for
+    // both: the sleep completes, and the restart follows it.
+    entry_where(&client, &session, |entry| entry["hibernated"] == true);
+    // One agent, the restarted one: nothing was orphaned and nothing slept it.
+    // The stand-in writes its pid once it is up, so this waits for it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let pids = agent_pids(&scratch);
+        if pids.len() == 2 && gone_now(&first[0]) && running(&pids[1]) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "agents: {pids:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(running_agents(&scratch), 1, "{:?}", agent_pids(&scratch));
+    // The restart registered its agent: the list says the session is awake.
+    let listed = listed_where(&client, |listed| {
+        listed["sessions"][0].get("hibernated").is_none()
+    });
+    assert_eq!(listed["sessions"][0]["id"], session.as_str());
+    assert!(!saved_sessions(&scratch).contains("\"hibernated\":true"));
 }

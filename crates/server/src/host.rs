@@ -168,6 +168,13 @@ const NOT_OWNER_LOGIN: &str = "only this machine's owner may sign in to its prov
 /// How long an agent has to say which conversation file it writes.
 const FILE_DEADLINE: Duration = Duration::from_secs(5);
 
+/// How quiet a session must be before an explicit `hibernate` takes it:
+/// longer than the instant between a prompt's response and the `agent_start`
+/// that says its turn began, and longer than a settled turn takes to look
+/// idle, so neither is slept on. Short next to the idle timeout the server
+/// sweeps by (minutes), so it never delays a session that is really idle.
+const QUIET: Duration = Duration::from_secs(2);
+
 /// Serve at the endpoint in `paths`, and on the tailnet when `options` say
 /// so, until a client asks the server to stop.
 pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
@@ -529,6 +536,12 @@ struct Session {
     /// What the list last said it was doing, and since when (Unix ms).
     activity: Activity,
     since: u64,
+    /// When a client message last reached its agent (`request`, `answer`),
+    /// and when what the list says it is doing last changed: a session is
+    /// not put to sleep until [`QUIET`] passed since both, so a turn on its
+    /// way is not stopped before it starts.
+    wrote: Option<Instant>,
+    changed: Option<Instant>,
     /// Its conversation file, as `get_state` last said: what a restart
     /// resumes.
     session_file: Option<String>,
@@ -580,6 +593,14 @@ impl Session {
         !self.closing
             && self.ended.is_none()
             && self.process.as_ref().is_none_or(|process| !process.ended())
+    }
+
+    /// Whether a client just wrote to its agent, or it just changed what it
+    /// is doing: its turn may still start (a prompt answered a moment ago,
+    /// before `agent_start`), so it may not sleep yet.
+    fn recently_active(&self) -> bool {
+        let quiet = |at: Option<Instant>| at.is_some_and(|at| at.elapsed() < QUIET);
+        quiet(self.wrote) || quiet(self.changed)
     }
 
     /// Why it may not hibernate now (S4), or nothing: never one with a run,
@@ -839,9 +860,11 @@ impl State {
     }
 
     /// Whether session `id` may hibernate now (S4): why not, otherwise. What
-    /// it is doing, and what a client has written to it that its agent has
-    /// not answered — a prompt whose turn it has not announced yet, and any
-    /// request whose answer would go with the agent.
+    /// it is doing, what a client has written to it that its agent has not
+    /// answered — a prompt whose turn it has not announced yet, and any
+    /// request whose answer would go with the agent — and a message or an
+    /// activity change recent enough ([`QUIET`]) that the turn it asked for
+    /// may still be starting.
     fn may_hibernate(&self, id: &str) -> Result<(), String> {
         let Some(session) = self.sessions.iter().find(|session| session.id == id) else {
             return Err(NO_SESSION.into());
@@ -856,7 +879,7 @@ impl State {
             .any(|attachment| {
                 attachment.session == id && !attachment.pending.lock().unwrap().is_empty()
             });
-        if written {
+        if written || session.recently_active() {
             return Err("that session is running a turn".into());
         }
         Ok(())
@@ -897,6 +920,8 @@ impl State {
         }
         session.activity = now;
         session.since = now_ms();
+        // A just-finished turn still counts as work for [`QUIET`].
+        session.changed = Some(Instant::now());
         true
     }
 
@@ -994,9 +1019,23 @@ impl Server {
                 Err(format!("its folder {} is gone", entry.cwd))
             } else if entry.hibernated {
                 // Asleep when the server stopped: listed, and nothing of it
-                // starts until a client attaches to it or writes to it.
-                self.restore_hibernated(&entry, cwd, resume);
-                Ok(())
+                // starts until a client attaches to it or writes to it —
+                // unless it is a bot whose conversation is gone, which is not
+                // brought back either, on the rule the awake restore applies
+                // by starting it.
+                if let Some(bot_id) = &entry.bot_id
+                    && !resume.as_deref().is_some_and(|file| {
+                        bot_conversation(self.legacy_bot_sessions(bot_id).as_deref(), file, true)
+                    })
+                {
+                    Err(
+                        "the bot conversation file is unavailable in this account's sessions folder"
+                            .into(),
+                    )
+                } else {
+                    self.restore_hibernated(&entry, cwd, resume);
+                    Ok(())
+                }
             } else {
                 self.start(Start {
                     id: entry.id.clone(),
@@ -1056,6 +1095,8 @@ impl Server {
             closed: None,
             activity: Activity::Idle,
             since: now_ms(),
+            wrote: None,
+            changed: None,
             session_file: resume,
             // Nothing of it was interrupted: it was asleep.
             restored: false,
@@ -2160,10 +2201,31 @@ impl Server {
                 }
                 let gate = self.wake_gate(&session)?;
                 let _answering = gate.lock().unwrap();
+                // Refused before anything wakes: an answer that fits no open
+                // question (already answered, expired, or one that never
+                // was) is not worth an agent.
+                {
+                    let mut state = self.state.lock().unwrap();
+                    let attached = state
+                        .client(number)
+                        .is_some_and(|client| client.attached.iter().any(|a| a.session == session));
+                    if !attached {
+                        return Err(NOT_ATTACHED.into());
+                    }
+                    let found = state
+                        .sessions
+                        .iter()
+                        .find(|found| found.id == session)
+                        .ok_or(NO_SESSION)?;
+                    answer_fits(found, &id, &answer)?;
+                }
                 self.wake_locked(&session)?;
                 let mut state = self.state.lock().unwrap();
                 let found = state.session(&session).ok_or(NO_SESSION)?;
                 answer_question(found, &id, answer)?;
+                // Its turn may still be starting: not what it sleeps on for
+                // [`QUIET`].
+                found.wrote = Some(Instant::now());
                 state.touched(&session);
                 Ok(None)
             }
@@ -2396,9 +2458,10 @@ impl Server {
         // write is not met halfway by another hibernate.
         let gate = self.wake_gate(session)?;
         let _writing = gate.lock().unwrap();
-        self.wake_locked(session)?;
-        let mut state = self.state.lock().unwrap();
+        // Still followed (it may have detached meanwhile), and a message the
+        // server won't deliver: neither wakes a session for nothing.
         let (serial, pending) = {
+            let mut state = self.state.lock().unwrap();
             let client = state.client(number).ok_or(NOT_ATTACHED)?;
             let attachment = client
                 .attached
@@ -2408,6 +2471,8 @@ impl Server {
             (attachment.number, attachment.pending.clone())
         };
         let command = command(serial)?;
+        self.wake_locked(session)?;
+        let mut state = self.state.lock().unwrap();
         // The agent the session runs now: a wake replaced it, and the
         // client's forwarder follows it.
         let process = state
@@ -2421,6 +2486,10 @@ impl Server {
         let mut pending = pending.lock().unwrap();
         let ours = process.relay(command).map_err(|err| format!("{err:#}"))?;
         pending.insert(ours, id);
+        // Its turn may still be starting: not what it sleeps on for [`QUIET`].
+        if let Some(found) = state.session(session) {
+            found.wrote = Some(Instant::now());
+        }
         Ok(None)
     }
 
@@ -2551,18 +2620,42 @@ impl Server {
                         server.ended(number, serial, end);
                     })
             {
+                // Not left attached receiving nothing: it is let go of and
+                // told why, as a client whose agent stopped is, alone.
                 eprintln!("session {id}: could not follow it for a client: {error}");
+                self.unforwarded(number, serial, id);
             }
         }
         Ok(())
     }
 
-    /// Put session `id` to sleep when S4 allows it: its conversation file is
-    /// remembered first (as `stop` does), its agent and everything it started
-    /// stop, and the session stays listed, hibernated, with the clients that
-    /// follow it still attached: what one of them writes next starts the
-    /// agent again ([`Self::wake_locked`]). Why not, otherwise — and a
-    /// refusal changes nothing, its saved sessions included.
+    /// Let go of attachment `serial` of client `number`, whose forwarder
+    /// could not start, telling the client why: the session runs on, but this
+    /// client no longer follows it.
+    fn unforwarded(&self, number: u64, serial: u64, session: &str) {
+        let mut state = self.state.lock().unwrap();
+        let Some(client) = state.client(number) else {
+            return;
+        };
+        let before = client.attached.len();
+        client
+            .attached
+            .retain(|attachment| attachment.number != serial);
+        if client.attached.len() < before {
+            let _ = client.connection.send(&wire::detached(
+                session,
+                "the session's agent could not be followed",
+            ));
+        }
+    }
+
+    /// Put session `id` to sleep when S4 allows it and it is quiet
+    /// ([`QUIET`]): its conversation file is remembered first (as `stop`
+    /// does), its agent and everything it started stop, and the session stays
+    /// listed, hibernated, with the clients that follow it still attached:
+    /// what one of them writes next starts the agent again
+    /// ([`Self::wake_locked`]). Why not, otherwise — and a refusal changes
+    /// nothing, its saved sessions included.
     fn hibernate(self: &Arc<Self>, id: &str) -> Result<(), String> {
         let gate = self.wake_gate(id)?;
         // Against a wake of the same session: neither meets the other half
@@ -2571,28 +2664,45 @@ impl Server {
         {
             let state = self.state.lock().unwrap();
             state.may_hibernate(id)?;
+            let asleep = state
+                .sessions
+                .iter()
+                .find(|session| session.id == id)
+                .is_some_and(|session| !session.awake());
+            if asleep {
+                // Asleep already: left as it is.
+                return Ok(());
+            }
         }
         // Its conversation file before it goes, as a stop remembers it, so a
-        // later wake resumes it. Asked here and applied below, under the
-        // check that decides: a refusal writes nothing.
-        let remember = self.read_file(id);
+        // later wake resumes it. Asked here and applied below, under the check
+        // that decides: a refusal writes nothing. A file its agent won't name
+        // is never slept on, since resuming a stale one would bring back the
+        // wrong conversation.
+        let (file, name) = match self.read_file(id) {
+            Some(remembered) => remembered,
+            None => {
+                let state = self.state.lock().unwrap();
+                return if state.sessions.iter().any(|session| session.id == id) {
+                    Err("could not read its conversation file; it was not put to sleep".into())
+                } else {
+                    Err(NO_SESSION.into())
+                };
+            }
+        };
         let process = {
             let mut state = self.state.lock().unwrap();
-            // Checked again under the lock it shares with `request`, which
-            // also holds its wake lock: nothing written in between is lost.
+            // Checked again under the lock it shares with `request` and
+            // `answer`, which also hold its wake lock: nothing written in
+            // between is lost.
             state.may_hibernate(id)?;
-            {
-                let session = state.session(id).ok_or(NO_SESSION)?;
-                if session.process.is_none() {
-                    // Asleep already.
-                    return Ok(());
-                }
+            if state.session(id).is_none() {
+                // Gone meanwhile: a client closed it.
+                return Err(NO_SESSION.into());
             }
             // What its agent said of its conversation and name just now,
             // applied only because it goes.
-            if let Some((file, name)) = remember
-                && let Some(session) = state.session(id)
-            {
+            if let Some(session) = state.session(id) {
                 if let Some(name) = name.as_deref() {
                     session.rename(name);
                 }
@@ -2938,6 +3048,8 @@ impl Server {
                 closed: None,
                 activity: Activity::Idle,
                 since: now_ms(),
+                wrote: None,
+                changed: None,
                 session_file: start.resume,
                 restored: start.restored,
                 named: false,
@@ -2980,6 +3092,13 @@ impl Server {
         resume: Option<String>,
     ) -> Result<(), String> {
         let cwd = folder(cwd)?;
+        // Its wake lock, as hibernate, wake and the clients' writes hold it:
+        // a restart, a sleep and a wake of the same session are serialized
+        // per session, so one never starts an agent while another stops the
+        // one in the session, and neither is left following an agent nobody
+        // owns.
+        let gate = self.wake_gate(id)?;
+        let _restarting = gate.lock().unwrap();
         // Out of the way first: the attachments end quietly, and the old
         // agent's exit is no failure.
         let (old, launch, bot, resume, attached) = {
@@ -3446,18 +3565,25 @@ fn ended_by(exit: Option<Option<i32>>, asked: bool) -> Option<String> {
 /// Answer `session`'s open question `id`, when `answer` fits it.
 fn answer_question(session: &mut Session, id: &str, answer: UiAnswer) -> Result<(), String> {
     let process = session.process.clone().ok_or("that session hibernated")?;
+    let index = answer_fits(session, id, &answer)?;
+    session.questions.remove(index);
+    process
+        .respond_ui(id, answer)
+        .map_err(|err| format!("{err:#}"))
+}
+
+/// Where `session`'s open question `id` is, when `answer` fits it, so an
+/// answer the server will refuse is refused before anything wakes for it.
+fn answer_fits(session: &Session, id: &str, answer: &UiAnswer) -> Result<usize, String> {
     let index = session
         .questions
         .iter()
         .position(|question| question.id == id)
         .ok_or("that question was already answered, or it expired")?;
-    if !session.questions[index].method.accepts(&answer) {
+    if !session.questions[index].method.accepts(answer) {
         return Err("that answer does not fit the question".into());
     }
-    session.questions.remove(index);
-    process
-        .respond_ui(id, answer)
-        .map_err(|err| format!("{err:#}"))
+    Ok(index)
 }
 
 /// Moves one session's records to one client, on a thread of its own.

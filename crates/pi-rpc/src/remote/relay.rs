@@ -210,7 +210,9 @@
 //! - `{"type":"resolved","session":"…","id":"…"}`: a question was answered,
 //!   or ended unanswered (its timeout passed, or its run was aborted).
 //! - `{"type":"detached","session":"…","reason":"…"}`: on `detach`, when the
-//!   session closes or its backend stops, and when the host stops.
+//!   session closes or its backend stops, when a hibernated session wakes for
+//!   a client whose forwarder could not be started (it is let go of instead of
+//!   staying attached to nothing), and when the host stops.
 //! - `{"type":"exec_result","id":"…","code":0,"stdout":"…","stderr":"…","truncated":false}`:
 //!   how exec `id` ended ([`ExecOutput`]): its exit code (`null` when a
 //!   signal ended it) and what it printed, read as UTF-8 with invalid bytes
