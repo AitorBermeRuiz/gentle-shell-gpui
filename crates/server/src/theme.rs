@@ -73,7 +73,10 @@ fn resolve(app_dir: Option<&Path>, agent: &Path, gentle_root: Option<&Path>) -> 
     let catalog = catalog(
         embedded_gentle(),
         gentle,
-        user.into_iter().chain(builtin_themes()).collect(),
+        user.into_iter()
+            .chain(gentle_core::theme::example_themes(|_, _, _| None))
+            .chain(builtin_themes())
+            .collect(),
     );
     catalog[pick_default(&catalog, persisted.as_deref(), pi.as_deref())].clone()
 }
@@ -261,6 +264,21 @@ mod tests {
                 "{hex} is not lowercase #rrggbb"
             );
         }
+        let _ = std::fs::remove_dir_all(app);
+        let _ = std::fs::remove_dir_all(agent);
+    }
+
+    #[test]
+    fn a_choice_naming_an_example_theme_resolves_to_it() {
+        let (app, agent) = (scratch("example"), scratch("example-pi"));
+        choose(&app, "Aurora");
+        let theme = resolve(Some(&app), &agent, None);
+        assert_eq!(theme.name, "Aurora");
+        assert_eq!(theme.bg, 0x070a14);
+        assert_ne!(
+            (theme.name.as_str(), theme.bg),
+            ("Gentleman-Cute", 0x060407)
+        );
         let _ = std::fs::remove_dir_all(app);
         let _ = std::fs::remove_dir_all(agent);
     }
