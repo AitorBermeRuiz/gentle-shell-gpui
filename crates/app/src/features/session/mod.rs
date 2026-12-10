@@ -207,9 +207,10 @@ pub struct SessionView {
     /// Its server last listed the session asleep: no agent of its own runs,
     /// and a message of this tab would start one (`sleep.rs`).
     asleep: bool,
-    /// When the tab asked the sleeping session to wake: while it waits for
-    /// the answer, it says so and asks nothing more.
-    waking: Option<std::time::Instant>,
+    /// The wake attempt shown as "Waking…" while waiting for an answer.
+    waking: Option<u64>,
+    /// Latest wake attempt, even after its indicator clears.
+    wake_attempt: u64,
     /// The tab asked this show to wake it: showing it again asks anew, and no
     /// frame of the same show asks twice.
     wake_asked: bool,
@@ -541,6 +542,7 @@ impl SessionView {
             reconnecting: false,
             asleep: false,
             waking: None,
+            wake_attempt: 0,
             wake_asked: false,
             served: None,
             attach_served: false,

@@ -477,6 +477,57 @@ fn hibernation_wake_deadline_leaves_a_later_show_one_retry(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn hibernation_wake_ignores_a_late_success_after_retry(cx: &mut TestAppContext) {
+    late_wake_reply_after_retry(cx, |id| {
+        wire::response(
+            SESSION,
+            id,
+            json!({"type":"response", "command":"get_state", "success":true,
+                   "data":{"sessionName":"stale"}}),
+        )
+    });
+}
+
+#[gpui_kit::test]
+fn hibernation_wake_ignores_a_late_refusal_after_retry(cx: &mut TestAppContext) {
+    late_wake_reply_after_retry(
+        cx,
+        |id| json!({"type":"error", "id":id, "message":"the first wake failed"}),
+    );
+}
+
+fn late_wake_reply_after_retry(cx: &mut TestAppContext, late: impl FnOnce(&str) -> Value) {
+    use gentle_core::hibernation::Sleep;
+
+    let (view, mut played, cx) = tab(vec![listed(true)], cx);
+    frame(&view, true, cx);
+    played.settle(&view, cx);
+    cx.executor().advance_clock(Duration::from_secs(30));
+    played.settle(&view, cx);
+    frame(&view, false, cx);
+    frame(&view, true, cx);
+    played.settle(&view, cx);
+    let wakes = played.woke();
+    assert_eq!(wakes.len(), 2);
+    played.answer(&view, cx, json!({"sessionName": "current"}));
+    let items = view.read_with(cx, |view, _| {
+        assert_eq!(view.sleep(), Sleep::Asleep);
+        assert_eq!(view.session_name.as_deref(), Some("current"));
+        view.transcript.items.len()
+    });
+
+    played
+        .session
+        .deliver(&late(wakes[0]["id"].as_str().unwrap()));
+    played.settle(&view, cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.sleep(), Sleep::Asleep);
+        assert_eq!(view.session_name.as_deref(), Some("current"));
+        assert_eq!(view.transcript.items.len(), items, "no new error notice");
+    });
+}
+
+#[gpui_kit::test]
 fn a_server_that_never_says_leaves_the_tab_as_it_was(cx: &mut TestAppContext) {
     // A server from before hibernation: its list says nothing of it.
     let (view, mut played, cx) = tab(vec![SessionInfo::named(SESSION, "agent")], cx);

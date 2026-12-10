@@ -8,7 +8,7 @@
 //! showing its tab. What the tab may send of itself is
 //! [`gentle_core::hibernation::Sleep`], and what it says while it sleeps.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::*;
 use serde_json::json;
@@ -96,17 +96,18 @@ impl SessionView {
 
     /// Keep a silent relay from leaving the wake indicator on indefinitely.
     /// The last listing and the once-per-show gate still apply after expiry.
-    fn start_waking(&mut self, cx: &mut Context<Self>) -> Instant {
+    fn start_waking(&mut self, cx: &mut Context<Self>) -> u64 {
         const WAKE_WAIT: Duration = Duration::from_secs(30);
 
-        let started = Instant::now();
+        self.wake_attempt += 1;
+        let attempt = self.wake_attempt;
         self.wake_asked = true;
-        self.waking = Some(started);
+        self.waking = Some(attempt);
         let deadline = cx.background_executor().timer(WAKE_WAIT);
         cx.spawn(async move |this, cx| {
             deadline.await;
             let _ = this.update(cx, |this, cx| {
-                if this.waking == Some(started) {
+                if this.waking == Some(attempt) {
                     this.waking = None;
                     cx.notify();
                 }
@@ -114,7 +115,7 @@ impl SessionView {
         })
         .detach();
         cx.notify();
-        started
+        attempt
     }
 
     /// Ask the session to wake: any request the server delivers starts its
@@ -124,9 +125,9 @@ impl SessionView {
         if self.link().is_none() {
             return;
         }
-        let started = self.start_waking(cx);
+        let attempt = self.start_waking(cx);
         self.request(json!({"type": "get_state"}), cx, move |this, result, _| {
-            if this.waking.is_some_and(|waking| waking != started) {
+            if this.wake_attempt != attempt {
                 return;
             }
             this.waking = None;
