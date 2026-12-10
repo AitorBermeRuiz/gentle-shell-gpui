@@ -433,7 +433,16 @@ impl TerminalView {
         };
 
         cx.spawn(async move |this, cx| {
+            // The shell's output repaints at most every `ui::stream_wait`;
+            // anything else (a reply the program waits for) goes at once.
+            let mut painted = None;
             while let Ok(event) = rx.recv().await {
+                if matches!(event, TermEvent::Wakeup) {
+                    let wait = ui::stream_wait(painted);
+                    if !wait.is_zero() {
+                        cx.background_executor().timer(wait).await;
+                    }
+                }
                 let mut batch = vec![event];
                 while let Ok(event) = rx.try_recv() {
                     batch.push(event);
@@ -447,6 +456,7 @@ impl TerminalView {
                 if alive.is_err() {
                     break;
                 }
+                painted = Some(Instant::now());
             }
         })
         .detach();
@@ -1321,19 +1331,22 @@ impl Batch {
                 strike: false,
                 ..style.clone()
             };
-            self.push_run(&" ".repeat(self.pending_spaces), &plain);
+            self.text
+                .extend(std::iter::repeat_n(' ', self.pending_spaces));
+            self.push_run(self.pending_spaces, &plain);
             self.next_col += self.pending_spaces;
             self.pending_spaces = 0;
         }
-        self.push_run(text, style);
+        self.text.push_str(text);
+        self.push_run(text.len(), style);
         self.next_col += width;
     }
 
-    fn push_run(&mut self, text: &str, style: &RunStyle) {
-        self.text.push_str(text);
+    /// The last `len` bytes of text drawn in `style`.
+    fn push_run(&mut self, len: usize, style: &RunStyle) {
         match self.runs.last_mut() {
-            Some(last) if style.matches(last) => last.len += text.len(),
-            _ => self.runs.push(style.run(text.len())),
+            Some(last) if style.matches(last) => last.len += len,
+            _ => self.runs.push(style.run(len)),
         }
     }
 }
@@ -1347,7 +1360,7 @@ fn build_frame(
     let cell = metrics.size;
     let content = term.renderable_content();
     let offset = content.display_offset as i32;
-    let overrides = content.colors;
+    let mut palette = colors::FrameColors::new(content.colors);
     let selection = content.selection;
     let cursor = content.cursor;
     let cursor_visible = cursor.shape != CursorShape::Hidden;
@@ -1398,12 +1411,8 @@ fn build_frame(
             1
         };
 
-        let mut fg = colors::hsla(colors::foreground(
-            cell_ref.fg,
-            overrides,
-            flags.contains(Flags::DIM),
-        ));
-        let mut bg = colors::background(cell_ref.bg, overrides).map(colors::hsla);
+        let mut fg = palette.foreground(cell_ref.fg, flags.contains(Flags::DIM));
+        let mut bg = palette.background(cell_ref.bg);
         if flags.contains(Flags::INVERSE) {
             let new_bg = fg;
             fg = bg.unwrap_or(cursor_text);
@@ -1461,11 +1470,20 @@ fn build_frame(
             frame.boxes.push((row, col, c, fg));
             continue;
         }
-        let mut text = String::new();
-        text.push(if c == '\0' { ' ' } else { c });
-        if let Some(zerowidth) = cell_ref.zerowidth() {
-            text.extend(zerowidth.iter());
-        }
+        // A cell's text on the stack; only one with combining marks
+        // allocates.
+        let c = if c == '\0' { ' ' } else { c };
+        let mut utf8 = [0u8; 4];
+        let combined: String;
+        let text: &str = match cell_ref.zerowidth() {
+            None => c.encode_utf8(&mut utf8),
+            Some(zerowidth) => {
+                combined = std::iter::once(c)
+                    .chain(zerowidth.iter().copied())
+                    .collect();
+                &combined
+            }
+        };
         let ascii = text.is_ascii() && width == 1;
         let style = RunStyle {
             color: fg,
@@ -1492,7 +1510,7 @@ fn build_frame(
             batch = Some(Batch::new(row, col, ascii));
         }
         if let Some(b) = batch.as_mut() {
-            b.push(&text, &style, width);
+            b.push(text, &style, width);
         }
     }
     flush_bg(&mut frame, bg_run.take());
@@ -1502,32 +1520,44 @@ fn build_frame(
     frame
 }
 
-fn paint_frame(frame: Frame, font_size: Pixels, window: &mut Window, cx: &mut App) {
-    for (bounds, color) in &frame.backgrounds {
-        window.paint_quad(fill(*bounds, *color));
-    }
+fn paint_frame(
+    frame: Frame,
+    bounds: Bounds<Pixels>,
+    font_size: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let cursor_color = ui::petal_active();
-    if let Some(cursor) = frame
-        .cursor
-        .as_ref()
-        .filter(|c| c.focused && c.shape == CursorShape::Block)
-    {
-        window.paint_quad(quad(
-            cursor.bounds,
-            px(2.),
-            cursor_color,
-            px(0.),
-            transparent_black(),
-            BorderStyle::default(),
-        ));
-    }
-    let text_system = window.text_system().clone();
-    for batch in &frame.batches {
-        let origin = frame.batch_origin(batch);
-        let line = text_system.shape_line(batch.text.clone().into(), font_size, &batch.runs, None);
-        let _ = line.paint(origin, frame.cell.height, TextAlign::Left, None, window, cx);
-    }
-    paint_boxes(&frame, font_size, window);
+    // One layer for the grid: a screen of text is thousands of glyphs, and
+    // each took its own place in the window's draw order on every frame
+    // the shell wrote. Within it backgrounds still go under the text.
+    window.paint_layer(bounds, |window| {
+        for (bounds, color) in &frame.backgrounds {
+            window.paint_quad(fill(*bounds, *color));
+        }
+        if let Some(cursor) = frame
+            .cursor
+            .as_ref()
+            .filter(|c| c.focused && c.shape == CursorShape::Block)
+        {
+            window.paint_quad(quad(
+                cursor.bounds,
+                px(2.),
+                cursor_color,
+                px(0.),
+                transparent_black(),
+                BorderStyle::default(),
+            ));
+        }
+        let text_system = window.text_system().clone();
+        for batch in &frame.batches {
+            let origin = frame.batch_origin(batch);
+            let line =
+                text_system.shape_line(batch.text.clone().into(), font_size, &batch.runs, None);
+            let _ = line.paint(origin, frame.cell.height, TextAlign::Left, None, window, cx);
+        }
+        paint_boxes(&frame, font_size, window);
+    });
     if let Some(cursor) = frame.cursor {
         let b = cursor.bounds;
         match (cursor.focused, cursor.shape) {
@@ -1659,7 +1689,7 @@ impl Render for TerminalView {
             move |bounds, frame, window, cx| {
                 window.handle_input(&focus_handle, ElementInputHandler::new(bounds, entity), cx);
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    paint_frame(frame, font_size, window, cx)
+                    paint_frame(frame, bounds, font_size, window, cx)
                 });
             },
         )
