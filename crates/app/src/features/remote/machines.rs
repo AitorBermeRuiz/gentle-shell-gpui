@@ -817,7 +817,8 @@ fn request_idle_timeout(machine: &mut Machine, seconds: Option<u64>) {
     let (Some(setting), Some(connection)) = (&mut machine.idle_timeout, &machine.connection) else {
         return;
     };
-    if setting.pending.is_some() || (seconds.is_some() && setting.seconds == seconds) {
+    // The cached value may have changed on the server through another owner connection.
+    if setting.pending.is_some() {
         return;
     }
     let id = format!("idle-timeout-{}", NEXT.fetch_add(1, Ordering::Relaxed));

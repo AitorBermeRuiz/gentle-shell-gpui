@@ -1239,6 +1239,22 @@ test('the Inbox labels hibernated sessions in the selected language without chan
   assert.equal(textOf(badgeOf(session(2))), 'Abierta');
 });
 
+for (const [source, status, linked] of [
+  ['machine', 'unreachable', true],
+  ['host', 'connected', false],
+]) {
+  test(`the Inbox shows Offline instead of Asleep when the ${source} is unreachable`, (t) => {
+    const { root, leaves } = page(t, [studio([
+      { id: session(1), state: 'idle', title: 'Sleeping session', hibernated: true },
+    ], { status })]);
+    app.state.linked = linked;
+    leaves.push(app.inbox().leave);
+    if (!linked) ofClass(root, 'shead').find((head) => hasClass(head, 'open')).click();
+    const [badge] = ofClass(cardsOf(root)[0], 'st');
+    assert.equal(textOf(badge), 'Offline');
+  });
+}
+
 test('when the host itself is gone every card stops spinning and says Offline', (t) => {
   const { root, leaves } = page(t, [studio([{ id: 'a', state: 'working', title: 'Alive', since: Date.now() }, { id: 'c', state: 'waiting', title: 'Asks', since: Date.now() }])]);
   const view = app.inbox();

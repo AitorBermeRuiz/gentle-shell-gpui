@@ -2142,6 +2142,7 @@ exec /bin/cat >/dev/null
         draw(&mut cx);
         for preset in [
             "idle-timeout-choice:0",
+            "idle-timeout-choice:300",
             "idle-timeout-choice:900",
             "idle-timeout-choice:1800",
             "idle-timeout-choice:3600",
@@ -2150,14 +2151,13 @@ exec /bin/cat >/dev/null
             assert!(cx.debug_bounds(preset).is_some(), "missing preset {preset}");
         }
         assert!(cx.debug_bounds("idle-timeout-choice:61").is_none());
-        let five = cx
-            .debug_bounds("idle-timeout-choice:300")
-            .expect("the dropdown offers 5 minutes");
-        cx.simulate_click(five.center(), Modifiers::none());
+        let current = cx.debug_bounds("idle-timeout-choice:1800").unwrap();
+        cx.simulate_click(current.center(), Modifiers::none());
         let set = request(&mut cx, &remote_relay);
         assert_eq!(
             set,
-            json!({"type":"idle_timeout", "id":set["id"], "seconds":300})
+            json!({"type":"idle_timeout", "id":set["id"], "seconds":1800}),
+            "explicitly choosing the displayed preset still sends a set"
         );
         assert!(
             cx.debug_bounds(previous).is_some(),
