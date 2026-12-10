@@ -3193,7 +3193,8 @@ export function botsScreen(root, texts, target) {
     const daily = h('div', { class: 'gform' });
     const heading = h('h1', { tabindex: '-1' }, t('settings_title'));
     // Once deleted, the Bots tab reads the machine again; nothing here depends on that read.
-    const removal = t('delete') && botDeleteControl(t, () => ({ machine: machineId, botId }), () => { location.hash = '#/all-bots'; });
+    // Its page replaces this bot's in the history: Back never reopens a bot the machine no longer lists.
+    const removal = t('delete') && botDeleteControl(t, () => ({ machine: machineId, botId }), () => { location.replace('#/all-bots'); });
     root.replaceChildren(
       h('header', { class: 'navbar' }, h('button', { class: 'back', type: 'button', 'aria-label': bot.name, onclick: closeSettings }, icon('back')), heading, h('span', { class: 'pad' })),
       h('main', {}, h('div', { class: 'scroll bot-scroll' }, h('section', { class: 'bot-history' },
