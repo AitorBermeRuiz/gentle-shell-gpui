@@ -491,7 +491,6 @@ export function inbox() {
   const inboxLink = h('a', { class: 'tab', href: '#/', 'aria-current': 'page' }, ui('nav_inbox'), badge);
   const sub = h('span', { class: 'sub' });
   const filters = h('div', { class: 'flt', role: 'group', 'aria-label': ui('filter_label'), hidden: true });
-  const notices = h('div', {});
   const list = h('div', { class: 'scroll' });
   screen.replaceChildren(
     h('header', { class: 'topbar' },
@@ -499,7 +498,7 @@ export function inbox() {
       h('a', { class: 'pri', href: '#/machines', 'aria-label': ui('new_session') }, h('span', {}, icon('plus', 'm'), ui('new_session')))),
     h('nav', { class: 'seg', 'aria-label': ui('sections') }, inboxLink, sectionLinks(botTexts)),
     filters,
-    h('main', { 'aria-label': 'Sessions by state' }, notices, list),
+    h('main', { 'aria-label': 'Sessions by state' }, list),
   );
 
   const draw = () => {
@@ -525,13 +524,9 @@ export function inbox() {
     filters.hidden = state.machines.length < 2;
     refill(filters, [
       filterButton(null, ui('filter_all'), null),
-      ...state.machines.map((m) => filterButton(m.id, m.name, m.status === 'unreachable' ? 'off' : 'on')),
+      ...state.machines.map((m) => filterButton(m.id, m.status === 'unreachable' ? `${m.name} · ${ui('group_offline')}` : m.name, m.status === 'unreachable' ? 'off' : 'on')),
     ]);
     const all = state.filter ? everything.filter((x) => x.machine.id === state.filter) : everything;
-
-    refill(notices, state.machines
-      .filter((m) => m.status === 'unreachable')
-      .map((m) => h('p', { class: 'notice' }, icon('off'), h('span', {}, h('b', {}, m.name), ' · ', unreachableText(m)))));
 
     if (state.machines.length === 0) {
       refill(list, h('div', { class: 'empty' },
@@ -586,8 +581,7 @@ function filterButton(id, label, link) {
       state.filter = id;
       view?.machines?.(state.machines);
     },
-  }, h('span', { class: link === 'off' ? 'off' : '' }, link === 'on' ? h('i', { class: 'dot' }) : link === 'off' ? icon('off', 'm') : null, label,
-    link === 'off' ? h('span', { class: 'sr' }, ` · ${ui('not_reachable')}`) : null));
+  }, h('span', { class: link === 'off' ? 'off' : '' }, link === 'on' ? h('i', { class: 'dot' }) : link === 'off' ? icon('off', 'm') : null, label));
 }
 
 // The sections after Inbox, as text tabs; Bots needs the catalog's text.
@@ -1442,7 +1436,8 @@ export function conversation(machineId, sessionId) {
   const detailsButton = h('button', { class: 'iconbtn', type: 'button', 'aria-label': ui('details_label'), onclick: showDetails }, icon('more'));
   screen.replaceChildren(
     h('header', { class: 'convhead' }, backLink(), h('div', { class: 'tw' }, title, machineChip), detailsButton),
-    h('main', {}, tx, ended, asks, todoBar, strip, h('div', { class: 'stopwrap' }, stopError), queued, form),
+    strip,
+    h('main', {}, tx, ended, asks, todoBar, h('div', { class: 'stopwrap' }, stopError), queued, form),
   );
   tx.append(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading the conversation…'));
   const follow = () => {
@@ -1590,7 +1585,9 @@ export function conversation(machineId, sessionId) {
     const over = Boolean(c.ended) || c.gone;
     const working = isWorking() && !over;
     const waits = [...c.questions.values()].some((q) => !q.done);
-    strip.hidden = !working;
+    // Working, or a question waiting: the screen says what it is about to do.
+    // Not once the session is over: the card above the composer says why.
+    strip.hidden = !working && !(waits && !over);
     strip.classList.toggle('waits', waits);
     const mark = waits ? 'needs' : 'working';
     if (stripIcon.dataset.mark !== mark) {
@@ -2826,11 +2823,6 @@ const BOT_GROUPS = ['need', 'working', 'waiting', 'rest'];
 // composer that queues new work and starts it. The list reads itself again
 // when that machine's sessions change, when the app comes back, and after
 // every action; never twice at once. The gear opens what is not daily use.
-// A folder as the reader knows it: the user's home folder (macOS, Linux or Windows) as `~`.
-function fromHome(path) {
-  return path.replace(/^(?:\/Users\/|\/home\/)[^/]+(?=\/|$)|^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?=[\\/]|$)/, '~');
-}
-
 export function botsScreen(root, texts, target) {
   const t = (name) => texts[`phone.bots.${name}`];
   const field = (label, input) => h('label', { class: 'field' }, h('span', { class: 'flabel' }, label), input);
@@ -2858,11 +2850,11 @@ export function botsScreen(root, texts, target) {
   const ready = () => reachable() && botState === 'ready';
 
   const title = h('h1', { tabindex: '-1' });
-  const chips = h('p', { class: 'chips' });
+  const chips = h('span', { class: 'chips' });
   const gear = h('button', { class: 'iconbtn', type: 'button', 'aria-label': t('settings'), onclick: openSettings }, icon('gear'));
   const header = h('header', { class: 'convhead' },
     h('a', { class: 'back', href: '#/all-bots', 'aria-label': t('back') }, icon('back')),
-    h('div', { class: 'tw stack' }, title, chips), gear);
+    h('div', { class: 'tw' }, title, chips), gear);
   const notice = h('div', {});
   const list = h('div', { class: 'scroll col' });
   const input = h('textarea', { id: 'bot-composer', rows: '1', autocomplete: 'off', maxlength: 8192, oninput: () => {
@@ -3003,9 +2995,7 @@ export function botsScreen(root, texts, target) {
 
   function draw() {
     title.textContent = bot?.name || texts['bots.title'];
-    const cwd = typeof bot?.cwd === 'string' && bot.cwd ? bot.cwd : null; // older servers omit it
-    refill(chips, [h('span', { class: 'chip' }, icon(osIcon(machine?.os)), machine?.name || machineId),
-      cwd ? h('span', { class: 'chip', title: cwd, 'aria-label': cwd }, icon('folder'), fromHome(cwd)) : null]);
+    refill(chips, [h('span', { class: 'chip mac' }, icon(osIcon(machine?.os)), machine?.name || machineId)]);
     gear.disabled = !bot;
     const problem = (listed && !reachable()) || botState === 'missing' ? t('machine_unavailable')
       : botState === 'unsupported' ? texts['bots.unavailable']

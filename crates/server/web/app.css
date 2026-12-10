@@ -114,8 +114,8 @@ code, pre, .mono { font-family: var(--mono) }
 .back svg { width: 1.25rem; height: 1.25rem }
 .topbar, .navbar { flex: none; display: flex; align-items: center; gap: var(--gutter); min-height: 52px; padding: 0 var(--gap) 0 var(--section) }
 .navbar { padding-left: var(--gutter) }
-.topbar h1, .navbar h1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(var(--title-size) * 1.25); font-weight: 700; letter-spacing: -.01em }
-.topbar h1 .sub { display: block; color: var(--muted); font-weight: 400; font-size: var(--tab-size); letter-spacing: 0; overflow: hidden; text-overflow: ellipsis }
+.topbar h1, .navbar h1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--title-size); font-weight: 650 }
+.topbar h1 .sub { display: inline; margin-left: var(--gap); color: var(--muted); font-weight: 400; font-size: var(--tab-size); letter-spacing: 0 }
 .navbar .pad { width: 0; flex: none }
 /* Headings take focus on a screen change only to announce it. */
 h1:focus { outline: none }
@@ -128,7 +128,7 @@ h1:focus { outline: none }
 .seg a { flex: 1; min-width: 0; min-height: 44px; display: flex; align-items: center; justify-content: center; gap: 4px; padding: 0 2px; border-radius: var(--row-radius); color: var(--muted); font-size: var(--tab-size); font-weight: 550; overflow: hidden; white-space: nowrap }
 .seg a:hover { background: var(--hover) }
 .seg a[aria-current=page] { background: var(--raised); color: var(--petal); font-weight: 650 }
-.seg .ct { flex: none; min-width: 16px; height: 16px; border-radius: 999px; background: var(--warning); color: var(--bg); font: 700 var(--meta-size)/16px var(--mono); text-align: center; padding: 0 4px }
+.seg .ct { flex: none; min-width: 16px; height: 16px; border-radius: 999px; background: var(--warning); color: var(--bg); font-size: var(--meta-size); font-weight: 700; display: grid; place-items: center; padding: 0 4px; line-height: 1 }
 /* The machine filter. */
 .flt { flex: none; display: flex; align-items: center; padding: 2px var(--inset) 0; overflow-x: auto; scrollbar-width: none }
 .flt::-webkit-scrollbar { display: none }
@@ -163,10 +163,10 @@ h1:focus { outline: none }
 .notice b { color: var(--fg); font-weight: 600 }
 .notice.bad { border-color: color-mix(in srgb, var(--error) 40%, transparent) }
 .notice .st { margin-left: auto }
-.shead { display: flex; align-items: center; gap: var(--gap); width: 100%; padding: 14px var(--gutter) 6px var(--inset); min-height: 36px; margin: 0; font: inherit }
+.shead { display: flex; align-items: center; gap: var(--gap); width: 100%; padding: 14px var(--gutter) 6px var(--section); min-height: 36px; margin: 0; font: inherit }
 button.shead { min-height: 44px; padding-top: 0; padding-bottom: 0; border-radius: var(--row-radius) }
 button.shead:hover .eyebrow { color: var(--fg) }
-.shead .count { font: 400 var(--tab-size) var(--mono); color: var(--muted) }
+.shead .count { font: 400 var(--meta-size) var(--mono); color: var(--muted) }
 .shead svg { color: var(--muted) }
 .shead.need svg, .shead .eyebrow.need { color: var(--warning) }
 .shead.working svg, .shead .eyebrow.working { color: var(--petal) }
@@ -199,6 +199,8 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none }
 .dot.need { background: var(--warning); animation: breathe 2.6s ease-in-out infinite }
 .dot.open { background: var(--info) }
+/* A mark can be a dot: the wrapper lays it out as a box, like an icon. */
+.st .mk { display: inline-flex; align-items: center }
 .spin { width: 14px; height: 14px; color: var(--petal); animation: spin 1s linear infinite }
 @keyframes spin { to { transform: rotate(360deg) } }
 /* A state, as one pill: always a word as well as a color. */
@@ -254,9 +256,6 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .card button.ct { padding: var(--inset) 0; margin: calc(var(--inset) * -1) 0 }
 .card:not(a):hover { background: var(--surface) }
 .card .start { grid-column: 1 / 3; justify-self: start; margin-top: 2px }
-/* A bot's header: its name, then where it lives. */
-.convhead .tw.stack { flex-direction: column; align-items: flex-start; gap: 0; padding: 6px 0 }
-.convhead .tw.stack .chips { display: flex; gap: 4px; max-width: 100%; overflow: hidden }
 .composer.bot .box { flex-direction: row; align-items: flex-end; padding: 4px 4px 4px var(--inset) }
 .composer.bot textarea { padding-top: 10px; padding-bottom: 10px }
 .bot-scroll { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--section); padding: 0 var(--inset) var(--section) }
@@ -293,7 +292,7 @@ button.srow:hover:not(:disabled) { background: var(--hover) }
 .convhead h1 { flex: 0 1 auto; min-width: 0; font-size: var(--title-size); font-weight: 650; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .convhead .chip { flex: none }
 .convhead .more { margin-left: auto }
-.tx { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: var(--gutter) max(var(--gap), calc((100% - var(--col)) / 2)) var(--inset); display: flex; flex-direction: column; gap: var(--gap); font-size: var(--body-size) }
+.tx { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: var(--gutter) max(var(--gap), calc((100% - var(--col)) / 2)) var(--inset); display: flex; flex-direction: column; gap: var(--gap); font-size: var(--body-size); -webkit-mask-image: linear-gradient(180deg, transparent, var(--panel) 24px); mask-image: linear-gradient(180deg, transparent, var(--panel) 24px) }
 .tx > :first-child { margin-top: auto }
 .prompt { display: flex; gap: var(--gap); background: var(--raised); border-radius: var(--row-radius); padding: var(--gap) var(--inset); line-height: 1.5; margin-top: var(--gap) }
 .prompt::before { content: ">"; font-family: var(--mono); color: var(--petal); font-weight: 700 }
@@ -317,9 +316,10 @@ button.srow:hover:not(:disabled) { background: var(--hover) }
 .trail code { color: var(--muted); font-weight: 400; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .trail .time { color: inherit }
 @keyframes appear { from { opacity: 0; transform: translateY(4px) } }
-/* Tool calls: one tight group of rows, a quiet card with its count above. */
-.steps { display: flex; align-items: center; gap: var(--gap); padding: var(--gutter) var(--gutter) 0; margin-top: var(--gap); color: var(--muted); font-size: var(--tab-size); font-weight: 550 }
-.steps .m { font-weight: 400 }
+/* Tool calls: one card, its count as the header, then a row per call. */
+.steps { display: flex; align-items: center; gap: var(--gap); min-height: 44px; min-width: 0; margin-bottom: calc(var(--gap) * -1); padding: 0 var(--inset); border: 1px solid var(--edge); border-radius: var(--row-radius) var(--row-radius) 0 0; background: var(--surface); color: var(--fg); font-size: var(--tab-size); font-weight: 650; white-space: nowrap; overflow: hidden }
+.steps .m { color: var(--muted); font-weight: 400; overflow: hidden; text-overflow: ellipsis }
+.steps + .tool[data-pos=first], .steps + .tool[data-pos=only] { border-radius: 0 0 var(--row-radius) var(--row-radius); border-top: 0 }
 .tool { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; background: var(--surface); border: 1px solid var(--edge); border-radius: var(--row-radius) }
 .tool[data-pos=first] { border-radius: var(--row-radius) var(--row-radius) 0 0 }
 .tool[data-pos=mid] { border-radius: 0; border-top: 0; margin-top: calc(var(--gap) * -1) }
@@ -378,7 +378,7 @@ button.srow:hover:not(:disabled) { background: var(--hover) }
 .ask .acts { display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap) }
 .ask .choices { display: grid; gap: var(--gutter) }
 /* An answer is a row you can press, not a black block. */
-.ask .choices .btn { justify-content: flex-start; text-align: left; padding: var(--gap) var(--inset); white-space: normal; min-height: 52px }
+.ask .choices .btn { justify-content: flex-start; text-align: left; padding: var(--gap) var(--inset); white-space: normal; min-height: 52px; font-weight: 400 }
 .ask .choices .btn .go { margin-left: auto; color: var(--muted) }
 .ask input, .ask textarea { width: 100%; min-height: 48px; padding: var(--gap) var(--inset); border-radius: var(--row-radius); border: 1px solid var(--line); background: var(--well); font-size: var(--title-size) }
 .ask textarea { min-height: 7rem; resize: vertical }
@@ -387,10 +387,10 @@ button.srow:hover:not(:disabled) { background: var(--hover) }
 .ask .dismiss { justify-self: start }
 
 /* Working strip, then the composer */
-.strip { flex: none; display: flex; align-items: center; gap: var(--gap); margin: 0 max(var(--gap), calc((100% - var(--col)) / 2)) var(--gutter); padding: 0 var(--inset); min-height: 36px; border-radius: var(--row-radius); background: color-mix(in srgb, var(--petal) 10%, var(--surface)); color: var(--petal); font-size: var(--tab-size); font-weight: 650 }
+.strip { flex: none; display: flex; align-items: center; gap: var(--gap); margin: 0 max(var(--gap), calc((100% - var(--col)) / 2)) var(--gutter); padding: 0 var(--inset); min-height: 32px; border-radius: var(--row-radius); background: color-mix(in srgb, var(--petal) 10%, var(--surface)); color: var(--petal); font-size: var(--tab-size); font-weight: 650 }
 .strip.waits { background: color-mix(in srgb, var(--warning) 10%, var(--surface)); color: var(--warning) }
-.strip .el { color: var(--muted); font: 400 var(--tab-size) var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap }
-.strip .now { min-width: 0; margin-left: auto; color: var(--muted); font: 400 var(--tab-size) var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.strip .el { color: inherit; font: 650 var(--tab-size) var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap }
+.strip .now { min-width: 0; color: var(--muted); font: 400 var(--tab-size) var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .flower { display: inline-block; color: var(--petal); animation: breathe 1.8s ease-in-out infinite }
 .strip.waits .flower { color: var(--warning); animation: none }
 @keyframes breathe { 50% { opacity: .45 } }
@@ -434,7 +434,7 @@ ol.md-list { list-style: decimal }
 .cb, .ck { width: 18px; height: 18px; border-radius: var(--small-radius); border: 1.5px solid var(--line); display: grid; place-items: center; flex: none; color: var(--bg); line-height: 1; font-size: .75rem }
 .cb svg { width: .75rem; height: .75rem; stroke-width: 3 }
 .cb.on { background: var(--petal); border-color: var(--petal) }
-.md-list li.task.done > span:last-child { color: var(--muted); text-decoration: line-through }
+.md-list li.task.done > span:last-child { color: var(--muted) }
 .md .code { background: var(--well); border: 1px solid var(--edge); border-radius: var(--row-radius); overflow: hidden; min-width: 0 }
 .md .code .lang { display: block; padding: 4px var(--inset); background: var(--surface); color: var(--muted); font: var(--tab-size) var(--mono) }
 .md .code pre { margin: 0; padding: var(--inset); background: none; border-radius: 0; white-space: pre; overflow-x: auto; overscroll-behavior-x: contain; overflow-wrap: normal; font: var(--tab-size)/1.55 var(--mono) }

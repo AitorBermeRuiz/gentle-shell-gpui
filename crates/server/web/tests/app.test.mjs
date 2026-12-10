@@ -760,7 +760,7 @@ test('the bot’s settings show, set and turn off its scheduled work, ignoring a
   assert.equal(dailyInput().value, '');
 });
 
-test('the bot screen shows its folder beside the machine and, in Settings, folder and instructions read-only; older servers show nothing', async (t) => {
+test('the bot screen keeps its header to its name and machine, and Settings reads its folder and instructions; older servers show nothing', async (t) => {
   const full = { id: thisBot, name: 'Notes', cwd: '/Users/me/work/notes', instructions: 'Summarize notes.\nKeep the links.' };
   const make = (entry) => openBot(t, {
     list: ({ machine, botId }) => answer({ machine, botId, assignments: [] }),
@@ -769,12 +769,11 @@ test('the bot screen shows its folder beside the machine and, in Settings, folde
   });
   let view = make(full);
   await settle();
-  const folder = () => ofClass(view.root, 'chip').filter((chip) => chip.textContent.includes('notes'));
-  assert.equal(ofClass(view.root, 'chips')[0].childNodes.length, 2);
-  assert.equal(folder().length, 1);
-  assert.equal(folder()[0].textContent, '~/work/notes');
-  assert.equal(folder()[0].getAttribute('title'), '/Users/me/work/notes');
-  assert.equal(folder()[0].getAttribute('aria-label'), '/Users/me/work/notes');
+  // One line, as every header: the name and its machine. The folder is a
+  // detail, and it lives in the bot's own settings.
+  assert.equal(ofClass(view.root, 'chips')[0].childNodes.length, 1);
+  assert.equal(ofClass(view.root, 'chip').length, 1);
+  assert.doesNotMatch(ofClass(view.root, 'chips')[0].textContent, /work\/notes/);
   await buttonNamed(view.root, 'Bot settings').click();
   await settle();
   const text = view.root.textContent;
@@ -1086,14 +1085,14 @@ test('a card’s one line of text is plain words, not markdown', () => {
   assert.equal(app.plainLine(''), '');
 });
 
-test('an unreachable machine says "not reachable" once, with or without a last-seen time', (t) => {
+test('an unreachable machine says Offline once, in its filter chip, with no notice row above the sections', (t) => {
   const { root, leaves } = page(t, [studio([]), { id: 'v', name: 'vps', status: 'unreachable', sessions: [] }, { id: 'w', name: 'wasp', status: 'unreachable', lastSeen: Date.now() - 60000, sessions: [] }]);
   leaves.push(app.inbox().leave);
-  const notices = all(root).filter((n) => n.className === 'notice').map(textOf);
-  assert.equal(notices.length, 2);
-  assert.equal(notices[0], 'vps · Not reachable');
-  assert.match(notices[1], /^wasp · Not reachable · Last seen /);
-  for (const line of notices) assert.equal(line.match(/not reachable/gi).length, 1, line);
+  assert.equal(all(root).filter((n) => n.className === 'notice').length, 0, 'no notice row: the chip and the group say where it is');
+  const chips = all(root).filter((n) => n.className === 'fb').map(textOf);
+  assert.deepEqual(chips, ['All', 'studio', 'vps · Offline', 'wasp · Offline']);
+  for (const line of chips.filter((chip) => /offline/i.test(chip))) assert.equal(line.match(/offline/gi).length, 1, line);
+  assert.equal(all(root).filter((n) => /not reachable/i.test(textOf(n))).length, 0, 'the Inbox never says it twice');
 });
 
 test('the Inbox puts an unreachable machine’s sessions in Offline, dimmed and without a spinner', (t) => {
@@ -1171,6 +1170,26 @@ test('the working strip’s live region holds only its words; the ticking clock 
   assert.equal(classed(live[0], 'el').length, 0, 'no clock inside the live region');
   assert.equal(classed(strip, 'el').length, 1);
   assert.match(classed(strip, 'el')[0].textContent, /^\d+s$/);
+});
+
+test('a question waiting says so under the header, and the strip stays away once the session is over', async (t) => {
+  const { root, stream } = conversationOf(t, { id: 's6', state: 'waiting', title: 'Asks', since: Date.now() - 5000, cwd: '/work/x' });
+  stream.fire('snapshot', { messages: [], state: { isStreaming: false }, questions: [{ id: 'q1', method: 'confirm', title: 'Publish?' }] });
+  await settle();
+  const strip = classed(root, 'strip')[0];
+  assert.equal(strip.hidden, false, 'a question is shown like work in progress');
+  assert.ok(strip.className.includes('waits'), 'in the tone that asks');
+  const live = all(strip).filter((n) => n.getAttribute?.('role') === 'status').map(textOf);
+  assert.deepEqual(live, ['Needs you']);
+  assert.equal(textOf(strip).includes('waiting for an answer'), true);
+  // It sits under the header: the screen's own children, before the transcript.
+  const screenOf = (el) => all(root).find((n) => n.childNodes?.includes(el));
+  const header = classed(root, 'convhead')[0];
+  const siblings = screenOf(header).childNodes;
+  assert.equal(siblings.indexOf(strip), siblings.indexOf(header) + 1);
+  stream.fire('ended', { reason: 'the machine stopped' });
+  await settle();
+  assert.equal(strip.hidden, true, 'over: the card above the composer explains');
 });
 
 test('one action in the composer: Stop while the agent works and nothing is typed, Send otherwise', async (t) => {
