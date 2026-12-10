@@ -3155,28 +3155,33 @@ impl Server {
         let mut work = Work::track(&process);
         let (sink, receipts) = async_channel::unbounded();
         process.tap(sink);
-        let delivered = work
+        let delivered: Result<bool, String> = work
             .relay(&process, json!({"type":"prompt", "message":message}))
-            .is_ok_and(|id| {
+            .map_or(Ok(false), |id| {
                 // The assignment API has its own deadline, but letting it
                 // expire must not consume the session's eventual reply.
                 let (send, wait) = mpsc::channel();
                 let records = receipts.clone();
-                let task = std::thread::spawn(move || {
-                    while let Ok(record) = records.recv_blocking() {
-                        if record["type"] == "response" && record["id"] == id {
-                            let _ = send.send(record["success"] == true);
-                            break;
+                let task = std::thread::Builder::new()
+                    .name("assignment-receipt".into())
+                    .spawn(move || {
+                        while let Ok(record) = records.recv_blocking() {
+                            if record["type"] == "response" && record["id"] == id {
+                                let _ = send.send(record["success"] == true);
+                                break;
+                            }
                         }
-                    }
-                });
+                    })
+                    .map_err(|error| format!("could not start the assignment receipt: {error}"))?;
                 let delivered = wait.recv_timeout(FILE_DEADLINE) == Ok(true);
                 receipts.close();
                 let _ = task.join();
-                delivered
+                Ok(delivered)
             });
+        // A receipt failure doesn't undo the send: list the session before
+        // returning that error, and leave the delivery unconfirmed.
         self.register(start, process, incoming, work)?;
-        if delivered {
+        if delivered? {
             save_outcome(run, Outcome::Delivered)?;
         }
         Ok(())

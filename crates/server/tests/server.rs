@@ -8122,6 +8122,7 @@ fn awake_for_sweep(client: &Connection, session: &str, activity: &str) -> Value 
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
 fn idle_sweep_setting_defaults_to_thirty_minutes_and_zero_stays_off_after_restart() {
     let scratch = Scratch::new("ist");
     let (client, hello) = scratch.client_greeted();
@@ -8158,6 +8159,7 @@ fn idle_sweep_setting_defaults_to_thirty_minutes_and_zero_stays_off_after_restar
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
 fn idle_sweep_stops_a_headless_agent_and_keeps_its_conversation() {
     let scratch = Scratch::new("ish");
     let project = std::fs::canonicalize(scratch.0.join("project")).unwrap();
@@ -8187,6 +8189,7 @@ fn idle_sweep_stops_a_headless_agent_and_keeps_its_conversation() {
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
 fn idle_sweep_retains_an_attachment_and_a_prompt_resumes_the_conversation() {
     let scratch = Scratch::new("isa");
     let project = std::fs::canonicalize(scratch.0.join("project")).unwrap();
@@ -8221,6 +8224,7 @@ fn idle_sweep_retains_an_attachment_and_a_prompt_resumes_the_conversation() {
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
 fn idle_sweep_is_not_postponed_by_relay_or_agent_reads() {
     let scratch = Scratch::new("isp");
     let client = scratch.client();
@@ -8281,6 +8285,7 @@ fn idle_sweep_is_not_postponed_by_relay_or_agent_reads() {
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
 fn idle_sweep_wakes_a_never_used_session_fresh_in_the_same_folder() {
     let scratch = Scratch::new("isf");
     let project = std::fs::canonicalize(scratch.0.join("project")).unwrap();
@@ -8305,6 +8310,7 @@ fn idle_sweep_wakes_a_never_used_session_fresh_in_the_same_folder() {
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
 fn idle_sweep_does_not_stop_a_recent_prompt_or_one_with_a_slow_ack() {
     let scratch = Scratch::new("iss");
     let client = scratch.client();
@@ -8345,6 +8351,7 @@ fn idle_sweep_does_not_stop_a_recent_prompt_or_one_with_a_slow_ack() {
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
 fn idle_sweep_keeps_a_slow_prompt_after_its_sender_disconnects() {
     let scratch = Scratch::new("isdrop");
     let sender = scratch.client();
@@ -8372,6 +8379,7 @@ fn idle_sweep_keeps_a_slow_prompt_after_its_sender_disconnects() {
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
 fn idle_sweep_keeps_an_acked_prompt_until_its_turn_finishes() {
     let scratch = Scratch::new("isheld");
     let mut command = scratch.command("stdio");
@@ -8403,6 +8411,7 @@ fn idle_sweep_keeps_an_acked_prompt_until_its_turn_finishes() {
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
 fn idle_sweep_keeps_a_bot_assignment_after_its_ack_deadline() {
     let scratch = Scratch::new("islatebot");
     bot_launcher(&scratch);
@@ -8530,6 +8539,7 @@ fn out_of_order_preflight_does_not_leave_a_finished_turn_busy() {
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
 fn idle_sweep_keeps_an_update_refresh_after_its_sender_disconnects() {
     let scratch = Scratch::new("isrefresh");
     let sender = scratch.client();
@@ -8664,6 +8674,7 @@ fn final_agent_state_blocks_hibernation_while_streaming_or_compacting() {
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
 fn idle_sweep_skips_turns_questions_background_work_pending_closes_ended_and_sleeping() {
     let scratch = Scratch::new("isb");
     let client = scratch.client();
@@ -8724,6 +8735,7 @@ fn idle_sweep_skips_turns_questions_background_work_pending_closes_ended_and_sle
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
 fn idle_sweep_skips_a_live_bot_assignment() {
     let scratch = Scratch::new("isi");
     bot_launcher(&scratch);
