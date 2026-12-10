@@ -35,6 +35,7 @@ impl Global for InertTestBackend {}
 
 mod reads;
 mod rpc;
+mod sleep;
 mod state;
 mod submit;
 pub mod thinking_view;
@@ -203,6 +204,16 @@ pub struct SessionView {
     remote: Option<crate::features::remote::SessionRef>,
     /// The connection to that machine was lost and the tab waits for it.
     reconnecting: bool,
+    /// Its server last listed the session asleep: no agent of its own runs,
+    /// and a message of this tab would start one (`sleep.rs`).
+    asleep: bool,
+    /// The wake attempt shown as "Waking…" while waiting for an answer.
+    waking: Option<u64>,
+    /// Latest wake attempt, even after its indicator clears.
+    wake_attempt: u64,
+    /// The tab asked this show to wake it: showing it again asks anew, and no
+    /// frame of the same show asks twice.
+    wake_asked: bool,
     /// The session of this machine's server the tab's agent runs in, once
     /// it does: a restart starts it again there, under the same id.
     served: Option<String>,
@@ -532,6 +543,10 @@ impl SessionView {
             web_shown: false,
             remote: None,
             reconnecting: false,
+            asleep: false,
+            waking: None,
+            wake_attempt: 0,
+            wake_asked: false,
             served: None,
             attach_served: false,
             keep_running: false,

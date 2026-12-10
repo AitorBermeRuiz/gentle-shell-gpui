@@ -123,7 +123,11 @@ impl SessionView {
                     }
                 }
             }
-            Some(pi_rpc::remote::RECONNECTING) => self.reconnecting = true,
+            Some(pi_rpc::remote::RECONNECTING) => {
+                self.reconnecting = true;
+                self.waking = None;
+                self.wake_asked = false;
+            }
             Some("session_info_changed") => {
                 self.session_name = event["name"].as_str().map(str::to_string);
             }
