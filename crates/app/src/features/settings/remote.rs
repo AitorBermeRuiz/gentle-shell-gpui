@@ -787,18 +787,22 @@ impl SettingsView {
                                 .child(url.clone()),
                         )
                         .child(
-                            Button::new("remote-copy-web-url")
-                                .ghost()
-                                .small()
-                                .icon(Icon::new(IconName::Copy))
-                                .label(language::text(cx, "settings.remote.web.copy_url"))
-                                .on_click(move |_, window, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                                    window.push_notification(
-                                        Notification::success(copied.clone()),
-                                        cx,
-                                    );
-                                }),
+                            h_flex().child(
+                                Button::new("remote-copy-web-url")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::Copy))
+                                    .label(language::text(cx, "settings.remote.web.copy_url"))
+                                    .on_click(move |_, window, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            url.clone(),
+                                        ));
+                                        window.push_notification(
+                                            Notification::success(copied.clone()),
+                                            cx,
+                                        );
+                                    }),
+                            ),
                         ),
                 ),
         )
