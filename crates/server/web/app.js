@@ -867,13 +867,17 @@ function toolDetail(item) {
 
 // Collapsed to one line; a tap shows the arguments and output until tapped
 // again. `expanded` holds the open calls' ids, so re-renders keep them open.
-function toolRow(item, expanded) {
+function toolRow(item, expanded, reveal) {
   const { name, subject, result } = toolLine(item);
   const key = item.id;
   const detail = h('div', { class: 'tool-detail', id: `tool-${key}` });
   const button = h('button', {
     class: 'tool-line', type: 'button', 'aria-expanded': 'false', 'aria-controls': `tool-${key}`,
-    onclick: () => show(!expanded.has(key)),
+    onclick: () => {
+      const open = !expanded.has(key);
+      show(open);
+      if (open) reveal?.(detail);
+    },
   },
   h('span', { class: 'b', 'aria-hidden': 'true' }, '●'),
   h('span', { class: 'name' }, name),
@@ -944,13 +948,17 @@ export function customLook(kind, details) {
 
 // An extension's message, folded like a tool call: its title, badge and
 // first line; a tap shows all of it.
-function customRow(item, expanded) {
+function customRow(item, expanded, reveal) {
   const look = customLook(item.customType, item.details);
   const key = item.id;
   const detail = h('div', { class: 'tool-detail', id: `tool-${key}` });
   const button = h('button', {
     class: 'tool-line', type: 'button', 'aria-expanded': 'false', 'aria-controls': `tool-${key}`,
-    onclick: () => show(!expanded.has(key)),
+    onclick: () => {
+      const open = !expanded.has(key);
+      show(open);
+      if (open) reveal?.(detail);
+    },
   },
   h('span', { class: `b ${look.tone}`, 'aria-hidden': 'true' }, '●'),
   h('span', { class: 'name' }, look.title),
@@ -1013,11 +1021,11 @@ export function renderItem(item, expanded = new Set(), ctx = {}) {
         const { snap } = ctx.surfaces.get(item.surface);
         return h('div', { class: 'genui' }, surface(snap, ctx.surfaceCtx?.(snap) || {}));
       }
-      return toolRow(item, expanded);
+      return toolRow(item, expanded, ctx.reveal);
     case 'shell':
-      return toolRow(item, expanded);
+      return toolRow(item, expanded, ctx.reveal);
     case 'custom':
-      return customRow(item, expanded);
+      return customRow(item, expanded, ctx.reveal);
     case 'notice':
       return h('p', { class: `line ${item.tone || ''}` }, item.text);
     case 'worked':
@@ -1382,6 +1390,7 @@ export function conversation(machineId, sessionId) {
   const images = []; // {type, mimeType, data, url} waiting to be sent
   const rctx = {
     get surfaces() { return c.surfaces; },
+    reveal,
     surfaceCtx: (snap) => ({
       send: (changes, summary, spec) => command({ type: 'prompt', message: eventMessage(snap, changes, summary, spec) }),
       expand: (title, build) => openSheet(title, build(), { full: true }),
@@ -1445,6 +1454,16 @@ export function conversation(machineId, sessionId) {
   const follow = () => {
     if (c.stick) tx.scrollTop = tx.scrollHeight;
   };
+  function reveal(first, last = first) {
+    const viewport = tx.getBoundingClientRect();
+    const top = first.getBoundingClientRect().top;
+    const bottom = last.getBoundingClientRect().bottom;
+    const delta = top < viewport.top || bottom - top > viewport.bottom - viewport.top
+      ? top - viewport.top : Math.max(0, bottom - viewport.bottom);
+    if (!delta) return;
+    tx.scrollTop += delta;
+    c.stick = tx.scrollHeight - tx.scrollTop - tx.clientHeight < 80;
+  }
   tx.addEventListener('scroll', () => {
     c.stick = tx.scrollHeight - tx.scrollTop - tx.clientHeight < 80;
   });
@@ -1500,8 +1519,10 @@ export function conversation(machineId, sessionId) {
         run[0].before(h('button', {
           class: 'steps', type: 'button', 'aria-expanded': String(!shut),
           onclick: () => {
-            if (!collapsedTools.delete(id)) collapsedTools.add(id);
+            const opened = collapsedTools.delete(id);
+            if (!opened) collapsedTools.add(id);
             groupTools();
+            if (opened) reveal(run[0], run.at(-1));
           },
         }, h('span', { class: 'lbl' }, ui('steps', { n: run.length }), ' ',
         h('span', { class: 'm' }, `· ${ui('steps_done', { n: done })}${running ? ` · ${ui('steps_running', { n: running })}` : ''}`)),
