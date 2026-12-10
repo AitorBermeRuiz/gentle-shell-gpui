@@ -2037,6 +2037,180 @@ exec /bin/cat >/dev/null
         (settings, cx)
     }
 
+    #[cfg(unix)]
+    #[gpui::test]
+    fn idle_timeout_configuration_follows_the_owner_relay(cx: &mut TestAppContext) {
+        use gentle_core::remote_machines::{SshAddress, THIS_MACHINE};
+        use gpui_kit::{Modifiers, VisualTestContext, px, size};
+        use pi_rpc::remote::{Connection, Stream};
+        use serde_json::{Value, json};
+        use std::{
+            os::unix::net::UnixStream,
+            time::{Duration, Instant},
+        };
+
+        use crate::features::remote;
+
+        fn relay_pair() -> (Connection, Connection) {
+            let (desktop, relay) = UnixStream::pair().unwrap();
+            (
+                Connection::plain(Stream::Unix(desktop), "desktop".into()).unwrap(),
+                Connection::plain(Stream::Unix(relay), "relay".into()).unwrap(),
+            )
+        }
+
+        fn draw(cx: &mut VisualTestContext) {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        }
+
+        fn until<T>(
+            cx: &mut VisualTestContext,
+            what: &str,
+            mut seen: impl FnMut(&mut VisualTestContext) -> Option<T>,
+        ) -> T {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                draw(cx);
+                if let Some(result) = seen(cx) {
+                    return result;
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        fn request(cx: &mut VisualTestContext, relay: &Connection) -> Value {
+            let incoming = relay.incoming();
+            until(cx, "idle_timeout request", |_| {
+                std::iter::from_fn(|| incoming.try_recv().ok())
+                    .find(|msg| msg["type"] == "idle_timeout")
+            })
+        }
+
+        let (settings, mut cx) = settings_capture_window(cx);
+        let owner = remote::SavedMachine::over_ssh(&SshAddress::parse("me@studio").unwrap());
+        let old = remote::SavedMachine::over_ssh(&SshAddress::parse("me@old").unwrap());
+        let (local, local_relay) = relay_pair();
+        let (remote, remote_relay) = relay_pair();
+        let (old_remote, old_relay) = relay_pair();
+        let old_hello = json!({"type":"hello", "version":1});
+        let hello = json!({"type":"hello", "version":1,"idleTimeout":true});
+        cx.update(|_, cx| {
+            remote::load(None, None, false, cx);
+            remote::set_this_machine(remote::MachineState::Connecting, cx);
+            remote::reconnect(THIS_MACHINE, Some(local), &hello, cx);
+            for (saved, desktop, hello) in
+                [(&old, old_remote, &old_hello), (&owner, remote, &hello)]
+            {
+                let (placeholder, _peer) = relay_pair();
+                remote::serve_machine(saved.clone(), placeholder, &old_hello, Vec::new(), cx);
+                remote::reconnect(&saved.fingerprint, Some(desktop), hello, cx);
+            }
+            settings.update(cx, |settings, cx| settings.show_remote_access(cx));
+        });
+        cx.simulate_resize(size(px(1200.), px(900.)));
+        draw(&mut cx);
+        assert!(
+            cx.debug_bounds("idle-timeout:local://this-machine")
+                .is_some(),
+            "the local owner control is shown"
+        );
+        assert!(
+            cx.debug_bounds("idle-timeout:ssh://me@studio").is_some(),
+            "the remote owner control is shown"
+        );
+        assert!(
+            cx.debug_bounds("idle-timeout:ssh://me@old").is_none(),
+            "a relay that doesn't advertise the owner capability has no control"
+        );
+
+        for (relay, seconds) in [(&local_relay, 61), (&remote_relay, 1800)] {
+            let get = request(&mut cx, relay);
+            assert_eq!(get, json!({"type":"idle_timeout", "id":get["id"]}));
+            relay
+                .send(&json!({"type":"idle_timeout", "id":get["id"], "seconds":seconds}))
+                .unwrap();
+        }
+        let custom = "idle-timeout:local://this-machine:After 61 seconds";
+        until(&mut cx, custom, |cx| cx.debug_bounds(custom));
+        let previous = "idle-timeout:ssh://me@studio:After 30 minutes";
+        let picker = until(&mut cx, previous, |cx| cx.debug_bounds(previous));
+        cx.simulate_click(picker.center(), Modifiers::none());
+        draw(&mut cx);
+        for preset in [
+            "idle-timeout-choice:0",
+            "idle-timeout-choice:900",
+            "idle-timeout-choice:1800",
+            "idle-timeout-choice:3600",
+            "idle-timeout-choice:7200",
+        ] {
+            assert!(cx.debug_bounds(preset).is_some(), "missing preset {preset}");
+        }
+        assert!(cx.debug_bounds("idle-timeout-choice:61").is_none());
+        let five = cx
+            .debug_bounds("idle-timeout-choice:300")
+            .expect("the dropdown offers 5 minutes");
+        cx.simulate_click(five.center(), Modifiers::none());
+        let set = request(&mut cx, &remote_relay);
+        assert_eq!(
+            set,
+            json!({"type":"idle_timeout", "id":set["id"], "seconds":300})
+        );
+        assert!(
+            cx.debug_bounds(previous).is_some(),
+            "keep the previous value while waiting for the server"
+        );
+        let error = "the idle sweep worker could not start";
+        remote_relay
+            .send(&json!({"type":"error", "id":set["id"], "message":error}))
+            .unwrap();
+        let refused = "idle-timeout:ssh://me@studio:error:the idle sweep worker could not start";
+        until(&mut cx, refused, |cx| cx.debug_bounds(refused));
+        let picker = cx
+            .debug_bounds(previous)
+            .expect("the refused write kept the previous choice");
+
+        cx.simulate_click(picker.center(), Modifiers::none());
+        draw(&mut cx);
+        let never = cx
+            .debug_bounds("idle-timeout-choice:0")
+            .expect("the dropdown offers Never");
+        cx.simulate_click(never.center(), Modifiers::none());
+        let off = request(&mut cx, &remote_relay);
+        assert_ne!(off["id"], set["id"]);
+        assert_eq!(
+            off,
+            json!({"type":"idle_timeout", "id":off["id"], "seconds":0}),
+            "the failed choice was sent only once"
+        );
+        remote_relay
+            .send(&json!({"type":"idle_timeout", "id":off["id"], "seconds":0}))
+            .unwrap();
+        let disabled = "idle-timeout:ssh://me@studio:Never";
+        until(&mut cx, disabled, |cx| cx.debug_bounds(disabled));
+        assert!(cx.debug_bounds(refused).is_none());
+        assert!(remote_relay.incoming().try_recv().is_err());
+        assert_eq!(
+            std::iter::from_fn(|| old_relay.incoming().try_recv().ok()).collect::<Vec<_>>(),
+            [json!({"type":"list"})]
+        );
+
+        for (width, rem) in [(560., 24.), (900., 16.), (1200., 12.8)] {
+            cx.simulate_resize(size(px(width), px(900.)));
+            cx.update(|window, _| window.set_rem_size(px(rem)));
+            draw(&mut cx);
+            let row = cx.debug_bounds("idle-timeout:ssh://me@studio").unwrap();
+            let picker = cx.debug_bounds(disabled).unwrap();
+            assert!(
+                row.left() <= picker.left() && picker.right() <= row.right(),
+                "width {width}, rem {rem}"
+            );
+        }
+    }
+
     fn activate_split(
         cx: &mut TestAppContext,
         label: &'static str,

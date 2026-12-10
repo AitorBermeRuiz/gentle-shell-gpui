@@ -104,6 +104,8 @@ pub struct Machine {
     /// agent running that long; one that didn't stops it at once.
     close_undo: bool,
     terminal_sessions: bool,
+    /// Present only on a connection whose hello offers this owner setting.
+    pub(crate) idle_timeout: Option<IdleTimeout>,
     pub(crate) bots: BotInventory,
     assignments_supported: bool,
     assignments: HashMap<String, AssignmentInbox>,
@@ -671,6 +673,7 @@ impl Machine {
             closed: Vec::new(),
             close_undo: false,
             terminal_sessions: false,
+            idle_timeout: None,
             bots: BotInventory::default(),
             assignments_supported: false,
             assignments: HashMap::new(),
@@ -791,6 +794,77 @@ fn machine<'a>(fingerprint: &str, cx: &'a mut App) -> Option<&'a mut Machine> {
 /// are this computer's, not its server's.
 fn terminal_capability(saved: &Saved, hello: &Value) -> bool {
     !saved.is_this_machine() && plain::supports_terminal_sessions(hello)
+}
+
+/// This connection's last confirmed timeout and any request still waiting for a reply.
+#[derive(Default)]
+pub(crate) struct IdleTimeout {
+    pub seconds: Option<u64>,
+    pub error: Option<String>,
+    pending: Option<String>,
+}
+
+impl IdleTimeout {
+    pub(crate) fn reading_or_saving(&self) -> bool {
+        self.pending.is_some()
+    }
+}
+
+fn request_idle_timeout(machine: &mut Machine, seconds: Option<u64>) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    let (Some(setting), Some(connection)) = (&mut machine.idle_timeout, &machine.connection) else {
+        return;
+    };
+    if setting.pending.is_some() || (seconds.is_some() && setting.seconds == seconds) {
+        return;
+    }
+    let id = format!("idle-timeout-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    setting.error = None;
+    match connection.send(&wire::idle_timeout(&id, seconds)) {
+        Ok(()) => setting.pending = Some(id),
+        Err(error) => setting.error = Some(format!("{error:#}")),
+    }
+}
+
+pub(crate) fn refresh_idle_timeouts(cx: &mut App) {
+    if cx.has_global::<Remote>() {
+        for machine in &mut cx.global_mut::<Remote>().machines.list {
+            request_idle_timeout(machine, None);
+        }
+    }
+}
+
+pub(crate) fn set_idle_timeout(fingerprint: &str, seconds: u64, cx: &mut App) {
+    if let Some(machine) = machine(fingerprint, cx) {
+        request_idle_timeout(machine, Some(seconds));
+        cx.refresh_windows();
+    }
+}
+
+fn receive_idle_timeout(fingerprint: &str, message: &Value, cx: &mut App) -> bool {
+    let unavailable = language::text(cx, "settings.remote.idle_timeout.unavailable");
+    let Some(setting) = machine(fingerprint, cx).and_then(|machine| machine.idle_timeout.as_mut())
+    else {
+        return false;
+    };
+    if setting.pending.is_none() || setting.pending.as_deref() != message["id"].as_str() {
+        return false;
+    }
+    setting.pending = None;
+    match (message["type"].as_str(), message["seconds"].as_u64()) {
+        (Some("idle_timeout"), Some(seconds)) => setting.seconds = Some(seconds),
+        _ => {
+            setting.error = Some(
+                message["message"]
+                    .as_str()
+                    .map_or(unavailable, str::to_string),
+            );
+        }
+    }
+    cx.refresh_windows();
+    true
 }
 
 /// Bot request ids are independent of session requests and never reused
@@ -1761,10 +1835,14 @@ async fn serve(
                     matches!(kind, Some("bot_assignments" | "bot_assignment_submitted"));
                 let run = kind == Some("bot_assignment_run");
                 let daily = kind == Some("bot_activation_daily");
+                let idle_timeout = kind == Some("idle_timeout");
                 let error = kind == Some("error");
-                if (assignment || run || daily || error)
+                if (assignment || run || daily || idle_timeout || error)
                     && is_current_connection(fingerprint, source, cx)
                 {
+                    if (idle_timeout || error) && receive_idle_timeout(fingerprint, &message, cx) {
+                        return;
+                    }
                     if (assignment || error) && receive_assignment_reply(fingerprint, &message, cx)
                     {
                         return;
@@ -1852,6 +1930,10 @@ fn attached(
     machine.connection = Some(connection);
     machine.close_undo = close_undo;
     machine.terminal_sessions = terminal_capability(&machine.saved, hello);
+    // The relay advertises this only to the server's owner. Transport
+    // (local, SSH or tailnet) alone does not grant that role.
+    machine.idle_timeout = wire::supports_idle_timeout(hello).then(IdleTimeout::default);
+    request_idle_timeout(machine, None);
     machine.bots = BotInventory {
         supported: machine.saved.is_server() && wire::supports_bot_definitions(hello),
         ..BotInventory::default()
@@ -2497,6 +2579,7 @@ fn lost(fingerprint: &str, cx: &mut App) {
     machine.reset_assignment_connection();
     machine.runner.connect(None);
     machine.terminal_sessions = false;
+    machine.idle_timeout = None;
     machine.terminals = None;
     machine.terminals_error = None;
     machine.listed = false;
@@ -2569,6 +2652,7 @@ fn unreached(saved: Saved, state: State) -> Machine {
         closed: Vec::new(),
         close_undo: false,
         terminal_sessions: false,
+        idle_timeout: None,
         bots: BotInventory::default(),
         assignments_supported: false,
         assignments: HashMap::new(),

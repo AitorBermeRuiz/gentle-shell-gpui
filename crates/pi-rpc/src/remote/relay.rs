@@ -2712,7 +2712,7 @@ pub fn idle_timeout(id: &str, seconds: Option<u64>) -> Value {
     }
 }
 
-/// A server's effective idle timeout, in seconds.
+/// A server's configured idle timeout, in seconds (before applying its sweep floor).
 pub fn idle_timeout_value(id: &str, seconds: u64) -> Value {
     json!({"type": "idle_timeout", "id": id, "seconds": seconds})
 }
