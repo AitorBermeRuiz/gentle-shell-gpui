@@ -810,10 +810,14 @@ impl IdleTimeout {
     }
 }
 
-fn request_idle_timeout(machine: &mut Machine, seconds: Option<u64>) {
+fn request_idle_timeout(fingerprint: &str, seconds: Option<u64>, cx: &mut App) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
+    const REPLY_WAIT: Duration = Duration::from_secs(10);
 
+    let Some(machine) = machine(fingerprint, cx) else {
+        return;
+    };
     let (Some(setting), Some(connection)) = (&mut machine.idle_timeout, &machine.connection) else {
         return;
     };
@@ -823,25 +827,52 @@ fn request_idle_timeout(machine: &mut Machine, seconds: Option<u64>) {
     }
     let id = format!("idle-timeout-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     setting.error = None;
-    match connection.send(&wire::idle_timeout(&id, seconds)) {
-        Ok(()) => setting.pending = Some(id),
-        Err(error) => setting.error = Some(format!("{error:#}")),
+    if let Err(error) = connection.send(&wire::idle_timeout(&id, seconds)) {
+        setting.error = Some(format!("{error:#}"));
+        return;
     }
+    setting.pending = Some(id.clone());
+
+    let fingerprint = fingerprint.to_owned();
+    let deadline = cx.background_executor().timer(REPLY_WAIT);
+    cx.spawn(async move |cx| {
+        deadline.await;
+        cx.update(|cx| {
+            let error = language::text(cx, "settings.remote.idle_timeout.no_reply");
+            let Some(setting) = self::machine(&fingerprint, cx)
+                .and_then(|machine| machine.idle_timeout.as_mut())
+                .filter(|setting| setting.pending.as_deref() == Some(id.as_str()))
+            else {
+                return;
+            };
+            // Only the matching request expires. The value is already the
+            // last confirmed one, and clearing the id also ignores late replies.
+            setting.pending = None;
+            setting.error = Some(error);
+            cx.refresh_windows();
+        });
+    })
+    .detach();
 }
 
 pub(crate) fn refresh_idle_timeouts(cx: &mut App) {
-    if cx.has_global::<Remote>() {
-        for machine in &mut cx.global_mut::<Remote>().machines.list {
-            request_idle_timeout(machine, None);
+    if let Some(remote) = cx.try_global::<Remote>() {
+        let owners: Vec<_> = remote
+            .machines
+            .list
+            .iter()
+            .filter(|machine| machine.idle_timeout.is_some())
+            .map(|machine| machine.saved.fingerprint.clone())
+            .collect();
+        for fingerprint in owners {
+            request_idle_timeout(&fingerprint, None, cx);
         }
     }
 }
 
 pub(crate) fn set_idle_timeout(fingerprint: &str, seconds: u64, cx: &mut App) {
-    if let Some(machine) = machine(fingerprint, cx) {
-        request_idle_timeout(machine, Some(seconds));
-        cx.refresh_windows();
-    }
+    request_idle_timeout(fingerprint, Some(seconds), cx);
+    cx.refresh_windows();
 }
 
 fn receive_idle_timeout(fingerprint: &str, message: &Value, cx: &mut App) -> bool {
@@ -1934,7 +1965,6 @@ fn attached(
     // The relay advertises this only to the server's owner. Transport
     // (local, SSH or tailnet) alone does not grant that role.
     machine.idle_timeout = wire::supports_idle_timeout(hello).then(IdleTimeout::default);
-    request_idle_timeout(machine, None);
     machine.bots = BotInventory {
         supported: machine.saved.is_server() && wire::supports_bot_definitions(hello),
         ..BotInventory::default()
@@ -1967,6 +1997,7 @@ fn attached(
         })
         .detach();
     }
+    request_idle_timeout(fingerprint, None, cx);
     refresh_bots(fingerprint, cx);
     refresh_terminals(fingerprint, cx);
     cx.refresh_windows();

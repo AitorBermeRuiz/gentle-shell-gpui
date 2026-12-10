@@ -8,7 +8,7 @@
 //! showing its tab. What the tab may send of itself is
 //! [`gentle_core::hibernation::Sleep`], and what it says while it sleeps.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use serde_json::json;
@@ -83,9 +83,7 @@ impl SessionView {
             if let Some((machine, session)) = self.served_session() {
                 let attached = crate::features::remote::attach_deferred(machine, session, cx);
                 if attached && asleep {
-                    self.wake_asked = true;
-                    self.waking = Some(Instant::now());
-                    cx.notify();
+                    self.start_waking(cx);
                 }
             }
             return;
@@ -96,6 +94,29 @@ impl SessionView {
         }
     }
 
+    /// Keep a silent relay from leaving the wake indicator on indefinitely.
+    /// The last listing and the once-per-show gate still apply after expiry.
+    fn start_waking(&mut self, cx: &mut Context<Self>) -> Instant {
+        const WAKE_WAIT: Duration = Duration::from_secs(30);
+
+        let started = Instant::now();
+        self.wake_asked = true;
+        self.waking = Some(started);
+        let deadline = cx.background_executor().timer(WAKE_WAIT);
+        cx.spawn(async move |this, cx| {
+            deadline.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.waking == Some(started) {
+                    this.waking = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+        started
+    }
+
     /// Ask the session to wake: any request the server delivers starts its
     /// agent again, so the cheapest one the app reads — the state it already
     /// knows how to apply — is what asks.
@@ -103,16 +124,22 @@ impl SessionView {
         if self.link().is_none() {
             return;
         }
-        self.wake_asked = true;
-        self.waking = Some(Instant::now());
-        self.request(json!({"type": "get_state"}), cx, |this, result, _| {
-            // Answered: the agent it started is up, or it couldn't start and
-            // the conversation says why.
+        let started = self.start_waking(cx);
+        self.request(json!({"type": "get_state"}), cx, move |this, result, _| {
+            if this.waking.is_some_and(|waking| waking != started) {
+                return;
+            }
             this.waking = None;
+            // RemoteSession fails pending requests when it loses the link,
+            // possibly before the view handles its Reconnecting event.
+            if result.as_ref().is_err_and(|error| {
+                error.to_string() == "the connection to the other machine was lost"
+            }) {
+                return;
+            }
             if let Some(state) = this.report(result) {
                 this.apply_state(&state);
             }
         });
-        cx.notify();
     }
 }

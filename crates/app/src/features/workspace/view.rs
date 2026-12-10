@@ -2039,7 +2039,7 @@ exec /bin/cat >/dev/null
 
     #[cfg(unix)]
     #[gpui::test]
-    fn idle_timeout_configuration_follows_the_owner_relay(cx: &mut TestAppContext) {
+    fn hibernation_idle_timeout_configuration_follows_the_owner_relay(cx: &mut TestAppContext) {
         use gentle_core::remote_machines::{SshAddress, THIS_MACHINE};
         use gpui_kit::{Modifiers, VisualTestContext, px, size};
         use pi_rpc::remote::{Connection, Stream};
@@ -2175,12 +2175,38 @@ exec /bin/cat >/dev/null
 
         cx.simulate_click(picker.center(), Modifiers::none());
         draw(&mut cx);
+        let fifteen = cx.debug_bounds("idle-timeout-choice:900").unwrap();
+        cx.simulate_click(fifteen.center(), Modifiers::none());
+        let silent = request(&mut cx, &remote_relay);
+        assert_eq!(silent["seconds"], 900);
+        draw(&mut cx);
+
+        let deadline_error = "idle-timeout:ssh://me@studio:error:The server did not confirm the idle timeout. Try again.";
+        cx.executor().advance_clock(Duration::from_secs(9));
+        draw(&mut cx);
+        assert!(cx.debug_bounds(deadline_error).is_none());
+        let picker = cx.debug_bounds(previous).unwrap();
+        cx.simulate_click(picker.center(), Modifiers::none());
+        draw(&mut cx);
+        assert!(cx.debug_bounds("idle-timeout-choice:0").is_none());
+
+        cx.executor().advance_clock(Duration::from_secs(1));
+        draw(&mut cx);
+        assert!(
+            cx.debug_bounds(deadline_error).is_some(),
+            "a silent request must show an error at its deadline"
+        );
+        let picker = cx
+            .debug_bounds(previous)
+            .expect("the deadline kept the last confirmed value");
+        cx.simulate_click(picker.center(), Modifiers::none());
+        draw(&mut cx);
         let never = cx
             .debug_bounds("idle-timeout-choice:0")
             .expect("the dropdown offers Never");
         cx.simulate_click(never.center(), Modifiers::none());
         let off = request(&mut cx, &remote_relay);
-        assert_ne!(off["id"], set["id"]);
+        assert_ne!(off["id"], silent["id"]);
         assert_eq!(
             off,
             json!({"type":"idle_timeout", "id":off["id"], "seconds":0}),
@@ -2192,6 +2218,30 @@ exec /bin/cat >/dev/null
         let disabled = "idle-timeout:ssh://me@studio:Never";
         until(&mut cx, disabled, |cx| cx.debug_bounds(disabled));
         assert!(cx.debug_bounds(refused).is_none());
+        assert!(cx.debug_bounds(deadline_error).is_none());
+
+        // A later listing is a barrier: the receiver will have handled the
+        // old reply by the time it handles this listing on the same connection.
+        remote_relay
+            .send(&json!({"type":"idle_timeout", "id":silent["id"], "seconds":900}))
+            .unwrap();
+        remote_relay
+            .send(&json!({"type":"sessions", "sessions":[{"id":"late", "title":"Late"}]}))
+            .unwrap();
+        until(&mut cx, "a listing after the late reply", |cx| {
+            cx.update(|_, cx| {
+                remote::get(cx)?
+                    .machines()
+                    .iter()
+                    .find(|machine| machine.saved.fingerprint == owner.fingerprint)?
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == "late")
+                    .then_some(())
+            })
+        });
+        assert!(cx.debug_bounds(disabled).is_some());
+        assert!(cx.debug_bounds(deadline_error).is_none());
         assert!(remote_relay.incoming().try_recv().is_err());
         assert_eq!(
             std::iter::from_fn(|| old_relay.incoming().try_recv().ok()).collect::<Vec<_>>(),

@@ -356,6 +356,127 @@ fn showing_a_sleeping_tab_wakes_it_once_and_asks_nothing_else(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn hibernation_wake_disconnect_adds_no_error_notice(cx: &mut TestAppContext) {
+    use gentle_core::transcript::Item;
+
+    let (view, mut played, cx) = tab(vec![listed(true)], cx);
+    let notices = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| {
+            view.transcript
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Notice { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = notices(cx);
+    frame(&view, true, cx);
+    played.settle(&view, cx);
+    assert_eq!(played.woke().len(), 1);
+
+    // Loss both fails the pending request and tells the tab it is reconnecting.
+    played.session.lost();
+    played.settle(&view, cx);
+    assert!(view.read_with(cx, |view, _| view.reconnecting()));
+    assert_eq!(notices(cx), before, "the reconnect state is enough");
+    assert_eq!(played.woke().len(), 1);
+}
+
+#[gpui_kit::test]
+fn hibernation_wake_still_reports_a_relay_refusal(cx: &mut TestAppContext) {
+    use gentle_core::hibernation::Sleep;
+    use gentle_core::transcript::{Item, NoticeLevel};
+
+    let (view, mut played, cx) = tab(vec![listed(true)], cx);
+    frame(&view, true, cx);
+    played.settle(&view, cx);
+    let wakes = played.woke();
+    assert_eq!(wakes.len(), 1);
+    let refusal = "the agent could not start";
+    played
+        .session
+        .deliver(&json!({"type":"error", "id":wakes[0]["id"], "message":refusal}));
+    played.settle(&view, cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.sleep(), Sleep::Asleep);
+        assert!(!view.reconnecting());
+        assert!(matches!(
+            view.transcript.items.last(),
+            Some(Item::Notice { level: NoticeLevel::Error, text }) if text == refusal
+        ));
+    });
+    frame(&view, true, cx);
+    played.settle(&view, cx);
+    assert_eq!(played.woke().len(), 1);
+}
+
+#[gpui_kit::test]
+fn hibernation_wake_deadline_leaves_a_later_show_one_retry(cx: &mut TestAppContext) {
+    use gentle_core::hibernation::Sleep;
+
+    let (view, mut played, cx) = tab(vec![listed(true)], cx);
+    frame(&view, true, cx);
+    played.settle(&view, cx);
+    assert_eq!(played.woke().len(), 1);
+    let sleep = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.sleep());
+    assert_eq!(sleep(cx), Sleep::Waking);
+
+    cx.executor().advance_clock(Duration::from_secs(29));
+    played.settle(&view, cx);
+    assert_eq!(sleep(cx), Sleep::Waking);
+
+    cx.executor().advance_clock(Duration::from_secs(1));
+    played.settle(&view, cx);
+    assert_eq!(
+        sleep(cx),
+        Sleep::Asleep,
+        "stop saying Waking on a silent relay"
+    );
+    assert!(!view.read_with(cx, |view, _| view.reconnecting()));
+
+    frame(&view, true, cx);
+    ask_on_its_own(&view, cx);
+    played.settle(&view, cx);
+    assert_eq!(
+        played.woke().len(),
+        1,
+        "no automatic retry on the same show"
+    );
+    assert!(
+        played.desktop().is_empty(),
+        "don't poll a still-asleep session"
+    );
+
+    frame(&view, false, cx);
+    for _ in 0..3 {
+        frame(&view, true, cx);
+    }
+    played.settle(&view, cx);
+    let wakes = played.woke();
+    assert_eq!(wakes.len(), 2);
+    assert_ne!(wakes[0]["id"], wakes[1]["id"]);
+    assert_eq!(sleep(cx), Sleep::Waking);
+
+    let old = wakes[0]["id"].as_str().unwrap();
+    played.session.deliver(&wire::response(
+        SESSION,
+        old,
+        json!({"type":"response", "command":"get_state", "success":true, "data":{}}),
+    ));
+    played.settle(&view, cx);
+    assert_eq!(
+        sleep(cx),
+        Sleep::Waking,
+        "the old reply cannot finish the retry"
+    );
+    played.answer(&view, cx, json!({"isStreaming": false}));
+    assert_eq!(sleep(cx), Sleep::Asleep);
+}
+
+#[gpui_kit::test]
 fn a_server_that_never_says_leaves_the_tab_as_it_was(cx: &mut TestAppContext) {
     // A server from before hibernation: its list says nothing of it.
     let (view, mut played, cx) = tab(vec![SessionInfo::named(SESSION, "agent")], cx);
