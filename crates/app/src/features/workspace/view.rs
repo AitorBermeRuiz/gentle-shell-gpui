@@ -2878,10 +2878,33 @@ exec /bin/cat >/dev/null
             question_in_the_background(cx, pick(&["First", "Second"]), "");
         cx.update(|window, cx| workspace.update(cx, |ws, cx| reveal(ws, pane, window, cx)));
         cx.run_until_parked();
-        cx.simulate_keystrokes("down enter");
+        cx.simulate_keystrokes("down");
+        assert_eq!(
+            session.read_with(&cx, |s, _| (s.needs_you(), s.dialog_choice())),
+            (true, 1),
+            "↓ moved the cursor to Second"
+        );
+        cx.simulate_keystrokes("enter");
         assert!(
             !session.read_with(&cx, |s, _| s.needs_you()),
-            "the keys answered the question"
+            "Enter answered the question"
+        );
+    }
+
+    /// A waiting confirm takes its keys too: y answers it.
+    #[gpui::test]
+    fn a_notice_hands_the_keyboard_to_a_waiting_confirm(cx: &mut TestAppContext) {
+        let confirm = pi_rpc::UiMethod::Confirm {
+            title: "Go on?".into(),
+            message: String::new(),
+        };
+        let (workspace, mut cx, session, pane) = question_in_the_background(cx, confirm, "");
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.reveal_pane(pane, window, cx)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("y");
+        assert!(
+            !session.read_with(&cx, |s, _| s.needs_you()),
+            "y answered the confirm"
         );
     }
 
