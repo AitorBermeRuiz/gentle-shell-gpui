@@ -9,6 +9,7 @@
 //! - Windows: `gentle-shell-server start` in the account's `Run` key, at
 //!   sign-in. No administrator is needed for any of them.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -384,8 +385,11 @@ fn install_systemd(paths: &Paths, exe: &Path, options: &Options) -> Result<()> {
     let dir = config_dir()?.join("systemd/user");
     std::fs::create_dir_all(&dir)?;
     let unit = dir.join(UNIT);
-    std::fs::write(&unit, unit_text(exe, &options.args(), &paths.log))
-        .with_context(|| format!("could not write {}", unit.display()))?;
+    std::fs::write(
+        &unit,
+        unit_text(exe, &options.args(), &paths.log, &pi_rpc::child_path()),
+    )
+    .with_context(|| format!("could not write {}", unit.display()))?;
     systemctl(&["daemon-reload"])?;
     // `enable --now` leaves a running server as it was: restart it, so a new
     // binary or new options apply, as launchd's bootout and bootstrap do.
@@ -436,21 +440,26 @@ fn config_dir() -> Result<PathBuf> {
 
 /// The unit that runs `exe` as the server with `args`, its output in `log`
 /// (as `start` and launchd write it; the journal has systemd's own lines).
+/// `path` is the PATH the server's sessions search: a user unit starts
+/// without the login shell's, so the folders `install` found `gentle-shell`
+/// (a pnpm global install) and its Node in are written with the unit.
 /// systemd ends the sessions' agents with it (they are in its cgroup). A
 /// server that can't listen yet (Tailscale still connecting at boot) exits
 /// and is tried again every 5 seconds.
-fn unit_text(exe: &Path, args: &[String], log: &Path) -> String {
+fn unit_text(exe: &Path, args: &[String], log: &Path, path: &OsStr) -> String {
     let mut command = format!("\"{}\" run", exe.display());
     for arg in args {
         command.push(' ');
         command.push_str(arg);
     }
+    let path = path.to_string_lossy();
     let log = log.display();
     format!(
         "[Unit]\n\
          Description=Gentle Shell server (agent sessions for Gentle Shell Desktop)\n\
          \n\
          [Service]\n\
+         Environment=\"PATH={path}\"\n\
          ExecStart={command}\n\
          StandardOutput=append:{log}\n\
          StandardError=append:{log}\n\
@@ -621,7 +630,7 @@ mod tests {
     fn the_unit_runs_the_installed_binary_with_its_options_logs_and_restarts_it() {
         let exe = Path::new("/home/me/.local/bin/gentle-shell-server");
         let log = Path::new("/home/me/.local/state/gentle-shell-server/server.log");
-        let text = unit_text(exe, &[], log);
+        let text = unit_text(exe, &[], log, OsStr::new("/usr/bin:/bin"));
         assert!(text.contains("ExecStart=\"/home/me/.local/bin/gentle-shell-server\" run\n"));
         assert!(text.contains(
             "StandardOutput=append:/home/me/.local/state/gentle-shell-server/server.log\n"
@@ -630,8 +639,27 @@ mod tests {
         assert!(text.contains("Restart=on-failure"));
         assert!(text.contains("WantedBy=default.target"));
         assert!(
-            unit_text(exe, &options().args(), log)
+            unit_text(exe, &options().args(), log, OsStr::new("/usr/bin:/bin"))
                 .contains("run --tailnet=47471 --tailnet-allow-identified\n")
+        );
+    }
+
+    #[test]
+    fn the_unit_carries_the_path_the_install_read_so_it_finds_the_launcher() {
+        let exe = Path::new("/home/me/.local/bin/gentle-shell-server");
+        let log = Path::new("/home/me/.local/state/gentle-shell-server/server.log");
+        // A user unit gets none of the login shell's PATH: a pnpm global
+        // install's folder is not in the default one, so the server could not
+        // find `gentle-shell`. `install` writes the PATH it read with the unit.
+        let path = OsStr::new("/home/me/.local/share/pnpm:/usr/bin");
+        assert!(
+            unit_text(exe, &[], log, path)
+                .contains("Environment=\"PATH=/home/me/.local/share/pnpm:/usr/bin\"\n")
+        );
+        // A home folder with a space stays one value.
+        assert!(
+            unit_text(exe, &[], log, OsStr::new("/home/Ana Li/bin:/usr/bin"))
+                .contains("Environment=\"PATH=/home/Ana Li/bin:/usr/bin\"\n")
         );
     }
 
