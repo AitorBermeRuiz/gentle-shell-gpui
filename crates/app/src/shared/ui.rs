@@ -833,8 +833,46 @@ pub const fn platform_shortcut(mac: &'static str, other: &'static str) -> &'stat
 /// wherever focus is). A single chord shows before a sequence (the leader
 /// keys), and the binding that wins over the others; `None` when nothing
 /// runs it. Hand-written keys ([`shortcut`]) are only for keys no action
-/// is bound to.
+/// is bound to. Kept until the keymap changes: hints draw on every frame.
 pub fn action_keys(
+    action: &dyn gpui_kit::Action,
+    context: Option<&str>,
+    cx: &App,
+) -> Option<SharedString> {
+    type Known = Vec<(
+        Box<dyn gpui_kit::Action>,
+        Option<String>,
+        Option<SharedString>,
+    )>;
+    thread_local! {
+        static KNOWN: std::cell::RefCell<(Option<gpui_kit::KeymapVersion>, Known)> =
+            Default::default();
+    }
+    let version = cx.key_bindings().borrow().version();
+    KNOWN.with(|known| {
+        let mut known = known.borrow_mut();
+        if known.0 != Some(version) {
+            *known = (Some(version), Vec::new());
+        }
+        if let Some((_, _, keys)) = known
+            .1
+            .iter()
+            .find(|(a, c, _)| a.partial_eq(action) && c.as_deref() == context)
+        {
+            return keys.clone();
+        }
+        let keys = read_action_keys(action, context, cx);
+        known.1.push((
+            action.boxed_clone(),
+            context.map(str::to_string),
+            keys.clone(),
+        ));
+        keys
+    })
+}
+
+/// [`action_keys`], read from the keymap.
+fn read_action_keys(
     action: &dyn gpui_kit::Action,
     context: Option<&str>,
     cx: &App,
@@ -1579,6 +1617,21 @@ pub(crate) fn live_clock() -> f32 {
 /// Where a loop of `period` seconds is now, 0..1.
 fn live_phase(period: f32) -> f32 {
     (live_clock() / period).fract()
+}
+
+/// Least time between two repaints a stream asks for (an agent's events, a
+/// terminal's output): ~30 a second, as smooth as live indicators. Output
+/// arriving faster (a build log, a token stream at 50+ events a second)
+/// gathers into one repaint instead of redrawing the whole window for each
+/// piece; the first piece after a pause shows at once.
+const STREAM_FRAME: Duration = SLOW_FRAME;
+
+/// How long a stream that last repainted at `last` waits before its next
+/// repaint ([`STREAM_FRAME`]); zero once that much time has passed.
+pub(crate) fn stream_wait(last: Option<std::time::Instant>) -> Duration {
+    last.map_or(Duration::ZERO, |at| {
+        STREAM_FRAME.saturating_sub(at.elapsed())
+    })
 }
 
 /// `window.request_animation_frame()`, counted by the resource diagnostics
