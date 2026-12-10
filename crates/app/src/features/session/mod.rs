@@ -1002,6 +1002,12 @@ impl SessionView {
         self.conversation
     }
 
+    /// The agent is at work here (a turn or a `!command`): the theme's
+    /// scene holds still meanwhile.
+    pub fn scene_working(&self) -> bool {
+        self.stoppable()
+    }
+
     /// What the theme's scene reads of this conversation (`g.app`).
     pub fn scene_app(&self) -> crate::shared::backdrop::AppState {
         crate::shared::backdrop::AppState {
