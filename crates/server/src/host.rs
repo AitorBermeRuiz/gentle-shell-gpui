@@ -291,6 +291,9 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
     // session it starts is not started again. What it queues starts once,
     // through the owner's start path.
     server.reconcile_activations();
+    if let Err(error) = server.ensure_idle_worker(&mut server.state.lock().unwrap()) {
+        eprintln!("could not start the idle session sweep: {error}");
+    }
     server.apply_hosting(None);
     // Its own endpoint listens: the hub reaches this machine there.
     server.apply_web(None, None);
@@ -319,23 +322,14 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
             }
         })
         .inspect_err(|error| eprintln!("could not start daily bot activation checks: {error}"));
-    let (sweep_stop, sweep_wait) = mpsc::channel::<()>();
-    let sweep_server = server.clone();
-    let sweep_task = std::thread::Builder::new()
-        .name("idle-sweep".into())
-        .spawn(move || {
-            while sweep_wait.recv_timeout(IDLE_SWEEP_STEP) == Err(mpsc::RecvTimeoutError::Timeout) {
-                sweep_server.sweep_idle();
-            }
-        })
-        .inspect_err(|error| eprintln!("could not start the idle session sweep: {error}"));
     let token: Option<Arc<str>> = listener.token().map(Arc::from);
     loop {
         let socket = listener.accept();
         if server.stopping() {
-            drop(sweep_stop);
             drop(activation_stop);
-            if let Ok(task) = sweep_task {
+            let worker = server.state.lock().unwrap().idle_worker.take();
+            if let Some((stop, task)) = worker {
+                drop(stop);
                 let _ = task.join();
             }
             if let Ok(task) = activation_task {
@@ -538,6 +532,7 @@ struct State {
     clients: Vec<Client>,
     idle_timeout: u64,
     idle_floor: u64,
+    idle_worker: Option<(mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
     stopping: bool,
 }
 
@@ -586,7 +581,9 @@ struct Session {
     /// work was started or continued, or the agent was started (Unix ms).
     activity: Activity,
     since: u64,
-    /// Monotonic counterpart of `since`, once this agent has done work.
+    /// Idle age starts here until the agent first does work. Starting an
+    /// agent alone does not impose the explicit hibernate quiet window.
+    awake_since: Instant,
     last_activity: Option<Instant>,
     work: Work,
     /// Its conversation file, as `get_state` last said: what a restart
@@ -657,10 +654,8 @@ impl Session {
         seconds != 0
             && self.awake()
             && self.available()
-            && self.last_activity.map_or_else(
-                || Duration::from_millis(now_ms().saturating_sub(self.since)),
-                |at| at.elapsed(),
-            ) > Duration::from_secs(seconds)
+            && self.last_activity.unwrap_or(self.awake_since).elapsed()
+                > Duration::from_secs(seconds)
     }
 
     /// Why it may not hibernate now (S4), or nothing: never one with a run,
@@ -993,6 +988,14 @@ impl State {
             .any(|session| session.id == id && session.available())
     }
 
+    fn has_idle_worker(&self) -> bool {
+        !self.stopping
+            && self
+                .idle_worker
+                .as_ref()
+                .is_some_and(|(_, task)| !task.is_finished())
+    }
+
     fn sweep_timeout(&self) -> u64 {
         if self.idle_timeout == 0 {
             0
@@ -1239,6 +1242,7 @@ impl Server {
             closed: None,
             activity: Activity::Idle,
             since: now_ms(),
+            awake_since: Instant::now(),
             last_activity: None,
             work: Work::default(),
             session_file: resume,
@@ -1497,7 +1501,9 @@ impl Server {
             hello["botAssignmentRuns"] = json!(true);
             hello["botActivations"] = json!(true);
             hello["botDelete"] = json!(true);
-            hello["idleTimeout"] = json!(true);
+            if self.state.lock().unwrap().has_idle_worker() {
+                hello["idleTimeout"] = json!(true);
+            }
         }
         if connection.send(&hello).is_err() {
             return;
@@ -1989,6 +1995,11 @@ impl Server {
             DeviceMessage::IdleTimeout { id, seconds } => {
                 owner("configure the server's idle timeout")?;
                 let mut state = self.state.lock().unwrap();
+                if seconds.is_some_and(|seconds| seconds != 0) {
+                    self.ensure_idle_worker(&mut state).map_err(|error| {
+                        format!("could not start the idle session sweep: {error}")
+                    })?;
+                }
                 if let Some(seconds) = seconds.filter(|seconds| *seconds != state.idle_timeout) {
                     saved::write_private(
                         &self.paths.dir.join(IDLE_TIMEOUT_FILE),
@@ -2743,6 +2754,7 @@ impl Server {
         // Start a new awake interval, whatever woke it. Subsequent reads
         // of this agent don't change that interval.
         session.since = now_ms();
+        session.awake_since = Instant::now();
         session.last_activity = None;
         let generation = session.generation;
         // Every client that followed it while it slept follows the agent
@@ -2823,6 +2835,30 @@ impl Server {
                 "the session's agent could not be followed",
             ));
         }
+    }
+
+    /// Called under the state lock so startup and setting retries share one worker.
+    fn ensure_idle_worker(self: &Arc<Self>, state: &mut State) -> std::io::Result<()> {
+        if state.has_idle_worker() {
+            return Ok(());
+        }
+        if state.stopping {
+            return Err(std::io::Error::other("the server is stopping"));
+        }
+        let (stop, wait) = mpsc::channel();
+        let server = Arc::downgrade(self);
+        let task = std::thread::Builder::new()
+            .name("idle-sweep".into())
+            .spawn(move || {
+                while wait.recv_timeout(IDLE_SWEEP_STEP) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    let Some(server) = server.upgrade() else {
+                        break;
+                    };
+                    server.sweep_idle();
+                }
+            })?;
+        state.idle_worker = Some((stop, task));
+        Ok(())
     }
 
     /// Collect candidates without agent I/O, then check again under each
@@ -3290,6 +3326,7 @@ impl Server {
                 closed: None,
                 activity: Activity::Idle,
                 since: now_ms(),
+                awake_since: Instant::now(),
                 last_activity: None,
                 work,
                 session_file: start.resume,
@@ -3433,6 +3470,7 @@ impl Server {
                 session.ended = None;
                 session.session_file = resume;
                 session.since = now_ms();
+                session.awake_since = Instant::now();
                 session.last_activity = None;
                 Some(incoming)
             }
@@ -4084,6 +4122,33 @@ mod tests {
         let task = std::thread::spawn(move || server.admit(accepted, via, None));
         let hello = plain::greet(&client, HELLO_DEADLINE).unwrap().unwrap();
         (client, hello, task)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setting_the_saved_timeout_again_starts_a_missing_idle_worker() {
+        let server = test_server("sweep-retry", None);
+        server.state.lock().unwrap().idle_timeout = DEFAULT_IDLE_TIMEOUT;
+        let (client, before, task) = join(&server, Via::Local);
+        client
+            .send(&wire::idle_timeout("retry", Some(DEFAULT_IDLE_TIMEOUT)))
+            .unwrap();
+        assert_eq!(
+            plain::first_message(&client, HELLO_DEADLINE).unwrap(),
+            wire::idle_timeout_value("retry", DEFAULT_IDLE_TIMEOUT),
+        );
+        drop(client);
+        task.join().unwrap();
+        let (client, after, task) = join(&server, Via::Local);
+        drop(client);
+        task.join().unwrap();
+        assert_eq!(
+            (
+                wire::supports_idle_timeout(&before),
+                wire::supports_idle_timeout(&after)
+            ),
+            (false, true),
+        );
     }
 
     #[cfg(unix)]
