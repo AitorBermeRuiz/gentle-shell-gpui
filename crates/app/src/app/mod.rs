@@ -35,6 +35,13 @@ actions!(gentle, [ZoomIn, ZoomOut, ActualSize]);
 /// Key context of the workspace while pane mode is on.
 const PANE_MODE: &str = "GentleWorkspace && pane_mode";
 
+/// The fastest the window redraws while another app is in front: 15 fps,
+/// half of GPUI's default. An agent at work keeps the window drawing
+/// (streamed text, live indicators) while the person waits elsewhere, and
+/// every frame repaints the whole window, so behind other windows each
+/// costs the GPU as much as in front. Text and indicators stay current.
+const INACTIVE_FRAME: std::time::Duration = std::time::Duration::from_micros(66_667);
+
 /// The leader (one-shot) bindings as `(keystrokes, action)`, all built from
 /// `prefix` (the user's leader from `keymap.json`; `ctrl-space` by default).
 /// Bound without a context: the leader must start from whatever has focus.
@@ -181,6 +188,7 @@ pub fn run(
                 traffic_light_position: Some(point(px(14.), px(11.))),
             }),
             app_id: Some("dev.gentle-shell.gpui".into()),
+            inactive_frame_interval: Some(INACTIVE_FRAME),
             #[cfg(target_os = "linux")]
             icon: crate::platform::icons::window_icon(),
             ..TitleBar::window_options()
