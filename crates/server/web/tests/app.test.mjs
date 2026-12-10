@@ -924,7 +924,8 @@ test('the bot’s settings delete the bot only after a confirmation, leave for t
   await settings(view);
   const text = view.root.textContent;
   assert.ok(text.indexOf('Scheduled work') < text.indexOf('Delete bot…'), 'below the scheduled work');
-  assert.equal(buttonNamed(view.root, 'Delete bot…').className, 'btn sec small warn');
+  assert.equal(buttonNamed(view.root, 'Save scheduled work').className, 'btn primary');
+  assert.equal(buttonNamed(view.root, 'Delete bot…').className, 'btn sec warn');
   await buttonNamed(view.root, 'Delete bot…').click();
   assert.match(view.root.textContent, /Its conversations are kept/);
   assert.equal(posts.length, 0, 'asking sends nothing');

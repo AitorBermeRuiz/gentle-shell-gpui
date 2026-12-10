@@ -2635,7 +2635,7 @@ function botDailyPanel(root, target, t, field) {
   const now = h('p', { class: 'hint' });
   const schedule = h('div', { class: 'bot-history' }, field(t('daily_time'), time),
     h('div', { class: 'bot-days', role: 'group', 'aria-label': t('daily_days') }, dayButtons), now);
-  const save = h('button', { type: 'button', class: 'btn primary small', onclick: () => send(false) }, t('daily_save'));
+  const save = h('button', { type: 'button', class: 'btn primary', onclick: () => send(false) }, t('daily_save'));
   const off = h('button', { type: 'button', class: 'btn sec small', onclick: () => send(true) }, t('daily_turn_off'));
   const note = h('div', { class: 'hint bot-work', role: 'status' });
   const when = h('p', { class: 'hint' }, t('daily_hint'));
@@ -2727,7 +2727,7 @@ export function botDeleteControl(t, target, deleted) {
   const root = h('div', { class: 'bot-history' });
   let at = '';
   const show = (...nodes) => root.replaceChildren(...nodes);
-  const idle = (...before) => show(...before, h('button', { type: 'button', class: 'btn sec small warn', onclick: () => ask() }, t('delete')));
+  const idle = (...before) => show(...before, h('button', { type: 'button', class: 'btn sec warn', onclick: () => ask() }, t('delete')));
   const ask = () => show(h('p', { class: 'hint' }, t('delete_warning')),
     h('button', { type: 'button', class: 'btn danger small', onclick: remove }, t('delete_confirm')),
     h('button', { type: 'button', class: 'btn sec small', onclick: () => idle() }, t('delete_cancel')));
