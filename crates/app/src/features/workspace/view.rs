@@ -2934,6 +2934,25 @@ exec /bin/cat >/dev/null
         );
     }
 
+    /// Focus composer (⌘L) asks for the prompt, so it goes there even while
+    /// a question waits; the question keeps waiting.
+    #[gpui::test]
+    fn focus_composer_reaches_the_prompt_past_a_waiting_question(cx: &mut TestAppContext) {
+        let (workspace, mut cx, session, pane) =
+            question_in_the_background(cx, pick(&["First", "Second"]), "");
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.reveal_pane(pane, window, cx);
+                ws.on_focus_composer(&super::super::FocusComposer, window, cx);
+                assert!(ws.panes[&pane].item.focus.is_focused(window));
+            })
+        });
+        assert!(
+            session.read_with(&cx, |s, _| s.needs_you()),
+            "the question still waits"
+        );
+    }
+
     /// An agent with nothing waiting still hands the keyboard to its prompt.
     #[gpui::test]
     fn revealing_an_agent_without_a_question_focuses_its_prompt(cx: &mut TestAppContext) {
