@@ -308,7 +308,7 @@ const ofClass = (root, cls) => all(root).filter((n) => String(n.className || n.g
 const buttonNamed = (root, name) => byTag(root, 'BUTTON').find((b) => b.textContent === name || b.getAttribute('aria-label') === name);
 const cardsOf = (root) => ofClass(root, 'card');
 const titleOf = (card) => ofClass(card, 'ct')[0].textContent;
-const heads = (root) => byTag(root, 'H2').filter((h2) => h2.className === 'shead')
+const heads = (root) => byTag(root, 'H2').filter((h2) => hasClass(h2, 'shead') || ofClass(h2, 'shead').length)
   .map((h2) => [ofClass(h2, 'eyebrow')[0].textContent, ofClass(h2, 'count')[0].textContent]);
 const work = (n, text = `Work ${n}`) => ({ id: `00000000000000a${n}`, botId: thisBot, submissionId: `w${n}`, text, state: 'queued' });
 const runRoute = 'api/bot-assignment-run';
@@ -360,17 +360,40 @@ test('the bot screen groups its assignments as Inbox cards by state, newest firs
   await settle();
   assert.equal(byTag(root, 'H1')[0].textContent, 'Notes');
   assert.deepEqual(ofClass(byTag(root, 'HEADER')[0], 'chip').map((chip) => chip.textContent), ['Two']);
-  assert.deepEqual(heads(root), [['Needs you', '1'], ['Working', '1'], ['Not started', '3'], ['At rest', '4']]);
+  assert.deepEqual(heads(root), [['Needs you', '1'], ['Working', '1'], ['Queued', '3'], ['Done', '4']]);
   const cards = cardsOf(root);
   assert.deepEqual(cards.map(titleOf), ['Work 5', 'Work 4', 'Work 8', 'Work 3', 'Work 2', 'Work 7', 'Work 6', 'Work 1', 'Work 0']);
   assert.deepEqual(cards.map((card) => card.tagName === 'A' ? card.getAttribute('href') : null), [
     `#/s/ssh%3A%2F%2Ftwo/${session(5)}`, `#/s/ssh%3A%2F%2Ftwo/${session(4)}`, null, null, null, null, null, `#/s/ssh%3A%2F%2Ftwo/${session(1)}`, null,
   ]);
   assert.deepEqual(routeParts(cards[0].getAttribute('href')), ['s', two, session(5)]);
-  assert.deepEqual(cards.map((card) => ofClass(card, 'ca')[0].textContent), [
-    'Needs you', 'Working', 'Not delivered · the session ended', 'Queued', 'Not delivered · the bot workspace is unavailable',
+  assert.deepEqual(cards.map((card) => ofClass(card, 'ca')[0]?.textContent ?? ''), [
+    'Needs you', 'Working', 'Not delivered · the session ended', '', 'Not delivered · the bot workspace is unavailable',
     'Session unavailable · Saved conversation could not be resumed', 'Unconfirmed', 'Idle', 'Recorded',
   ]);
+  // Queued work is one info tag, clock and word, instead of a line saying it.
+  const queuedTag = ofClass(cards[3], 'st')[0];
+  assert.equal(queuedTag.className, 'st info');
+  assert.equal(queuedTag.textContent, 'Queued');
+  assert.equal(ofClass(queuedTag, 'i').length, 1, 'with its clock');
+  // Every section carries its mark, as the Inbox's do.
+  const markOf = (h2) => ofClass(ofClass(h2, 'shead')[0], 'i')[0].childNodes[0].getAttribute('href');
+  assert.deepEqual(byTag(root, 'H2').filter((h2) => ofClass(h2, 'shead').length).map(markOf),
+    ['#i-error', '#i-mark', '#i-clock', '#i-check']);
+  // A needs-you card keeps its state at the left and marks where the press goes.
+  const reply = ofClass(cards[0], 'reply')[0];
+  assert.ok(reply, 'the card that needs you shows Reply');
+  assert.equal(reply.tagName, 'SPAN', 'a mark inside the link, not a second control');
+  assert.equal(reply.textContent, 'Reply');
+  assert.equal(ofClass(cards[0], 'st')[0].className.includes('need'), true);
+  // Done work is one folded row, as the Inbox folds Open, and its cards show when asked.
+  const doneCards = () => ofClass(root, 'cards').at(-1);
+  const doneRow = () => ofClass(root, 'shead').find((el) => hasClass(el, 'rest'));
+  assert.equal(doneRow().getAttribute('aria-expanded'), 'false');
+  assert.equal(doneCards().hidden, true);
+  await doneRow().click();
+  assert.equal(doneCards().hidden, false);
+  assert.equal(doneRow().getAttribute('aria-expanded'), 'true');
   assert.ok(cards[0].className.includes('need'), 'a card that needs the owner is amber');
   assert.equal(all(cards[0]).filter((n) => n.className === 'dot need').length, 1, 'with the amber dot');
   assert.equal(ofClass(cards[1], 'spin').length, 1, 'working spins');
@@ -385,13 +408,14 @@ test('the bot screen groups its assignments as Inbox cards by state, newest firs
   assert.equal(toggle.getAttribute('aria-expanded'), 'true');
   assert.equal(ofClass(cards[3], 'clamp').length, 0);
   assert.match(rule('.card .ct.clamp'), /-webkit-line-clamp: 2/);
-  // No selectors, status checks, replies or refresh.
+  // No selectors, status checks or extra controls: the card is the reply.
   assert.equal(byTag(root, 'SELECT').length, 0);
-  assert.doesNotMatch(all(root).filter((n) => n.tagName === 'BUTTON' || n.tagName === 'A')
-    .map((n) => `${n.textContent}|${n.getAttribute('aria-label') ?? ''}`).join('\n'), /Run status|Reply|Refresh|Open session|Queue assignment/);
+  assert.equal(byTag(root, 'BUTTON').filter((b) => /Run status|Reply|Refresh|Open session|Queue assignment/
+    .test(`${b.textContent}|${b.getAttribute('aria-label') ?? ''}`)).length, 0);
   assert.deepEqual(calls.map(([path, method]) => [path, method]), [
-    ['api/bots?machine=ssh%3A%2F%2Ftwo', 'GET'], [`api/bot-assignments?machine=ssh%3A%2F%2Ftwo&botId=${thisBot}`, 'GET'],
-  ], 'showing the bot only reads');
+    ['api/bots?machine=ssh%3A%2F%2Ftwo', 'GET'], [`api/bot-daily?machine=${encodeURIComponent(two)}&botId=${thisBot}`, 'GET'],
+    [`api/bot-assignments?machine=ssh%3A%2F%2Ftwo&botId=${thisBot}`, 'GET'],
+  ], 'showing the bot only reads, and reads its schedule once for the row');
 });
 
 test('Start on a not-delivered card posts once, then the list reloads', async (t) => {
@@ -728,8 +752,12 @@ test('the bot’s settings show, set and turn off its scheduled work, ignoring a
   const gear = () => buttonNamed(view.root, 'Bot settings');
   const dailyInput = () => byTag(view.root, 'TEXTAREA')[0];
   assert.equal(gear().className, 'iconbtn');
-  assert.doesNotMatch(view.root.textContent, /Review the notes\./, 'reading waits for the settings');
-  assert.equal(view.calls.filter(([path]) => path.startsWith(dailyPath)).length, 0);
+  assert.doesNotMatch(view.root.textContent, /Review the notes\./, 'the row says when, not what');
+  assert.equal(view.calls.filter(([path]) => path.startsWith(dailyPath)).length, 1, 'read once, for its summary row');
+  await settle();
+  const row = ofClass(view.root, 'daily')[0];
+  assert.equal(row.textContent.startsWith('Scheduled work'), true, 'the row names the scheduled work');
+  assert.match(row.textContent, /every day/, 'and says when it runs');
   await gear().click();
   await settle();
   assert.equal(byTag(view.root, 'H1')[0].textContent, 'Settings');
@@ -1192,6 +1220,35 @@ test('a question waiting says so under the header, and the strip stays away once
   assert.equal(strip.hidden, true, 'over: the card above the composer explains');
 });
 
+test('a run of tool calls is one card: the count heads it and folds the rows, which keep their 44 px', async (t) => {
+  const { root, stream } = conversationOf(t, { id: 's8', state: 'working', title: 'Busy', cwd: '/work/x' });
+  stream.fire('snapshot', {
+    messages: [{ role: 'assistant', content: [
+      { type: 'toolCall', id: 't1', name: 'read', arguments: { path: 'a.css' } },
+      { type: 'toolCall', id: 't2', name: 'bash', arguments: { command: 'cargo test' } },
+    ] }, { role: 'toolResult', toolCallId: 't1', content: 'x' }],
+    state: { isStreaming: true }, questions: [],
+  });
+  await settle();
+  const header = () => ofClass(root, 'steps')[0];
+  const rows = () => ofClass(root, 'tool');
+  assert.equal(header().tagName, 'BUTTON', 'the count is the card header, and it folds');
+  assert.equal(textOf(header()), '2 steps · 1 done · 1 running');
+  assert.equal(header().getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(rows().map((row) => hasClass(row, 'collapsed')), [false, false]);
+  await header().click();
+  assert.equal(header().getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(rows().map((row) => hasClass(row, 'collapsed')), [true, true], 'one card, folded');
+  assert.equal(textOf(header()), '2 steps · 1 done · 1 running', 'the count stays while folded');
+  await header().click();
+  assert.deepEqual(rows().map((row) => hasClass(row, 'collapsed')), [false, false]);
+  // The card's own chevron turns with the fold, and the rows stay thumb-sized.
+  assert.equal(ofClass(header(), 'tw').length, 1);
+  assert.equal(rule('.tool-line').includes('min-height: 44px'), true);
+  assert.match(rule('.steps'), /border-radius: var\(--row-radius\) var\(--row-radius\) 0 0/);
+  assert.match(rule('.steps + .tool[data-pos=first]'), /border-radius: 0/);
+});
+
 test('one action in the composer: Stop while the agent works and nothing is typed, Send otherwise', async (t) => {
   const { root, stream } = conversationOf(t, { id: 's1', state: 'working', title: 'Busy', cwd: '/work/x' });
   stream.fire('snapshot', { messages: [], state: { isStreaming: true }, questions: [] });
@@ -1346,7 +1403,7 @@ function spinnerInk(inner, stroke) {
 test('spinners turn on their own centre: the arc is drawn centred in its viewBox', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   const symbols = [...html.matchAll(/<symbol id="i-(spin|ring)" viewBox="([^"]+)">([\s\S]*?)<\/symbol>/g)];
-  assert.deepEqual(symbols.map(([, name]) => name), ['spin', 'ring'], 'the spinners live in the sprite');
+  assert.deepEqual(symbols.map(([, name]) => name), ['spin'], 'the spinner lives in the sprite');
   for (const [, name, viewBox, inner] of symbols) {
     const [x, y, w, h] = viewBox.split(/[ ,]+/).map(Number);
     const stroke = Number(/stroke-width="([\d.]+)"/.exec(inner)?.[1] ?? 1.7);

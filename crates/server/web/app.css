@@ -255,7 +255,18 @@ button.shead:hover .eyebrow { color: var(--fg) }
 /* Its hit area reaches into the card's padding without moving the text. */
 .card button.ct { padding: var(--inset) 0; margin: calc(var(--inset) * -1) 0 }
 .card:not(a):hover { background: var(--surface) }
-.card .start { grid-column: 1 / 3; justify-self: start; margin-top: 2px }
+/* A bot's card: its state stays at the left of the meta row, its action at the right. */
+.bot-list .card .st { margin-left: 0 }
+.bot-list .card .chips .btn { margin-left: auto }
+/* The bot's scheduled work: a summary row that opens its settings, never a
+   switch (a rule needs a time and a text, which only that form has). */
+.daily { display: flex; align-items: center; gap: var(--gap); width: 100%; min-height: 44px; padding: var(--inset); border-radius: var(--row-radius); background: var(--surface); border: 1px solid var(--edge); text-align: left }
+.daily:hover { background: var(--hover) }
+.daily .rb { flex: 1; min-width: 0; display: grid }
+.daily .ct { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650 }
+.daily .ca { margin: 0; color: var(--muted); font-size: var(--tab-size); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.daily .ca:empty { display: none }
+.daily .tw { flex: none; color: var(--muted) }
 .composer.bot .box { flex-direction: row; align-items: flex-end; padding: 4px 4px 4px var(--inset) }
 .composer.bot textarea { padding-top: 10px; padding-bottom: 10px }
 .bot-scroll { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--section); padding: 0 var(--inset) var(--section) }
@@ -317,9 +328,14 @@ button.srow:hover:not(:disabled) { background: var(--hover) }
 .trail .time { color: inherit }
 @keyframes appear { from { opacity: 0; transform: translateY(4px) } }
 /* Tool calls: one card, its count as the header, then a row per call. */
-.steps { display: flex; align-items: center; gap: var(--gap); min-height: 44px; min-width: 0; margin-bottom: calc(var(--gap) * -1); padding: 0 var(--inset); border: 1px solid var(--edge); border-radius: var(--row-radius) var(--row-radius) 0 0; background: var(--surface); color: var(--fg); font-size: var(--tab-size); font-weight: 650; white-space: nowrap; overflow: hidden }
-.steps .m { color: var(--muted); font-weight: 400; overflow: hidden; text-overflow: ellipsis }
-.steps + .tool[data-pos=first], .steps + .tool[data-pos=only] { border-radius: 0 0 var(--row-radius) var(--row-radius); border-top: 0 }
+.steps { display: flex; align-items: center; gap: var(--gap); width: 100%; min-height: 44px; min-width: 0; margin-bottom: calc(var(--gap) * -1); padding: 0 var(--inset); border: 1px solid var(--edge); border-radius: var(--row-radius) var(--row-radius) 0 0; background: var(--surface); color: var(--fg); font-size: var(--tab-size); font-weight: 650; white-space: nowrap; overflow: hidden; text-align: left }
+.steps .lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.steps .m { color: var(--muted); font-weight: 400 }
+.steps .tw { flex: none; margin-left: auto; color: var(--muted); transition: transform .15s ease-out }
+.steps[aria-expanded=true] .tw { transform: rotate(90deg) }
+.steps + .tool[data-pos=first] { border-radius: 0; border-top: 0 }
+.steps + .tool[data-pos=only] { border-radius: 0 0 var(--row-radius) var(--row-radius); border-top: 0 }
+.tool.collapsed { display: none }
 .tool { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; background: var(--surface); border: 1px solid var(--edge); border-radius: var(--row-radius) }
 .tool[data-pos=first] { border-radius: var(--row-radius) var(--row-radius) 0 0 }
 .tool[data-pos=mid] { border-radius: 0; border-top: 0; margin-top: calc(var(--gap) * -1) }
@@ -407,7 +423,6 @@ button.srow:hover:not(:disabled) { background: var(--hover) }
 .act { width: 44px; height: 44px; border-radius: var(--row-radius); display: grid; place-items: center; flex: none; position: relative; background: var(--petal); color: var(--bg) }
 .act:disabled, .act.idle { background: var(--hover); color: var(--muted) }
 .act svg.i { width: 1.15rem; height: 1.15rem }
-.act .ring { position: absolute; inset: -3px; width: calc(100% + 6px); height: calc(100% + 6px); color: var(--petal); animation: spin 2.4s linear infinite }
 .composer .err { padding: var(--gutter) var(--gutter) 0 }
 .stopwrap .err { margin: 0 var(--section) var(--gutter) }
 
@@ -436,7 +451,14 @@ ol.md-list { list-style: decimal }
 .cb.on { background: var(--petal); border-color: var(--petal) }
 .md-list li.task.done > span:last-child { color: var(--muted) }
 .md .code { background: var(--well); border: 1px solid var(--edge); border-radius: var(--row-radius); overflow: hidden; min-width: 0 }
-.md .code .lang { display: block; padding: 4px var(--inset); background: var(--surface); color: var(--muted); font: var(--tab-size) var(--mono) }
+.md .code .ch { display: flex; align-items: center; gap: var(--gap); min-height: 44px; padding: 0 4px 0 var(--inset); background: var(--surface); color: var(--muted); font: var(--tab-size) var(--mono) }
+.md .code .ch .lang { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.md .code .copy { width: 44px; height: 44px; flex: none; margin-left: auto; display: grid; place-items: center; border-radius: var(--row-radius); color: var(--muted) }
+.md .code .copy:hover { background: var(--hover); color: var(--fg) }
+.md .code .copy .ok { display: none }
+.md .code .copy.done { color: var(--success) }
+.md .code .copy.done .cp { display: none }
+.md .code .copy.done .ok { display: block }
 .md .code pre { margin: 0; padding: var(--inset); background: none; border-radius: 0; white-space: pre; overflow-x: auto; overscroll-behavior-x: contain; overflow-wrap: normal; font: var(--tab-size)/1.55 var(--mono) }
 .md .code code, .md pre code { background: none; padding: 0; font-size: inherit }
 .tbl { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; border-radius: var(--row-radius); border: 1px solid var(--edge) }

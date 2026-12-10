@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { markdown, tableCells, safeUrl } from '../rich.js';
+import { markdown, tableCells, safeUrl, setCopyLabels } from '../rich.js';
 import { layered, mermaidDiagram, timelineRows, lineDiff, htmlDocument, snapshotOf, eventMessage, surface } from '../surfaces.js';
 import { transcriptModel, renderItem, todoTasks, todoProgress, usageRows, profileList, unifiedRows, customLook } from '../app.js';
 
@@ -30,6 +30,7 @@ class FakeElement extends FakeNode {
 }
 const all = (el) => [el, ...(el.childNodes || []).flatMap(all)];
 const byTag = (el, tag) => all(el).filter((n) => n.tagName === tag);
+const ofClass = (el, cls) => all(el).filter((n) => String(n.className || n.getAttribute?.('class') || '').split(' ').includes(cls));
 const withDom = (t) => {
   globalThis.Node = FakeNode;
   globalThis.document = { createElement: (x) => new FakeElement(x), createElementNS: (_, x) => new FakeElement(x) };
@@ -82,6 +83,40 @@ test('headings, quotes, rules and code blocks; links open only http(s) and mailt
   assert.equal(byTag(root, 'EM')[0].textContent, 'it');
   assert.equal(safeUrl('javascript:alert(1)'), null);
   assert.deepEqual(tableCells('| a | b \\| c |'), ['a', 'b | c']);
+});
+
+test('a code block copies itself only where the page can write to the clipboard', async (t) => {
+  withDom(t);
+  const code = 'const a = 1;';
+  const block = () => md('```js\n' + code + '\n```');
+  // Without the page's words, or without a clipboard, there is no button.
+  assert.equal(ofClass(block(), 'copy').length, 0);
+  setCopyLabels({ copy: 'Copy code', copied: 'Copied' });
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    assert.equal(ofClass(block(), 'copy').length, 0, 'this page cannot write to the clipboard');
+    const written = [];
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { clipboard: { writeText: async (text) => written.push(text) } },
+    });
+    const root = block();
+    // The language keeps its own header row, with the copy action at its end.
+    const head = ofClass(root, 'ch')[0];
+    assert.equal(ofClass(head, 'lang')[0].textContent, 'js');
+    const button = ofClass(head, 'copy')[0];
+    assert.equal(button.getAttribute('aria-label'), 'Copy code');
+    assert.deepEqual(byTag(button, 'USE').map((use) => use.getAttribute('href')), ['#i-copy', '#i-check']);
+    button.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(written, [code], 'it writes the block, not the label');
+    assert.equal(button.className, 'copy done');
+    assert.equal(button.getAttribute('aria-label'), 'Copied');
+  } finally {
+    setCopyLabels({ copy: '', copied: '' });
+    if (before) Object.defineProperty(globalThis, 'navigator', before);
+    else delete globalThis.navigator;
+  }
 });
 
 test('a mermaid flowchart becomes a diagram spec', () => {

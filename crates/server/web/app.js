@@ -4,8 +4,8 @@
 // POSTs out (api/command, api/answer, api/open), plus api/browse.
 // Agent text is untrusted: it only ever reaches the page as text nodes.
 
-import { h, s, append, icon } from './dom.js';
-import { markdown } from './rich.js';
+import { h, append, icon } from './dom.js';
+import { markdown, setCopyLabels } from './rich.js';
 import { surface, snapshotOf, eventMessage, kindName, diffBlock } from './surfaces.js';
 
 // Absent when the unit tests import the pure helpers below; they give their
@@ -22,6 +22,7 @@ export function useShell(root, bar) {
 let words = null;
 export function useTexts(catalog) {
   words = catalog;
+  setCopyLabels({ copy: ui('copy_code'), copied: ui('copied') });
 }
 function ui(name, vars = {}) {
   const text = (words || botTexts)?.[`phone.ui.${name}`] ?? name;
@@ -1373,6 +1374,7 @@ export function conversation(machineId, sessionId) {
     stick: true, // the transcript follows its end until the reader scrolls up
   });
   const expanded = new Set(); // the tool calls the reader opened, by id
+  const collapsedTools = new Set(); // the runs of calls the reader folded, by their first
   // The composer bar: what the agent runs with, and what the session's
   // Gentle Shell extension reports (null: not asked yet; `desktop` false:
   // the session has no extension that answers).
@@ -1492,8 +1494,18 @@ export function conversation(machineId, sessionId) {
       if (run.length > 1) {
         const running = run.filter((el) => has(el, 'running')).length;
         const done = run.filter((el) => has(el, 'done')).length;
-        run[0].before(h('p', { class: 'steps' }, ui('steps', { n: run.length }),
-          h('span', { class: 'm' }, `· ${ui('steps_done', { n: done })}${running ? ` · ${ui('steps_running', { n: running })}` : ''}`)));
+        const id = run[0].querySelector('.tool-detail')?.id || '';
+        const shut = collapsedTools.has(id);
+        for (const el of run) el.classList.toggle('collapsed', shut);
+        run[0].before(h('button', {
+          class: 'steps', type: 'button', 'aria-expanded': String(!shut),
+          onclick: () => {
+            if (!collapsedTools.delete(id)) collapsedTools.add(id);
+            groupTools();
+          },
+        }, h('span', { class: 'lbl' }, ui('steps', { n: run.length }), ' ',
+        h('span', { class: 'm' }, `· ${ui('steps_done', { n: done })}${running ? ` · ${ui('steps_running', { n: running })}` : ''}`)),
+        icon('chev', 'tw m')));
       }
       i = end;
     }
@@ -1633,10 +1645,7 @@ export function conversation(machineId, sessionId) {
     const mode = working && empty && !waits ? 'stop' : 'send';
     if (act.dataset.mode !== mode) {
       act.dataset.mode = mode;
-      act.replaceChildren(...(mode === 'stop'
-        ? [s('svg', { class: 'ring', 'aria-hidden': 'true' }, s('use', { href: '#i-ring' })),
-          icon('stop', 'fill')]
-        : [icon('up')]));
+      act.replaceChildren(...(mode === 'stop' ? [icon('stop', 'fill')] : [icon('up')]));
     }
     act.disabled = mode === 'send' && (blocked || c.sending);
     act.classList.toggle('idle', mode === 'send' && empty);
@@ -2489,6 +2498,9 @@ const botTexts = (() => {
   return { ...catalogs.en, ...catalogs[language] };
 })();
 
+// The code block's copy action, in the page's own words.
+setCopyLabels({ copy: ui('copy_code'), copied: ui('copied') });
+
 // Deliberately page-memory only: private text never goes in browser storage.
 const pendingBots = new Map(); // key(machine, bot) -> the submission not yet confirmed
 const startingBots = new Map(); // [machine, bot, assignment] -> its start in flight
@@ -2573,13 +2585,19 @@ function daysText(days, t) {
 // `daily`, an edit keeps the key read so the server keeps its schedule. A
 // server that reports its `clock` takes a time and weekdays on that clock;
 // a rule without them runs at 00:00 UTC and keeps doing so until either changes.
+// A bot's daily rule as the server reports it: nothing, or a work key and text
+// with an optional machine time and ascending weekdays.
+const validDays = (days) => Array.isArray(days) && days.length > 0 &&
+  days.every((day, i) => Number.isInteger(day) && day >= 0 && day < 7 && (i === 0 || days[i - 1] < day));
+function validDaily(daily) {
+  return daily === null || (typeof daily?.workKey === 'string' && typeof daily.text === 'string' &&
+    Object.keys(daily).every((name) => ['workKey', 'text', 'time', 'days'].includes(name)) &&
+    (daily.time === undefined || isTime(daily.time)) && (daily.days === undefined || (daily.time !== undefined && validDays(daily.days))));
+}
+
 function botDailyPanel(root, target, t, field) {
   const path = 'api/bot-daily';
-  const isDays = (days) => Array.isArray(days) && days.length > 0 &&
-    days.every((day, i) => Number.isInteger(day) && day >= 0 && day < 7 && (i === 0 || days[i - 1] < day));
-  const valid = (daily) => daily === null || (typeof daily?.workKey === 'string' && typeof daily.text === 'string' &&
-    Object.keys(daily).every((name) => ['workKey', 'text', 'time', 'days'].includes(name)) &&
-    (daily.time === undefined || isTime(daily.time)) && (daily.days === undefined || (daily.time !== undefined && isDays(daily.days))));
+  const valid = validDaily;
   const validClock = (clock) => clock === undefined ||
     (isTime(clock?.time) && Number.isInteger(clock.utcOffsetMinutes) && Object.keys(clock).length === 2);
   let active = true;
@@ -2817,6 +2835,7 @@ export function botsOverview(root, texts) {
 
 // The bot screen's groups, in the Inbox's order: what needs the owner first.
 const BOT_GROUPS = ['need', 'working', 'waiting', 'rest'];
+const BOT_MARKS = { need: 'error', working: 'mark', waiting: 'clock', rest: 'check' };
 
 // One bot of one machine (`target` {machine, bot}, from `#/bots/<machine>/<bot>`):
 // its assignments as Inbox cards grouped by state, newest first, and a
@@ -2837,6 +2856,8 @@ export function botsScreen(root, texts, target) {
   let items = null; // the assignments as last read, oldest first
   let runs = {};
   let listError = '';
+  let daily = { state: 'idle', rule: null }; // what it does every day, for the row on top
+  let doneShown = false; // the Done group, folded until asked
   let reading = false;
   let again = false;
   let left = false;
@@ -2856,7 +2877,7 @@ export function botsScreen(root, texts, target) {
     h('a', { class: 'back', href: '#/all-bots', 'aria-label': t('back') }, icon('back')),
     h('div', { class: 'tw' }, title, chips), gear);
   const notice = h('div', {});
-  const list = h('div', { class: 'scroll col' });
+  const list = h('div', { class: 'scroll col bot-list' });
   const input = h('textarea', { id: 'bot-composer', rows: '1', autocomplete: 'off', maxlength: 8192, oninput: () => {
     input.style.height = 'auto';
     input.style.height = `${input.scrollHeight}px`;
@@ -2967,6 +2988,7 @@ export function botsScreen(root, texts, target) {
     const run = runs[item.id];
     const live = validRun(run) ? machine?.sessions?.find((s) => s.id === run.sessionId) : null;
     const { mark, line } = assignmentState(texts, run, live);
+    const queued = run?.state === 'queued';
     const href = validRun(run) && run.sessionAvailable ? sessionHref(machineId, run.sessionId) : null;
     const open = expanded.has(item.id);
     const text = href ? h('span', { class: 'ct clamp' }, item.text)
@@ -2979,18 +3001,58 @@ export function botsScreen(root, texts, target) {
     const starting = startingBots.get(JSON.stringify([machineId, botId, item.id]));
     if (starting) follow(item.id, starting);
     const note = notes.get(item.id);
+    // The state as one word: queued work says so with a clock, in the info tone,
+    // instead of repeating it in the line below.
+    const tag = queued ? h('span', { class: 'st info' }, icon('clock', 'm'), texts['bots.status.queued'])
+      : mark === 'open' ? null : stateTag(mark === 'off' ? 'offline' : mark);
+    const time = validTime(live?.since)
+      ? h('time', { class: 'tm time', datetime: new Date(live.since).toISOString() }, ago(live.since))
+      : null;
     let action = null;
     if (startable(run) && !href) {
       action = h('button', { class: 'btn sec small start', type: 'button', 'data-key': `start-${item.id}`, onclick: () => start(item.id) },
         starting ? t('starting') : t('start'));
       action.disabled = !!starting || !reachable();
+    } else if (href && mark === 'need') {
+      // The card is the link, so Reply is a mark of where the press goes, not a
+      // second control: a button inside a link would be unreachable by keyboard.
+      action = h('span', { class: 'btn sec small reply', 'aria-hidden': 'true' }, t('reply'));
     }
+    // Beside a time the tag waits in the meta row; on its own it sits top-right.
+    const meta = [time ? tag : null, action].filter(Boolean);
     return h(href ? 'a' : 'div', { class: `card ${mark}`, href, 'data-key': href ? item.id : null },
       text,
-      validTime(live?.since) ? h('time', { class: 'tm time', datetime: new Date(live.since).toISOString() }, ago(live.since)) : null,
-      h('span', { class: 'ca' }, note ? `${line} · ${note}` : line),
-      mark === 'open' ? null : h('span', { class: 'chips' }, stateTag(mark === 'off' ? 'offline' : mark)),
-      action);
+      time || tag,
+      queued && !note ? null : h('span', { class: 'ca' }, note ? `${line} · ${note}` : line),
+      meta.length ? h('span', { class: 'chips' }, meta) : null);
+  }
+
+  // The bot's scheduled work, read once for its summary row: the row opens the
+  // settings that can change it.
+  async function readDaily() {
+    if (daily.state !== 'idle') return;
+    daily = { state: 'loading', rule: null };
+    try {
+      const data = await request(`api/bot-daily?${new URLSearchParams({ machine: machineId, botId })}`);
+      if (left) return;
+      if (data?.machine !== machineId || data.botId !== botId || !validDaily(data.daily)) throw new Error();
+      daily = { state: 'ready', rule: data.daily };
+    } catch {
+      if (left) return;
+      daily = { state: 'failed', rule: null };
+    }
+    draw();
+  }
+
+  function dailyRow() {
+    if (!ready() || daily.state !== 'ready') return null;
+    const rule = daily.rule;
+    const when = !rule ? t('daily_none')
+      : rule.time ? t('daily_at').replace('{days}', daysText(rule.days, t)).replace('{time}', rule.time)
+        : t('daily_every_day');
+    return h('button', { class: 'daily', type: 'button', 'data-key': 'daily', onclick: openSettings },
+      h('span', { class: 'rb' }, h('span', { class: 'ct' }, t('daily')), h('span', { class: 'ca' }, when)),
+      icon('chev', 'tw'));
   }
 
   function draw() {
@@ -3002,21 +3064,35 @@ export function botsScreen(root, texts, target) {
         : botState === 'gone' ? t('gone')
           : botState === 'failed' ? texts['bots.list_failed'] : '';
     refill(notice, problem ? h('p', { class: 'notice', role: 'status' }, icon('off'), h('span', {}, problem)) : null);
+    const top = dailyRow();
     if (!items) {
       const loading = !listed || (reachable() && (botState === 'loading' || (botState === 'ready' && !listError)));
-      refill(list, loading ? h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('history_loading'))
-        : listError ? h('p', { class: 'hint', role: 'status' }, listError) : null);
+      refill(list, [top, loading ? h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('history_loading'))
+        : listError ? h('p', { class: 'hint', role: 'status' }, listError) : null]);
     } else if (!items.length) {
-      refill(list, h('div', { class: 'empty' }, h('p', {}, t('empty'))));
+      refill(list, [top, h('div', { class: 'empty' }, h('p', {}, t('empty')))]);
     } else {
       const shown = items.map((item) => ({ item, group: assignmentState(texts, runs[item.id], machine?.sessions?.find((s) => s.id === runs[item.id]?.sessionId)).group }));
-      refill(list, [listError ? h('p', { class: 'hint', role: 'status' }, listError) : null, BOT_GROUPS.flatMap((group) => {
-        const cards = shown.filter((x) => x.group === group).reverse();
-        if (!cards.length) return [];
-        return [h('h2', { class: 'shead' }, h('span', { class: `eyebrow ${group}` }, t(`group_${group}`)), h('span', { class: 'count' }, String(cards.length))),
-          h('ul', { class: 'cards' }, cards.map(({ item }) => h('li', {}, card(item))))];
+      refill(list, [top, listError ? h('p', { class: 'hint', role: 'status' }, listError) : null, ...BOT_GROUPS.flatMap((group) => {
+        const rows = shown.filter((x) => x.group === group).reverse();
+        if (!rows.length) return [];
+        const id = `bot-group-${group}`;
+        const cards = h('ul', { class: 'cards', id }, rows.map(({ item }) => h('li', {}, card(item))));
+        const label = h('span', { class: `eyebrow ${group}` }, t(`group_${group}`));
+        const count = h('span', { class: 'count' }, String(rows.length));
+        if (group !== 'rest') return [h('h2', { class: `shead ${group}` }, icon(BOT_MARKS[group], 'm'), label, count), cards];
+        // Done work is folded into a row of its own, as the Inbox folds Open.
+        cards.hidden = !doneShown;
+        return [h('h2', {}, h('button', {
+          class: 'shead rest', type: 'button', 'aria-expanded': String(doneShown), 'aria-controls': id, 'data-key': id,
+          onclick: () => {
+            doneShown = !doneShown;
+            draw();
+          },
+        }, icon(BOT_MARKS[group], 'm'), label, count, icon('chev', 'tw'))), cards];
       })]);
     }
+    if (ready() && daily.state === 'idle') readDaily();
     drawComposer();
   }
 
@@ -3112,6 +3188,7 @@ export function botsScreen(root, texts, target) {
   function closeSettings() {
     settings?.close();
     settings = null;
+    daily = { state: 'idle', rule: null }; // it may have changed there
     root.replaceChildren(header, main);
     draw();
     title.focus();
