@@ -1711,6 +1711,14 @@ fn subpaths(points: &[f64], start: f64, count: f64) -> impl Iterator<Item = (&[[
         })
 }
 
+/// A fill command's points when they are one convex outline
+/// ([`gentle_core::polygon::convex`]), which paints as a fan of triangles.
+fn convex_outline(points: &[f64], start: f64, count: f64) -> Option<&[[f64; 2]]> {
+    let mut runs = subpaths(points, start, count);
+    let (run, _) = runs.next()?;
+    (runs.next().is_none() && gentle_core::polygon::convex(run)).then_some(run)
+}
+
 /// Paint a scene's frame (`kit.js` documents the commands).
 fn paint_frame(
     commands: &[f64],
@@ -1810,25 +1818,40 @@ fn paint_frame(
                 if !gradient && c[5] < 0.005 {
                     continue;
                 }
-                let mut path = if width > 0. {
-                    PathBuilder::stroke(px(width))
-                } else {
-                    PathBuilder::fill()
-                };
-                for (run, closed) in subpaths(points, c[1], c[2]) {
+                let path = if width == 0.
+                    && let Some(run) = convex_outline(points, c[1], c[2])
+                {
+                    // A convex outline is a fan of triangles from its first
+                    // point: no general tessellation, which costs most of a
+                    // frame with many shapes.
                     let [first, rest @ ..] = run else { continue };
-                    if rest.is_empty() {
-                        continue;
-                    }
-                    path.move_to(at(first[0], first[1]));
+                    let mut path = Path::new(at(first[0], first[1]));
                     for p in rest {
                         path.line_to(at(p[0], p[1]));
                     }
-                    if closed || width == 0. {
-                        path.close();
+                    path
+                } else {
+                    let mut path = if width > 0. {
+                        PathBuilder::stroke(px(width))
+                    } else {
+                        PathBuilder::fill()
+                    };
+                    for (run, closed) in subpaths(points, c[1], c[2]) {
+                        let [first, rest @ ..] = run else { continue };
+                        if rest.is_empty() {
+                            continue;
+                        }
+                        path.move_to(at(first[0], first[1]));
+                        for p in rest {
+                            path.line_to(at(p[0], p[1]));
+                        }
+                        if closed || width == 0. {
+                            path.close();
+                        }
                     }
-                }
-                let Ok(path) = path.build() else { continue };
+                    let Ok(path) = path.build() else { continue };
+                    path
+                };
                 if gradient {
                     window.paint_path(
                         path,
