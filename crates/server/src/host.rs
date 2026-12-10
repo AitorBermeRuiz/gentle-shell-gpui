@@ -197,6 +197,9 @@ fn load_idle_timeout(dir: &Path) -> u64 {
     DEFAULT_IDLE_TIMEOUT
 }
 
+/// How many agent records one drain applies before it counts the agent as busy.
+const MAX_DRAIN: usize = 4096;
+
 /// How quiet a session must be before an explicit `hibernate` takes it:
 /// longer than the instant between a prompt's response and the `agent_start`
 /// that says its turn began, and longer than a settled turn takes to look
@@ -717,8 +720,14 @@ impl Work {
         let Some(records) = &self.records else {
             return false;
         };
+        // Drain until the queue is empty, so a record that arrives while
+        // draining is applied too. A queue that keeps refilling past the
+        // bound is an agent that is busy anyway.
         let mut active = false;
-        for _ in 0..records.len() {
+        for drained in 0.. {
+            if drained == MAX_DRAIN {
+                return true;
+            }
             let Ok(record) = records.try_recv() else {
                 break;
             };
@@ -741,14 +750,6 @@ impl Work {
             };
         }
         active
-    }
-
-    /// Whether the agent emitted records after the last drain began: they
-    /// may be activity not applied yet, so they count as work.
-    fn unread(&self) -> bool {
-        self.records
-            .as_ref()
-            .is_some_and(|records| !records.is_empty())
     }
 
     fn busy(&mut self, timeout: u64) -> bool {
@@ -1041,7 +1042,6 @@ impl State {
             return Err(reason);
         }
         if session.work.busy(timeout)
-            || session.work.unread()
             || session.last_activity.is_some_and(|at| at.elapsed() < QUIET)
         {
             return Err("that session is running a turn".into());
