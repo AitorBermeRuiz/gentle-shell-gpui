@@ -3530,6 +3530,8 @@ mod tests {
         assert!(
             asked.contains(&serde_json::json!([
                 "git",
+                "-c",
+                "core.fsmonitor=false",
                 "diff",
                 "--no-color",
                 "--no-ext-diff",
