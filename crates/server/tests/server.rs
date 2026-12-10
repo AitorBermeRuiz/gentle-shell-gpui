@@ -9045,14 +9045,16 @@ fn an_old_sessions_file_without_hibernation_loads_and_starts_its_agent() {
     assert_eq!(listed["sessions"][0]["id"], "0123456789abcdef");
     assert_eq!(listed["sessions"][0].get("hibernated"), None, "{listed}");
     assert_eq!(listed["sessions"][0]["restored"], true);
-    assert_eq!(
-        agents_started(&scratch),
-        [format!("--mode rpc --session {}", conversation.display())]
-    );
     client.send(&relay::attach("0123456789abcdef")).unwrap();
     assert_eq!(
         next(&client, "snapshot")["messages"][0]["content"],
         format!("resumed {}", conversation.display())
+    );
+    // Read once the agent has answered: the stand-in records its arguments
+    // as it starts, which a slow runner may not have done when listing.
+    assert_eq!(
+        agents_started(&scratch),
+        [format!("--mode rpc --session {}", conversation.display())]
     );
 }
 
