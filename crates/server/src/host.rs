@@ -743,6 +743,14 @@ impl Work {
         active
     }
 
+    /// Whether the agent emitted records after the last drain began: they
+    /// may be activity not applied yet, so they count as work.
+    fn unread(&self) -> bool {
+        self.records
+            .as_ref()
+            .is_some_and(|records| !records.is_empty())
+    }
+
     fn busy(&mut self, timeout: u64) -> bool {
         let stale_after = Duration::from_secs(timeout.max(DEFAULT_IDLE_TIMEOUT));
         self.pending.retain(|_, sent| sent.elapsed() < stale_after);
@@ -1033,6 +1041,7 @@ impl State {
             return Err(reason);
         }
         if session.work.busy(timeout)
+            || session.work.unread()
             || session.last_activity.is_some_and(|at| at.elapsed() < QUIET)
         {
             return Err("that session is running a turn".into());
