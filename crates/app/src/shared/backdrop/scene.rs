@@ -34,8 +34,16 @@ const MAX_POINTS: usize = 1 << 17;
 const SLOWEST: Duration = Duration::from_secs(2);
 /// How long before a frame is due its turn starts: the display shows a
 /// frame at its next refresh, so asking a little early lands on the refresh
-/// that is due instead of the one after it.
+/// that is due instead of the one after it. At most a sixteenth of the
+/// frame: a whole 5 ms off Fluid's 16.7 ms let a 160 Hz display show 85
+/// frames a second instead of 60.
 const SLACK: Duration = Duration::from_millis(5);
+
+/// [`SLACK`] for frames `interval` apart.
+fn slack(interval: Duration) -> Duration {
+    SLACK.min(interval / 16)
+}
+
 /// Failed frames in a row before the scene is given up.
 const MAX_FAILURES: u32 = 3;
 
@@ -106,7 +114,8 @@ impl Shared {
     /// The least time between frames shown: the pace, less the slack that
     /// catches the display's refresh.
     fn gap(&self) -> Duration {
-        Duration::from_micros(self.interval.load(Ordering::Relaxed)).saturating_sub(SLACK)
+        let interval = Duration::from_micros(self.interval.load(Ordering::Relaxed));
+        interval.saturating_sub(slack(interval))
     }
 }
 
@@ -517,7 +526,7 @@ fn run(shared: &Shared, setup: Setup, ready: &async_channel::Sender<()>) -> Resu
         // slack the window keeps to catch the display's refresh. A heavy
         // scene rests long, so the rest ends early for a new size, holding
         // still, the conversation or the end (each wakes this thread)...
-        let due = started + interval.saturating_sub(SLACK);
+        let due = started + interval.saturating_sub(slack(interval));
         while let Some(rest) = due.checked_duration_since(Instant::now())
             && shared.moving.load(Ordering::Relaxed)
             && !shared.stop.load(Ordering::Relaxed)
