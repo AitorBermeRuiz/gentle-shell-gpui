@@ -577,6 +577,9 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .decision.rejected, .decision.reject { color: var(--error) }
 .diff.u li { grid-template-columns: 1.4em minmax(0, 1fr) }
 .diff.u .gap { padding-left: var(--gap) }
+/* A hunk the reader accepted, waiting to go back with the others. */
+.hunk-decide { margin-top: 4px }
+.hunk-decide[aria-pressed=true] { border-color: color-mix(in srgb, var(--success) 55%, transparent); color: var(--success) }
 .html-surface { width: 100%; border: 0; border-radius: var(--row-radius); background: #fff }
 
 /* The plan, above the composer */

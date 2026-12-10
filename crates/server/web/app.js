@@ -1383,6 +1383,7 @@ export function conversation(machineId, sessionId) {
   const rctx = {
     get surfaces() { return c.surfaces; },
     surfaceCtx: (snap) => ({
+      ui,
       send: (changes, summary, spec) => command({ type: 'prompt', message: eventMessage(snap, changes, summary, spec) }),
       expand: (title, build) => openSheet(title, build(), { full: true }),
     }),
