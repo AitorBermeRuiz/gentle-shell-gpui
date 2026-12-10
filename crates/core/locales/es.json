@@ -2170,6 +2170,7 @@
   "phone.ui.tag_working": "Trabajando",
   "phone.ui.tag_offline": "Sin conexión",
   "phone.ui.tag_open": "Abierta",
+  "phone.ui.tag_asleep": "En reposo",
   "phone.ui.copy_code": "Copiar código",
   "phone.ui.copied": "Copiado",
   "phone.ui.not_reachable": "Sin conexión",

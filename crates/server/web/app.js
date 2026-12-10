@@ -611,7 +611,7 @@ function card({ machine, session }, stale = false) {
     h('span', { class: 'chips' },
       session.cwd ? h('span', { class: 'chip', title: session.cwd }, icon('folder'), basename(session.cwd)) : null,
       h('span', { class: 'chip mac' }, icon(osIcon(machine.os)), machine.name),
-      stateTag(shown)));
+      session.hibernated === true ? h('span', { class: 'st' }, ui('tag_asleep')) : stateTag(shown)));
 }
 
 function stateMark(group, off) {
