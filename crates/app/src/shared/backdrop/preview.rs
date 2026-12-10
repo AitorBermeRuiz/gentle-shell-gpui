@@ -153,7 +153,7 @@ pub fn render(theme: &Theme) -> Option<Look> {
         "Moments: t = 2, 8, 20 and 45 s, left to right and top to bottom, each a 1280 x 800 window shown at half size.\n\
          Busiest frame: {} shapes, {} path points.\n\
          Frame cost: {:.1} ms on average, {:.1} ms at worst ({TIMED} frames).\n\
-         Runs at: {fps:.0} fps at Smooth (30 is the most; frames of 2.5 ms or less keep it) and {fluid:.0} fps at Fluid (60 is the most; 8 ms or less).\n\
+         Runs at: {fps:.0} fps at Smooth (20 is the most; frames of 2 ms or less keep it) and {fluid:.0} fps at Fluid (60 is the most; 8 ms or less).\n\
          On a 3840 x 2160 window: {:.1} ms on average, {large_fps:.0} fps at Smooth.",
         busiest.0,
         busiest.1,
@@ -183,7 +183,7 @@ pub fn render(theme: &Theme) -> Option<Look> {
             busiest.0
         ));
     }
-    if fps.min(large_fps) < 28. {
+    if fps.min(large_fps) < 19. {
         notes.push(format!(
             "At {:.0} fps motion looks choppy{}: precompute what doesn't change and draw fewer shapes.",
             fps.min(large_fps),
@@ -887,7 +887,7 @@ mod tests {
         // The path's rectangle shows too.
         let [r, g, _, _] = pixel(&png, 550, 335);
         assert!(g > 200 && r < 60, "{r},{g}");
-        assert!(look.report.contains("Runs at: 30 fps"), "{}", look.report);
+        assert!(look.report.contains("Runs at: 20 fps"), "{}", look.report);
     }
 
     #[test]

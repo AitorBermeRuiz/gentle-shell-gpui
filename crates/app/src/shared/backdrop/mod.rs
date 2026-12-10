@@ -262,7 +262,7 @@ struct Blurred {
 pub enum Motion {
     /// Up to 60 fps, in step with the display.
     Fluid,
-    /// Up to 30 fps, and the default.
+    /// Up to 20 fps, and the default.
     #[default]
     Smooth,
     /// Up to 12 fps, not tweened: the least work while moving.
@@ -319,14 +319,16 @@ impl Motion {
         }
     }
 
-    /// How often a moving scene may draw. Fluid lets the script take half a
-    /// core, so a frame of up to about 8 ms keeps 60 fps; the others keep it
-    /// under 8%, so a frame of up to about 3 ms keeps their own rate.
+    /// How often a moving scene may draw, keeping the whole app at about 10%
+    /// of one core with a scene moving (each window redraw costs 2–3.5 ms
+    /// there on a 3440 × 1440 window). Fluid lets the script take half a
+    /// core, so a frame of up to about 8 ms keeps 60 fps; Smooth and Calm
+    /// keep it under 4% (a frame of 2 ms keeps Smooth's 20 fps).
     fn pace(self) -> Pace {
         let (fps, share) = match self {
             Motion::Fluid => (60., 0.5),
-            Motion::Smooth => (30., 0.08),
-            Motion::Calm | Motion::Still => (12., 0.08),
+            Motion::Smooth => (20., 0.04),
+            Motion::Calm | Motion::Still => (12., 0.04),
         };
         Pace {
             period: Duration::from_secs_f64(1. / fps),
@@ -334,16 +336,24 @@ impl Motion {
         }
     }
 
-    /// How often the window draws a scene whose frames follow one another,
-    /// moving the shapes between them itself ([`scene::tween`]): the scene
-    /// then computes at most 15 frames a second within Calm's share, and
-    /// motion stays smooth at this rate. Calm draws only the scene's frames.
-    fn tween_every(self) -> Option<Duration> {
-        match self {
-            Motion::Fluid => Some(Duration::from_secs_f64(1. / 60.)),
-            Motion::Smooth => Some(Duration::from_secs_f64(1. / 30.)),
-            Motion::Calm | Motion::Still => None,
-        }
+    /// For a scene whose frames follow one another, how often the window
+    /// draws, moving the shapes between frames itself ([`scene::tween`]),
+    /// and the slower pace the scene computes them at: 8 a second within 3%
+    /// at Smooth, 15 within 8% at Fluid. Calm draws only the scene's
+    /// frames.
+    fn tween(self) -> Option<(Duration, Pace)> {
+        let (every, fps, share) = match self {
+            Motion::Fluid => (60., 15., 0.08),
+            Motion::Smooth => (20., 8., 0.03),
+            Motion::Calm | Motion::Still => return None,
+        };
+        Some((
+            Duration::from_secs_f64(1. / every),
+            Pace {
+                period: Duration::from_secs_f64(1. / fps),
+                share,
+            },
+        ))
     }
 }
 
@@ -859,7 +869,8 @@ fn layer(
     let reduce = cx.reduce_motion();
     let moves = |speed| !working && scene_moves(motion, speed, idle, active, unfocused, reduce);
     let moving = moves(backdrop.speed);
-    let tween_every = motion.tween_every().filter(|_| moving);
+    let tween = motion.tween().filter(|_| moving);
+    let tween_every = tween.map(|(every, _)| every);
     // A GIF plays whenever motion may run, whatever the scene's speed.
     let lively = moves(1.);
     let power = cx
@@ -987,7 +998,7 @@ fn layer(
             scene.set_moving(moving);
             scene.set_app(app);
             scene.set_pace(motion.pace());
-            scene.set_tweened(tween_every.is_some());
+            scene.set_tween(tween.map(|(_, pace)| pace));
             let latest = scene.frame();
             (latest, tween_every.and_then(|_| scene.tween_from()))
         })
@@ -997,13 +1008,18 @@ fn layer(
     }
     // Between two frames that follow one another the window moves the
     // shapes itself, at the motion's display rate, while the scene computes
-    // its next frame.
+    // its next frame; it keeps drawing at that rate until one doesn't
+    // follow, so the scene needn't ask for a draw of its own.
     let frame = match scene {
-        Some((Some(to), Some((from, along)))) if along < 1. => {
+        Some((Some(to), Some((from, along)))) => {
             if let Some(every) = tween_every {
                 ui::request_frame_in(every, window, cx);
             }
-            Some(Arc::new(scene::tween(&from, &to, along)))
+            if along < 1. {
+                Some(Arc::new(scene::tween(&from, &to, along)))
+            } else {
+                Some(to)
+            }
         }
         Some((frame, _)) => frame,
         None => None,

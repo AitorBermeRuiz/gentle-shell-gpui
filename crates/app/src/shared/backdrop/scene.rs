@@ -61,12 +61,6 @@ pub struct Frame {
     pub follows: bool,
 }
 
-/// The most often a tweened scene computes: the window moves between its
-/// frames, so 15 a second look as smooth as the display's rate.
-const TWEENED: Duration = Duration::from_millis(66);
-/// The CPU share a tweened scene keeps to, Calm's.
-const TWEEN_SHARE: f64 = 0.08;
-
 /// Whether `commands` and `points` draw the same shapes, in the same order,
 /// as `before`: the same command kinds, and paths over the same points.
 fn same_shapes(before: &Frame, commands: &[f64], points: &[f64]) -> bool {
@@ -188,8 +182,8 @@ struct Shared {
     /// How often the person lets scenes draw.
     pace: Mutex<Pace>,
     /// The window moves between frames that follow one another, so such
-    /// frames are computed no more often than [`TWEENED`].
-    tweened: AtomicBool,
+    /// frames are computed at this pace instead (`None`: it doesn't).
+    tween: Mutex<Option<Pace>>,
     /// Turns of the scene's loop, so tests can see it rest.
     #[cfg(test)]
     turns: AtomicU64,
@@ -271,7 +265,7 @@ impl Scene {
             stop: AtomicBool::default(),
             interval: AtomicU64::default(),
             pace: Mutex::new(limit),
-            tweened: AtomicBool::default(),
+            tween: Mutex::new(None),
             #[cfg(test)]
             turns: AtomicU64::default(),
         });
@@ -348,9 +342,10 @@ impl Scene {
         Some((previous, along.min(1.)))
     }
 
-    /// Whether the window moves between frames that follow one another.
-    pub fn set_tweened(&self, tweened: bool) {
-        self.shared.tweened.store(tweened, Ordering::Relaxed);
+    /// The pace of frames that follow one another while the window moves
+    /// between them (`None`: it doesn't, and they keep the motion's pace).
+    pub fn set_tween(&self, tween: Option<Pace>) {
+        *self.shared.tween.lock().unwrap() = tween;
     }
 
     pub fn set_size(&self, width: f32, height: f32) {
@@ -615,6 +610,11 @@ fn run(shared: &Shared, setup: Setup, ready: &async_channel::Sender<()>) -> Resu
                 let follows = previous
                     .as_ref()
                     .is_some_and(|p| p.size == size && same_shapes(p, &commands, &points));
+                // A window tweening already draws at its own rate and picks
+                // this frame up on its next draw: telling it would add one.
+                let tweening = follows
+                    && previous.as_ref().is_some_and(|p| p.follows)
+                    && shared.tween.lock().unwrap().is_some();
                 *latest = Latest {
                     frame: Some(Arc::new(Frame {
                         commands,
@@ -628,8 +628,10 @@ fn run(shared: &Shared, setup: Setup, ready: &async_channel::Sender<()>) -> Resu
                     fresh: true,
                 };
                 drop(latest);
-                // Full: the window has yet to fetch the one it was told of.
-                let _ = ready.try_send(());
+                if !tweening {
+                    // Full: the window has yet to fetch the one it was told of.
+                    let _ = ready.try_send(());
+                }
             }
             Err(err) => {
                 failures += 1;
@@ -644,24 +646,18 @@ fn run(shared: &Shared, setup: Setup, ready: &async_channel::Sender<()>) -> Resu
         } else {
             (cost * 7 + spent) / 8
         };
-        let limit = *shared.pace.lock().unwrap();
         // The window fills the time between frames that follow one another,
-        // so those need computing less often, within Calm's CPU share.
-        let tweening = shared.tweened.load(Ordering::Relaxed)
-            && shared
-                .latest
-                .lock()
-                .unwrap()
-                .frame
-                .as_ref()
-                .is_some_and(|f| f.follows);
-        let limit = if tweening {
-            Pace {
-                period: limit.period.max(TWEENED),
-                share: limit.share.min(TWEEN_SHARE),
-            }
-        } else {
-            limit
+        // so those keep the tween's slower pace.
+        let follows = shared
+            .latest
+            .lock()
+            .unwrap()
+            .frame
+            .as_ref()
+            .is_some_and(|f| f.follows);
+        let limit = match *shared.tween.lock().unwrap() {
+            Some(tween) if follows => tween,
+            _ => *shared.pace.lock().unwrap(),
         };
         let interval = pace(cost, limit);
         shared
