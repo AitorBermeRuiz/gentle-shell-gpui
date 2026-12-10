@@ -2041,7 +2041,7 @@ exec /bin/cat >/dev/null
     #[gpui::test]
     fn hibernation_idle_timeout_configuration_follows_the_owner_relay(cx: &mut TestAppContext) {
         use gentle_core::remote_machines::{SshAddress, THIS_MACHINE};
-        use gpui_kit::{Modifiers, VisualTestContext, px, size};
+        use gpui_kit::{Modifiers, ScrollDelta, ScrollEvent, VisualTestContext, point, px, size};
         use pi_rpc::remote::{Connection, Stream};
         use serde_json::{Value, json};
         use std::{
@@ -2137,7 +2137,19 @@ exec /bin/cat >/dev/null
         let custom = "idle-timeout:local://this-machine:After 61 seconds";
         until(&mut cx, custom, |cx| cx.debug_bounds(custom));
         let previous = "idle-timeout:ssh://me@studio:After 30 minutes";
-        let picker = until(&mut cx, previous, |cx| cx.debug_bounds(previous));
+        let mut picker = until(&mut cx, previous, |cx| cx.debug_bounds(previous));
+        let body = cx.debug_bounds("settings-body").expect("settings body");
+        // Debug bounds include controls clipped by the scroll viewport.
+        if !body.contains(&picker.center()) {
+            cx.simulate_event(ScrollEvent {
+                position: body.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), body.center().y - picker.center().y)),
+                ..Default::default()
+            });
+            draw(&mut cx);
+            picker = cx.debug_bounds(previous).expect("the remote owner picker");
+        }
+        assert!(body.contains(&picker.center()), "the picker is in view");
         cx.simulate_click(picker.center(), Modifiers::none());
         draw(&mut cx);
         for preset in [
