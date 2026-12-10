@@ -96,7 +96,7 @@ code, pre, .mono { font-family: var(--mono) }
 .iconbtn svg { width: 1.25rem; height: 1.25rem }
 .back { display: inline-flex; align-items: center; gap: 2px; min-height: 44px; padding: 0 var(--gap) 0 4px; color: var(--petal); border-radius: var(--row-radius); font-weight: 550; flex: none }
 .topbar { flex: none; display: flex; align-items: center; gap: var(--gutter); padding: var(--gutter) var(--gap) var(--gutter) var(--section) }
-.topbar h1 { flex: 1; font-size: calc(var(--title-size) * 1.5); font-weight: 700; letter-spacing: -.02em }
+.topbar h1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(var(--title-size) * 1.5); font-weight: 700; letter-spacing: -.02em }
 .topbar nav { display: flex; gap: var(--gutter) }
 .dotbadge { position: absolute; top: 6px; right: 6px; min-width: 16px; height: 16px; border-radius: 999px; background: var(--warning); color: var(--bg); font: 700 var(--group-size)/16px var(--mono); text-align: center; padding: 0 3px }
 .navbar { flex: none; display: flex; align-items: center; gap: var(--gutter); padding: var(--gutter) var(--gap) }
@@ -111,6 +111,8 @@ h1:focus { outline: none }
 .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--petal) 86%, var(--fg)) }
 .btn.sec { background: var(--well); color: var(--fg) }
 .btn.sec:hover:not(:disabled) { background: var(--hover) }
+.btn.danger { background: var(--error); color: var(--bg) }
+.btn.warn { color: var(--error) }
 .btn:disabled { opacity: .55 }
 .btn.small { min-height: 40px; width: auto; font-size: var(--tab-size) }
 .err { color: var(--error); font-size: var(--tab-size); overflow-wrap: anywhere }
@@ -179,6 +181,30 @@ button.shead:hover .eyebrow { color: var(--fg) }
 .where-row { display: flex; align-items: center; gap: var(--gap); padding: 0 0 var(--gutter) var(--gutter) }
 .where-row .path { flex: 1; min-width: 0; font: var(--meta-size)/1.5 var(--mono); color: var(--muted); overflow-wrap: anywhere }
 .hint { margin: var(--gutter) var(--gutter) 0; font-size: var(--tab-size); color: var(--muted) }
+
+/* A bot: its assignments are Inbox cards; one without a session opens its
+   clamped text in place and may offer Start. Its settings stack in one scroll. */
+.card .ct.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden }
+/* Its hit area reaches into the card's padding without moving the text. */
+.card button.ct { padding: var(--inset) 0; margin: calc(var(--inset) * -1) 0 }
+.card:not(a):hover { background: var(--surface) }
+.card .start { grid-column: 1 / 3; justify-self: start; min-height: 44px; margin-top: var(--gutter) }
+.convhead .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px }
+.navbar .back span { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.composer.bot .box { padding-left: var(--inset) }
+.composer.bot .round { width: 44px; height: 44px }
+.bot-scroll { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--section) }
+.bot-scroll .gform, .bot-scroll select, .bot-scroll textarea { min-width: 0 }
+.bot-scroll .hint { margin: 0 }
+.bot-scroll .hint:empty { display: none }
+.bot-scroll .btn { white-space: normal; overflow-wrap: anywhere }
+.bot-history { display: grid; gap: var(--gap) }
+.bot-history .label { padding: 0 }
+.bot-history .btn { justify-self: start }
+.bot-readonly { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere }
+.bot-work { white-space: pre-wrap; overflow-wrap: anywhere }
+.bot-days { display: flex; flex-wrap: wrap; gap: 4px }
+
 .st { display: inline-flex; align-items: center; gap: 4px; font-size: var(--tab-size); white-space: nowrap; font-weight: 550 }
 .st svg { width: .9rem; height: .9rem }
 .st.on { color: var(--success) }

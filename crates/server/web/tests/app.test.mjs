@@ -1,7 +1,8 @@
-// Unit tests for the phone client's pure helpers: `node --test crates/server/web/tests`.
+// Phone client tests: `node --test crates/server/web/tests/app.test.mjs crates/server/web/tests/rich.test.mjs`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import * as app from '../app.js';
 import {
   ago,
   diffRows,
@@ -209,7 +210,7 @@ class FakeText extends FakeNode {
   constructor(data) { super(); this.data = data; }
 }
 class FakeElement extends FakeNode {
-  constructor(tag) { super(); Object.assign(this, { tagName: tag.toUpperCase(), attrs: new Map(), childNodes: [], listeners: {}, className: '' }); }
+  constructor(tag) { super(); Object.assign(this, { tagName: tag.toUpperCase(), attrs: new Map(), childNodes: [], listeners: {}, className: '', style: {} }); }
   setAttribute(name, value) { this.attrs.set(name, String(value)); }
   getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null; }
   removeAttribute(name) { this.attrs.delete(name); }
@@ -217,7 +218,11 @@ class FakeElement extends FakeNode {
   get hidden() { return this.attrs.has('hidden'); }
   set hidden(on) { if (on) this.attrs.set('hidden', ''); else this.attrs.delete('hidden'); }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
-  click() { for (const fn of this.listeners.click || []) fn({ type: 'click', currentTarget: this }); }
+  fire(type) { return Promise.all((this.listeners[type] || []).map((fn) => fn({ type, currentTarget: this, preventDefault() {} }))); }
+  click() { return this.fire('click'); }
+  focus() { document.activeElement = this; }
+  set textContent(value) { this.replaceChildren(value); }
+  get textContent() { return super.textContent; }
   append(...nodes) { this.childNodes.push(...nodes.map((n) => (n instanceof FakeNode ? n : new FakeText(String(n))))); }
   replaceChildren(...nodes) { this.childNodes = []; this.append(...nodes); }
 }
@@ -281,6 +286,662 @@ test('the Profiles sheet names the machine whose profiles it shows when it is no
   assert.equal(here.using('openai'), 'Using \u201copenai\u201d in this session.');
   assert.equal(here.failed('nope'), 'nope');
   assert.equal(profilesOf(null).title, 'Profiles');
+});
+
+const botCatalog = JSON.parse(readFileSync(new URL('../../../core/locales/en.json', import.meta.url), 'utf8'));
+const thisBot = '0000000000000001';
+const thatBot = '0000000000000002';
+const machinesForBots = [
+  { id: 'one', name: 'One', status: 'connected' },
+  { id: 'ssh://two', name: 'Two', status: 'connected' },
+  { id: 'off', name: 'Off', status: 'unreachable' },
+  { id: 'legacy', name: 'Legacy', status: 'connected' },
+];
+const answer = (data, status = 200) => ({ ok: status === 200, status, json: async () => data });
+
+// The bot screen: one bot of one machine, its assignments as Inbox cards.
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+const session = (n) => `00000000000000${n}0`;
+const two = 'ssh://two';
+const ofClass = (root, cls) => all(root).filter((n) => String(n.className || n.getAttribute?.('class') || '').split(' ').includes(cls));
+const buttonNamed = (root, name) => byTag(root, 'BUTTON').find((b) => b.textContent === name || b.getAttribute('aria-label') === name);
+const cardsOf = (root) => ofClass(root, 'card');
+const titleOf = (card) => ofClass(card, 'ct')[0].textContent;
+const heads = (root) => byTag(root, 'H2').filter((h2) => h2.className === 'shead')
+  .map((h2) => [ofClass(h2, 'eyebrow')[0].textContent, ofClass(h2, 'count')[0].textContent]);
+const work = (n, text = `Work ${n}`) => ({ id: `00000000000000a${n}`, botId: thisBot, submissionId: `w${n}`, text, state: 'queued' });
+const runRoute = 'api/bot-assignment-run';
+
+// A bot Notes on Two whose list the test controls; anything else goes to `other`.
+function openBot(t, { list, other = () => assert.fail('unexpected request'), machines = machinesForBots, target = { machine: two, bot: thisBot },
+  bots = (machine) => answer({ machine, bots: [{ id: thisBot, name: 'Notes' }] }) }) {
+  fakeDom();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', (path, request) => {
+    calls.push([path, request?.method ?? 'GET', request?.body ? JSON.parse(request.body) : undefined]);
+    const url = new URL(path, 'https://phone.invalid/');
+    const { machine, botId } = Object.fromEntries(url.searchParams);
+    if (url.pathname === '/api/bots') return bots(machine);
+    if (url.pathname === '/api/bot-assignments' && !request?.method) return list({ machine, botId });
+    return other(path, request);
+  });
+  t.after(() => { delete globalThis.document; delete globalThis.Node; });
+  function mount() {
+    const root = new FakeElement('div');
+    const view = app.botsScreen(root, botCatalog, target);
+    view.machines(machines);
+    return { root, view, calls, reopen() { view.leave(); return mount(); } };
+  }
+  return mount();
+}
+const reads = (calls) => calls.filter(([path, method]) => path.startsWith('api/bot-assignments?') && method === 'GET').length;
+const posts = (calls) => calls.filter(([, method]) => method === 'POST').map(([path, , body]) => [path, body]);
+
+test('the bot screen groups its assignments as Inbox cards by state, newest first, and a card with a session opens it', async (t) => {
+  const runs = {
+    [work(1).id]: { state: 'delivered', sessionId: session(1), sessionAvailable: true, activity: 'idle' },
+    [work(2).id]: { state: 'notDelivered', sessionId: null, sessionAvailable: false, reason: 'the bot workspace is unavailable' },
+    [work(3).id]: { state: 'queued', sessionId: null, sessionAvailable: false },
+    [work(4).id]: { state: 'delivered', sessionId: session(4), sessionAvailable: true, activity: 'working' },
+    // The machine's live sessions say this one now waits for the owner.
+    [work(5).id]: { state: 'delivered', sessionId: session(5), sessionAvailable: true, activity: 'working' },
+    [work(6).id]: { state: 'unconfirmed', sessionId: session(6), sessionAvailable: false },
+    [work(7).id]: { state: 'delivered', sessionId: session(7), sessionAvailable: false, unavailableReason: 'Saved conversation could not be resumed' },
+    [work(8).id]: { state: 'notDelivered', sessionId: session(8), sessionAvailable: false, reason: 'the session ended' },
+  };
+  const machines = machinesForBots.map((m) => m.id === two
+    ? { ...m, os: 'linux', sessions: [{ id: session(5), state: 'waiting', since: Date.now() - 120000, cwd: '/work/notes' }] }
+    : m);
+  const { root, calls } = openBot(t, {
+    machines,
+    list: ({ machine, botId }) => answer({ machine, botId, runs, assignments: [0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => work(n)) }),
+  });
+  await settle();
+  assert.equal(byTag(root, 'H1')[0].textContent, 'Notes');
+  assert.deepEqual(ofClass(byTag(root, 'HEADER')[0], 'chip').map((chip) => chip.textContent), ['Two']);
+  assert.deepEqual(heads(root), [['Needs you', '1'], ['Working', '1'], ['Not started', '3'], ['At rest', '4']]);
+  const cards = cardsOf(root);
+  assert.deepEqual(cards.map(titleOf), ['Work 5', 'Work 4', 'Work 8', 'Work 3', 'Work 2', 'Work 7', 'Work 6', 'Work 1', 'Work 0']);
+  assert.deepEqual(cards.map((card) => card.tagName === 'A' ? card.getAttribute('href') : null), [
+    `#/s/ssh%3A%2F%2Ftwo/${session(5)}`, `#/s/ssh%3A%2F%2Ftwo/${session(4)}`, null, null, null, null, null, `#/s/ssh%3A%2F%2Ftwo/${session(1)}`, null,
+  ]);
+  assert.deepEqual(routeParts(cards[0].getAttribute('href')), ['s', two, session(5)]);
+  assert.deepEqual(cards.map((card) => ofClass(card, 'ca')[0].textContent), [
+    'Needs you', 'Working', 'Not delivered · the session ended', 'Queued', 'Not delivered · the bot workspace is unavailable',
+    'Session unavailable · Saved conversation could not be resumed', 'Unconfirmed', 'Idle', 'Recorded',
+  ]);
+  assert.ok(cards[0].className.includes('need'), 'a card that needs the owner is amber');
+  assert.equal(all(cards[0]).filter((n) => n.className === 'dot need').length, 1, 'with the amber dot');
+  assert.equal(ofClass(cards[1], 'spin').length, 1, 'working spins');
+  assert.equal(byTag(cards[0], 'TIME')[0]?.textContent, '2m', 'the live session gives the time');
+  // Only queued work, or work that failed before a session was reserved, offers Start.
+  assert.deepEqual(cards.map((card) => byTag(card, 'BUTTON').filter((b) => b.textContent === 'Start').length), [0, 0, 0, 1, 1, 0, 0, 0, 0]);
+  // The title is clamped to two lines; a card without a session expands it in place.
+  assert.ok(cards.every((card) => ofClass(card, 'clamp').length === 1));
+  const toggle = ofClass(cards[3], 'ct')[0];
+  assert.equal(toggle.tagName, 'BUTTON');
+  await toggle.click();
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(ofClass(cards[3], 'clamp').length, 0);
+  assert.match(rule('.card .ct.clamp'), /-webkit-line-clamp: 2/);
+  // No selectors, status checks, replies or refresh.
+  assert.equal(byTag(root, 'SELECT').length, 0);
+  assert.doesNotMatch(all(root).filter((n) => n.tagName === 'BUTTON' || n.tagName === 'A')
+    .map((n) => `${n.textContent}|${n.getAttribute('aria-label') ?? ''}`).join('\n'), /Run status|Reply|Refresh|Open session|Queue assignment/);
+  assert.deepEqual(calls.map(([path, method]) => [path, method]), [
+    ['api/bots?machine=ssh%3A%2F%2Ftwo', 'GET'], [`api/bot-assignments?machine=ssh%3A%2F%2Ftwo&botId=${thisBot}`, 'GET'],
+  ], 'showing the bot only reads');
+});
+
+test('Start on a not-delivered card posts once, then the list reloads', async (t) => {
+  const failed = { state: 'notDelivered', sessionId: null, sessionAvailable: false, reason: 'busy' };
+  let run = failed;
+  let finish;
+  const { root, calls, reopen } = openBot(t, {
+    list: ({ machine, botId }) => answer({ machine, botId, assignments: [work(2)], runs: { [work(2).id]: run } }),
+    other: (path, request) => {
+      assert.equal(path, runRoute);
+      assert.deepEqual(JSON.parse(request.body), { machine: two, botId: thisBot, assignmentId: work(2).id });
+      return new Promise((resolve) => { finish = resolve; });
+    },
+  });
+  await settle();
+  const start = buttonNamed(root, 'Start');
+  const first = start.click();
+  await start.click();
+  assert.equal(posts(calls).length, 1, 'a second tap does not start again');
+  assert.equal(buttonNamed(root, 'Starting…').disabled, true);
+  const again = reopen();
+  await settle();
+  assert.equal(buttonNamed(again.root, 'Starting…').disabled, true, 'reopening keeps the start in flight');
+  await buttonNamed(again.root, 'Starting…').click();
+  assert.equal(posts(calls).length, 1);
+  const before = reads(calls);
+  run = { state: 'delivered', sessionId: session(1), sessionAvailable: true, activity: 'working' };
+  finish(answer({ machine: two, botId: thisBot, assignmentId: work(2).id, ...run }));
+  await first;
+  await settle();
+  assert.equal(reads(calls), before + 1, 'one list read after the start');
+  const [card] = cardsOf(again.root);
+  assert.equal(card.getAttribute('href'), `#/s/ssh%3A%2F%2Ftwo/${session(1)}`);
+  assert.equal(buttonNamed(again.root, 'Start'), undefined);
+  assert.equal(posts(calls).length, 1);
+});
+
+test('a start the server does not confirm says so on its card and never retries by itself', async (t) => {
+  const { root, calls } = openBot(t, {
+    list: ({ machine, botId }) => answer({ machine, botId, assignments: [work(3)], runs: { [work(3).id]: { state: 'queued', sessionId: null, sessionAvailable: false } } }),
+    other: () => Promise.reject(new Error('lost')),
+  });
+  await settle();
+  await buttonNamed(root, 'Start').click();
+  await settle();
+  assert.match(cardsOf(root)[0].textContent, /Couldn’t confirm the start\./);
+  assert.equal(posts(calls).length, 1);
+  assert.equal(reads(calls), 2, 'the list was read again');
+});
+
+test('the composer queues the work and starts it, keeping the text and the submission when it is not confirmed', async (t) => {
+  // A non-loopback HTTP origin has getRandomValues, but not randomUUID.
+  const httpCrypto = { getRandomValues: crypto.getRandomValues.bind(crypto) };
+  t.mock.getter(globalThis, 'crypto', () => httpCrypto);
+  const saved = [];
+  const runs = {};
+  let submits = 0;
+  const { root, calls } = openBot(t, {
+    list: ({ machine, botId }) => answer({ machine, botId, assignments: saved, runs }),
+    other: async (path, request) => {
+      const body = JSON.parse(request.body);
+      if (path === runRoute) {
+        runs[body.assignmentId] = { state: 'delivered', sessionId: session(1), sessionAvailable: true, activity: 'working' };
+        return answer({ ...body, ...runs[body.assignmentId] });
+      }
+      assert.equal(path, 'api/bot-assignments');
+      submits++;
+      if (submits === 1) return answer({ error: 'could not save private bot assignment' });
+      if (submits === 2) throw new Error('dropped connection');
+      const assignment = { id: work(1).id, botId: thisBot, submissionId: body.submissionId, text: body.text, state: 'queued' };
+      saved.push(assignment);
+      return answer({ machine: two, assignment });
+    },
+  });
+  await settle();
+  assert.match(root.textContent, /Nothing yet\./, 'an empty bot says so quietly');
+  const [form] = byTag(root, 'FORM');
+  const [input] = byTag(root, 'TEXTAREA');
+  const send = buttonNamed(root, 'Send');
+  assert.equal(input.getAttribute('placeholder'), 'Give Notes work…');
+  assert.equal(send.getAttribute('type'), 'submit');
+  assert.equal(send.disabled, true, 'nothing to send yet');
+  input.value = 'Review notes.';
+  await input.fire('input');
+  assert.equal(send.disabled, false);
+  await form.fire('submit');
+  assert.match(root.textContent, /The server refused the assignment\./);
+  assert.equal(input.value, 'Review notes.');
+  await form.fire('submit');
+  assert.match(root.textContent, /The server didn’t confirm the assignment/);
+  assert.equal(input.value, 'Review notes.');
+  await form.fire('submit');
+  await settle();
+  const sent = posts(calls);
+  assert.deepEqual(sent.map(([path]) => path), ['api/bot-assignments', 'api/bot-assignments', 'api/bot-assignments', runRoute]);
+  assert.notEqual(sent[0][1].submissionId, sent[1][1].submissionId, 'a refused submission is not reused');
+  assert.equal(sent[1][1].submissionId, sent[2][1].submissionId, 'the unconfirmed one is retried with the same id');
+  assert.deepEqual(sent[2][1], { machine: two, botId: thisBot, submissionId: sent[2][1].submissionId, text: 'Review notes.' });
+  assert.deepEqual(sent[3][1], { machine: two, botId: thisBot, assignmentId: work(1).id });
+  assert.equal(input.value, '');
+  assert.doesNotMatch(root.textContent, /refused|didn’t confirm/);
+  const [card] = cardsOf(root);
+  assert.equal(titleOf(card), 'Review notes.');
+  assert.equal(card.getAttribute('href'), `#/s/ssh%3A%2F%2Ftwo/${session(1)}`);
+  assert.deepEqual(heads(root), [['Working', '1']]);
+});
+
+test('the bot list reloads once per change of its machine’s sessions or a return to the app, never twice at once', async (t) => {
+  let pending = [];
+  const { view, calls } = openBot(t, {
+    list: ({ machine, botId }) => new Promise((resolve) => pending.push(() => resolve(answer({ machine, botId, assignments: [] })))),
+  });
+  await settle();
+  const flush = async () => {
+    const now = pending;
+    pending = [];
+    for (const resolve of now) resolve();
+    await settle();
+  };
+  await flush();
+  assert.equal(reads(calls), 1);
+  const withSessions = (on, sessions) => machinesForBots.map((m) => m.id === on ? { ...m, sessions } : m);
+  view.machines(machinesForBots);
+  view.machines(withSessions('one', [{ id: session(1), state: 'working' }]));
+  await settle();
+  assert.equal(reads(calls), 1, 'the same machines, or another machine’s sessions, read nothing');
+  view.machines(withSessions(two, [{ id: session(1), state: 'working' }]));
+  view.machines(withSessions(two, [{ id: session(1), state: 'waiting' }]));
+  view.machines(withSessions(two, [{ id: session(1), state: 'idle' }]));
+  await settle();
+  assert.equal(reads(calls), 2, 'changes while a read is in flight wait for it');
+  await flush();
+  assert.equal(reads(calls), 3, 'then one more read covers all of them');
+  await flush();
+  assert.equal(reads(calls), 3);
+  view.revive();
+  view.revive();
+  await flush();
+  await flush();
+  assert.equal(reads(calls), 5, 'coming back reads once, and once more for a return during that read');
+  await flush();
+  assert.equal(reads(calls), 5);
+});
+
+test('the bot screen says clearly when its machine is out of reach, without private bots, or without the bot', async (t) => {
+  const { root, view, calls } = openBot(t, {
+    list: ({ machine, botId }) => answer({ machine, botId, assignments: [work(1)] }),
+    machines: machinesForBots.map((m) => m.id === two ? { ...m, status: 'unreachable' } : m),
+  });
+  await settle();
+  assert.match(root.textContent, /This machine is not reachable\./);
+  assert.equal(byTag(root, 'TEXTAREA')[0].disabled, true);
+  assert.equal(calls.length, 0);
+  view.machines(machinesForBots);
+  await settle();
+  assert.doesNotMatch(root.textContent, /not reachable/);
+  assert.equal(titleOf(cardsOf(root)[0]), 'Work 1');
+  assert.equal(byTag(root, 'TEXTAREA')[0].disabled, false);
+
+  const unsupported = openBot(t, {
+    target: { machine: 'legacy', bot: thisBot },
+    bots: () => answer({ error: 'private bots are not available on this connection' }, 501),
+    list: () => assert.fail('no list without bots'),
+  });
+  await settle();
+  assert.match(unsupported.root.textContent, /Private bots are not available on this connection\./);
+  assert.equal(byTag(unsupported.root, 'TEXTAREA')[0].disabled, true);
+
+  const gone = openBot(t, { target: { machine: two, bot: thatBot }, list: () => assert.fail('no list for a missing bot') });
+  await settle();
+  assert.match(gone.root.textContent, /This bot isn’t on this machine anymore\./);
+  assert.equal(byTag(gone.root, 'TEXTAREA')[0].disabled, true);
+});
+
+test('leaving the bot screen ignores late answers and reads nothing more', async (t) => {
+  let lateList, lateSubmit;
+  const { root, view, calls } = openBot(t, {
+    list: ({ machine, botId }) => new Promise((resolve) => { lateList = () => resolve(answer({ machine, botId, assignments: [work(1, 'Late list')] })); }),
+    other: (path, request) => {
+      if (path === runRoute) return answer({ ...JSON.parse(request.body), state: 'delivered', sessionId: session(1), sessionAvailable: true });
+      return new Promise((resolve) => { lateSubmit = () => resolve(answer({ machine: two, assignment: {
+        id: work(2).id, botId: thisBot, submissionId: JSON.parse(request.body).submissionId, text: 'Do it.', state: 'queued',
+      } })); });
+    },
+  });
+  await settle();
+  const [form] = byTag(root, 'FORM');
+  const [input] = byTag(root, 'TEXTAREA');
+  input.value = 'Do it.';
+  await input.fire('input');
+  const sending = form.fire('submit');
+  const shown = root.textContent;
+  view.leave();
+  lateList();
+  lateSubmit();
+  await sending;
+  await settle();
+  assert.equal(root.textContent, shown, 'nothing late reaches the left screen');
+  assert.equal(input.value, 'Do it.');
+  assert.equal(reads(calls), 1, 'no list is read after leaving');
+  assert.deepEqual(posts(calls).map(([path]) => path), ['api/bot-assignments', runRoute], 'work already sent still starts once');
+});
+
+// The Bots tab: every connected machine's bots with their latest assignment.
+const assignment = (botId, n) => ({ id: `00000000000000c${n}`, botId, submissionId: `w${n}`, text: `Work ${n}`, state: 'queued' });
+function openOverview(t, fetch) {
+  fakeDom();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', (path, request) => {
+    calls.push([path, request?.method]);
+    return fetch(path, request);
+  });
+  t.after(() => { delete globalThis.document; delete globalThis.Node; });
+  const root = new FakeElement('div');
+  return { root, calls, view: app.botsOverview(root, botCatalog) };
+}
+const overviewRows = (root) => byTag(root, 'A').filter((a) => a.className.split(' ').includes('card')).map((a) => [a.getAttribute('href'), [
+  ofClass(a, 'ct')[0].textContent, ofClass(a, 'ca')[0].textContent, ofClass(a, 'chip')[0].textContent,
+]]);
+
+test('a Bots tab right after Inbox lists every connected machine’s bots as Inbox cards with their latest state, only reading', async (t) => {
+  fakeDom();
+  t.after(() => { delete globalThis.document; delete globalThis.Node; });
+  const tabs = app.sectionLinks(botCatalog);
+  assert.deepEqual(tabs.map((a) => a.getAttribute('href')), ['#/all-bots', '#/machines', '#/stats', '#/settings']);
+  assert.equal(tabs[0].getAttribute('aria-label'), 'Bots');
+  assert.equal(tabs[0].className, 'iconbtn');
+
+  const { root, view, calls } = openOverview(t, async (path) => {
+    const url = new URL(path, 'https://phone.invalid/');
+    const { machine, botId } = Object.fromEntries(url.searchParams);
+    if (url.pathname === '/api/bots') {
+      if (machine === 'legacy') return answer({ error: 'private bots are not available on this connection' }, 501);
+      return answer({ machine, bots: machine === 'one' ? [{ id: thisBot, name: 'Notes' }] : [{ id: thatBot, name: 'Daily' }] });
+    }
+    assert.equal(url.pathname, '/api/bot-assignments');
+    if (botId === thisBot) return answer({ machine, botId, assignments: [assignment(botId, 1), assignment(botId, 2)], runs: {
+      '00000000000000c1': { state: 'queued', sessionId: null, sessionAvailable: false },
+      '00000000000000c2': { state: 'delivered', sessionId: '0000000000000010', sessionAvailable: true, activity: 'working' },
+    } });
+    return answer({ machine, botId, assignments: [] });
+  });
+  view.machines(null);
+  assert.match(root.textContent, /Loading bots…/);
+  view.machines(machinesForBots);
+  await settle();
+  assert.deepEqual(overviewRows(root), [
+    [`#/bots/one/${thisBot}`, ['Notes', 'Working', 'One']],
+    [`#/bots/ssh%3A%2F%2Ftwo/${thatBot}`, ['Daily', 'No assignments yet.', 'Two']],
+  ]);
+  const [working] = cardsOf(root);
+  assert.equal(ofClass(working, 'spin').length, 1, 'the row shows its state like a session card');
+  assert.deepEqual(heads(root), [['One', '1'], ['Two', '1']]);
+  assert.ok(calls.every(([path, method]) => method === undefined && !/run|daily/.test(path)), 'the tab only reads lists');
+  const before = calls.length;
+  view.machines(machinesForBots);
+  await settle();
+  assert.equal(calls.length, before, 'the same machines are not read again on every machines event');
+});
+
+test('a Bots tab row opens that bot’s screen', async (t) => {
+  const href = `#/bots/ssh%3A%2F%2Ftwo/${thatBot}`;
+  assert.deepEqual(routeParts(href), ['bots', two, thatBot]);
+  const { root } = openBot(t, {
+    target: { machine: two, bot: thisBot },
+    list: ({ machine, botId }) => answer({ machine, botId, assignments: [{ ...work(3), text: `History of ${machine}` }] }),
+  });
+  await settle();
+  assert.match(root.textContent, /History of ssh:\/\/two/);
+  assert.equal(byTag(root, 'FORM')[0].hidden, false, 'the composer is shown');
+  assert.equal(byTag(root, 'A')[0].getAttribute('href'), '#/all-bots', 'back goes to the Bots tab');
+});
+
+test('the Bots tab skips machines without private bots or out of reach, and says so when none has bots', async (t) => {
+  const { root, view, calls } = openOverview(t, async (path) => {
+    const url = new URL(path, 'https://phone.invalid/');
+    const machine = url.searchParams.get('machine');
+    if (machine === 'legacy') return answer({ error: 'private bots are not available on this connection' }, 501);
+    return answer({ machine, bots: [] });
+  });
+  view.machines(machinesForBots);
+  await settle();
+  assert.deepEqual(calls.map(([path]) => new URL(path, 'https://phone.invalid/').searchParams.get('machine')), ['one', 'ssh://two', 'legacy']);
+  assert.deepEqual(overviewRows(root), []);
+  assert.doesNotMatch(root.textContent, /Legacy|Off|not available|Couldn’t/);
+  assert.match(root.textContent, /No private bots yet/);
+  assert.match(root.textContent, /New bot/);
+});
+
+test('leaving the Bots tab ignores late replies and asks nothing more', async (t) => {
+  let late;
+  const { root, view, calls } = openOverview(t, (path) => {
+    assert.match(path, /^api\/bots\?/);
+    return new Promise((resolve) => { late = resolve; });
+  });
+  view.machines([machinesForBots[0]]);
+  assert.match(root.textContent, /Loading bots…/);
+  view.leave();
+  late(answer({ machine: 'one', bots: [{ id: thisBot, name: 'Notes' }] }));
+  await settle();
+  assert.equal(calls.length, 1, 'no history is read after leaving');
+  assert.doesNotMatch(root.textContent, /Notes/);
+  assert.match(root.textContent, /Loading bots…/);
+});
+
+const dailyPath = 'api/bot-daily';
+// Whether the time and weekdays are hidden, as for a server that has none.
+const hiddenSchedule = (root) => {
+  const time = byTag(root, 'INPUT').find((input) => input.getAttribute('type') === 'time');
+  return all(root).some((node) => node.hidden && all(node).includes(time));
+};
+
+test('the bot’s settings show, set and turn off its scheduled work, ignoring answers after they close', async (t) => {
+  const sent = [];
+  let rule = { workKey: 'nightly-key', text: 'Review the notes.' };
+  let lateSave;
+  const view = openBot(t, {
+    list: ({ machine, botId }) => answer({ machine, botId, assignments: [] }),
+    other: async (path, request) => {
+      if (request?.method === 'POST') {
+        assert.equal(path, dailyPath);
+        const body = JSON.parse(request.body);
+        sent.push(body);
+        const reply = answer({ machine: body.machine, botId: body.botId, daily: body.daily });
+        if (sent.length === 2) return new Promise((resolve) => { lateSave = () => resolve(reply); });
+        rule = body.daily;
+        return reply;
+      }
+      assert.equal(path, `${dailyPath}?${new URLSearchParams({ machine: two, botId: thisBot })}`);
+      return answer({ machine: two, botId: thisBot, daily: rule });
+    },
+  });
+  await settle();
+  const gear = () => buttonNamed(view.root, 'Bot settings');
+  const dailyInput = () => byTag(view.root, 'TEXTAREA')[0];
+  assert.equal(gear().className, 'iconbtn');
+  assert.doesNotMatch(view.root.textContent, /Review the notes\./, 'reading waits for the settings');
+  assert.equal(view.calls.filter(([path]) => path.startsWith(dailyPath)).length, 0);
+  await gear().click();
+  await settle();
+  assert.equal(byTag(view.root, 'H1')[0].textContent, 'Settings');
+  assert.match(view.root.textContent, /once a day at 00:00 UTC and starts by itself/);
+  assert.ok(hiddenSchedule(view.root), 'a server without chosen times keeps the fixed-time panel');
+  assert.match(view.root.textContent, /Scheduled work is on\./);
+  assert.equal(dailyInput().value, 'Review the notes.');
+  assert.doesNotMatch(view.root.textContent, /nightly-key/, 'the work key is not shown');
+  dailyInput().value = 'Summarize yesterday.';
+  await dailyInput().fire('input');
+  await buttonNamed(view.root, 'Save scheduled work').click();
+  assert.deepEqual(sent, [{ machine: two, botId: thisBot, daily: { workKey: 'nightly-key', text: 'Summarize yesterday.' } }]);
+  assert.match(view.root.textContent, /Scheduled work is on\./);
+
+  const offing = buttonNamed(view.root, 'Turn off').click();
+  await buttonNamed(view.root, 'Notes').click();
+  assert.equal(byTag(view.root, 'H1')[0].textContent, 'Notes', 'back returns to the bot');
+  assert.equal(buttonNamed(view.root, 'Turn off'), undefined);
+  lateSave();
+  await offing;
+  assert.doesNotMatch(view.root.textContent, /Scheduled work is off/);
+
+  await gear().click();
+  await settle();
+  assert.match(view.root.textContent, /Scheduled work is on\./, 'the unconfirmed turn-off was not shown as done');
+  await buttonNamed(view.root, 'Turn off').click();
+  assert.match(view.root.textContent, /Scheduled work is off\./);
+  assert.equal(dailyInput().value, '');
+});
+
+test('the bot screen shows its folder beside the machine and, in Settings, folder and instructions read-only; older servers show nothing', async (t) => {
+  const full = { id: thisBot, name: 'Notes', cwd: '/Users/me/work/notes', instructions: 'Summarize notes.\nKeep the links.' };
+  const make = (entry) => openBot(t, {
+    list: ({ machine, botId }) => answer({ machine, botId, assignments: [] }),
+    other: async () => answer({ machine: two, botId: thisBot, daily: null }),
+    bots: (machine) => answer({ machine, bots: [entry] }),
+  });
+  let view = make(full);
+  await settle();
+  const folder = () => ofClass(view.root, 'chip').filter((chip) => chip.textContent.includes('notes'));
+  assert.equal(ofClass(view.root, 'chips')[0].childNodes.length, 2);
+  assert.equal(folder().length, 1);
+  assert.equal(folder()[0].textContent, '~/work/notes');
+  assert.equal(folder()[0].getAttribute('title'), '/Users/me/work/notes');
+  assert.equal(folder()[0].getAttribute('aria-label'), '/Users/me/work/notes');
+  await buttonNamed(view.root, 'Bot settings').click();
+  await settle();
+  const text = view.root.textContent;
+  assert.ok(text.indexOf('Folder') < text.indexOf('Scheduled work'));
+  assert.ok(text.indexOf('Instructions') < text.indexOf('Scheduled work'));
+  assert.match(text, /\/Users\/me\/work\/notes/);
+  assert.match(text, /Summarize notes\.\nKeep the links\./);
+  assert.equal(byTag(view.root, 'TEXTAREA').length, 1, 'only the scheduled work is editable');
+
+  delete globalThis.document; delete globalThis.Node;
+  view = make({ id: thisBot, name: 'Notes' });
+  await settle();
+  assert.equal(ofClass(view.root, 'chips')[0].childNodes.length, 1);
+  await buttonNamed(view.root, 'Bot settings').click();
+  await settle();
+  assert.doesNotMatch(view.root.textContent, /Folder|Instructions/);
+});
+
+test('the bot’s settings pick a time and weekdays on the machine clock, keeping older rules as they are', async (t) => {
+  const posts = [];
+  const clock = { time: '14:05', utcOffsetMinutes: -300 };
+  const rules = new Map([
+    [`${two} ${thisBot}`, { workKey: 'notes', text: 'Review the notes.', time: '09:00', days: [1, 2, 3, 4, 5] }],
+    [`${two} ${thatBot}`, { workKey: 'old', text: 'Old rule.' }],
+  ]);
+  let view;
+  const open = async (bot) => {
+    view = openBot(t, {
+      target: { machine: two, bot },
+      list: ({ machine, botId }) => answer({ machine, botId, assignments: [] }),
+      bots: (machine) => answer({ machine, bots: [{ id: thisBot, name: 'Notes' }, { id: thatBot, name: 'Old' }] }),
+      other: async (path, request) => {
+        if (request?.method === 'POST') {
+          const body = JSON.parse(request.body);
+          posts.push(body);
+          rules.set(`${body.machine} ${body.botId}`, body.daily);
+          return answer({ machine: body.machine, botId: body.botId, daily: body.daily });
+        }
+        const { machine, botId } = Object.fromEntries(new URL(path, 'https://phone.invalid/').searchParams);
+        return answer({ machine, botId, daily: rules.get(`${machine} ${botId}`) ?? null, clock });
+      },
+    });
+    await settle();
+    await buttonNamed(view.root, 'Bot settings').click();
+    await settle();
+  };
+  const save = () => buttonNamed(view.root, 'Save scheduled work');
+  const time = () => byTag(view.root, 'INPUT').find((input) => input.getAttribute('type') === 'time');
+  const names = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const day = (name) => buttonNamed(view.root, name);
+  const pressed = () => names.filter((name) => day(name).getAttribute('aria-pressed') === 'true');
+  const setTime = (value) => { time().value = value; return time().fire('input'); };
+
+  await open(thisBot);
+  assert.match(view.root.textContent, /Runs Mon–Fri at 09:00, machine time, and starts by itself\./);
+  assert.match(view.root.textContent, /Machine time now: 14:05 \(UTC-05:00\)/);
+  assert.equal(hiddenSchedule(view.root), false);
+  assert.equal(time().value, '09:00');
+  assert.deepEqual(pressed(), ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']);
+  await setTime('07:30');
+  await day('Sat').click();
+  await day('Wed').click();
+  await save().click();
+  assert.deepEqual(posts, [{ machine: two, botId: thisBot,
+    daily: { workKey: 'notes', text: 'Review the notes.', time: '07:30', days: [1, 2, 4, 5, 6] } }]);
+  assert.match(view.root.textContent, /Runs Mon, Tue, Thu–Sat at 07:30, machine time/);
+  // No day, or no valid time, can't be saved; all seven is every day.
+  for (const name of ['Mon', 'Tue', 'Thu', 'Fri', 'Sat']) await day(name).click();
+  assert.equal(save().disabled, true);
+  for (const name of names) await day(name).click();
+  await setTime('');
+  assert.equal(save().disabled, true);
+  await setTime('18:00');
+  await save().click();
+  assert.deepEqual(posts.at(-1).daily, { workKey: 'notes', text: 'Review the notes.', time: '18:00', days: [0, 1, 2, 3, 4, 5, 6] });
+  assert.match(view.root.textContent, /Runs every day at 18:00, machine time/);
+
+  // A rule from before chosen times stays at 00:00 UTC until its time or days change.
+  await open(thatBot);
+  assert.match(view.root.textContent, /Runs once a day at 00:00 UTC and starts by itself\./);
+  assert.equal(time().value, '00:00');
+  assert.deepEqual(pressed(), names);
+  byTag(view.root, 'TEXTAREA')[0].value = 'Old rule, edited.';
+  await byTag(view.root, 'TEXTAREA')[0].fire('input');
+  await save().click();
+  assert.deepEqual(posts.at(-1).daily, { workKey: 'old', text: 'Old rule, edited.' });
+  assert.match(view.root.textContent, /00:00 UTC/);
+  await day('Sun').click();
+  await save().click();
+  assert.deepEqual(posts.at(-1).daily, { workKey: 'old', text: 'Old rule, edited.', time: '00:00', days: [1, 2, 3, 4, 5, 6] });
+  assert.match(view.root.textContent, /Runs Mon–Sat at 00:00, machine time/);
+});
+
+test('the bot’s settings delete the bot only after a confirmation, leave for the Bots tab, and say why a refusal happened', async (t) => {
+  globalThis.location = { hash: '#/bots/x/y' };
+  t.after(() => { delete globalThis.location; });
+  const posts = [];
+  const make = (reply) => {
+    const view = openBot(t, {
+      list: ({ machine, botId }) => answer({ machine, botId, assignments: [] }),
+      other: async (path, request) => {
+        if (request?.method === 'POST') {
+          assert.equal(path, 'api/bot-delete');
+          const body = JSON.parse(request.body);
+          posts.push(body);
+          return reply(body);
+        }
+        return answer({ machine: two, botId: thisBot, daily: null });
+      },
+    });
+    return view;
+  };
+  const settings = async (view) => {
+    await settle();
+    assert.equal(buttonNamed(view.root, 'Delete bot…'), undefined, 'not in the bot’s own view');
+    await buttonNamed(view.root, 'Bot settings').click();
+    await settle();
+  };
+  let view = make((body) => answer({ machine: body.machine, botId: body.botId, deleted: true }));
+  await settings(view);
+  const text = view.root.textContent;
+  assert.ok(text.indexOf('Scheduled work') < text.indexOf('Delete bot…'), 'below the scheduled work');
+  assert.equal(buttonNamed(view.root, 'Delete bot…').className, 'btn sec small warn');
+  await buttonNamed(view.root, 'Delete bot…').click();
+  assert.match(view.root.textContent, /Its conversations are kept/);
+  assert.equal(posts.length, 0, 'asking sends nothing');
+  await buttonNamed(view.root, 'Cancel').click();
+  assert.equal(buttonNamed(view.root, 'Delete'), undefined);
+  assert.equal(posts.length, 0, 'cancelling sends nothing');
+  await buttonNamed(view.root, 'Delete bot…').click();
+  await buttonNamed(view.root, 'Delete').click();
+  assert.deepEqual(posts, [{ machine: two, botId: thisBot }]);
+  assert.equal(location.hash, '#/all-bots');
+  delete globalThis.document; delete globalThis.Node;
+
+  location.hash = '#/bots/x/y';
+  view = make(() => answer({ error: 'a private bot assignment is being launched; try again once it has started' }));
+  await settings(view);
+  await buttonNamed(view.root, 'Delete bot…').click();
+  await buttonNamed(view.root, 'Delete').click();
+  assert.match(view.root.textContent, /being launched/, 'the server’s reason shows');
+  assert.equal(location.hash, '#/bots/x/y', 'a refused delete stays');
+  assert.ok(buttonNamed(view.root, 'Delete bot…'));
+  delete globalThis.document; delete globalThis.Node;
+
+  view = make(() => answer({ error: 'private bot deletion is not available on this connection' }, 501));
+  await settings(view);
+  await buttonNamed(view.root, 'Delete bot…').click();
+  await buttonNamed(view.root, 'Delete').click();
+  assert.match(view.root.textContent, /Deleting is not available on this connection/);
+});
+
+test('a reload failing after a confirmed delete still shows the bot as deleted and offers no second delete', async (t) => {
+  fakeDom();
+  t.after(() => { delete globalThis.document; delete globalThis.Node; });
+  t.mock.method(globalThis, 'fetch', async () => answer({ machine: two, botId: thisBot, deleted: true }));
+  let left = 0;
+  const control = app.botDeleteControl((name) => botCatalog[`phone.bots.${name}`],
+    () => ({ machine: two, botId: thisBot }), async () => { left += 1; throw new Error('reload failed'); });
+  control.sync();
+  await buttonNamed(control.el, 'Delete bot…').click();
+  await buttonNamed(control.el, 'Delete').click();
+  await settle();
+  assert.equal(left, 1, 'it goes back to the Bots tab');
+  assert.match(control.el.textContent, /Deleted\./);
+  assert.doesNotMatch(control.el.textContent, /Couldn’t confirm/);
+  assert.equal(buttonNamed(control.el, 'Delete bot…'), undefined, 'no Delete button comes back');
+  assert.equal(buttonNamed(control.el, 'Delete'), undefined);
 });
 
 const PNG = 'iVBORw0KGgo=';
