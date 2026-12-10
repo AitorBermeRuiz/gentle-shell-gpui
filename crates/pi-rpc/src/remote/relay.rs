@@ -530,6 +530,12 @@ pub enum DeviceMessage {
         session: String,
         undo: Option<u64>,
     },
+    /// Put a session that has nothing to do to sleep: its agent stops, its
+    /// conversation stays, and it stays listed, hibernated, until a client
+    /// attaches to it or writes to it (`hibernate`).
+    Hibernate {
+        session: String,
+    },
     TerminalList {
         id: String,
     },
@@ -2060,6 +2066,9 @@ impl DeviceMessage {
                     ),
                 },
             },
+            "hibernate" => Self::Hibernate {
+                session: id(message, "session")?,
+            },
             "terminal_list" => Self::TerminalList {
                 id: id(message, "id")?,
             },
@@ -2515,6 +2524,9 @@ pub struct SessionInfo {
     /// A client closed it with `undo`: its agent still runs, out of every
     /// list a person sees, until attaching undoes the close or it stops.
     pub closed: bool,
+    /// It is asleep: it stays listed, its conversation with it, and no agent
+    /// of its own runs until a client attaches to it or writes to it.
+    pub hibernated: bool,
 }
 
 impl SessionInfo {
@@ -2529,6 +2541,7 @@ impl SessionInfo {
             error: None,
             restored: false,
             closed: false,
+            hibernated: false,
         }
     }
 
@@ -2551,6 +2564,9 @@ impl SessionInfo {
         }
         if self.closed {
             entry["closed"] = json!(true);
+        }
+        if self.hibernated {
+            entry["hibernated"] = json!(true);
         }
         entry
     }
@@ -2580,6 +2596,7 @@ pub fn parse_sessions(message: &Value) -> Vec<SessionInfo> {
                 error: text(entry, "error"),
                 restored: entry["restored"] == true,
                 closed: entry["closed"] == true,
+                hibernated: entry["hibernated"] == true,
             })
         })
         .collect()
@@ -2617,6 +2634,13 @@ pub fn close(session: &str) -> Value {
 /// so attaching to it meanwhile undoes the close.
 pub fn close_undoable(session: &str, secs: u64) -> Value {
     json!({"type": "close", "session": session, "undo": secs})
+}
+
+/// `hibernate`, to a server: stop session `session`'s agent and keep the
+/// session listed, asleep, unless it has something to do (a turn, background
+/// work or a question), it is closing or closed, or it ended.
+pub fn hibernate(session: &str) -> Value {
+    json!({"type": "hibernate", "session": session})
 }
 
 /// `host`, to a server: set its pairing host, or with `None` ask how it
@@ -3909,6 +3933,23 @@ mod tests {
     }
 
     #[test]
+    fn hibernate_names_the_session_to_put_to_sleep_and_nothing_else() {
+        let message = hibernate("s");
+        assert_eq!(message, json!({"type": "hibernate", "session": "s"}));
+        assert!(matches!(
+            DeviceMessage::parse(&message),
+            Ok(DeviceMessage::Hibernate { session }) if session == "s"
+        ));
+        for bad in [
+            json!({"type": "hibernate"}),
+            json!({"type": "hibernate", "session": ""}),
+            json!({"type": "hibernate", "session": 3}),
+        ] {
+            assert!(DeviceMessage::parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn a_desktop_answer_reaches_only_the_attachment_that_asked_with_its_own_id() {
         let payload = json!({"schema": "s", "requestId": "desktop-3", "method": "get_config",
             "params": {"store": "profiles"}})
@@ -3966,6 +4007,35 @@ mod tests {
     }
 
     #[test]
+    fn a_session_says_when_it_hibernated_and_an_older_list_says_nothing() {
+        let list = [
+            SessionInfo {
+                hibernated: true,
+                ..SessionInfo::named("s", "web")
+            },
+            SessionInfo::named("awake", "api"),
+        ];
+        assert_eq!(parse_sessions(&sessions(&list)), list);
+        let sent = sessions(&list);
+        assert_eq!(sent["sessions"][0]["hibernated"], true);
+        assert_eq!(sent["sessions"][1].get("hibernated"), None);
+        // A server from before hibernation sends neither the field nor a
+        // `closed` one: the entry reads as awake and open.
+        let old = json!({"type": "sessions", "sessions": [
+            {"id": "c", "title": "t", "cwd": "/w", "state": "idle", "since": 1}
+        ]});
+        assert_eq!(
+            parse_sessions(&old),
+            [SessionInfo {
+                cwd: Some("/w".into()),
+                activity: Some(Activity::Idle),
+                since: Some(1),
+                ..SessionInfo::named("c", "t")
+            }]
+        );
+    }
+
+    #[test]
     fn session_entries_round_trip_and_unknown_fields_are_dropped() {
         let list = [
             SessionInfo::named("a", "web"),
@@ -3978,6 +4048,7 @@ mod tests {
                 error: Some("the agent exited with code 1".into()),
                 restored: true,
                 closed: true,
+                hibernated: false,
             },
         ];
         assert_eq!(parse_sessions(&sessions(&list)), list);

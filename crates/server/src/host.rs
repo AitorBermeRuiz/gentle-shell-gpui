@@ -489,10 +489,21 @@ struct Session {
     id: String,
     title: String,
     cwd: PathBuf,
-    process: Arc<PiProcess>,
-    /// Bumped each time the agent is replaced (`restart`), so the follower
-    /// of an agent that was replaced leaves the session alone.
+    /// Its agent, while it is awake. `None` while it hibernates: nothing of
+    /// it runs, its conversation stays, and it stays listed until a client
+    /// attaches to it or writes to it, which starts the agent again
+    /// ([`Server::wake_locked`]).
+    process: Option<Arc<PiProcess>>,
+    /// Bumped each time the agent is replaced or put to sleep (`restart`,
+    /// `hibernate`, `wake`), so the follower of an agent that was replaced
+    /// leaves the session alone, and the exit of one that hibernated is
+    /// neither a failure nor its end.
     generation: u64,
+    /// Held while its agent starts again ([`Server::wake_locked`]) and
+    /// while it is put to sleep ([`Server::hibernate`]): several clients
+    /// waking it at once start one agent, and a wake never meets a hibernate
+    /// halfway.
+    wake: Arc<Mutex<()>>,
     /// How its agent was started, when a client on this machine chose
     /// (`open` with `launch`): a restart starts it the same way.
     launch: Option<Launch>,
@@ -556,6 +567,46 @@ impl Session {
         } else {
             Activity::Idle
         }
+    }
+
+    /// Whether an agent of it runs now.
+    fn awake(&self) -> bool {
+        self.process.is_some()
+    }
+
+    /// Whether a client could attach to it now, waking it when it
+    /// hibernated.
+    fn available(&self) -> bool {
+        !self.closing
+            && self.ended.is_none()
+            && self.process.as_ref().is_none_or(|process| !process.ended())
+    }
+
+    /// Why it may not hibernate now (S4), or nothing: never one with a run,
+    /// background work or a question it waits on, one closing or closed,
+    /// nor one that ended. A private bot's assignment run that is live is
+    /// either a launch in flight (no session of its own yet) or its agent at
+    /// work, which a run, a question or background work says.
+    fn hibernate_refusal(&self) -> Option<String> {
+        if self.ended.is_some() {
+            return Some("that session has ended".into());
+        }
+        if self.closed.is_some() {
+            return Some("that session is closed".into());
+        }
+        if self.closing {
+            return Some("that session is closing".into());
+        }
+        if self.running {
+            return Some("that session is running a turn".into());
+        }
+        if !self.questions.is_empty() {
+            return Some("that session is waiting for an answer".into());
+        }
+        if !self.background.is_empty() {
+            return Some("that session has background work running".into());
+        }
+        None
     }
 }
 
@@ -628,12 +679,10 @@ fn run_summary(state: &State, run: Option<&Run>) -> (Value, Option<Activity>) {
     let session_id = run.and_then(|run| run.session_id.as_deref());
     let (outcome, reason) = run.map_or(("queued", None), |run| run.outcome.status());
     let live = session_id.and_then(|id| {
-        state.sessions.iter().find(|session| {
-            session.id == id
-                && !session.closing
-                && session.ended.is_none()
-                && !session.process.ended()
-        })
+        state
+            .sessions
+            .iter()
+            .find(|session| session.id == id && session.available())
     });
     let unavailable = session_id.and_then(|id| {
         state
@@ -689,14 +738,24 @@ struct Attachment {
     number: u64,
     /// The client's id of each request in flight, by the agent's.
     pending: Pending,
-    gate: Gate,
-    process: Weak<PiProcess>,
-    /// Its forwarder's records: closed when it ends, so a forwarder waiting
-    /// on a quiet agent stops now and lets go of the client's connection.
-    records: async_channel::Receiver<Value>,
+    /// What sends this client this session's records, while its agent is
+    /// awake. `None` once the session hibernated and until a wake starts the
+    /// agent again: the client stays attached, so what it sends next is
+    /// written to the new agent, and what that agent says follows through
+    /// the forwarder of the new [`Forwarding`].
+    forwarding: Option<Forwarding>,
 }
 
-impl Drop for Attachment {
+/// One client's follow of one session's agent: its forwarder's records and
+/// the gate that ends it.
+struct Forwarding {
+    gate: Gate,
+    /// Its forwarder's records: closed when it ends, so a forwarder waiting
+    /// on a quiet agent stops now and lets go of the client's connection.
+    records: Arc<async_channel::Receiver<Value>>,
+}
+
+impl Drop for Forwarding {
     fn drop(&mut self) {
         self.gate.close();
         self.records.close();
@@ -709,16 +768,36 @@ type Pending = Arc<Mutex<HashMap<String, String>>>;
 /// it is closed before the client is told it was detached, so nothing the
 /// forwarder sends follows that message.
 #[derive(Clone, Default)]
-struct Gate(Arc<Mutex<bool>>);
+struct Gate(Arc<Mutex<GateState>>);
+
+#[derive(Default)]
+struct GateState {
+    /// Closed: the attachment is gone, or its agent is replaced.
+    closed: bool,
+    /// The session hibernated: its forwarder parks, waiting for the agent to
+    /// start again, instead of ending and letting go of the client.
+    parked: bool,
+}
 
 impl Gate {
     fn close(&self) {
-        *self.0.lock().unwrap() = true;
+        self.0.lock().unwrap().closed = true;
+    }
+
+    /// Park the forwarder: its agent is asleep, and it follows the one a
+    /// wake starts.
+    fn park(&self) {
+        self.0.lock().unwrap().parked = true;
+    }
+
+    /// Whether it was parked by a session that hibernated.
+    fn parked(&self) -> bool {
+        self.0.lock().unwrap().parked
     }
 
     fn send(&self, connection: &Connection, message: &Value) -> Result<(), End> {
         let closed = self.0.lock().unwrap();
-        if *closed {
+        if closed.closed {
             return Err(End::Detached);
         }
         connection.send(message).map_err(|_| End::Behind)
@@ -733,6 +812,9 @@ enum End {
     Stopped,
     /// The attachment is gone: its gate closed.
     Detached,
+    /// Its agent hibernated: the attachment stays, and a wake starts a
+    /// forwarder for it again.
+    Parked,
 }
 
 impl State {
@@ -748,14 +830,36 @@ impl State {
             .filter(|session| session.generation == generation)
     }
 
-    /// Whether session `id` runs and can be attached to.
+    /// Whether session `id` is listed and can be attached to, waking it when
+    /// it hibernated.
     fn available(&self, id: &str) -> bool {
-        self.sessions.iter().any(|session| {
-            session.id == id
-                && !session.closing
-                && session.ended.is_none()
-                && !session.process.ended()
-        })
+        self.sessions
+            .iter()
+            .any(|session| session.id == id && session.available())
+    }
+
+    /// Whether session `id` may hibernate now (S4): why not, otherwise. What
+    /// it is doing, and what a client has written to it that its agent has
+    /// not answered — a prompt whose turn it has not announced yet, and any
+    /// request whose answer would go with the agent.
+    fn may_hibernate(&self, id: &str) -> Result<(), String> {
+        let Some(session) = self.sessions.iter().find(|session| session.id == id) else {
+            return Err(NO_SESSION.into());
+        };
+        if let Some(reason) = session.hibernate_refusal() {
+            return Err(reason);
+        }
+        let written = self
+            .clients
+            .iter()
+            .flat_map(|client| client.attached.iter())
+            .any(|attachment| {
+                attachment.session == id && !attachment.pending.lock().unwrap().is_empty()
+            });
+        if written {
+            return Err("that session is running a turn".into());
+        }
+        Ok(())
     }
 
     fn session(&mut self, id: &str) -> Option<&mut Session> {
@@ -775,6 +879,7 @@ impl State {
                 error: s.ended.clone(),
                 restored: s.restored,
                 closed: s.closed.is_some(),
+                hibernated: !s.awake(),
             })
             .collect();
         wire::sessions(&list)
@@ -834,6 +939,7 @@ impl State {
                 session_file: s.session_file.clone(),
                 launch: s.launch.clone(),
                 bot_id: s.bot_id.clone(),
+                hibernated: !s.awake(),
             })
             .chain(self.parked_bots.iter().map(|(saved, _)| saved.clone()))
             .collect();
@@ -877,26 +983,35 @@ impl Server {
             // their own conversation.
             let resume = entry
                 .session_file
+                .clone()
                 .filter(|file| entry.bot_id.is_some() || Path::new(file).is_file());
             let started = if entry.bot_id.is_some() && resume.is_none() {
                 Err(
                     "the bot conversation file is unavailable; assignment input was not replayed"
                         .into(),
                 )
-            } else if cwd.is_dir() {
+            } else if !cwd.is_dir() {
+                Err(format!("its folder {} is gone", entry.cwd))
+            } else if entry.hibernated {
+                // Asleep when the server stopped: listed, and nothing of it
+                // starts until a client attaches to it or writes to it.
+                self.restore_hibernated(&entry, cwd, resume);
+                Ok(())
+            } else {
                 self.start(Start {
                     id: entry.id.clone(),
-                    title: entry.title,
+                    title: entry.title.clone(),
                     cwd,
-                    launch: entry.launch,
-                    bot_id: entry.bot_id,
+                    launch: entry.launch.clone(),
+                    bot_id: entry.bot_id.clone(),
                     resume,
                     restored: true,
                 })
-            } else {
-                Err(format!("its folder {} is gone", entry.cwd))
             };
             match started {
+                Ok(()) if entry.hibernated => {
+                    eprintln!("session {}: restored, hibernated", entry.id)
+                }
                 Ok(()) => eprintln!("session {}: restored", entry.id),
                 Err(why) => {
                     eprintln!("session {}: not restored: {why}", entry.id);
@@ -918,6 +1033,39 @@ impl Server {
         self.state.lock().unwrap().persist(&self.saved_path());
     }
 
+    /// List the saved session `entry` without starting its agent: it was
+    /// hibernated when this server last stopped, so it comes back asleep,
+    /// its conversation ready and nothing of it running, until a client
+    /// attaches to it or writes to it ([`Self::wake_locked`]).
+    fn restore_hibernated(&self, entry: &Saved, cwd: PathBuf, resume: Option<String>) {
+        let mut state = self.state.lock().unwrap();
+        state.sessions.push(Session {
+            id: entry.id.clone(),
+            title: entry.title.clone(),
+            cwd,
+            process: None,
+            generation: 0,
+            wake: Arc::default(),
+            launch: entry.launch.clone(),
+            bot_id: entry.bot_id.clone(),
+            questions: Vec::new(),
+            running: false,
+            background: Default::default(),
+            ended: None,
+            closing: false,
+            closed: None,
+            activity: Activity::Idle,
+            since: now_ms(),
+            session_file: resume,
+            // Nothing of it was interrupted: it was asleep.
+            restored: false,
+            named: false,
+        });
+        // It is listed, not a bot session whose agent could not be brought
+        // back.
+        state.parked_bots.retain(|(saved, _)| saved.id != entry.id);
+    }
+
     /// Ask session `id`'s agent for its conversation file, on a thread of
     /// its own, and save it when it changed.
     fn remember_file_later(self: &Arc<Self>, id: &str) {
@@ -934,24 +1082,9 @@ impl Server {
 
     /// [`Self::remember_file_later`], waiting for the answer here.
     fn remember_file(&self, id: &str) {
-        let process = {
-            let mut state = self.state.lock().unwrap();
-            let Some(session) = state.session(id) else {
-                return;
-            };
-            session.process.clone()
+        let Some((file, name)) = self.read_file(id) else {
+            return;
         };
-        let (file, name) =
-            match process.request_blocking(json!({"type": "get_state"}), FILE_DEADLINE) {
-                Ok(response) => (
-                    response.data["sessionFile"].as_str().map(str::to_string),
-                    response.data["sessionName"].as_str().map(str::to_string),
-                ),
-                Err(error) => {
-                    eprintln!("session {id}: could not read its conversation file: {error:#}");
-                    return;
-                }
-            };
         let mut state = self.state.lock().unwrap();
         let Some(session) = state.session(id) else {
             return;
@@ -965,6 +1098,27 @@ impl Server {
         state.persist(&self.saved_path());
         if renamed {
             state.announce();
+        }
+    }
+
+    /// What session `id`'s agent says of its conversation file and name,
+    /// waiting for the answer here; `None` when it has no agent to ask (it
+    /// hibernated) or none came. Nothing is changed nor saved: a caller that
+    /// refuses what it asked for leaves no trace.
+    fn read_file(&self, id: &str) -> Option<(Option<String>, Option<String>)> {
+        let process = {
+            let mut state = self.state.lock().unwrap();
+            state.session(id)?.process.clone()
+        }?;
+        match process.request_blocking(json!({"type": "get_state"}), FILE_DEADLINE) {
+            Ok(response) => Some((
+                response.data["sessionFile"].as_str().map(str::to_string),
+                response.data["sessionName"].as_str().map(str::to_string),
+            )),
+            Err(error) => {
+                eprintln!("session {id}: could not read its conversation file: {error:#}");
+                None
+            }
         }
     }
 
@@ -1484,7 +1638,9 @@ impl Server {
         };
         for client in &clients {
             for attachment in &client.attached {
-                attachment.gate.close();
+                if let Some(forwarding) = &attachment.forwarding {
+                    forwarding.gate.close();
+                }
                 let _ = client
                     .connection
                     .send(&wire::detached(&attachment.session, "the server stopped"));
@@ -1492,13 +1648,19 @@ impl Server {
             client.connection.finish();
         }
         for session in &sessions {
-            session.process.shutdown(STOP_GRACE);
+            if let Some(process) = &session.process {
+                process.shutdown(STOP_GRACE);
+            }
         }
         // Wait for them, so a service manager stopping the server next
         // finds nothing left to kill.
         for session in &sessions {
             for _ in 0..(STOP_GRACE.as_millis() / 50 + 20) {
-                if session.process.ended() {
+                if session
+                    .process
+                    .as_ref()
+                    .is_none_or(|process| process.ended())
+                {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(50));
@@ -1919,28 +2081,47 @@ impl Server {
                 let followed = state.clients.iter().any(|client| {
                     client.number != number && client.attached.iter().any(|a| a.session == session)
                 });
-                let found = state.session(&session).ok_or(NO_SESSION)?;
-                if found.ended.is_some() {
+                let (ended, process) = match state.session(&session) {
+                    None => return Err(NO_SESSION.into()),
+                    Some(found) => (found.ended.is_some(), found.process.clone()),
+                };
+                if ended {
                     // Its agent is gone already: closing only unlists it.
-                    state.sessions.retain(|s| s.id != session);
-                    state.persist(&self.saved_path());
-                    state.announce();
+                    drop(state);
+                    self.unlist(&session);
                 } else if undo.is_some() && followed {
                     drop(state);
                     return Ok(self.detach(number, &session).unwrap_or(None));
                 } else if let Some(secs) = undo {
-                    // A newer close replaces the timer of an older one.
+                    // A newer close replaces the timer of an older one. It
+                    // keeps the window either way: its agent runs on hidden
+                    // and stops when the window ends, or, asleep, it has
+                    // none and is unlisted then.
                     let (pending, cancelled) = mpsc::channel();
-                    found.closed = Some(pending);
+                    if let Some(found) = state.session(&session) {
+                        found.closed = Some(pending);
+                    }
                     state.persist(&self.saved_path());
                     state.announce();
                     drop(state);
                     eprintln!("session {session}: closed, undoable for {secs} s");
                     self.close_later(&session, cancelled, Duration::from_secs(secs));
+                } else if let Some(process) = process {
+                    if let Some(found) = state.session(&session) {
+                        found.closing = true;
+                    }
+                    process.shutdown(STOP_GRACE);
                 } else {
-                    found.closing = true;
-                    found.process.shutdown(STOP_GRACE);
+                    // Asleep, with no window: there is no agent to stop, and
+                    // nothing that would end it, so it is unlisted now.
+                    drop(state);
+                    self.unlist(&session);
                 }
+                Ok(None)
+            }
+            DeviceMessage::Hibernate { session } => {
+                self.hibernate(&session)?;
+                // Its hibernated state reaches every client in the list.
                 Ok(None)
             }
             DeviceMessage::Attach { session } => self.attach(number, session).map(|()| None),
@@ -1965,13 +2146,22 @@ impl Server {
                 id,
                 answer,
             } => {
-                let mut state = self.state.lock().unwrap();
-                let attached = state
-                    .client(number)
-                    .is_some_and(|client| client.attached.iter().any(|a| a.session == session));
+                // A hibernated session starts its agent again for this, as
+                // for a prompt, and the answer is not met halfway by another
+                // hibernate.
+                let attached = {
+                    let mut state = self.state.lock().unwrap();
+                    state
+                        .client(number)
+                        .is_some_and(|client| client.attached.iter().any(|a| a.session == session))
+                };
                 if !attached {
                     return Err(NOT_ATTACHED.into());
                 }
+                let gate = self.wake_gate(&session)?;
+                let _answering = gate.lock().unwrap();
+                self.wake_locked(&session)?;
+                let mut state = self.state.lock().unwrap();
                 let found = state.session(&session).ok_or(NO_SESSION)?;
                 answer_question(found, &id, answer)?;
                 state.touched(&session);
@@ -2183,30 +2373,292 @@ impl Server {
 
     /// Write client `number`'s command to attached `session`'s agent, its
     /// response to come back under the client's `id`; `command` is given
-    /// the attachment's number.
+    /// the attachment's number. A hibernated session starts its agent again
+    /// first, and the attachment follows the one that starts.
     fn request(
-        &self,
+        self: &Arc<Self>,
         number: u64,
         session: &str,
         id: String,
         command: impl FnOnce(u64) -> Result<Value, String>,
     ) -> Result<Option<Value>, String> {
+        // Only what a client that follows the session writes wakes it.
+        {
+            let mut state = self.state.lock().unwrap();
+            let attached = state
+                .client(number)
+                .is_some_and(|client| client.attached.iter().any(|a| a.session == session));
+            if !attached {
+                return Err(NOT_ATTACHED.into());
+            }
+        }
+        // A hibernated session starts its agent again for this, and the
+        // write is not met halfway by another hibernate.
+        let gate = self.wake_gate(session)?;
+        let _writing = gate.lock().unwrap();
+        self.wake_locked(session)?;
         let mut state = self.state.lock().unwrap();
-        let attachment = state
-            .client(number)
-            .and_then(|client| client.attached.iter().find(|a| a.session == session))
-            .ok_or(NOT_ATTACHED)?;
-        let command = command(attachment.number)?;
-        let process = attachment
-            .process
-            .upgrade()
-            .ok_or("that session's agent stopped")?;
+        let (serial, pending) = {
+            let client = state.client(number).ok_or(NOT_ATTACHED)?;
+            let attachment = client
+                .attached
+                .iter()
+                .find(|attachment| attachment.session == session)
+                .ok_or(NOT_ATTACHED)?;
+            (attachment.number, attachment.pending.clone())
+        };
+        let command = command(serial)?;
+        // The agent the session runs now: a wake replaced it, and the
+        // client's forwarder follows it.
+        let process = state
+            .sessions
+            .iter()
+            .find(|found| found.id == session)
+            .and_then(|found| found.process.clone())
+            .ok_or("that session hibernated")?;
         // Held while the command is written, so its response can't reach
         // the forwarder before its id is known.
-        let mut pending = attachment.pending.lock().unwrap();
+        let mut pending = pending.lock().unwrap();
         let ours = process.relay(command).map_err(|err| format!("{err:#}"))?;
         pending.insert(ours, id);
         Ok(None)
+    }
+
+    /// The lock that orders starting session `id`'s agent again with putting
+    /// it to sleep, and with following it; why there is no such session.
+    fn wake_gate(&self, id: &str) -> Result<Arc<Mutex<()>>, String> {
+        let state = self.state.lock().unwrap();
+        let session = state
+            .sessions
+            .iter()
+            .find(|session| session.id == id)
+            .ok_or(NO_SESSION)?;
+        Ok(session.wake.clone())
+    }
+
+    /// Start session `id`'s agent again if it hibernated, resuming the
+    /// conversation it had, or a fresh one in its folder when it never had
+    /// any; awake, nothing happens. The caller holds its wake lock
+    /// ([`Self::wake_gate`]), so however many clients wake it at once, one
+    /// agent starts, and no hibernate meets the start halfway.
+    fn wake_locked(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let (cwd, launch, bot, resume) = {
+            let state = self.state.lock().unwrap();
+            let session = state
+                .sessions
+                .iter()
+                .find(|session| session.id == id)
+                .ok_or(NO_SESSION)?;
+            // Started while this waited for the lock.
+            if session.awake() {
+                return Ok(());
+            }
+            if let Some(why) = &session.ended {
+                return Err(format!("that session's agent stopped: {why}"));
+            }
+            if session.closing {
+                return Err("that session is closing".into());
+            }
+            (
+                session.cwd.clone(),
+                session.launch.clone(),
+                session.bot_id.clone(),
+                session.session_file.clone(),
+            )
+        };
+        // A conversation that is not there is never resumed: the session
+        // starts fresh in its folder, as one that never got a message does.
+        // A bot resumes only its own, or does not start.
+        let resume = resume.filter(|file| Path::new(file).is_file());
+        if bot.is_some() && resume.is_none() {
+            return Err("the bot conversation file is unavailable".into());
+        }
+        eprintln!("session {id}: waking");
+        let spawned = match bot {
+            Some(bot_id) => bot_backend(&cwd).and_then(|spec| {
+                self.spawn_bot(&spec, &bot_id, resume.as_deref())
+                    .map(|(process, incoming, file)| (process, incoming, Some(file)))
+            }),
+            None => Self::spawn_agent(&cwd, launch.as_ref(), resume.as_deref())
+                .map(|(process, incoming)| (process, incoming, resume)),
+        };
+        let (process, incoming, resume) =
+            spawned.map_err(|why| format!("could not start its agent again: {why}"))?;
+        let mut state = self.state.lock().unwrap();
+        let Some(session) = state.session(id) else {
+            // Closed meanwhile.
+            drop(state);
+            process.shutdown(STOP_GRACE);
+            return Err(NO_SESSION.into());
+        };
+        if session.closing {
+            drop(state);
+            process.shutdown(STOP_GRACE);
+            return Err("that session is closing".into());
+        }
+        session.process = Some(process.clone());
+        session.generation += 1;
+        session.session_file = resume;
+        session.restored = false;
+        let generation = session.generation;
+        // Every client that followed it while it slept follows the agent
+        // that starts: the same attachment, a forwarder on the new tap.
+        let mut following = Vec::new();
+        for client in &mut state.clients {
+            for attachment in &mut client.attached {
+                if attachment.session != id {
+                    continue;
+                }
+                let (sink, records) = async_channel::bounded(BACKLOG);
+                process.tap(sink);
+                let (gate, records) = (Gate::default(), Arc::new(records));
+                following.push((
+                    client.number,
+                    attachment.number,
+                    client.connection.clone(),
+                    attachment.pending.clone(),
+                    gate.clone(),
+                    records.clone(),
+                ));
+                attachment.forwarding = Some(Forwarding { gate, records });
+            }
+        }
+        state.refresh(id);
+        state.persist(&self.saved_path());
+        state.announce();
+        drop(state);
+        eprintln!("session {id}: woken");
+        self.follow_later(id, generation, incoming)?;
+        self.remember_file_later(id);
+        // Their client never detached, so it gets what the new agent says
+        // from where it left off, without a snapshot of its own.
+        for (number, serial, connection, pending, gate, records) in following {
+            let forwarder = Forwarder {
+                session: id.to_string(),
+                tag: serial,
+                connection,
+                records,
+                pending,
+                gate,
+                process: Arc::downgrade(&process),
+            };
+            let server = self.clone();
+            if let Err(error) =
+                std::thread::Builder::new()
+                    .name("forward".into())
+                    .spawn(move || {
+                        let end = forwarder.run(None);
+                        server.ended(number, serial, end);
+                    })
+            {
+                eprintln!("session {id}: could not follow it for a client: {error}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Put session `id` to sleep when S4 allows it: its conversation file is
+    /// remembered first (as `stop` does), its agent and everything it started
+    /// stop, and the session stays listed, hibernated, with the clients that
+    /// follow it still attached: what one of them writes next starts the
+    /// agent again ([`Self::wake_locked`]). Why not, otherwise — and a
+    /// refusal changes nothing, its saved sessions included.
+    fn hibernate(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let gate = self.wake_gate(id)?;
+        // Against a wake of the same session: neither meets the other half
+        // way, and a prompt written now reaches the agent that starts after.
+        let _hibernating = gate.lock().unwrap();
+        {
+            let state = self.state.lock().unwrap();
+            state.may_hibernate(id)?;
+        }
+        // Its conversation file before it goes, as a stop remembers it, so a
+        // later wake resumes it. Asked here and applied below, under the
+        // check that decides: a refusal writes nothing.
+        let remember = self.read_file(id);
+        let process = {
+            let mut state = self.state.lock().unwrap();
+            // Checked again under the lock it shares with `request`, which
+            // also holds its wake lock: nothing written in between is lost.
+            state.may_hibernate(id)?;
+            {
+                let session = state.session(id).ok_or(NO_SESSION)?;
+                if session.process.is_none() {
+                    // Asleep already.
+                    return Ok(());
+                }
+            }
+            // What its agent said of its conversation and name just now,
+            // applied only because it goes.
+            if let Some((file, name)) = remember
+                && let Some(session) = state.session(id)
+            {
+                if let Some(name) = name.as_deref() {
+                    session.rename(name);
+                }
+                if file.is_some() {
+                    session.session_file = file;
+                }
+            }
+            // Everyone that follows it keeps following: its forwarder parks
+            // until a wake starts the agent again.
+            for client in &mut state.clients {
+                for attachment in &mut client.attached {
+                    if attachment.session == id
+                        && let Some(forwarding) = &attachment.forwarding
+                    {
+                        forwarding.gate.park();
+                    }
+                }
+            }
+            let process = state.session(id).and_then(|session| session.process.take());
+            if let Some(session) = state.session(id) {
+                // The exit of the agent it just lost is neither its failure
+                // nor its end: its follower is of a generation it left.
+                session.generation += 1;
+            }
+            state.refresh(id);
+            state.persist(&self.saved_path());
+            state.announce();
+            process
+        };
+        let Some(process) = process else {
+            return Ok(());
+        };
+        eprintln!("session {id}: hibernated");
+        process.shutdown(STOP_GRACE);
+        // Before a wake may start another agent on the same conversation.
+        for _ in 0..(STOP_GRACE.as_millis() / 50 + 20) {
+            if process.ended() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
+    /// Unlist session `id`, which has no agent left to stop, and let go of
+    /// every client that follows it, as the exit of a running one does.
+    fn unlist(&self, id: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.sessions.retain(|session| session.id != id);
+        state.persist(&self.saved_path());
+        state.announce();
+        let mut told = Vec::new();
+        for client in &mut state.clients {
+            let connection = client.connection.clone();
+            let before = client.attached.len();
+            client
+                .attached
+                .retain(|attachment| attachment.session != id);
+            if client.attached.len() < before {
+                told.push(connection);
+            }
+        }
+        drop(state);
+        for connection in told {
+            let _ = connection.send(&wire::detached(id, "the session's agent stopped"));
+        }
     }
 
     /// Start an agent in `cwd` (`~` is this account's home), by `launch`
@@ -2364,6 +2816,7 @@ impl Server {
                 session_file: start.resume.clone(),
                 launch: None,
                 bot_id: start.bot_id.clone(),
+                hibernated: false,
             },
             None,
         ));
@@ -2472,8 +2925,9 @@ impl Server {
                 id: id.clone(),
                 title: start.title,
                 cwd: start.cwd,
-                process,
+                process: Some(process),
                 generation: 0,
+                wake: Arc::default(),
                 launch: start.launch,
                 bot_id: start.bot_id,
                 questions: Vec::new(),
@@ -2570,7 +3024,9 @@ impl Server {
                     if attachment.session != id {
                         return true;
                     }
-                    attachment.gate.close();
+                    if let Some(forwarding) = &attachment.forwarding {
+                        forwarding.gate.close();
+                    }
                     attached.push(client.connection.clone());
                     false
                 });
@@ -2578,12 +3034,14 @@ impl Server {
             (old, launch, bot, resume, attached)
         };
         // The conversation file is written by one agent at a time.
-        old.shutdown(STOP_GRACE);
-        for _ in 0..(STOP_GRACE.as_millis() / 50 + 20) {
-            if old.ended() {
-                break;
+        if let Some(old) = &old {
+            old.shutdown(STOP_GRACE);
+            for _ in 0..(STOP_GRACE.as_millis() / 50 + 20) {
+                if old.ended() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
             }
-            std::thread::sleep(Duration::from_millis(50));
         }
         let spawned = match bot {
             Some((spec, bot_id)) => self
@@ -2608,7 +3066,7 @@ impl Server {
         let generation = session.generation;
         let started = match spawned {
             Ok((process, incoming)) => {
-                session.process = process;
+                session.process = Some(process);
                 session.ended = None;
                 session.session_file = resume;
                 Some(incoming)
@@ -2781,17 +3239,23 @@ impl Server {
             // Still its close: undone or replaced since, the sender is gone.
             let current = matches!(cancelled.try_recv(), Err(mpsc::TryRecvError::Empty));
             let pending = state.session(&id).filter(|s| current && !s.closing);
-            let Some(session) = pending else {
+            let Some((asleep, process)) = pending.map(|session| {
+                // An agent that stopped on its own, or none at all because
+                // it hibernated, leaves nothing for the close to stop.
+                if session.ended.is_some() || session.process.is_none() {
+                    return (true, None);
+                }
+                session.closing = true;
+                (false, session.process.clone())
+            }) else {
                 return;
             };
             eprintln!("session {id}: closed");
-            if session.ended.is_some() {
-                // Its agent stopped on its own meanwhile.
-                state.sessions.retain(|s| s.id != id);
-                state.announce();
-            } else {
-                session.closing = true;
-                session.process.shutdown(STOP_GRACE);
+            drop(state);
+            if asleep {
+                server.unlist(&id);
+            } else if let Some(process) = process {
+                process.shutdown(STOP_GRACE);
             }
         });
     }
@@ -2811,7 +3275,9 @@ impl Server {
                 let open = session.questions.len();
                 session.questions.retain(|q| q.id != question);
                 if session.questions.len() < open {
-                    session.process.expire_ui(&question);
+                    if let Some(process) = &session.process {
+                        process.expire_ui(&question);
+                    }
                     state.touched(&id);
                 }
             }
@@ -2819,14 +3285,21 @@ impl Server {
     }
 
     /// Attach client `number` to `session`: a tap on its agent, and the
-    /// requests whose answers make the snapshot, before any record goes.
+    /// requests whose answers make the snapshot, before any record goes. A
+    /// hibernated session starts its agent again first.
     fn attach(self: &Arc<Self>, number: u64, session: String) -> Result<(), String> {
+        // Its wake lock, held while its agent starts and this attachment is
+        // made: a hibernate never slips between the two.
+        let gate = self.wake_gate(&session)?;
+        let _attaching = gate.lock().unwrap();
+        self.wake_locked(&session)?;
         let mut state = self.state.lock().unwrap();
         let process = match state.session(&session) {
             None => return Err(NO_SESSION.into()),
-            Some(found) => match &found.ended {
-                Some(why) => return Err(format!("that session's agent stopped: {why}")),
-                None => found.process.clone(),
+            Some(found) => match (&found.ended, &found.process) {
+                (Some(why), _) => return Err(format!("that session's agent stopped: {why}")),
+                (None, Some(process)) => process.clone(),
+                (None, None) => return Err("that session hibernated".into()),
             },
         };
         let client = state.client(number).ok_or(NOT_ATTACHED)?;
@@ -2843,6 +3316,7 @@ impl Server {
         let serial = self.next();
         let pending = Pending::default();
         let gate = Gate::default();
+        let records = Arc::new(records);
         let forwarder = Forwarder {
             session: session.clone(),
             tag: serial,
@@ -2856,9 +3330,7 @@ impl Server {
             session: session.clone(),
             number: serial,
             pending,
-            gate,
-            process: Arc::downgrade(&process),
-            records,
+            forwarding: Some(Forwarding { gate, records }),
         });
         // Attached again: a close waiting to stop it is undone.
         if let Some(found) = state.session(&session)
@@ -2873,7 +3345,7 @@ impl Server {
         std::thread::Builder::new()
             .name("forward".into())
             .spawn(move || {
-                let end = forwarder.run(&messages, &state_id);
+                let end = forwarder.run(Some((&messages, &state_id)));
                 server.ended(number, serial, end);
             })
             .map(|_| ())
@@ -2881,7 +3353,8 @@ impl Server {
     }
 
     /// Attachment `serial` of client `number` stopped forwarding: a client
-    /// that fell behind is dropped, one whose agent stopped is told.
+    /// that fell behind is dropped, one whose agent stopped is told, and one
+    /// whose agent hibernated stays attached, waiting for a wake.
     fn ended(&self, number: u64, serial: u64, end: End) {
         let mut state = self.state.lock().unwrap();
         let Some(client) = state.client(number) else {
@@ -2890,6 +3363,11 @@ impl Server {
         let Some(at) = client.attached.iter().position(|a| a.number == serial) else {
             return;
         };
+        // Parked by a hibernate: it keeps following, and a wake starts its
+        // forwarder again.
+        if matches!(end, End::Parked) {
+            return;
+        }
         let attachment = client.attached.remove(at);
         match end {
             End::Stopped => {
@@ -2897,7 +3375,7 @@ impl Server {
                 let _ = client.connection.send(&detached);
             }
             End::Behind => state.clients.retain(|client| client.number != number),
-            End::Detached => {}
+            End::Detached | End::Parked => {}
         }
     }
 }
@@ -2967,6 +3445,7 @@ fn ended_by(exit: Option<Option<i32>>, asked: bool) -> Option<String> {
 }
 /// Answer `session`'s open question `id`, when `answer` fits it.
 fn answer_question(session: &mut Session, id: &str, answer: UiAnswer) -> Result<(), String> {
+    let process = session.process.clone().ok_or("that session hibernated")?;
     let index = session
         .questions
         .iter()
@@ -2976,8 +3455,7 @@ fn answer_question(session: &mut Session, id: &str, answer: UiAnswer) -> Result<
         return Err("that answer does not fit the question".into());
     }
     session.questions.remove(index);
-    session
-        .process
+    process
         .respond_ui(id, answer)
         .map_err(|err| format!("{err:#}"))
 }
@@ -2988,18 +3466,22 @@ struct Forwarder {
     /// The attachment's number: its Desktop requests' tag.
     tag: u64,
     connection: Arc<Connection>,
-    records: async_channel::Receiver<Value>,
+    records: Arc<async_channel::Receiver<Value>>,
     pending: Pending,
     gate: Gate,
     process: Weak<PiProcess>,
 }
 
 impl Forwarder {
-    /// Send the snapshot, then every record, until the client falls behind
-    /// or the agent stops. `messages` and `state` are the ids of the
-    /// `get_messages` and `get_state` requests sent after the tap began.
-    fn run(self, messages: &str, state: &str) -> End {
-        if let Err(end) = self.join(messages, state) {
+    /// Send the snapshot when there is one, then every record, until the
+    /// client falls behind or the agent stops. `messages` and `state` are the
+    /// ids of the `get_messages` and `get_state` requests sent after the tap
+    /// began; a session that woke under a client that never detached has
+    /// neither, and gets what its new agent says from where it left off.
+    fn run(self, snapshot: Option<(&str, &str)>) -> End {
+        if let Some((messages, state)) = snapshot
+            && let Err(end) = self.join(messages, state)
+        {
             return end;
         }
         loop {
@@ -3052,13 +3534,19 @@ impl Forwarder {
     }
 
     /// The next record, or why there is none: a tap closed while its agent
-    /// runs was full.
+    /// runs was full, one whose session hibernated parks this forwarder, and
+    /// one whose agent ended stops it.
     fn next(&self) -> Result<Value, End> {
+        if self.gate.parked() {
+            return Err(End::Parked);
+        }
         if self.records.is_closed() && !self.stopped() {
             return Err(End::Behind);
         }
         self.records.recv_blocking().map_err(|_| {
-            if self.stopped() {
+            if self.gate.parked() {
+                End::Parked
+            } else if self.stopped() {
                 End::Stopped
             } else {
                 End::Behind
@@ -3099,9 +3587,13 @@ impl Forwarder {
     }
 
     /// Send `message` once the client has caught up to [`WINDOW`], unless
-    /// its backlog overflows or its connection closes first.
+    /// its backlog overflows, its connection closes, or its agent hibernated
+    /// first.
     fn send(&self, message: &Value) -> Result<(), End> {
         while self.connection.unsent() > WINDOW {
+            if self.gate.parked() {
+                return Err(End::Parked);
+            }
             if self.connection.incoming().is_closed()
                 || (self.records.is_closed() && !self.stopped())
             {
