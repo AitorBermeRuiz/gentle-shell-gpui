@@ -1352,7 +1352,7 @@ mod tests {
         Overlay, Space, TabLayout, Workspace, render::tests::drawn_workspace,
     };
     use super::super::machines::launcher_tests::{next_record, redraw_until};
-    use crate::features::remote::{self, SavedMachine};
+    use crate::features::remote::{self, AssignmentHistory, SavedMachine};
     use gentle_core::remote_machines::SshAddress;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, px};
@@ -1525,9 +1525,24 @@ mod tests {
         let again = next_of(cx, relay, "bot_assignment_list");
         assert_eq!(again["botId"], bot);
         list(relay, &again, bot, records, runs);
+        // The rows wait for that answer: until it is in, the list says it is
+        // loading, one row above the field.
+        redraw_until(cx, |cx| answered(cx, target, bot));
         redraw_until(cx, |cx| {
             drawn(cx, &format!("bot-new-assignment-{target}-{bot}"))
         });
+    }
+
+    /// Whether the assignments of `bot` on `target` are its server's last
+    /// answer, with none on its way.
+    fn answered(cx: &mut VisualTestContext, target: &str, bot: &str) -> bool {
+        cx.update(|_, cx| {
+            crate::features::bots::machine(target, cx).is_some_and(|machine| {
+                machine
+                    .assignments(bot)
+                    .is_some_and(|inbox| matches!(inbox.history, AssignmentHistory::Ready))
+            })
+        })
     }
 
     /// `sessions` listed by the server at `relay`, the window drawn with
