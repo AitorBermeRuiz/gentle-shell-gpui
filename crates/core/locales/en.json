@@ -1143,6 +1143,8 @@
   "session.plan.unavailable": "unavailable",
   "session.plan.updating": "updating…",
   "session.plan.with_plan.prefix": "Plan usage limits ·",
+  "session.sleep.asleep": "Asleep",
+  "session.sleep.waking": "Waking…",
   "session.todo.all_done": "All done",
   "session.todo.board_activity": "Activity",
   "session.todo.board_background": "Background",

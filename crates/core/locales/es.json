@@ -1143,6 +1143,8 @@
   "session.plan.unavailable": "no disponible",
   "session.plan.updating": "actualizando…",
   "session.plan.with_plan.prefix": "Límites de uso del plan ·",
+  "session.sleep.asleep": "En reposo",
+  "session.sleep.waking": "Despertando…",
   "session.todo.all_done": "Todo listo",
   "session.todo.board_activity": "Actividad",
   "session.todo.board_background": "En segundo plano",

@@ -26,6 +26,34 @@ impl Workspace {
             .any(|id| self.panes.get(id).is_some_and(|p| p.running))
     }
 
+    /// A pane's session is listed asleep on its own machine, local or remote.
+    pub(super) fn pane_asleep(&self, id: PaneId, cx: &App) -> bool {
+        self.panes
+            .get(&id)
+            .and_then(|pane| pane.session.as_ref())
+            .is_some_and(|session| session.read(cx).listed_asleep(cx))
+    }
+
+    /// The sleep mark shared by horizontal tabs and the workspace navigator.
+    pub(super) fn tab_asleep(&self, tab: &Tab, cx: &App) -> bool {
+        match &tab.state {
+            TabState::Built { tree, .. } => {
+                tree.leaves().into_iter().any(|id| self.pane_asleep(id, cx))
+            }
+            TabState::Unbuilt(_) => tab
+                .state
+                .saved_focused()
+                .and_then(|pane| pane.served.as_deref())
+                .is_some_and(|id| {
+                    crate::features::remote::asleep(
+                        gentle_core::remote_machines::THIS_MACHINE,
+                        id,
+                        cx,
+                    )
+                }),
+        }
+    }
+
     /// What the agents of `space` do. A tab not built yet has no
     /// panes, so it counts as idle.
     pub(super) fn space_activity(&self, space: &Space) -> Activity {
@@ -199,6 +227,7 @@ impl Workspace {
                             .leaves()
                             .iter()
                             .any(|id| self.panes.get(id).is_some_and(|pane| pane.needs_you));
+                        let asleep = self.tab_asleep(tab, cx);
                         let focused = tab.focused();
                         let saved = tab.state.saved_focused();
                         let kind = match (&focused, &saved) {
@@ -414,6 +443,9 @@ impl Workspace {
                             )
                             .when(running && !needs_you, |d| {
                                 d.child(ui::tab_work_orbit(rems(8. / 16.), cx.reduce_motion()))
+                            })
+                            .when(asleep && !running && !needs_you, |d| {
+                                d.child(Icon::new(IconName::Moon).xsmall().text_color(ui::faint()))
                             });
                         // Tabs keep a readable width (long titles end in …) and the
                         // strip scrolls sideways when they don't all fit, so every tab

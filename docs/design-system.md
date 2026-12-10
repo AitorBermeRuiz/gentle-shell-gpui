@@ -425,6 +425,8 @@ A custom SVG, outside Lucide, would need one more branch in `AppAssets::load`; n
 
 Icon color: `muted` in screen headers and neutral cards, `faint` inside fields and in empty states, the tone color in states and extension cards, `accent` on a soft `accent` tile in Settings section headers.
 
+Status marks beside a tab, a session row or the activity line say one thing each and stay calm: `accent` while an agent works (the `tab_work_orbit` or a spinner), `warning` when it waits for you, `danger` when it stopped failing, and `faint` — a `Moon` — while its session sleeps, never a warning and never an error. The compact rail keeps that state by dimming the tile's icon and number to `faint` instead of adding a badge.
+
 ## Patterns
 
 ### Overlay screen
