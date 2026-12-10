@@ -1018,6 +1018,7 @@ class Dom extends FakeElement {
   remove() { if (this.parent) this.parent.childNodes = this.parent.childNodes.filter((n) => n !== this); this.parent = null; }
   before(...nodes) { const at = this.parent.childNodes.indexOf(this); this.parent.childNodes.splice(at, 0, ...nodes); for (const n of nodes) n.parent = this.parent; }
   replaceWith(node) { const at = this.parent.childNodes.indexOf(this); this.parent.childNodes[at] = node; node.parent = this.parent; this.parent = null; }
+  getBoundingClientRect() { return this.bounds ?? { top: 0, bottom: 0 }; }
   closest() { return null; }
   querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
   querySelectorAll(sel) {
@@ -1247,6 +1248,33 @@ test('a run of tool calls is one card: the count heads it and folds the rows, wh
   assert.equal(rule('.tool-line').includes('min-height: 44px'), true);
   assert.match(rule('.steps'), /border-radius: var\(--row-radius\) var\(--row-radius\) 0 0/);
   assert.match(rule('.steps + .tool[data-pos=first]'), /border-radius: 0/);
+});
+
+test('opening transcript disclosures reveals only their content; closing does not scroll', async (t) => {
+  const { root, stream } = conversationOf(t, { id: 's8', state: 'working', title: 'Busy', cwd: '/work/x' });
+  stream.fire('snapshot', { messages: turn, state: { isStreaming: true }, questions: [] });
+  await settle();
+  const tx = ofClass(root, 'tx')[0];
+  const header = () => ofClass(root, 'steps')[0];
+  const rows = ofClass(root, 'tool');
+  tx.bounds = { top: 100, bottom: 600 };
+  tx.scrollTop = 500;
+  await header().click();
+  assert.equal(tx.scrollTop, 500);
+  rows[0].bounds = { top: 450, bottom: 494 };
+  rows.at(-1).bounds = { top: 538, bottom: 682 };
+  await header().click();
+  assert.equal(tx.scrollTop, 582, 'reveal the last row, not the end of the transcript');
+  const tool = ofClass(rows[0], 'tool-line')[0];
+  const detail = ofClass(rows[0], 'tool-detail')[0];
+  detail.bounds = { top: 380, bottom: 1300 };
+  await tool.click();
+  assert.equal(tx.scrollTop, 862, 'for tall output reveal its beginning');
+  await tool.click();
+  assert.equal(tx.scrollTop, 862, 'closing does not force a scroll');
+  detail.bounds = { top: 300, bottom: 500 };
+  await tool.click();
+  assert.equal(tx.scrollTop, 862, 'already visible output does not move the transcript');
 });
 
 test('one action in the composer: Stop while the agent works and nothing is typed, Send otherwise', async (t) => {
