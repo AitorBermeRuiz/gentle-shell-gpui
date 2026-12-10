@@ -52,6 +52,9 @@ if [ -d "$GENTLE_SHELL_SERVER_DIR" ]; then
   printf '%s\n' "$*" >> "$GENTLE_SHELL_SERVER_DIR/agents.args"
 fi
 [ -f no-file ] || touch conversation.jsonl
+if [ -f log-sleep ]; then
+  trap 'printf "healthy\n" >> ../project/state-probes; exit 0' TERM
+fi
 while IFS= read -r line; do
   case "$line" in *extension_ui_response*) continue ;; esac
   id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
@@ -8259,11 +8262,14 @@ fn idle_sweep_skips_a_timed_out_agent_on_the_next_pass() {
     // sleep on a later pass, and should not have to wait for another probe.
     let healthy = scratch.0.join("healthy");
     std::fs::create_dir(&healthy).unwrap();
+    std::fs::write(healthy.join("log-sleep"), "").unwrap();
     let healthy_session = open_for_sweep(&client, &healthy);
     entry_where(&client, &healthy_session, |entry| {
         entry["hibernated"] == true
     });
-    assert_eq!(std::fs::read_to_string(probes).unwrap(), "probe\n");
+    assert!(gone(agent_pids(&scratch).last().unwrap()));
+    let order = std::fs::read_to_string(probes).unwrap();
+    assert!(order.starts_with("probe\nhealthy\n"), "{order}");
     awake_for_sweep(&client, &stalled_session, "idle");
 }
 
@@ -8821,7 +8827,7 @@ fn read_requests_do_not_renew_the_explicit_hibernation_quiet_window() {
         &relay::request(&session, "state", json!({"type": "get_state"})),
     );
     assert_eq!(reply["record"]["success"], true);
-    hibernated(&client, &session);
+    assert_eq!(hibernated(&client, &session)["state"], "idle");
 }
 
 #[test]
