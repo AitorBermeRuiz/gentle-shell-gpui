@@ -5,12 +5,29 @@
 // Agent text is untrusted: it only ever reaches the page as text nodes.
 
 import { h, append, icon } from './dom.js';
-import { markdown } from './rich.js';
+import { markdown, setCopyLabels } from './rich.js';
 import { surface, snapshotOf, eventMessage, kindName, diffBlock } from './surfaces.js';
 
-// Absent when the unit tests import the pure helpers below.
-const screen = globalThis.document?.getElementById('screen');
-const banner = globalThis.document?.getElementById('banner');
+// Absent when the unit tests import the pure helpers below; they give their
+// own with `useShell`.
+let screen = globalThis.document?.getElementById('screen');
+let banner = globalThis.document?.getElementById('banner');
+export function useShell(root, bar) {
+  screen = root;
+  banner = bar;
+}
+
+// The phone's own words come from the catalog the host puts in the page
+// (crates/core/locales, `phone.ui.*`); a text the catalog lacks reads as its key.
+let words = null;
+export function useTexts(catalog) {
+  words = catalog;
+  setCopyLabels({ copy: ui('copy_code'), copied: ui('copied') });
+}
+function ui(name, vars = {}) {
+  const text = (words || botTexts)?.[`phone.ui.${name}`] ?? name;
+  return Object.entries(vars).reduce((out, [k, v]) => out.replaceAll(`{${k}}`, String(v)), text);
+}
 
 // ---------------------------------------------------------------------------
 // Formatting
@@ -68,8 +85,28 @@ function elapsed(ms) {
   return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
+// "Last seen 10:02", or nothing for a machine that never answered.
 function lastSeen(machine) {
-  return machine.lastSeen ? `last seen ${clock(machine.lastSeen)}` : 'not reachable';
+  return machine.lastSeen ? ui('last_seen', { time: clock(machine.lastSeen) }) : '';
+}
+
+// Said once: "Not reachable · Last seen 10:02", or just "Not reachable".
+function unreachableText(machine) {
+  return [ui('not_reachable'), lastSeen(machine)].filter(Boolean).join(' · ');
+}
+
+// A line of markdown as plain words, for a card's one line of text.
+export function plainLine(text) {
+  return String(text || '').trim().split('\n').map((l) => l.replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s?)/, '')
+    .replace(/(\*\*|__|~~)(.+?)\1/g, '$2').replace(/[*`]/g, '').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').trim()).find(Boolean) || '';
+}
+
+// A folder or a path, its leaf strong and the rest quiet; cut at its start when long.
+// `leaf` false shows only the folder it is in, for a row that names the leaf itself.
+function pathView(path, leaf = true) {
+  const trimmed = String(path).replace(/[\\/]+$/, '');
+  const at = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  return h('span', { class: 'path', title: String(path) }, h('bdi', {}, trimmed.slice(0, at + 1), leaf ? h('b', {}, trimmed.slice(at + 1) || trimmed) : null));
 }
 
 const OS = { macos: 'macOS', darwin: 'macOS', linux: 'Linux', windows: 'Windows' };
@@ -86,11 +123,12 @@ function osIcon(os) {
 // ---------------------------------------------------------------------------
 // Host connection: the machines and their sessions
 
-const state = {
+export const state = {
   machines: null, // null until the first `machines` event
   linked: false, // the events stream is open
   tried: false, // a connection attempt finished, either way
   openShown: false, // the Open group, folded until asked
+  filter: null, // the machine the Inbox shows, or all
   latest: new Map(), // `${machine}\n${session}` -> {lead, code} seen in its records
 };
 
@@ -194,9 +232,12 @@ function openEvents() {
       },
     },
     (up) => {
+      const changed = state.linked !== up;
       state.linked = up;
       state.tried = true;
       showBanner();
+      // What is on screen is the last the host said: redraw it dimmed and still.
+      if (changed && state.machines) view?.machines?.(state.machines);
     },
   );
 }
@@ -206,9 +247,12 @@ function reviveAll() {
   view?.revive?.();
 }
 
+// The host's link is down after it was tried: what the screens hold is stale.
+const isStale = () => !state.linked && state.tried;
+
 function showBanner() {
   let text = null;
-  if (!state.linked && state.tried) {
+  if (isStale()) {
     text = state.machines
       ? `Disconnected from ${hostName()}. Reconnecting…`
       : "Can't reach the host. Retrying…";
@@ -217,6 +261,7 @@ function showBanner() {
   }
   banner.hidden = !text;
   banner.replaceChildren(...(text ? [icon('off'), h('span', {}, text)] : []));
+  screen?.classList?.toggle('stale', isStale());
 }
 
 // ---------------------------------------------------------------------------
@@ -255,32 +300,52 @@ async function desktop(machine, session, method, params = {}) {
 }
 
 // A bottom sheet over the screen (full screen with `full`), closed by its
-// button, the backdrop or Escape. It answers its close function.
+// button, the backdrop or Escape. The page behind is inert and Tab stays in
+// the sheet. It answers its close function.
 let sheetOpen = null;
-function openSheet(title, content, { full = false } = {}) {
+const FOCUSABLE = 'button, [href], input, textarea, select, [tabindex]:not([tabindex="-1"])';
+export function openSheet(title, content, { full = false } = {}) {
   sheetOpen?.();
   const back = h('div', { class: `sheet-back${full ? ' full' : ''}` });
   const body = h('div', { class: 'sheet-body' });
   append(body, content);
+  const app = document.querySelector('.app');
+  const behind = [...(app.children || [])].filter((el) => !el.inert);
   const close = () => {
     back.remove();
     document.removeEventListener('keydown', onKey);
+    for (const el of behind) el.inert = false;
     if (sheetOpen === close) sheetOpen = null;
     opener?.focus?.();
   };
-  const onKey = (e) => {
-    if (e.key === 'Escape') close();
+  const onKey = (event) => {
+    if (event.key === 'Escape') {
+      close();
+    } else if (event.key === 'Tab') {
+      const stops = [...back.querySelectorAll(FOCUSABLE)].filter((el) => !el.disabled && !el.hidden);
+      if (!stops.length) return;
+      const at = document.activeElement;
+      if (event.shiftKey && (at === stops[0] || at === heading)) {
+        event.preventDefault();
+        stops.at(-1).focus();
+      } else if (!event.shiftKey && at === stops.at(-1)) {
+        event.preventDefault();
+        stops[0].focus();
+      }
+    }
   };
   const opener = document.activeElement;
   const heading = h('h2', { tabindex: '-1' }, title);
   back.append(h('section', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+    h('span', { class: 'grab', 'aria-hidden': 'true' }),
     h('header', {}, heading, h('button', { class: 'iconbtn', type: 'button', 'aria-label': 'Close', onclick: close }, icon('x'))),
     body));
   back.addEventListener('click', (e) => {
     if (e.target === back) close();
   });
   document.addEventListener('keydown', onKey);
-  document.querySelector('.app').append(back);
+  for (const el of behind) el.inert = true;
+  app.append(back);
   heading.focus();
   sheetOpen = close;
   return { close, body };
@@ -358,13 +423,14 @@ function route() {
   } else if (parts[0] === 'settings') view = settingsScreen();
   else if (parts[0] === 'stats') view = statsScreen();
   else view = inbox();
+  screen.setAttribute('lang', parts[0] === 'bots' || parts[0] === 'all-bots' ? botLang : 'en');
   showBanner();
   if (!firstRoute) screen.querySelector('h1')?.focus();
   firstRoute = false;
 }
 
 function backLink() {
-  return h('a', { class: 'back', href: '#/', 'aria-label': 'Back to Inbox' }, icon('back'), 'Inbox');
+  return h('a', { class: 'back', href: '#/', 'aria-label': 'Back to Inbox' }, icon('back'));
 }
 
 function navbar(title) {
@@ -390,11 +456,13 @@ function every(ms, fn) {
 // 1 · Inbox by state
 
 const GROUPS = [
-  { id: 'need', label: 'Needs you', states: ['waiting'] },
-  { id: 'error', label: 'Error', states: ['error'] },
-  { id: 'working', label: 'Working', states: ['working'] },
+  { id: 'need', states: ['waiting'], icon: 'error' },
+  { id: 'error', states: ['error'], icon: 'error' },
+  { id: 'working', states: ['working'], icon: 'mark' },
+  // A machine that does not answer: its sessions, dimmed and still.
+  { id: 'offline', states: [], icon: 'off' },
   // Idle but still open: ready for a message, not over.
-  { id: 'open', label: 'Open', states: ['idle'], collapsible: true },
+  { id: 'open', states: ['idle'], icon: 'inbox', collapsible: true },
 ];
 
 // The inbox group of a session state; an unknown state counts as open.
@@ -411,69 +479,92 @@ const STATE_WORDS = {
   error: 'Stopped with an error',
 };
 
-function inbox() {
-  const badge = h('span', { class: 'dotbadge', 'aria-hidden': 'true' });
-  const inboxLink = h('a', { class: 'iconbtn', href: '#/', 'aria-current': 'page', 'aria-label': 'Inbox' }, icon('inbox'), badge);
-  const notices = h('div', {});
+// A state as one pill, always a word as well as a mark. A group with no word
+// of its own (a bot's resting assignment) draws no pill.
+const TAGS = { need: 'tag_need', error: 'tag_error', working: 'tag_working', offline: 'tag_offline', open: 'tag_open' };
+export function stateTag(group) {
+  if (!TAGS[group]) return null;
+  return h('span', { class: `st ${group}` }, h('span', { 'aria-hidden': 'true', class: 'mk' }, stateMark(group)), ui(TAGS[group]));
+}
+
+export function inbox() {
+  const badge = h('span', { class: 'ct', hidden: true });
+  const inboxLink = h('a', { class: 'tab', href: '#/', 'aria-current': 'page' }, ui('nav_inbox'), badge);
+  const sub = h('span', { class: 'sub' });
+  const filters = h('div', { class: 'flt', role: 'group', 'aria-label': ui('filter_label'), hidden: true });
   const list = h('div', { class: 'scroll' });
   screen.replaceChildren(
     h('header', { class: 'topbar' },
-      h('h1', { tabindex: '-1' }, 'Inbox'),
-      h('nav', { 'aria-label': 'Sections' }, inboxLink, sectionLinks(botTexts))),
-    h('main', { 'aria-label': 'Sessions by state' }, notices, list),
+      h('h1', { tabindex: '-1' }, ui('nav_inbox'), sub),
+      h('a', { class: 'pri', href: '#/machines', 'aria-label': ui('new_session') }, h('span', {}, icon('plus', 'm'), ui('new_session')))),
+    h('nav', { class: 'seg', 'aria-label': ui('sections') }, inboxLink, sectionLinks(botTexts)),
+    filters,
+    h('main', { 'aria-label': 'Sessions by state' }, list),
   );
 
   const draw = () => {
+    const stale = isStale();
     if (!state.machines) {
       badge.hidden = true;
+      filters.hidden = true;
+      sub.textContent = '';
       refill(list, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading sessions…'));
       return;
     }
-    const all = [];
-    for (const machine of state.machines) for (const session of machine.sessions || []) all.push({ machine, session });
-    const need = all.filter((x) => x.session.state === 'waiting').length;
+    if (state.filter && !state.machines.some((m) => m.id === state.filter)) state.filter = null;
+    const everything = [];
+    for (const machine of state.machines) for (const session of machine.sessions || []) everything.push({ machine, session });
+    const need = everything.filter((x) => x.session.state === 'waiting').length;
+    const working = everything.filter((x) => x.session.state === 'working').length;
     badge.hidden = need === 0;
     badge.textContent = String(need);
-    inboxLink.setAttribute('aria-label', need ? `Inbox, ${need} need you` : 'Inbox');
+    inboxLink.setAttribute('aria-label', need ? `${ui('nav_inbox')}, ${ui(need === 1 ? 'need_one' : 'need_many', { n: need })}` : ui('nav_inbox'));
+    sub.textContent = [need ? ui(need === 1 ? 'need_one' : 'need_many', { n: need }) : '', working ? ui('working_n', { n: working }) : ''].filter(Boolean).join(' · ');
 
-    refill(notices, state.machines
-      .filter((m) => m.status === 'unreachable')
-      .map((m) => h('p', { class: 'notice' }, icon('off'), h('span', {}, h('b', {}, m.name), ` not reachable · ${lastSeen(m)}`))));
+    // One machine, or all of them.
+    filters.hidden = state.machines.length < 2;
+    refill(filters, [
+      filterButton(null, ui('filter_all'), null),
+      ...state.machines.map((m) => filterButton(m.id, m.status === 'unreachable' ? `${m.name} · ${ui('group_offline')}` : m.name, m.status === 'unreachable' ? 'off' : 'on')),
+    ]);
+    const all = state.filter ? everything.filter((x) => x.machine.id === state.filter) : everything;
 
     if (state.machines.length === 0) {
       refill(list, h('div', { class: 'empty' },
+        h('span', { class: 'tile' }, icon('server')),
         h('h2', {}, 'No machines yet'),
         h('p', {}, 'Add machines in Gentle Shell on a computer, in Settings › Remote access, then make one of them the host.')));
       return;
     }
+    const groupFor = (x) => (x.machine.status === 'unreachable' ? 'offline' : groupOf(x.session.state));
     const sections = [];
-    const active = all.filter((x) => x.session.state !== 'idle').length;
+    const active = all.filter((x) => ['need', 'error', 'working'].includes(groupFor(x))).length;
     if (active === 0) {
       sections.push(h('div', { class: 'empty' },
+        h('span', { class: 'tile' }, icon('inbox')),
         h('h2', {}, 'Nothing needs you'),
-        h('p', {}, 'Sessions that ask for you, work or finish on any machine show up here.'),
-        h('a', { class: 'btn sec', href: '#/machines' }, icon('plus'), 'New session')));
+        h('p', {}, 'Sessions that ask for you, work or finish on any machine show up here.')));
     }
     for (const group of GROUPS) {
       const items = all
-        .filter((x) => groupOf(x.session.state) === group.id)
+        .filter((x) => groupFor(x) === group.id)
         .sort((a, b) => sinceOf(b.session) - sinceOf(a.session));
       if (!items.length) continue;
       const id = `group-${group.id}`;
-      const label = h('span', { class: `eyebrow ${group.id}` }, group.label);
+      const label = h('span', { class: `eyebrow ${group.id}` }, ui(`group_${group.id}`));
       const count = h('span', { class: 'count' }, String(items.length));
-      const cards = h('ul', { class: 'cards', id }, items.map((x) => h('li', {}, card(x))));
+      const cards = h('ul', { class: 'cards', id }, items.map((x) => h('li', {}, card(x, stale))));
       if (group.collapsible) {
         cards.hidden = !state.openShown;
         sections.push(h('h2', {}, h('button', {
-          class: 'shead', 'aria-expanded': String(state.openShown), 'aria-controls': id, 'data-key': id,
+          class: `shead ${group.id}`, 'aria-expanded': String(state.openShown), 'aria-controls': id, 'data-key': id,
           onclick: () => {
             state.openShown = !state.openShown;
             draw();
           },
-        }, label, count, icon('chev', 'tw'))), cards);
+        }, icon(group.icon, 'm'), label, count, icon('chev', 'tw'))), cards);
       } else {
-        sections.push(h('h2', { class: 'shead' }, label, count), cards);
+        sections.push(h('h2', { class: `shead ${group.id}` }, icon(group.icon, 'm'), label, count), cards);
       }
     }
     refill(list, sections);
@@ -483,36 +574,48 @@ function inbox() {
   return { machines: draw, leave: stopTick };
 }
 
-// The top bar's sections after Inbox; Bots needs the catalog's text.
+// One machine of the filter, or all (`id` null).
+function filterButton(id, label, link) {
+  return h('button', {
+    class: 'fb', type: 'button', 'aria-pressed': String(state.filter === id), 'data-key': `filter-${id ?? 'all'}`,
+    onclick: () => {
+      state.filter = id;
+      view?.machines?.(state.machines);
+    },
+  }, h('span', { class: link === 'off' ? 'off' : '' }, link === 'on' ? h('i', { class: 'dot' }) : link === 'off' ? icon('off', 'm') : null, label));
+}
+
+// The sections after Inbox, as text tabs; Bots needs the catalog's text.
 export function sectionLinks(texts) {
   return [
-    texts && h('a', { class: 'iconbtn', href: '#/all-bots', 'aria-label': texts['bots.title'] }, icon('agents')),
-    h('a', { class: 'iconbtn', href: '#/machines', 'aria-label': 'Machines and new session' }, icon('server')),
-    h('a', { class: 'iconbtn', href: '#/stats', 'aria-label': 'Stats and usage' }, icon('chart')),
-    h('a', { class: 'iconbtn', href: '#/settings', 'aria-label': 'Settings' }, icon('gear')),
+    texts && h('a', { class: 'tab', href: '#/all-bots' }, texts['bots.title']),
+    h('a', { class: 'tab', href: '#/machines', 'aria-label': ui('machines_label') }, ui('nav_machines')),
+    h('a', { class: 'tab', href: '#/stats', 'aria-label': ui('stats_label') }, ui('nav_stats')),
+    h('a', { class: 'tab', href: '#/settings' }, ui('nav_settings')),
   ].filter(Boolean);
 }
 
-function card({ machine, session }) {
+function card({ machine, session }, stale = false) {
   const off = machine.status === 'unreachable';
-  const group = groupOf(session.state);
+  const group = off ? 'offline' : groupOf(session.state);
   const title = session.title?.trim() || basename(session.cwd) || 'Untitled session';
+  // A working session on a host that went quiet no longer works as far as we know.
+  const shown = stale && group === 'working' ? 'offline' : group;
+  const line = actionLine(machine, session);
   return h('a', { class: `card ${group}${off ? ' off' : ''}`, href: sessionHref(machine.id, session.id), 'data-key': key(machine.id, session.id) },
     h('span', { class: 'ct' }, title),
-    h('span', { class: 'ca' }, actionLine(machine, session)),
-    h('span', { class: 'mark' }, stateMark(group, off)),
+    !session.since || off ? null
+      : validTime(session.since) ? h('time', { class: 'tm time', datetime: new Date(session.since).toISOString() }, ago(session.since))
+        : h('span', { class: 'tm time' }, UNKNOWN_TIME),
+    h('span', { class: 'ca' }, off ? [lastSeen(machine), lastSeen(machine) ? ' · ' : '', line] : line),
     h('span', { class: 'chips' },
       session.cwd ? h('span', { class: 'chip', title: session.cwd }, icon('folder'), basename(session.cwd)) : null,
-      h('span', { class: 'chip' }, icon(osIcon(machine.os)), machine.name),
-      off
-        ? h('span', { class: 'time' }, lastSeen(machine))
-        : !session.since ? null
-          : validTime(session.since) ? h('time', { class: 'time', datetime: new Date(session.since).toISOString() }, ago(session.since))
-            : h('span', { class: 'time' }, UNKNOWN_TIME)));
+      h('span', { class: 'chip mac' }, icon(osIcon(machine.os)), machine.name),
+      stateTag(shown)));
 }
 
 function stateMark(group, off) {
-  if (off) return icon('off', 'off', 'Not reachable');
+  if (off || group === 'offline') return icon('off', 'off', 'Not reachable');
   if (group === 'need') return h('span', { class: 'dot need', role: 'img', 'aria-label': 'Needs you' });
   if (group === 'error') return icon('error', 'error', 'Error');
   if (group === 'working') return icon('spin', 'spin', 'Working');
@@ -522,7 +625,7 @@ function stateMark(group, off) {
 function actionLine(machine, session) {
   if (session.state === 'error' && session.error) return firstLine(session.error, 160);
   const latest = state.latest.get(key(machine.id, session.id));
-  if (latest) return [latest.lead, latest.lead && latest.code ? ' ' : '', latest.code ? h('code', {}, latest.code) : ''];
+  if (latest) return [plainLine(latest.lead), latest.lead && latest.code ? ' ' : '', latest.code ? h('code', {}, latest.code) : ''];
   if (session.state === 'idle' && session.restored) return 'Restored after a restart';
   return STATE_WORDS[session.state] || session.state || '';
 }
@@ -684,6 +787,12 @@ export function unifiedRows(text) {
   return (first < 0 ? lines : lines.slice(first)).map((l) => (l.startsWith('@@')
     ? { kind: 'gap', text: l }
     : { kind: l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : 'ctx', text: l.slice(1) }));
+}
+
+// A changed file's diff as the sheet shows it: the diff, and a note when the
+// computer cut it short. Never an empty node: `replaceChildren` would print it.
+export function diffNodes(data) {
+  return [unifiedDiff(data?.diff || ''), data?.truncated ? h('p', { class: 'line' }, 'The diff was cut short; see the rest on the computer.') : null].filter(Boolean);
 }
 
 function unifiedDiff(text) {
@@ -913,6 +1022,13 @@ export function renderItem(item, expanded = new Set(), ctx = {}) {
       return h('p', { class: `line ${item.tone || ''}` }, item.text);
     case 'worked':
       return h('p', { class: 'worked' }, `Worked for ${elapsed(item.ms)}`);
+    case 'trail':
+      // What was decided, left where it was asked: "Approved · 11:06 npm publish".
+      return h('div', { class: `trail${item.verb === 'denied' ? ' bad' : ''}`, role: 'status' },
+        icon(item.verb === 'approved' || item.verb === 'answered' ? 'check' : 'x', 'm'),
+        `${ui(item.verb)} · `,
+        validTime(item.at) ? h('time', { class: 'time', datetime: new Date(item.at).toISOString() }, clock(item.at)) : null,
+        item.subject ? [' ', h('code', {}, item.subject)] : null);
     default:
       return h('span', { hidden: true });
   }
@@ -1101,6 +1217,15 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     if (open) remember({ lead: open.req.title || open.req.message || 'Asks a question' });
   }
 
+  // A question the reader answered leaves its decision in the transcript:
+  // approved, denied, dismissed or answered, with the time.
+  function answered(q, payload, at = Date.now()) {
+    const r = q.req;
+    const verb = payload?.cancelled ? 'dismissed' : r.method === 'confirm' ? (payload?.confirmed ? 'approved' : 'denied') : 'answered';
+    const subject = r.method === 'confirm' ? r.message || r.title : payload?.value;
+    return push({ kind: 'trail', verb, at, subject: subject ? firstLine(subject, 80) : '' });
+  }
+
   function applyRecord(r) {
     switch (r?.type) {
       case 'agent_start':
@@ -1231,12 +1356,12 @@ export function transcriptModel({ session = () => null, onLatest = () => {} } = 
     }
   }
 
-  return { c, loadSnapshot, applyRecord };
+  return { c, loadSnapshot, applyRecord, answered };
 }
 
-function conversation(machineId, sessionId) {
+export function conversation(machineId, sessionId) {
   const meta = () => findSession(machineId, sessionId);
-  const { c, loadSnapshot, applyRecord } = transcriptModel({
+  const { c, loadSnapshot, applyRecord, answered } = transcriptModel({
     session: () => meta().session,
     onLatest: (latest) => state.latest.set(key(machineId, sessionId), latest),
   });
@@ -1249,6 +1374,7 @@ function conversation(machineId, sessionId) {
     stick: true, // the transcript follows its end until the reader scrolls up
   });
   const expanded = new Set(); // the tool calls the reader opened, by id
+  const collapsedTools = new Set(); // the runs of calls the reader folded, by their first
   // The composer bar: what the agent runs with, and what the session's
   // Gentle Shell extension reports (null: not asked yet; `desktop` false:
   // the session has no extension that answers).
@@ -1265,18 +1391,22 @@ function conversation(machineId, sessionId) {
   const ask = (method, params) => desktop(machineId, sessionId, method, params);
 
   const title = h('h1', { tabindex: '-1' });
-  const where = h('p', { class: 'where' });
+  const machineChip = h('span', { class: 'chip mac' });
   const tx = h('div', { class: 'tx', role: 'log', 'aria-label': 'Transcript' });
-  const ended = h('p', { class: 'ended', role: 'status', hidden: true });
+  const ended = h('section', { class: 'ended', role: 'status', hidden: true });
   const asks = h('section', { class: 'asks', 'aria-label': 'Questions from the agent' });
+  // The working strip: only its words are a live region; the clock ticks outside it.
+  const stripIcon = h('span', { 'aria-hidden': 'true' });
+  const stripLabel = h('span', { role: 'status' });
   const elapsedText = h('span', { class: 'el' });
-  const thinkingLabel = h('span', {});
-  const stopButton = h('button', { class: 'stop', type: 'button', 'aria-label': 'Stop the agent', onclick: stop }, icon('stop', 'fill'), 'Stop');
-  const thinking = h('div', { class: 'thinking', role: 'status', hidden: true },
-    h('span', { class: 'flower', 'aria-hidden': 'true' }, '✻'), thinkingLabel, elapsedText, stopButton);
+  const stripNow = h('span', { class: 'now' });
+  const strip = h('div', { class: 'strip', hidden: true }, stripIcon, stripLabel, elapsedText, stripNow);
   const stopError = h('p', { class: 'err', role: 'alert' });
   const queued = h('ul', { class: 'queued', 'aria-label': 'Queued messages' });
-  const input = h('textarea', { id: 'composer', rows: '1', placeholder: 'Message the agent…', autocomplete: 'off', oninput: grow, onpaste: paste, onkeydown: (e) => {
+  const input = h('textarea', { id: 'composer', rows: '1', placeholder: 'Message the agent…', autocomplete: 'off', oninput: () => {
+    grow();
+    drawAct();
+  }, onpaste: paste, onkeydown: (e) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       send();
@@ -1286,21 +1416,30 @@ function conversation(machineId, sessionId) {
     addImages([...e.target.files]);
     e.target.value = '';
   } });
-  const attachButton = h('button', { class: 'round attach', type: 'button', 'aria-label': 'Attach images', onclick: () => picker.click() }, icon('clip'));
+  const attachButton = h('button', { class: 'attach', type: 'button', 'aria-label': 'Attach images', onclick: () => picker.click() }, icon('clip'));
   const thumbs = h('ul', { class: 'thumbs', 'aria-label': 'Images to send' });
-  const chips = h('div', { class: 'cbar', role: 'toolbar', 'aria-label': 'Session' });
+  const chips = h('div', { class: 'cbar', role: 'toolbar', 'aria-label': ui('bar_label'), onscroll: edge });
+  const more = h('span', { class: 'more', 'aria-hidden': 'true' });
   const todoBar = h('button', { class: 'todo-pill', type: 'button', hidden: true, onclick: showTodo });
-  const sendButton = h('button', { class: 'round send', type: 'submit', 'aria-label': 'Send' }, icon('up'));
+  // One action: Send, or Stop while the agent works and nothing is typed.
+  const act = h('button', { class: 'act', type: 'submit', 'aria-label': 'Send', onclick: (e) => {
+    if (act.dataset.mode === 'stop') {
+      e.preventDefault();
+      stop();
+    }
+  } }, icon('up'));
   const sendError = h('p', { class: 'err', role: 'alert' });
   const form = h('form', { class: 'composer', onsubmit: (e) => {
     e.preventDefault();
     send();
-  } }, thumbs, h('div', { class: 'box' }, attachButton, h('label', { class: 'sr', for: 'composer' }, 'Message to the agent'), input, sendButton), chips, sendError, picker);
+  } }, thumbs, h('div', { class: 'box' }, h('label', { class: 'sr', for: 'composer' }, 'Message to the agent'), input,
+    h('div', { class: 'ft' }, attachButton, chips, more, act)), sendError, picker);
 
-  const closeButton = h('button', { class: 'iconbtn close', type: 'button', 'aria-label': 'Close this session', onclick: askClose }, icon('x'));
+  const detailsButton = h('button', { class: 'iconbtn', type: 'button', 'aria-label': ui('details_label'), onclick: showDetails }, icon('more'));
   screen.replaceChildren(
-    h('header', { class: 'convhead' }, backLink(), h('div', { class: 'tw' }, title, where), closeButton),
-    h('main', {}, tx, ended, asks, todoBar, h('div', { class: 'thinkwrap' }, thinking, stopError), queued, form),
+    h('header', { class: 'convhead' }, backLink(), h('div', { class: 'tw' }, title, machineChip), detailsButton),
+    strip,
+    h('main', {}, tx, ended, asks, todoBar, h('div', { class: 'stopwrap' }, stopError), queued, form),
   );
   tx.append(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading the conversation…'));
   const follow = () => {
@@ -1310,12 +1449,23 @@ function conversation(machineId, sessionId) {
     c.stick = tx.scrollHeight - tx.scrollTop - tx.clientHeight < 80;
   });
   // A question card, the keyboard or a new line resizing the transcript.
-  const resized = new ResizeObserver(follow);
+  const resized = new ResizeObserver(() => {
+    follow();
+    edge();
+  });
   resized.observe(tx);
 
   function grow() {
     input.style.height = 'auto';
     input.style.height = `${input.scrollHeight}px`;
+  }
+
+  // How many options of the bar are out of sight, and the fade that says so.
+  function edge() {
+    const right = chips.scrollLeft + chips.clientWidth;
+    const hidden = [...chips.children].filter((el) => el.offsetLeft + el.offsetWidth > right + 1).length;
+    chips.classList?.toggle('end', hidden === 0);
+    more.textContent = hidden ? `+${hidden}` : '';
   }
 
   // -- model
@@ -1329,13 +1479,45 @@ function conversation(machineId, sessionId) {
     if (!frame) frame = requestAnimationFrame(flush);
   }
 
+  // Consecutive tool calls are one tight group: their position says where its
+  // card starts and ends, and a line above counts them.
+  function groupTools() {
+    for (const el of [...tx.children]) if (el.className === 'steps') el.remove();
+    const has = (el, name) => String(el.className).split(' ').includes(name);
+    const rows = [...tx.children].filter((el) => !el.hidden);
+    for (let i = 0; i < rows.length; i++) {
+      if (!has(rows[i], 'tool')) continue;
+      let end = i;
+      while (end + 1 < rows.length && has(rows[end + 1], 'tool')) end++;
+      const run = rows.slice(i, end + 1);
+      run.forEach((el, n) => el.setAttribute('data-pos', run.length === 1 ? 'only' : n === 0 ? 'first' : n === run.length - 1 ? 'last' : 'mid'));
+      if (run.length > 1) {
+        const running = run.filter((el) => has(el, 'running')).length;
+        const done = run.filter((el) => has(el, 'done')).length;
+        const id = run[0].querySelector('.tool-detail')?.id || '';
+        const shut = collapsedTools.has(id);
+        for (const el of run) el.classList.toggle('collapsed', shut);
+        run[0].before(h('button', {
+          class: 'steps', type: 'button', 'aria-expanded': String(!shut),
+          onclick: () => {
+            if (!collapsedTools.delete(id)) collapsedTools.add(id);
+            groupTools();
+          },
+        }, h('span', { class: 'lbl' }, ui('steps', { n: run.length }), ' ',
+        h('span', { class: 'm' }, `· ${ui('steps_done', { n: done })}${running ? ` · ${ui('steps_running', { n: running })}` : ''}`)),
+        icon('chev', 'tw m')));
+      }
+      i = end;
+    }
+  }
+
   function flush() {
     frame = 0;
     if (c.reset) {
       c.stick = true;
       tx.replaceChildren();
       for (const item of c.items) tx.append((item.el = renderItem(item, expanded, rctx)));
-      if (c.loaded && !c.items.length) tx.append(h('p', { class: 'line first' }, 'No messages yet. Write the first one below.'));
+      if (c.loaded && !c.items.length && !c.ended) tx.append(h('p', { class: 'line first' }, 'No messages yet. Write the first one below.'));
       c.reset = false;
     } else {
       tx.querySelector(':scope > .line.first')?.remove();
@@ -1350,6 +1532,7 @@ function conversation(machineId, sessionId) {
       }
     }
     c.dirty.clear();
+    groupTools();
     drawChrome();
   }
 
@@ -1359,25 +1542,78 @@ function conversation(machineId, sessionId) {
     title.textContent = name;
     title.title = name;
     document.title = `${name} · Gentle Shell`;
-    where.textContent = [machine?.name, session?.cwd, c.model].filter(Boolean).join(' · ');
+    machineChip.hidden = !machine;
+    machineChip.replaceChildren(icon(osIcon(machine?.os), 'm'), machine?.name || '');
+  }
+
+  // The reader's way out of a session that is over: a new one in its folder.
+  async function startAgain(button, error) {
+    const { machine, session } = meta();
+    if (!machine || !session?.cwd) return;
+    button.disabled = true;
+    error.textContent = '';
+    try {
+      const data = await request('api/open', { machine: machine.id, cwd: session.cwd });
+      if (!data?.session) throw new Error(`${machine.name} didn't say which session it started.`);
+      location.hash = sessionHref(machine.id, data.session);
+    } catch (err) {
+      error.textContent = `Couldn't start a session: ${err.message}`;
+      button.disabled = false;
+    }
+  }
+
+  // What the card above the composer says: the session is over, or its
+  // machine is out of reach. Rebuilt only when what it says changes.
+  function drawEnded() {
+    const { machine, session } = meta();
+    const off = machine?.status === 'unreachable';
+    const failed = session?.state === 'error';
+    const reason = typeof c.ended === 'string' ? c.ended.charAt(0).toUpperCase() + c.ended.slice(1) : '';
+    const signature = JSON.stringify([c.ended, c.gone, off, failed, machine?.name, machine?.status, session?.cwd, machine?.lastSeen]);
+    ended.hidden = !(c.ended || off) || c.gone;
+    if (signature === c.endedSignature) return;
+    c.endedSignature = signature;
+    ended.className = `ended${c.ended && failed ? ' error' : ''}`;
+    if (c.ended) {
+      const error = h('p', { class: 'err', role: 'alert' });
+      const again = session?.cwd && machine?.status === 'connected'
+        ? h('button', { class: 'btn primary', type: 'button', onclick: (e) => startAgain(e.currentTarget, error) },
+          icon('plus', 'm'), ui('ended_new', { folder: basename(session.cwd) }))
+        : null;
+      ended.replaceChildren();
+      append(ended, [h('h2', {}, failed ? icon('error') : null, ui(failed ? 'ended_error' : 'ended_title')),
+        reason ? h('p', {}, reason) : null, again, error]);
+    } else if (off) {
+      ended.replaceChildren(
+        h('h2', {}, icon('off'), ui('unreachable_title', { machine: machine.name })),
+        h('p', {}, `${unreachableText(machine)}. ${ui('unreachable_body')}`));
+    }
   }
 
   function drawChrome() {
     drawHeader();
     const { machine } = meta();
     const off = machine?.status === 'unreachable';
-    const working = isWorking() && !c.ended && !c.gone;
+    const over = Boolean(c.ended) || c.gone;
+    const working = isWorking() && !over;
     const waits = [...c.questions.values()].some((q) => !q.done);
-    thinking.hidden = !working;
-    thinking.classList.toggle('waits', waits);
-    thinkingLabel.textContent = waits ? 'Waiting for you' : 'Thinking…';
+    // Working, or a question waiting: the screen says what it is about to do.
+    // Not once the session is over: the card above the composer says why.
+    strip.hidden = !working && !(waits && !over);
+    strip.classList.toggle('waits', waits);
+    const mark = waits ? 'needs' : 'working';
+    if (stripIcon.dataset.mark !== mark) {
+      stripIcon.dataset.mark = mark;
+      stripIcon.replaceChildren(waits ? icon('error', 'm') : icon('spin', 'spin m'));
+    }
+    const label = ui(waits ? 'strip_needs' : 'strip_working');
+    if (stripLabel.textContent !== label) stripLabel.textContent = label;
+    const running = [...c.tools.values()].reverse().find((t) => t.status === 'running');
+    stripNow.textContent = waits ? ui('strip_waiting_answer') : running ? toolLine(running).subject : '';
     tick();
     tx.setAttribute('aria-busy', String(working));
 
-    ended.hidden = !c.ended && !off;
-    ended.textContent = c.ended
-      ? `This session ended${c.ended === true ? '' : `: ${c.ended}`}.`
-      : off ? `${machine.name} is not reachable (${lastSeen(machine)}). Messages can't be sent until it is back.` : '';
+    drawEnded();
 
     // Redraw the questions only when one changed, so typing an answer keeps
     // its field while records stream in.
@@ -1390,14 +1626,30 @@ function conversation(machineId, sessionId) {
     drawTodo();
     drawBar();
 
-    const blocked = Boolean(c.ended) || c.gone || off;
-    input.disabled = blocked;
-    closeButton.hidden = Boolean(c.ended) || c.gone;
-    sendButton.disabled = blocked || c.sending;
-    attachButton.disabled = blocked;
-    input.placeholder = working ? 'Steer the agent…' : 'Message the agent…';
-    sendButton.setAttribute('aria-label', working ? 'Send to the running agent' : 'Send');
+    input.disabled = over || off;
+    form.hidden = over;
+    if (over) todoBar.hidden = true;
+    attachButton.disabled = over || off;
+    input.placeholder = waits ? ui('composer_waits') : working ? 'Steer the agent…' : 'Message the agent…';
+    drawAct();
     follow();
+  }
+
+  function drawAct() {
+    const { machine } = meta();
+    const blocked = Boolean(c.ended) || c.gone || machine?.status === 'unreachable';
+    const empty = !input.value.trim() && !images.length;
+    const working = isWorking() && !blocked;
+    // Approve and Deny are the screen's one primary while a question waits.
+    const waits = [...c.questions.values()].some((q) => !q.done);
+    const mode = working && empty && !waits ? 'stop' : 'send';
+    if (act.dataset.mode !== mode) {
+      act.dataset.mode = mode;
+      act.replaceChildren(...(mode === 'stop' ? [icon('stop', 'fill')] : [icon('up')]));
+    }
+    act.disabled = mode === 'send' && (blocked || c.sending);
+    act.classList.toggle('idle', mode === 'send' && empty);
+    act.setAttribute('aria-label', mode === 'stop' ? 'Stop the agent' : working ? 'Send to the running agent' : 'Send');
   }
 
   function tick() {
@@ -1409,6 +1661,7 @@ function conversation(machineId, sessionId) {
     const id = `ask-${r.id}`;
     const disabled = q.busy || q.done;
     const answer = (payload) => sendAnswer(q, payload);
+    const { machine, session } = meta();
     let body;
     if (r.method === 'confirm') {
       body = [
@@ -1422,9 +1675,9 @@ function conversation(machineId, sessionId) {
         r.message ? h('p', { class: 'msg' }, r.message) : null,
         h('div', { class: 'choices' }, (r.options || []).map((option, i) => {
           const label = typeof option === 'string' ? option : option?.label ?? String(option);
-          return h('button', { class: 'btn sec', type: 'button', disabled, 'data-key': `${id}-${i}`, onclick: () => answer({ value: label }) }, label);
+          return h('button', { class: 'btn sec', type: 'button', disabled, 'data-key': `${id}-${i}`, onclick: () => answer({ value: label }) }, label, icon('chev', 'go'));
         })),
-        h('button', { class: 'dismiss', type: 'button', disabled, 'data-key': `${id}-x`, onclick: () => answer({ cancelled: true }) }, 'Dismiss'),
+        h('button', { class: 'ghost dismiss', type: 'button', disabled, 'data-key': `${id}-x`, onclick: () => answer({ cancelled: true }) }, 'Dismiss'),
       ];
     } else {
       const field = r.method === 'editor'
@@ -1444,6 +1697,7 @@ function conversation(machineId, sessionId) {
         h('button', { class: 'btn primary', type: 'submit', disabled, 'data-key': `${id}-ok` }, 'Send')));
     }
     return h('article', { class: 'ask', 'aria-labelledby': `${id}-q` },
+      h('p', { class: 'qh' }, icon('error', 'm'), [ui('question'), basename(session?.cwd), machine?.name].filter(Boolean).join(' · ')),
       h('h2', { class: 'q', id: `${id}-q` }, r.title || (r.method === 'confirm' ? 'Allow this?' : 'The agent asks')),
       body,
       h('p', { class: 'outcome', role: 'status' }, q.busy ? 'Sending…' : q.done ? 'Answered. Waiting for the agent…' : ''),
@@ -1459,6 +1713,8 @@ function conversation(machineId, sessionId) {
     try {
       await request('api/answer', { machine: machineId, session: sessionId, id: q.req.id, ...payload });
       q.done = true;
+      answered(q, payload);
+      schedule();
     } catch (error) {
       q.error = `${error.message} Your answer wasn't recorded; you can try again.`;
     }
@@ -1490,23 +1746,23 @@ function conversation(machineId, sessionId) {
   }
 
   async function stop() {
-    stopButton.disabled = true;
+    act.disabled = true;
     stopError.textContent = '';
     try {
       await request('api/command', { machine: machineId, session: sessionId, command: { type: 'abort' } });
     } catch (error) {
       stopError.textContent = `Couldn't stop it: ${error.message}`;
     }
-    stopButton.disabled = false;
+    drawAct();
   }
 
   // -- closing
 
   function askClose() {
     const { machine, session } = meta();
-    const name = session?.title?.trim() || basename(session?.cwd) || 'this session';
+    const name = session?.title?.trim() || basename(session?.cwd) || ui('this_session');
     const error = h('p', { class: 'err', role: 'alert' });
-    const go = h('button', { class: 'btn primary', type: 'button', onclick: async () => {
+    const go = h('button', { class: 'btn danger', type: 'button', onclick: async () => {
       go.disabled = true;
       error.textContent = '';
       try {
@@ -1517,11 +1773,29 @@ function conversation(machineId, sessionId) {
         error.textContent = err.message;
         go.disabled = false;
       }
-    } }, 'Close session');
-    const sheet = openSheet('Close this session?', [
-      h('p', { class: 'msg' }, `${name}’s agent stops on ${machine?.name || 'its machine'}, also in any tab that follows it there. Its conversation stays in the history.`),
-      h('div', { class: 'acts' }, h('button', { class: 'btn sec', type: 'button', onclick: () => sheet.close() }, 'Cancel'), go),
+    } }, ui('close_confirm'));
+    const sheet = openSheet(ui('close_title'), [
+      h('p', { class: 'msg' }, ui('close_body', { name, machine: machine?.name || ui('its_machine') })),
+      h('div', { class: 'acts' }, h('button', { class: 'btn sec', type: 'button', onclick: () => sheet.close() }, ui('cancel')), go),
       error,
+    ]);
+  }
+
+  // The header's one quiet button: where this session is, and the way to close it.
+  function showDetails() {
+    const { machine, session } = meta();
+    const model = bar.model || c.state?.model;
+    const row = (label, value) => (value ? h('div', { class: 'kv' }, h('span', {}, label), h('b', {}, value)) : null);
+    const sheet = openSheet(ui('details_title'), [
+      h('div', { class: 'kvs' },
+        row(ui('details_machine'), machine?.name),
+        row(ui('details_folder'), session?.cwd ? pathView(session.cwd) : ''),
+        row(ui('details_model'), model ? model.name || model.id : '')),
+      c.ended || c.gone ? null
+        : h('button', { class: 'btn sec warn', type: 'button', onclick: () => {
+          sheet.close();
+          askClose();
+        } }, ui('close_session')),
     ]);
   }
 
@@ -1581,7 +1855,8 @@ function conversation(machineId, sessionId) {
   // -- the composer bar
 
   function chip(iconName, text, label, onclick, tone = '') {
-    return h('button', { class: `chip-btn ${tone}`.trim(), type: 'button', 'aria-label': label, onclick }, icon(iconName), h('span', {}, text));
+    return h('button', { class: `chip-btn ${tone}`.trim(), type: 'button', 'aria-label': label, onclick },
+      h('span', { class: 'pill' }, icon(iconName), h('span', {}, text)));
   }
 
   function drawBar() {
@@ -1605,6 +1880,7 @@ function conversation(machineId, sessionId) {
     const focused = document.activeElement?.closest?.('.cbar') ? [...chips.children].indexOf(document.activeElement) : -1;
     chips.replaceChildren(...items);
     if (focused >= 0) chips.children[focused]?.focus();
+    edge();
   }
 
   async function refreshAgent() {
@@ -1657,7 +1933,7 @@ function conversation(machineId, sessionId) {
       const current = bar.model || c.state?.model;
       const providers = [...new Set(models.map((m) => m.provider))];
       refill(sheet.body, providers.map((provider) => [
-        h('h3', { class: 'eyebrow' }, provider),
+        h('h3', { class: 'eyebrow' }, PROVIDER_NAMES[provider] || models.find((m) => m.provider === provider)?.providerName || provider),
         h('ul', { class: 'opts' }, models.filter((m) => m.provider === provider).map((m) => h('li', {}, h('button', {
           class: `opt compact${current?.id === m.id && current?.provider === m.provider ? ' on' : ''}`, type: 'button',
           onclick: async (e) => {
@@ -1689,8 +1965,8 @@ function conversation(machineId, sessionId) {
       bar.levels = levels;
     }
     const current = bar.thinking ?? c.state?.thinkingLevel;
-    const sheet = openSheet('Effort', h('ul', { class: 'opts' }, levels.map((level) => h('li', {}, h('button', {
-      class: `opt compact${level === current ? ' on' : ''}`, type: 'button',
+    const sheet = openSheet('Effort', h('div', { class: 'levels', role: 'group', 'aria-label': 'Effort' }, levels.map((level) => h('button', {
+      type: 'button', 'aria-pressed': String(level === current),
       onclick: async () => {
         try {
           await command({ type: 'set_thinking_level', level });
@@ -1701,7 +1977,7 @@ function conversation(machineId, sessionId) {
           sheet.body.append(h('p', { class: 'err' }, error.message));
         }
       },
-    }, h('span', { class: 'ol' }, h('b', {}, level)), level === current ? icon('check', 'go') : null)))));
+    }, level))));
   }
 
   async function showStats() {
@@ -1785,10 +2061,10 @@ function conversation(machineId, sessionId) {
         refill(sheet.body, agents.length ? h('ul', { class: 'runs' }, agents.map((a) => {
           const live = isLiveAgent(a);
           return h('li', { class: live ? 'live' : '' },
-            h('div', { class: 'rh' }, h('b', {}, a.agent || a.id), h('span', { class: `st ${live ? 'wait' : a.status === 'failed' ? 'off' : 'on'}` }, a.status)),
+            h('div', { class: 'rh' }, h('b', {}, a.agent || a.id), h('span', { class: `st ${live ? 'working' : a.status === 'failed' ? 'error' : 'on'}` }, a.status)),
             h('p', { class: 'd' }, [a.lastStep?.label || a.lastStep?.text || a.label, a.activeTool ? `running ${a.activeTool}` : ''].filter(Boolean).join(' · ')),
             h('p', { class: 'meta' }, [a.model, a.thinking, a.turns != null ? `${a.turns} turns` : '', a.toolCalls != null ? `${a.toolCalls} tools` : '', money(a.usage?.cost)].filter(Boolean).join(' · ')),
-            live ? h('button', { class: 'btn sec small', type: 'button', onclick: async (e) => {
+            live ? h('button', { class: 'btn sec small warn', type: 'button', onclick: async (e) => {
               e.currentTarget.disabled = true;
               try {
                 await ask('cancel_subagent', { id: a.id });
@@ -1816,7 +2092,7 @@ function conversation(machineId, sessionId) {
           const live = isLiveJob(j);
           const out = h('div', { class: 'tool-detail', hidden: true });
           return h('li', { class: live ? 'live' : '' },
-            h('div', { class: 'rh' }, h('b', {}, j.label || j.id), h('span', { class: `st ${live ? 'wait' : j.exitCode && j.exitCode !== 0 ? 'off' : 'on'}` }, j.exitCode != null && !live ? `${j.status} · ${typeof j.exitCode === 'object' ? JSON.stringify(j.exitCode) : j.exitCode}` : j.status)),
+            h('div', { class: 'rh' }, h('b', {}, j.label || j.id), h('span', { class: `st ${live ? 'working' : j.exitCode && j.exitCode !== 0 ? 'error' : 'on'}` }, j.exitCode != null && !live ? `${j.status} · ${typeof j.exitCode === 'object' ? JSON.stringify(j.exitCode) : j.exitCode}` : j.status)),
             h('p', { class: 'meta' }, [validTime(j.startedAt) ? `started ${ago(j.startedAt)} ago` : '', validTime(j.endedAt) ? `ended ${ago(j.endedAt)} ago` : ''].filter(Boolean).join(' · ')),
             h('div', { class: 'acts' },
               h('button', { class: 'btn sec small', type: 'button', onclick: async () => {
@@ -1830,7 +2106,7 @@ function conversation(machineId, sessionId) {
                   out.replaceChildren(h('p', { class: 'err' }, error.message));
                 }
               } }, 'Output'),
-              live ? h('button', { class: 'btn sec small', type: 'button', onclick: async (e) => {
+              live ? h('button', { class: 'btn sec small warn', type: 'button', onclick: async (e) => {
                 e.currentTarget.disabled = true;
                 try {
                   await ask('cancel_job', { id: j.id });
@@ -1873,7 +2149,7 @@ function conversation(machineId, sessionId) {
               diff.append(h('p', { class: 'loading' }, icon('spin', 'spin'), 'Loading the diff…'));
               try {
                 const data = await ask('get_change_diff', { root: f.root, path: f.path });
-                diff.replaceChildren(unifiedDiff(data?.diff || ''), data?.truncated ? h('p', { class: 'line' }, 'The diff was cut short; see the rest on the computer.') : null);
+                diff.replaceChildren(...diffNodes(data));
               } catch (error) {
                 diff.replaceChildren(h('p', { class: 'err' }, error.message));
               }
@@ -1920,6 +2196,13 @@ function conversation(machineId, sessionId) {
         live.close();
         c.linked = true;
         showBanner();
+        // The host may end a stream before any conversation came: nothing is
+        // loading any more, the card above the composer says why.
+        if (!c.loaded) {
+          c.loaded = true;
+          c.reset = true;
+        }
+        schedule();
         drawChrome();
       },
     },
@@ -1945,9 +2228,10 @@ function conversation(machineId, sessionId) {
     } else {
       c.gone = true;
       tx.replaceChildren(h('div', { class: 'empty' },
+        h('span', { class: 'tile' }, icon('inbox')),
         h('h2', {}, 'This session isn’t there'),
         h('p', {}, `It ended, or it was closed on ${machine?.name || 'its machine'}.`),
-        h('a', { class: 'btn sec', href: '#/' }, icon('back'), 'Back to Inbox')));
+        h('a', { class: 'btn', href: '#/' }, icon('back'), 'Back to Inbox')));
     }
     drawChrome();
   }
@@ -2004,7 +2288,7 @@ export function joinPath(path, name) {
 function machineStatus(machine) {
   if (machine.status === 'connected') return { text: 'Online', tone: 'on', icon: 'check' };
   if (machine.status === 'connecting') return { text: 'Connecting…', tone: 'wait', icon: 'spin' };
-  return { text: `Not reachable · ${lastSeen(machine)}`, tone: 'off', icon: 'off' };
+  return { text: unreachableText(machine), tone: 'off', icon: 'off' };
 }
 
 function sessionCounts(machine) {
@@ -2027,9 +2311,7 @@ function machinesScreen() {
   const openError = h('p', { class: 'err', role: 'alert' });
   screen.replaceChildren(
     navbar('Machines'),
-    h('main', {}, h('div', { class: 'scroll' },
-      botTexts && h('a', { class: 'btn sec', href: '#/all-bots' }, icon('agents'), botTexts['bots.title']),
-      machineList, folders), h('div', { class: 'foot' }, openError, startButton)),
+    h('main', {}, h('div', { class: 'scroll split' }, machineList, folders), h('div', { class: 'foot' }, openError, startButton)),
   );
 
   const selected = () => (state.machines || []).find((m) => m.id === pick.machine) || null;
@@ -2143,17 +2425,23 @@ function machinesScreen() {
       return;
     }
     const parent = parentPath(pick.path);
-    const recent = [...new Set((machine.sessions || []).map((s) => s.cwd).filter(Boolean))].slice(0, 5);
+    const dirs = (pick.entries || [])
+      .filter((e) => e?.dir && e.name && !e.name.startsWith('.'))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+    // A recent folder that the list below already shows is not shown twice.
+    const inList = new Set(dirs.map((e) => joinPath(pick.path || '', e.name)));
+    const recent = [...new Set((machine.sessions || []).map((s) => s.cwd).filter(Boolean))].filter((cwd) => !inList.has(cwd)).slice(0, 5);
     const children = [
       h('h2', { class: 'label eyebrow', id: 'folder-on' }, `Folder on ${machine.name}`),
       h('div', { class: 'where-row' },
-        h('span', { class: 'path' }, pick.path || '~'),
+        pick.path ? pathView(pick.path) : h('span', { class: 'path' }, '~'),
         h('button', { class: 'btn sec small', type: 'button', disabled: !parent || pick.loading, 'data-key': 'up', onclick: () => browse(parent) }, icon('up'), 'Up')),
     ];
     if (recent.length) {
-      children.push(h('ul', { class: 'opts', 'aria-label': 'Recent folders' }, recent.map((cwd) => h('li', {}, h('button', {
-        class: 'opt compact', type: 'button', 'data-key': `r-${cwd}`, onclick: () => browse(cwd),
-      }, h('span', { class: 'oi' }, icon('folder')), h('span', { class: 'ol' }, h('b', {}, basename(cwd)), h('span', { class: 'path' }, `Recent · ${cwd}`)), icon('chev', 'go'))))));
+      children.push(h('h2', { class: 'label eyebrow' }, ui('recent')),
+        h('ul', { class: 'opts', 'aria-label': 'Recent folders' }, recent.map((cwd) => h('li', {}, h('button', {
+          class: 'opt compact', type: 'button', 'data-key': `r-${cwd}`, onclick: () => browse(cwd),
+        }, h('span', { class: 'oi' }, icon('folder')), h('span', { class: 'ol' }, h('b', {}, basename(cwd)), pathView(cwd, false)), icon('chev', 'go'))))));
     }
     if (pick.loading) {
       children.push(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Reading the folder…'));
@@ -2161,10 +2449,7 @@ function machinesScreen() {
       children.push(h('p', { class: 'err', role: 'alert' }, `Couldn't read the folder: ${pick.error}`),
         h('button', { class: 'btn sec small', type: 'button', onclick: () => browse(pick.path || '') }, 'Try again'));
     } else if (pick.entries) {
-      const dirs = pick.entries
-        .filter((e) => e?.dir && e.name && !e.name.startsWith('.'))
-        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
-      children.push(dirs.length
+      children.push(h('h2', { class: 'label eyebrow' }, ui('in_folder', { folder: basename(pick.path) })), dirs.length
         ? h('ul', { class: 'opts', 'aria-label': `Folders in ${basename(pick.path)}` }, dirs.map((entry) => h('li', {}, h('button', {
           class: 'opt compact', type: 'button', 'data-key': `f-${entry.name}`, onclick: () => browse(joinPath(pick.path, entry.name)),
         }, h('span', { class: 'oi' }, icon('folder')), h('span', { class: 'ol' }, h('b', {}, entry.name, entry.repo ? h('span', { class: 'tag' }, 'Repo') : null)), icon('chev', 'go')))))
@@ -2200,14 +2485,21 @@ function machinesScreen() {
 // ---------------------------------------------------------------------------
 // Private bots: one bot's assignments on its owning machine, as Inbox cards.
 
+// The language the catalog answers in; screens in it say so (`lang`), so a
+// screen reader pronounces them right.
+let botLang = 'en';
 const botTexts = (() => {
   const source = globalThis.document?.getElementById('bot-text');
   // An installed app may still have the older shell cached during an update.
   if (!source) return null;
   const catalogs = JSON.parse(source.textContent);
   const language = navigator.language.toLowerCase().split('-')[0];
+  if (catalogs[language]) botLang = language;
   return { ...catalogs.en, ...catalogs[language] };
 })();
+
+// The code block's copy action, in the page's own words.
+setCopyLabels({ copy: ui('copy_code'), copied: ui('copied') });
 
 // Deliberately page-memory only: private text never goes in browser storage.
 const pendingBots = new Map(); // key(machine, bot) -> the submission not yet confirmed
@@ -2293,13 +2585,19 @@ function daysText(days, t) {
 // `daily`, an edit keeps the key read so the server keeps its schedule. A
 // server that reports its `clock` takes a time and weekdays on that clock;
 // a rule without them runs at 00:00 UTC and keeps doing so until either changes.
+// A bot's daily rule as the server reports it: nothing, or a work key and text
+// with an optional machine time and ascending weekdays.
+const validDays = (days) => Array.isArray(days) && days.length > 0 &&
+  days.every((day, i) => Number.isInteger(day) && day >= 0 && day < 7 && (i === 0 || days[i - 1] < day));
+function validDaily(daily) {
+  return daily === null || (typeof daily?.workKey === 'string' && typeof daily.text === 'string' &&
+    Object.keys(daily).every((name) => ['workKey', 'text', 'time', 'days'].includes(name)) &&
+    (daily.time === undefined || isTime(daily.time)) && (daily.days === undefined || (daily.time !== undefined && validDays(daily.days))));
+}
+
 function botDailyPanel(root, target, t, field) {
   const path = 'api/bot-daily';
-  const isDays = (days) => Array.isArray(days) && days.length > 0 &&
-    days.every((day, i) => Number.isInteger(day) && day >= 0 && day < 7 && (i === 0 || days[i - 1] < day));
-  const valid = (daily) => daily === null || (typeof daily?.workKey === 'string' && typeof daily.text === 'string' &&
-    Object.keys(daily).every((name) => ['workKey', 'text', 'time', 'days'].includes(name)) &&
-    (daily.time === undefined || isTime(daily.time)) && (daily.days === undefined || (daily.time !== undefined && isDays(daily.days))));
+  const valid = validDaily;
   const validClock = (clock) => clock === undefined ||
     (isTime(clock?.time) && Number.isInteger(clock.utcOffsetMinutes) && Object.keys(clock).length === 2);
   let active = true;
@@ -2312,7 +2610,7 @@ function botDailyPanel(root, target, t, field) {
   const dayButtons = WEEK.map((day) => h('button', { type: 'button', class: 'chip-btn', 'aria-pressed': 'false', onclick: () => {
     if (!chosen.delete(day)) chosen.add(day);
     draw();
-  } }, t(`day_${day}`)));
+  } }, h('span', { class: 'pill' }, t(`day_${day}`))));
   const now = h('p', { class: 'hint' });
   const schedule = h('div', { class: 'bot-history' }, field(t('daily_time'), time),
     h('div', { class: 'bot-days', role: 'group', 'aria-label': t('daily_days') }, dayButtons), now);
@@ -2497,8 +2795,7 @@ export function botsOverview(root, texts) {
     return h('a', {
       class: `card ${mark}`, href: `#/bots/${encodeURIComponent(machine.id)}/${encodeURIComponent(bot.id)}`, 'data-key': key(machine.id, bot.id),
     }, h('span', { class: 'ct' }, bot.name), h('span', { class: 'ca' }, line),
-    h('span', { class: 'mark', 'aria-hidden': 'true' }, stateMark(mark, mark === 'off')),
-    h('span', { class: 'chips' }, h('span', { class: 'chip' }, icon(osIcon(machine.os)), machine.name)));
+    h('span', { class: 'chips' }, h('span', { class: 'chip mac' }, icon(osIcon(machine.os)), machine.name), mark === 'open' ? null : stateTag(mark === 'off' ? 'offline' : mark)));
   }
 
   function draw() {
@@ -2517,7 +2814,7 @@ export function botsOverview(root, texts) {
     if ([...asked.values()].some((entry) => !entry.bots)) {
       groups.push(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), texts['bots.loading']));
     } else if (!groups.length) {
-      groups.push(h('div', { class: 'empty' }, h('h2', {}, t('overview_empty')), h('p', {}, t('overview_create'))));
+      groups.push(h('div', { class: 'empty' }, h('span', { class: 'tile' }, icon('agents')), h('h2', {}, t('overview_empty')), h('p', {}, t('overview_create'))));
     }
     refill(body, groups);
   }
@@ -2538,17 +2835,13 @@ export function botsOverview(root, texts) {
 
 // The bot screen's groups, in the Inbox's order: what needs the owner first.
 const BOT_GROUPS = ['need', 'working', 'waiting', 'rest'];
+const BOT_MARKS = { need: 'error', working: 'mark', waiting: 'clock', rest: 'check' };
 
 // One bot of one machine (`target` {machine, bot}, from `#/bots/<machine>/<bot>`):
 // its assignments as Inbox cards grouped by state, newest first, and a
 // composer that queues new work and starts it. The list reads itself again
 // when that machine's sessions change, when the app comes back, and after
 // every action; never twice at once. The gear opens what is not daily use.
-// A folder as the reader knows it: the user's home folder (macOS, Linux or Windows) as `~`.
-function fromHome(path) {
-  return path.replace(/^(?:\/Users\/|\/home\/)[^/]+(?=\/|$)|^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?=[\\/]|$)/, '~');
-}
-
 export function botsScreen(root, texts, target) {
   const t = (name) => texts[`phone.bots.${name}`];
   const field = (label, input) => h('label', { class: 'field' }, h('span', { class: 'flabel' }, label), input);
@@ -2563,6 +2856,8 @@ export function botsScreen(root, texts, target) {
   let items = null; // the assignments as last read, oldest first
   let runs = {};
   let listError = '';
+  let daily = { state: 'idle', rule: null }; // what it does every day, for the row on top
+  let doneShown = false; // the Done group, folded until asked
   let reading = false;
   let again = false;
   let left = false;
@@ -2576,13 +2871,13 @@ export function botsScreen(root, texts, target) {
   const ready = () => reachable() && botState === 'ready';
 
   const title = h('h1', { tabindex: '-1' });
-  const chips = h('p', { class: 'chips' });
+  const chips = h('span', { class: 'chips' });
   const gear = h('button', { class: 'iconbtn', type: 'button', 'aria-label': t('settings'), onclick: openSettings }, icon('gear'));
   const header = h('header', { class: 'convhead' },
-    h('a', { class: 'back', href: '#/all-bots', 'aria-label': t('back') }, icon('back'), texts['bots.title']),
+    h('a', { class: 'back', href: '#/all-bots', 'aria-label': t('back') }, icon('back')),
     h('div', { class: 'tw' }, title, chips), gear);
   const notice = h('div', {});
-  const list = h('div', { class: 'scroll' });
+  const list = h('div', { class: 'scroll col bot-list' });
   const input = h('textarea', { id: 'bot-composer', rows: '1', autocomplete: 'off', maxlength: 8192, oninput: () => {
     input.style.height = 'auto';
     input.style.height = `${input.scrollHeight}px`;
@@ -2593,7 +2888,7 @@ export function botsScreen(root, texts, target) {
       send();
     }
   } });
-  const sendButton = h('button', { class: 'round send', type: 'submit', 'aria-label': t('send') }, icon('up'));
+  const sendButton = h('button', { class: 'act', type: 'submit', 'aria-label': t('send') }, icon('up'));
   const sendNote = h('p', { class: 'err', role: 'alert' });
   const form = h('form', { class: 'composer bot', onsubmit: (e) => {
     e.preventDefault();
@@ -2693,6 +2988,7 @@ export function botsScreen(root, texts, target) {
     const run = runs[item.id];
     const live = validRun(run) ? machine?.sessions?.find((s) => s.id === run.sessionId) : null;
     const { mark, line } = assignmentState(texts, run, live);
+    const queued = run?.state === 'queued';
     const href = validRun(run) && run.sessionAvailable ? sessionHref(machineId, run.sessionId) : null;
     const open = expanded.has(item.id);
     const text = href ? h('span', { class: 'ct clamp' }, item.text)
@@ -2705,46 +3001,98 @@ export function botsScreen(root, texts, target) {
     const starting = startingBots.get(JSON.stringify([machineId, botId, item.id]));
     if (starting) follow(item.id, starting);
     const note = notes.get(item.id);
+    // The state as one word: queued work says so with a clock, in the info tone,
+    // instead of repeating it in the line below.
+    const tag = queued ? h('span', { class: 'st info' }, icon('clock', 'm'), texts['bots.status.queued'])
+      : mark === 'open' ? null : stateTag(mark === 'off' ? 'offline' : mark);
+    const time = validTime(live?.since)
+      ? h('time', { class: 'tm time', datetime: new Date(live.since).toISOString() }, ago(live.since))
+      : null;
     let action = null;
     if (startable(run) && !href) {
       action = h('button', { class: 'btn sec small start', type: 'button', 'data-key': `start-${item.id}`, onclick: () => start(item.id) },
         starting ? t('starting') : t('start'));
       action.disabled = !!starting || !reachable();
+    } else if (href && mark === 'need') {
+      // The card is the link, so Reply is a mark of where the press goes, not a
+      // second control: a button inside a link would be unreachable by keyboard.
+      action = h('span', { class: 'btn sec small reply', 'aria-hidden': 'true' }, t('reply'));
     }
+    // Beside a time the tag waits in the meta row; on its own it sits top-right.
+    const meta = [time ? tag : null, action].filter(Boolean);
     return h(href ? 'a' : 'div', { class: `card ${mark}`, href, 'data-key': href ? item.id : null },
       text,
-      h('span', { class: 'ca' }, note ? `${line} · ${note}` : line),
-      h('span', { class: 'mark', 'aria-hidden': 'true' }, stateMark(mark, mark === 'off')),
-      validTime(live?.since) ? h('span', { class: 'chips' }, h('time', { class: 'time', datetime: new Date(live.since).toISOString() }, ago(live.since))) : null,
-      action);
+      time || tag,
+      queued && !note ? null : h('span', { class: 'ca' }, note ? `${line} · ${note}` : line),
+      meta.length ? h('span', { class: 'chips' }, meta) : null);
+  }
+
+  // The bot's scheduled work, read once for its summary row: the row opens the
+  // settings that can change it.
+  async function readDaily() {
+    if (daily.state !== 'idle') return;
+    daily = { state: 'loading', rule: null };
+    try {
+      const data = await request(`api/bot-daily?${new URLSearchParams({ machine: machineId, botId })}`);
+      if (left) return;
+      if (data?.machine !== machineId || data.botId !== botId || !validDaily(data.daily)) throw new Error();
+      daily = { state: 'ready', rule: data.daily };
+    } catch {
+      if (left) return;
+      daily = { state: 'failed', rule: null };
+    }
+    draw();
+  }
+
+  function dailyRow() {
+    if (!ready() || daily.state !== 'ready') return null;
+    const rule = daily.rule;
+    const when = !rule ? t('daily_none')
+      : rule.time ? t('daily_at').replace('{days}', daysText(rule.days, t)).replace('{time}', rule.time)
+        : t('daily_every_day');
+    return h('button', { class: 'daily', type: 'button', 'data-key': 'daily', onclick: openSettings },
+      h('span', { class: 'rb' }, h('span', { class: 'ct' }, t('daily')), h('span', { class: 'ca' }, when)),
+      icon('chev', 'tw'));
   }
 
   function draw() {
     title.textContent = bot?.name || texts['bots.title'];
-    const cwd = typeof bot?.cwd === 'string' && bot.cwd ? bot.cwd : null; // older servers omit it
-    refill(chips, [h('span', { class: 'chip' }, icon(osIcon(machine?.os)), machine?.name || machineId),
-      cwd ? h('span', { class: 'chip', title: cwd, 'aria-label': cwd }, icon('folder'), fromHome(cwd)) : null]);
+    refill(chips, [h('span', { class: 'chip mac' }, icon(osIcon(machine?.os)), machine?.name || machineId)]);
     gear.disabled = !bot;
     const problem = (listed && !reachable()) || botState === 'missing' ? t('machine_unavailable')
       : botState === 'unsupported' ? texts['bots.unavailable']
         : botState === 'gone' ? t('gone')
           : botState === 'failed' ? texts['bots.list_failed'] : '';
     refill(notice, problem ? h('p', { class: 'notice', role: 'status' }, icon('off'), h('span', {}, problem)) : null);
+    const top = dailyRow();
     if (!items) {
       const loading = !listed || (reachable() && (botState === 'loading' || (botState === 'ready' && !listError)));
-      refill(list, loading ? h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('history_loading'))
-        : listError ? h('p', { class: 'hint', role: 'status' }, listError) : null);
+      refill(list, [top, loading ? h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), t('history_loading'))
+        : listError ? h('p', { class: 'hint', role: 'status' }, listError) : null]);
     } else if (!items.length) {
-      refill(list, h('div', { class: 'empty' }, h('p', {}, t('empty'))));
+      refill(list, [top, h('div', { class: 'empty' }, h('p', {}, t('empty')))]);
     } else {
       const shown = items.map((item) => ({ item, group: assignmentState(texts, runs[item.id], machine?.sessions?.find((s) => s.id === runs[item.id]?.sessionId)).group }));
-      refill(list, [listError ? h('p', { class: 'hint', role: 'status' }, listError) : null, BOT_GROUPS.flatMap((group) => {
-        const cards = shown.filter((x) => x.group === group).reverse();
-        if (!cards.length) return [];
-        return [h('h2', { class: 'shead' }, h('span', { class: `eyebrow ${group}` }, t(`group_${group}`)), h('span', { class: 'count' }, String(cards.length))),
-          h('ul', { class: 'cards' }, cards.map(({ item }) => h('li', {}, card(item))))];
+      refill(list, [top, listError ? h('p', { class: 'hint', role: 'status' }, listError) : null, ...BOT_GROUPS.flatMap((group) => {
+        const rows = shown.filter((x) => x.group === group).reverse();
+        if (!rows.length) return [];
+        const id = `bot-group-${group}`;
+        const cards = h('ul', { class: 'cards', id }, rows.map(({ item }) => h('li', {}, card(item))));
+        const label = h('span', { class: `eyebrow ${group}` }, t(`group_${group}`));
+        const count = h('span', { class: 'count' }, String(rows.length));
+        if (group !== 'rest') return [h('h2', { class: `shead ${group}` }, icon(BOT_MARKS[group], 'm'), label, count), cards];
+        // Done work is folded into a row of its own, as the Inbox folds Open.
+        cards.hidden = !doneShown;
+        return [h('h2', {}, h('button', {
+          class: 'shead rest', type: 'button', 'aria-expanded': String(doneShown), 'aria-controls': id, 'data-key': id,
+          onclick: () => {
+            doneShown = !doneShown;
+            draw();
+          },
+        }, icon(BOT_MARKS[group], 'm'), label, count, icon('chev', 'tw'))), cards];
       })]);
     }
+    if (ready() && daily.state === 'idle') readDaily();
     drawComposer();
   }
 
@@ -2826,7 +3174,7 @@ export function botsScreen(root, texts, target) {
     // Once deleted, the Bots tab reads the machine again; nothing here depends on that read.
     const removal = t('delete') && botDeleteControl(t, () => ({ machine: machineId, botId }), () => { location.hash = '#/all-bots'; });
     root.replaceChildren(
-      h('header', { class: 'navbar' }, h('button', { class: 'back', type: 'button', onclick: closeSettings }, icon('back'), h('span', {}, bot.name)), heading, h('span', { class: 'pad' })),
+      h('header', { class: 'navbar' }, h('button', { class: 'back', type: 'button', 'aria-label': bot.name, onclick: closeSettings }, icon('back')), heading, h('span', { class: 'pad' })),
       h('main', {}, h('div', { class: 'scroll bot-scroll' }, h('section', { class: 'bot-history' },
         ...[['folder', bot.cwd], ['instructions', bot.instructions]].flatMap(([name, value]) => typeof value === 'string' && value
           ? [h('h2', { class: 'label eyebrow' }, t(name)), h('p', { class: 'bot-readonly' }, value)] : []),
@@ -2840,6 +3188,7 @@ export function botsScreen(root, texts, target) {
   function closeSettings() {
     settings?.close();
     settings = null;
+    daily = { state: 'idle', rule: null }; // it may have changed there
     root.replaceChildren(header, main);
     draw();
     title.focus();
@@ -2909,7 +3258,7 @@ export function usageRows(data) {
 const PROVIDER_NAMES = { anthropic: 'Claude', openai: 'OpenAI', 'openai-codex': 'ChatGPT (Codex)', google: 'Gemini', 'google-gemini-cli': 'Gemini CLI', 'github-copilot': 'GitHub Copilot', xai: 'Grok' };
 
 function statsScreen() {
-  const body = h('div', { class: 'scroll' });
+  const body = h('div', { class: 'scroll grid2' });
   const asked = new Map(); // machine id -> {loading, error, usage, stats, session}
   let left = false;
   screen.replaceChildren(navbar('Stats'), h('main', {}, body));
@@ -2944,7 +3293,7 @@ function statsScreen() {
           w.reset ? h('p', { class: 'meta' }, `${Math.round(100 - w.percent)}% left · ${w.reset}`) : null)))));
   }
 
-  function statsCard(stats) {
+  function statsCard(stats, project) {
     const totals = stats?.totals;
     if (!totals || typeof totals !== 'object') return null;
     const row = (k, v) => h('div', { class: 'kv' }, h('span', {}, k), h('b', {}, v));
@@ -2952,14 +3301,15 @@ function statsScreen() {
     const most = Math.max(1, ...days.map((d) => Number(d.tokens) || 0));
     const models = Array.isArray(stats.byModel) ? stats.byModel.slice(0, 6) : [];
     return h('section', { class: 'usage' },
-      h('h3', {}, `This project · last ${stats.range === 'all' ? 'ever' : stats.range || '7d'}`),
+      h('h3', {}, ui('stats_project', { project: project || ui('this_project'), range: stats.range === 'all' ? ui('range_all') : ui('range_last', { range: stats.range || '7d' }) })),
       h('div', { class: 'kvs' },
         row('Cost', money(Number(totals.cost)) || '$0'),
         row('Tokens', count(totals.totalTokens)),
         row('Input · output', `${count(totals.inputTokens)} · ${count(totals.outputTokens)}`),
         row('Cache read · write', `${count(totals.cacheReadTokens)} · ${count(totals.cacheWriteTokens)}`),
         row('Sessions · messages', `${count(totals.sessions)} · ${count(totals.messages)}`)),
-      days.length ? h('div', { class: 'days', role: 'img', 'aria-label': 'Tokens by day' }, days.map((d) => h('span', { class: 'day', title: `${d.day}: ${count(d.tokens)} tokens`, style: `height:${Math.max(4, ((Number(d.tokens) || 0) / most) * 100)}%` }))) : null,
+      days.length ? [h('div', { class: 'days', role: 'img', 'aria-label': 'Tokens by day' }, days.map((d, i) => h('span', { class: `day${i === days.length - 1 ? ' today' : ''}`, title: `${d.day}: ${count(d.tokens)} tokens`, style: `height:${Math.max(4, ((Number(d.tokens) || 0) / most) * 100)}%` }))),
+        h('div', { class: 'axis-days', 'aria-hidden': 'true' }, h('span', {}, String(days[0].day || '').slice(5)), h('span', {}, ui('today')))] : null,
       models.length ? h('ul', { class: 'models' }, models.map((m) => h('li', {}, h('span', {}, m.model), h('b', {}, `${Math.round((Number(m.share) || 0) > 1 ? Number(m.share) : (Number(m.share) || 0) * 100)}% · ${money(Number(m.cost)) || count(m.tokens)}`)))) : null);
   }
 
@@ -2972,18 +3322,18 @@ function statsScreen() {
       const entry = asked.get(machine.id);
       const sessions = machine.sessions || [];
       let content;
-      if (machine.status !== 'connected') content = h('p', { class: 'hint' }, `Not reachable · ${lastSeen(machine)}`);
+      if (machine.status !== 'connected') content = h('p', { class: 'hint' }, unreachableText(machine));
       else if (!sessions.length) content = h('p', { class: 'hint' }, 'Open a session on it to read its subscriptions.');
       else if (!entry || (entry.loading && !entry.usage)) content = h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Reading its subscriptions…');
       else if (entry.error && !entry.usage) content = [h('p', { class: 'err' }, entry.error), h('button', { class: 'btn sec small', type: 'button', onclick: () => load(machine) }, 'Try again')];
       else {
         content = [
           entry.usage.length ? entry.usage.map(usageCard) : h('p', { class: 'hint' }, 'No subscription usage reported.'),
-          statsCard(entry.stats),
+          statsCard(entry.stats, basename(sessions.find((x) => x.id === entry.session)?.cwd)),
           h('button', { class: 'btn sec small', type: 'button', disabled: entry.loading, onclick: () => load(machine, true) }, entry.loading ? 'Refreshing…' : 'Refresh'),
         ];
       }
-      return [h('h2', { class: 'label eyebrow' }, icon(osIcon(machine.os)), ' ', machine.name), h('div', { class: 'sgroup stats' }, content)];
+      return h('section', {}, h('h2', { class: 'label eyebrow mhead' }, icon(osIcon(machine.os)), machine.name), h('div', { class: 'sgroup stats' }, content));
     }));
     for (const machine of state.machines) {
       if (machine.status === 'connected' && machine.sessions?.length && !asked.has(machine.id)) load(machine);
@@ -2997,33 +3347,29 @@ function statsScreen() {
 // Settings: the host and its machines; notifications come later
 
 function settingsScreen() {
-  const body = h('div', { class: 'scroll' });
+  const body = h('div', { class: 'scroll split' });
   screen.replaceChildren(navbar('Settings'), h('main', {}, body));
   const draw = () => {
     if (!state.machines) {
       refill(body, h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading…'));
       return;
     }
-    const host = hostMachine();
     const row = (machine) => {
       const status = machineStatus(machine);
       return h('div', { class: 'srow' },
         h('span', { class: 'ci' }, icon(osIcon(machine.os))),
         h('b', {}, machine.name, machine.host ? h('span', { class: 'tag' }, 'Host') : null),
         h('span', { class: 'd' }, [osName(machine.os), sessionCounts(machine)].filter(Boolean).join(' · ')),
-        h('span', { class: `st ${status.tone}` }, icon(status.icon, status.tone === 'wait' ? 'spin' : ''), status.tone === 'off' ? 'Not reachable' : status.text));
+        h('span', { class: `st ${status.tone}` }, icon(status.icon, status.tone === 'wait' ? 'spin' : ''), status.tone === 'off' ? ui('not_reachable') : status.text));
     };
     refill(body, [
-      h('h2', { class: 'label eyebrow' }, 'Host'),
-      h('div', { class: 'sgroup' }, host
-        ? h('div', { class: 'srow' }, h('span', { class: 'ci' }, icon('server')), h('b', {}, host.name), h('span', { class: 'd' }, 'Serves this page and keeps the machine list'))
-        : h('p', { class: 'hint' }, 'The host didn’t name itself.')),
-      h('h2', { class: 'label eyebrow' }, 'Machines'),
-      h('div', { class: 'sgroup' }, state.machines.length
-        ? state.machines.map(row)
-        : h('p', { class: 'hint' }, 'No machines yet. Add them in Gentle Shell on a computer: Settings › Remote access.')),
-      h('h2', { class: 'label eyebrow' }, 'Notifications'),
-      notes,
+      h('div', {},
+        h('h2', { class: 'label eyebrow' }, 'Machines'),
+        h('div', { class: 'sgroup' }, state.machines.length
+          ? state.machines.map(row)
+          : h('p', { class: 'hint' }, 'No machines yet. Add them in Gentle Shell on a computer: Settings › Remote access.')),
+        hostMachine() ? h('p', { class: 'hint' }, ui('host_note', { host: hostMachine().name })) : null),
+      h('div', {}, h('h2', { class: 'label eyebrow' }, 'Notifications'), notes),
     ]);
   };
   // Notifications on this phone: the host pushes a session's title and
@@ -3058,7 +3404,8 @@ function settingsScreen() {
       return;
     }
     if (!st.supported) {
-      refill(notes, h('p', { class: 'hint' }, 'This browser can’t receive notifications here. On Android use Chrome; on an iPhone, add this page to the Home Screen first.'));
+      refill(notes, h('div', { class: 'unsupported' }, icon('bell'), h('b', {}, ui('push_unsupported_title')),
+        h('p', {}, 'This browser can’t receive notifications here. On Android use Chrome; on an iPhone, add this page to the Home Screen first.')));
       return;
     }
     const on = Boolean(st.subscribed);
