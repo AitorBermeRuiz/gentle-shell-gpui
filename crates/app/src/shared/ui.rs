@@ -474,6 +474,16 @@ pub fn terminal_mono() -> SharedString {
     chosen_or_default(&TERMINAL_FONT)
 }
 
+/// The caret blinks every half second and holds still, visible, after 10 s
+/// without typing, moving it or focusing the field (GTK's
+/// `gtk-cursor-blink-timeout`). The kit's default blinks forever, also while
+/// the window is behind others, and every blink redraws the whole window:
+/// two full frames a second with nothing else moving, which keeps an
+/// integrated GPU busy under a large window.
+const CARET_BLINK: gpui_kit::component::input::CursorBlink =
+    gpui_kit::component::input::CursorBlink::blinking(Duration::from_millis(500))
+        .with_idle_timeout(Duration::from_secs(10));
+
 /// Map the gpui-component theme onto the active palette so stock components
 /// match. Switches gpui-component's light/dark mode with the theme first.
 /// The interface size sets the font size, which gpui-component's root makes
@@ -592,6 +602,7 @@ pub fn apply_theme(cx: &mut App) {
         theme.mono_font_size = px(code_size * scale);
         theme.radius = px(8. * scale);
         theme.radius_lg = px(12. * scale);
+        theme.cursor_blink = CARET_BLINK;
     });
     // Windows only: the acrylic blur comes and goes with what shows through
     // (`themes::window_background`). After this update, so a window being
