@@ -1263,6 +1263,82 @@ test('a sheet has a grabber, makes the page inert, keeps Tab inside and gives fo
 
 // The stylesheet.
 const sheetCss = readFileSync(new URL('../app.css', import.meta.url), 'utf8');
+test('icons are boxes, not text: a wrapper can never lift one off its centre', () => {
+  // The pill and the strip wrap their icon in a span; an inline SVG there sits
+  // on the text baseline and rides high in the row. A block box centres in
+  // both, so no wrapper has to know.
+  assert.match(rule('svg.i'), /display: block/);
+  assert.doesNotMatch(rule('svg.i'), /vertical-align/);
+});
+
+// The points of one `a rx ry rot large sweep dx dy` arc, sampled in user space.
+function arcPoints(x0, y0, rx, ry, rot, large, sweep, dx, dy, steps = 180) {
+  assert.equal(rot, 0, 'the sprite draws arcs with no rotation');
+  assert.equal(rx, ry, 'the sprite draws circular arcs');
+  const x1 = x0 + dx;
+  const y1 = y0 + dy;
+  const chord = Math.hypot(x1 - x0, y1 - y0);
+  assert.ok(chord > 0 && chord <= 2 * rx, `an arc reaches its ends: ${chord} of ${2 * rx}`);
+  // The centre sits on the chord's bisector; `large` and `sweep` pick the side.
+  const reach = Math.sqrt(rx * rx - (chord / 2) ** 2);
+  const side = large === sweep ? -1 : 1;
+  const cx = (x0 + x1) / 2 + (side * reach * -(y1 - y0)) / chord;
+  const cy = (y0 + y1) / 2 + (side * reach * (x1 - x0)) / chord;
+  const start = Math.atan2(y0 - cy, x0 - cx);
+  const end = Math.atan2(y1 - cy, x1 - cx);
+  let turn = end - start;
+  if (sweep) while (turn <= 0) turn += 2 * Math.PI;
+  else while (turn >= 0) turn -= 2 * Math.PI;
+  if (large && Math.abs(turn) < Math.PI) turn += sweep ? 2 * Math.PI : -2 * Math.PI;
+  if (!large && Math.abs(turn) > Math.PI) turn += turn > 0 ? -2 * Math.PI : 2 * Math.PI;
+  return Array.from({ length: steps + 1 }, (_, i) => {
+    const at = start + (turn * i) / steps;
+    return [cx + rx * Math.cos(at), cy + ry * Math.sin(at)];
+  });
+}
+
+// Every point a spinner's paths draw, stroke included, in its own viewBox.
+function spinnerInk(inner, stroke) {
+  const half = stroke / 2;
+  const points = [];
+  for (const [, d] of inner.matchAll(/<path d="([^"]+)"/g)) {
+    let at = null;
+    for (const [, cmd, rest] of d.matchAll(/([MmLlAaHhVvZz])([^MmLlAaHhVvZz]*)/g)) {
+      const n = (rest.trim().match(/-?[\d.]+/g) || []).map(Number);
+      if (cmd === 'M' || cmd === 'm') {
+        at = cmd === 'M' ? [n[0], n[1]] : [at[0] + n[0], at[1] + n[1]];
+        points.push(at);
+      } else if (cmd === 'a' || cmd === 'A') {
+        const [rx, ry, rot, large, sweep, dx, dy] = n;
+        const end = cmd === 'a' ? [at[0] + dx, at[1] + dy] : [dx, dy];
+        points.push(...arcPoints(at[0], at[1], rx, ry, rot, large, sweep, end[0] - at[0], end[1] - at[1]));
+        at = end;
+      } else {
+        assert.fail(`the spinners only use M and a: ${cmd}`);
+      }
+    }
+  }
+  assert.ok(points.length > 2, 'a spinner draws something');
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  return { left: Math.min(...xs) - half, right: Math.max(...xs) + half, top: Math.min(...ys) - half, bottom: Math.max(...ys) + half };
+}
+
+test('spinners turn on their own centre: the arc is drawn centred in its viewBox', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const symbols = [...html.matchAll(/<symbol id="i-(spin|ring)" viewBox="([^"]+)">([\s\S]*?)<\/symbol>/g)];
+  assert.deepEqual(symbols.map(([, name]) => name), ['spin', 'ring'], 'the spinners live in the sprite');
+  for (const [, name, viewBox, inner] of symbols) {
+    const [x, y, w, h] = viewBox.split(/[ ,]+/).map(Number);
+    const stroke = Number(/stroke-width="([\d.]+)"/.exec(inner)?.[1] ?? 1.7);
+    const ink = spinnerInk(inner, stroke);
+    // Within a quarter of a viewBox unit: 0.13 px on the 12.8 px pill icon.
+    const slack = 0.25;
+    assert.ok(Math.abs((ink.left + ink.right) / 2 - (x + w / 2)) <= slack, `${name} is centred across: ${ink.left}…${ink.right} of ${x}…${x + w}`);
+    assert.ok(Math.abs((ink.top + ink.bottom) / 2 - (y + h / 2)) <= slack, `${name} is centred down: ${ink.top}…${ink.bottom} of ${y}…${y + h}`);
+  }
+});
+
 test('motion: everything animated is switched off for reduced motion, and no decoration runs on its own', () => {
   const block = /@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/.exec(sheetCss);
   assert.ok(block, 'a reduced-motion block');

@@ -1637,7 +1637,7 @@ export function conversation(machineId, sessionId) {
     if (act.dataset.mode !== mode) {
       act.dataset.mode = mode;
       act.replaceChildren(...(mode === 'stop'
-        ? [s('svg', { class: 'ring', viewBox: '0 0 48 48', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.5, 'stroke-linecap': 'round', 'aria-hidden': 'true' }, s('path', { d: 'M24 2a22 22 0 0 1 20 13' })),
+        ? [s('svg', { class: 'ring', 'aria-hidden': 'true' }, s('use', { href: '#i-ring' })),
           icon('stop', 'fill')]
         : [icon('up')]));
     }
