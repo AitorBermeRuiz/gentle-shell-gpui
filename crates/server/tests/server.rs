@@ -62,6 +62,10 @@ while IFS= read -r line; do
     *'"type":"no-state"'*) [ -d "$GENTLE_SHELL_SERVER_DIR" ] && : > "$GENTLE_SHELL_SERVER_DIR/no-state" ;;
     *'"type":"slow-state"'*) [ -d "$GENTLE_SHELL_SERVER_DIR" ] && : > "$GENTLE_SHELL_SERVER_DIR/slow-state" ;;
     *'"type":"get_state"'*)
+      if [ -f stall-state ]; then
+        printf 'probe\n' >> state-probes
+        continue
+      fi
       if [ -f "$GENTLE_SHELL_SERVER_DIR/no-state" ]; then
         printf '{"type":"response","id":"%s","command":"x","success":false,"error":"no"}\n' "$id"
         continue
@@ -1057,12 +1061,16 @@ fn activated_assignment(client: &Connection, request: &Value) -> Value {
     assignment
 }
 
-fn restart_activation_server(scratch: &Scratch, client: Connection) -> (Connection, Value) {
+fn stop_server(scratch: &Scratch, client: Connection) {
     let stopped = scratch.command("stop").output().unwrap();
     assert_eq!(stopped.status.code(), Some(0));
     assert_eq!(stopped.stdout, b"stopped\n");
     assert!(stopped.stderr.is_empty(), "{:?}", stopped.stderr);
     drop(client);
+}
+
+fn restart_activation_server(scratch: &Scratch, client: Connection) -> (Connection, Value) {
+    stop_server(scratch, client);
     scratch.client_greeted()
 }
 
@@ -8122,12 +8130,10 @@ fn awake_for_sweep(client: &Connection, session: &str, activity: &str) -> Value 
 }
 
 #[test]
-#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
 fn idle_sweep_setting_defaults_to_thirty_minutes_and_zero_stays_off_after_restart() {
     let scratch = Scratch::new("ist");
-    let (client, hello) = scratch.client_greeted();
+    let client = client_with_production_idle_floor(&scratch);
     assert_idle_timeout(&client, None, 1800);
-    assert!(relay::supports_idle_timeout(&hello));
     assert_idle_timeout(&client, Some(0), 0);
     for seconds in [json!(-1), json!("0"), Value::Null] {
         assert_eq!(
@@ -8139,8 +8145,18 @@ fn idle_sweep_setting_defaults_to_thirty_minutes_and_zero_stays_off_after_restar
         );
         assert_idle_timeout(&client, None, 0);
     }
-    let (client, _) = restart_activation_server(&scratch, client);
+    stop_server(&scratch, client);
+    let client = client_with_production_idle_floor(&scratch);
     assert_idle_timeout(&client, None, 0);
+}
+
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
+fn idle_sweep_leaves_an_agent_awake_until_the_timeout_is_enabled() {
+    let scratch = Scratch::new("ison");
+    let (client, hello) = scratch.client_greeted();
+    assert!(relay::supports_idle_timeout(&hello));
+    assert_idle_timeout(&client, Some(0), 0);
     let session = open_for_sweep(&client, &scratch.0.join("project"));
     let snapshot = attach_for_sweep(&client, &session);
     assert_eq!(snapshot["messages"][0]["content"], "hello");
@@ -8221,6 +8237,34 @@ fn idle_sweep_retains_an_attachment_and_a_prompt_resumes_the_conversation() {
             )
         ]
     );
+}
+
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
+fn idle_sweep_skips_a_timed_out_agent_on_the_next_pass() {
+    let scratch = Scratch::new("isretry");
+    let client = scratch.client();
+    let stalled = scratch.0.join("project");
+    let stalled_session = open_for_sweep(&client, &stalled);
+    waiting_for_its_file(&scratch);
+    std::fs::write(stalled.join("stall-state"), "").unwrap();
+    let probes = stalled.join("state-probes");
+    assert_idle_timeout(&client, Some(1), 1);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !probes.exists() {
+        assert!(std::time::Instant::now() < deadline, "no probe started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Open a healthy session during the first probe's wait. It can only
+    // sleep on a later pass, and should not have to wait for another probe.
+    let healthy = scratch.0.join("healthy");
+    std::fs::create_dir(&healthy).unwrap();
+    let healthy_session = open_for_sweep(&client, &healthy);
+    entry_where(&client, &healthy_session, |entry| {
+        entry["hibernated"] == true
+    });
+    assert_eq!(std::fs::read_to_string(probes).unwrap(), "probe\n");
+    awake_for_sweep(&client, &stalled_session, "idle");
 }
 
 #[test]
