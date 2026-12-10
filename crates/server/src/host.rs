@@ -37,7 +37,7 @@
 //! (`--web`, or `web` from this machine), serves the phone on loopback
 //! ([`crate::web`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::TcpListener;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -168,6 +168,35 @@ const NOT_OWNER_LOGIN: &str = "only this machine's owner may sign in to its prov
 /// How long an agent has to say which conversation file it writes.
 const FILE_DEADLINE: Duration = Duration::from_secs(5);
 
+const DEFAULT_IDLE_TIMEOUT: u64 = 30 * 60;
+const IDLE_SWEEP_STEP: Duration = Duration::from_secs(1);
+const IDLE_TIMEOUT_FILE: &str = "idle-timeout.json";
+const IDLE_SWEEP_FLOOR: u64 = 5 * 60;
+
+fn idle_sweep_floor() -> u64 {
+    #[cfg(debug_assertions)]
+    if let Some(seconds) = std::env::var("GENTLE_SHELL_SERVER_TEST_IDLE_FLOOR_SECS")
+        .ok()
+        .and_then(|seconds| seconds.parse().ok())
+    {
+        return seconds;
+    }
+    IDLE_SWEEP_FLOOR
+}
+
+fn load_idle_timeout(dir: &Path) -> u64 {
+    let path = dir.join(IDLE_TIMEOUT_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str::<u64>(&text) {
+            Ok(seconds) => return seconds,
+            Err(error) => eprintln!("could not read {}: {error}", path.display()),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => eprintln!("could not read {}: {error}", path.display()),
+    }
+    DEFAULT_IDLE_TIMEOUT
+}
+
 /// How quiet a session must be before an explicit `hibernate` takes it:
 /// longer than the instant between a prompt's response and the `agent_start`
 /// that says its turn began, and longer than a settled turn takes to look
@@ -229,7 +258,11 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
     let has_terminals = false;
     let server = Arc::new(Server {
         paths: paths.clone(),
-        state: Mutex::default(),
+        state: Mutex::new(State {
+            idle_timeout: load_idle_timeout(&paths.dir),
+            idle_floor: idle_sweep_floor(),
+            ..State::default()
+        }),
         assignment_writes: Mutex::default(),
         counter: AtomicU64::new(0),
         pairing: Mutex::new(Pairing::load(&paths.dir, hello(has_terminals))),
@@ -286,11 +319,25 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
             }
         })
         .inspect_err(|error| eprintln!("could not start daily bot activation checks: {error}"));
+    let (sweep_stop, sweep_wait) = mpsc::channel::<()>();
+    let sweep_server = server.clone();
+    let sweep_task = std::thread::Builder::new()
+        .name("idle-sweep".into())
+        .spawn(move || {
+            while sweep_wait.recv_timeout(IDLE_SWEEP_STEP) == Err(mpsc::RecvTimeoutError::Timeout) {
+                sweep_server.sweep_idle();
+            }
+        })
+        .inspect_err(|error| eprintln!("could not start the idle session sweep: {error}"));
     let token: Option<Arc<str>> = listener.token().map(Arc::from);
     loop {
         let socket = listener.accept();
         if server.stopping() {
+            drop(sweep_stop);
             drop(activation_stop);
+            if let Ok(task) = sweep_task {
+                let _ = task.join();
+            }
             if let Ok(task) = activation_task {
                 let _ = task.join();
             }
@@ -386,8 +433,8 @@ struct Server {
     paths: Paths,
     state: Mutex<State>,
     /// Serialize assignment and reply writes and consistent reply reads without session state.
-    /// It holds the assignments whose launch is in flight: reserved, not yet a session.
-    assignment_writes: Mutex<HashSet<String>>,
+    /// It holds the assignments whose launch is in flight, by their reserved session id.
+    assignment_writes: Mutex<HashMap<String, String>>,
     /// Numbers clients and attachments; sessions have saved ids.
     counter: AtomicU64,
     /// Its pairing host, for devices that pair with a code.
@@ -489,6 +536,8 @@ struct State {
     /// whose agent could not be restored. Keep both in the normal store.
     parked_bots: Vec<(Saved, Option<&'static str>)>,
     clients: Vec<Client>,
+    idle_timeout: u64,
+    idle_floor: u64,
     stopping: bool,
 }
 
@@ -533,15 +582,13 @@ struct Session {
     /// its window ends ([`Server::close_later`]). Dropping it (an undo, a
     /// newer close, the session gone) ends that close's timer at once.
     closed: Option<mpsc::Sender<()>>,
-    /// What the list last said it was doing, and since when (Unix ms).
+    /// What the list last said it was doing and when activity last changed,
+    /// work was started or continued, or the agent was started (Unix ms).
     activity: Activity,
     since: u64,
-    /// When a client message last reached its agent (`request`, `answer`),
-    /// and when what the list says it is doing last changed: a session is
-    /// not put to sleep until [`QUIET`] passed since both, so a turn on its
-    /// way is not stopped before it starts.
-    wrote: Option<Instant>,
-    changed: Option<Instant>,
+    /// Monotonic counterpart of `since`, once this agent has done work.
+    last_activity: Option<Instant>,
+    work: Work,
     /// Its conversation file, as `get_state` last said: what a restart
     /// resumes.
     session_file: Option<String>,
@@ -595,21 +642,33 @@ impl Session {
             && self.process.as_ref().is_none_or(|process| !process.ended())
     }
 
-    /// Whether a client just wrote to its agent, or it just changed what it
-    /// is doing: its turn may still start (a prompt answered a moment ago,
-    /// before `agent_start`), so it may not sleep yet.
-    fn recently_active(&self) -> bool {
-        let quiet = |at: Option<Instant>| at.is_some_and(|at| at.elapsed() < QUIET);
-        quiet(self.wrote) || quiet(self.changed)
+    fn note_activity(&mut self) {
+        self.since = now_ms();
+        self.last_activity = Some(Instant::now());
+    }
+
+    fn sync_work(&mut self) {
+        if self.work.sync() {
+            self.note_activity();
+        }
+    }
+
+    fn idle_past(&self, seconds: u64) -> bool {
+        seconds != 0
+            && self.awake()
+            && self.available()
+            && self.last_activity.map_or_else(
+                || Duration::from_millis(now_ms().saturating_sub(self.since)),
+                |at| at.elapsed(),
+            ) > Duration::from_secs(seconds)
     }
 
     /// Why it may not hibernate now (S4), or nothing: never one with a run,
     /// background work or a question it waits on, one closing or closed,
-    /// nor one that ended. A private bot's assignment run that is live is
-    /// either a launch in flight (no session of its own yet) or its agent at
-    /// work, which a run, a question or background work says.
+    /// nor one that ended. The server also checks an assignment's launch
+    /// reservation: after launch, its activity says whether it works.
     fn hibernate_refusal(&self) -> Option<String> {
-        if self.ended.is_some() {
+        if self.ended.is_some() || self.process.as_ref().is_some_and(|process| process.ended()) {
             return Some("that session has ended".into());
         }
         if self.closed.is_some() {
@@ -628,6 +687,67 @@ impl Session {
             return Some("that session has background work running".into());
         }
         None
+    }
+}
+/// The agent generation's outstanding work, independent of relay clients.
+#[derive(Default)]
+struct Work {
+    records: Option<async_channel::Receiver<Value>>,
+    pending: HashMap<String, Instant>,
+}
+
+impl Work {
+    fn track(process: &PiProcess) -> Self {
+        let (send, receive) = async_channel::unbounded();
+        process.tap(send);
+        Self {
+            records: Some(receive),
+            ..Self::default()
+        }
+    }
+
+    fn relay(&mut self, process: &PiProcess, command: Value) -> anyhow::Result<String> {
+        let id = process.relay(command)?;
+        self.pending.insert(id.clone(), Instant::now());
+        Ok(id)
+    }
+
+    /// Whether the agent emitted an event or answered a non-read request.
+    /// All other Desktop widget records are replies or widget clears.
+    fn sync(&mut self) -> bool {
+        let Some(records) = &self.records else {
+            return false;
+        };
+        let mut active = false;
+        for _ in 0..records.len() {
+            let Ok(record) = records.try_recv() else {
+                break;
+            };
+            active |= match record["type"].as_str() {
+                // The tap synthesizes these for answers and expiry. The
+                // server already records those at the source.
+                Some("extension_ui_response") => false,
+                Some("response") => record["id"]
+                    .as_str()
+                    .is_some_and(|id| self.pending.remove(id).is_some()),
+                Some("extension_ui_request")
+                    if record["widgetKey"] == pi_rpc::desktop_rpc::WIDGET_KEY =>
+                {
+                    record["widgetLines"][0]
+                        .as_str()
+                        .and_then(|line| serde_json::from_str::<Value>(line).ok())
+                        .is_some_and(|line| line["kind"] == "event")
+                }
+                _ => true,
+            };
+        }
+        active
+    }
+
+    fn busy(&mut self, timeout: u64) -> bool {
+        let stale_after = Duration::from_secs(timeout.max(30 * 60));
+        self.pending.retain(|_, sent| sent.elapsed() < stale_after);
+        !self.pending.is_empty()
     }
 }
 
@@ -743,6 +863,13 @@ struct Client {
     exec_turn: Arc<Mutex<()>>,
 }
 
+/// The conversation and whether the agent can safely stop, from `get_state`.
+struct AgentState {
+    file: Option<String>,
+    name: Option<String>,
+    busy: bool,
+}
+
 /// What starting a session's agent takes.
 struct Start {
     id: String,
@@ -757,7 +884,7 @@ struct Start {
 struct Attachment {
     session: String,
     number: u64,
-    /// The client's id of each request in flight, by the agent's.
+    /// The client's id of each request in flight, by the agent's id.
     pending: Pending,
     /// What sends this client this session's records, while its agent is
     /// awake. `None` once the session hibernated and until a wake starts the
@@ -845,6 +972,13 @@ impl State {
             .find(|client| client.number == number)
     }
 
+    fn attachment(&mut self, number: u64, session: &str) -> Option<&Attachment> {
+        self.client(number)?
+            .attached
+            .iter()
+            .find(|a| a.session == session)
+    }
+
     /// Session `id` while generation `generation` of its agent runs.
     fn live(&mut self, id: &str, generation: u64) -> Option<&mut Session> {
         self.session(id)
@@ -859,18 +993,30 @@ impl State {
             .any(|session| session.id == id && session.available())
     }
 
-    /// Whether session `id` may hibernate now (S4): why not, otherwise. What
-    /// it is doing, what a client has written to it that its agent has not
-    /// answered — a prompt whose turn it has not announced yet, and any
-    /// request whose answer would go with the agent — and a message or an
-    /// activity change recent enough ([`QUIET`]) that the turn it asked for
-    /// may still be starting.
-    fn may_hibernate(&self, id: &str) -> Result<(), String> {
-        let Some(session) = self.sessions.iter().find(|session| session.id == id) else {
-            return Err(NO_SESSION.into());
-        };
+    fn sweep_timeout(&self) -> u64 {
+        if self.idle_timeout == 0 {
+            0
+        } else {
+            self.idle_timeout.max(self.idle_floor)
+        }
+    }
+
+    /// Whether session `id` is quiet and has no busy work, and during an
+    /// automatic sweep whether its idle time exceeds the effective timeout.
+    fn may_hibernate(&mut self, id: &str, sweep: bool) -> Result<(), String> {
+        let (timeout, stopping) = (self.sweep_timeout(), self.stopping);
+        let session = self.session(id).ok_or(NO_SESSION)?;
+        session.sync_work();
+        if sweep && (stopping || !session.idle_past(timeout)) {
+            return Err("that session is no longer due to hibernate".into());
+        }
         if let Some(reason) = session.hibernate_refusal() {
             return Err(reason);
+        }
+        if session.work.busy(timeout)
+            || session.last_activity.is_some_and(|at| at.elapsed() < QUIET)
+        {
+            return Err("that session is running a turn".into());
         }
         let written = self
             .clients
@@ -879,7 +1025,7 @@ impl State {
             .any(|attachment| {
                 attachment.session == id && !attachment.pending.lock().unwrap().is_empty()
             });
-        if written || session.recently_active() {
+        if written {
             return Err("that session is running a turn".into());
         }
         Ok(())
@@ -919,9 +1065,7 @@ impl State {
             return false;
         }
         session.activity = now;
-        session.since = now_ms();
-        // A just-finished turn still counts as work for [`QUIET`].
-        session.changed = Some(Instant::now());
+        session.note_activity();
         true
     }
 
@@ -1095,8 +1239,8 @@ impl Server {
             closed: None,
             activity: Activity::Idle,
             since: now_ms(),
-            wrote: None,
-            changed: None,
+            last_activity: None,
+            work: Work::default(),
             session_file: resume,
             // Nothing of it was interrupted: it was asleep.
             restored: false,
@@ -1123,7 +1267,7 @@ impl Server {
 
     /// [`Self::remember_file_later`], waiting for the answer here.
     fn remember_file(&self, id: &str) {
-        let Some((file, name)) = self.read_file(id) else {
+        let Some(AgentState { file, name, .. }) = self.read_agent_state(id) else {
             return;
         };
         let mut state = self.state.lock().unwrap();
@@ -1142,20 +1286,19 @@ impl Server {
         }
     }
 
-    /// What session `id`'s agent says of its conversation file and name,
-    /// waiting for the answer here; `None` when it has no agent to ask (it
-    /// hibernated) or none came. Nothing is changed nor saved: a caller that
-    /// refuses what it asked for leaves no trace.
-    fn read_file(&self, id: &str) -> Option<(Option<String>, Option<String>)> {
+    /// Ask about the agent's conversation and busy flags without changing
+    /// or saving anything. Absent when there is no agent or no answer.
+    fn read_agent_state(&self, id: &str) -> Option<AgentState> {
         let process = {
             let mut state = self.state.lock().unwrap();
             state.session(id)?.process.clone()
         }?;
         match process.request_blocking(json!({"type": "get_state"}), FILE_DEADLINE) {
-            Ok(response) => Some((
-                response.data["sessionFile"].as_str().map(str::to_string),
-                response.data["sessionName"].as_str().map(str::to_string),
-            )),
+            Ok(response) => Some(AgentState {
+                file: response.data["sessionFile"].as_str().map(str::to_string),
+                name: response.data["sessionName"].as_str().map(str::to_string),
+                busy: response.data["isStreaming"] == true || response.data["isCompacting"] == true,
+            }),
             Err(error) => {
                 eprintln!("session {id}: could not read its conversation file: {error:#}");
                 None
@@ -1354,6 +1497,7 @@ impl Server {
             hello["botAssignmentRuns"] = json!(true);
             hello["botActivations"] = json!(true);
             hello["botDelete"] = json!(true);
+            hello["idleTimeout"] = json!(true);
         }
         if connection.send(&hello).is_err() {
             return;
@@ -1755,10 +1899,10 @@ impl Server {
     /// flight or its session runs. Called under the assignment lock.
     fn running_assignment<'a>(
         &'a self,
-        launching: &'a HashSet<String>,
+        launching: &'a HashMap<String, String>,
     ) -> impl Fn(&str, Option<&str>) -> bool + 'a {
         move |assignment, session| {
-            launching.contains(assignment)
+            launching.contains_key(assignment)
                 || session.is_some_and(|id| self.state.lock().unwrap().available(id))
         }
     }
@@ -1842,6 +1986,19 @@ impl Server {
         };
         match message {
             DeviceMessage::List => Ok(Some(self.state.lock().unwrap().sessions())),
+            DeviceMessage::IdleTimeout { id, seconds } => {
+                owner("configure the server's idle timeout")?;
+                let mut state = self.state.lock().unwrap();
+                if let Some(seconds) = seconds.filter(|seconds| *seconds != state.idle_timeout) {
+                    saved::write_private(
+                        &self.paths.dir.join(IDLE_TIMEOUT_FILE),
+                        &seconds.to_string(),
+                    )
+                    .map_err(|error| format!("could not save the idle timeout: {error:#}"))?;
+                    state.idle_timeout = seconds;
+                }
+                Ok(Some(wire::idle_timeout_value(&id, state.idle_timeout)))
+            }
             DeviceMessage::BotCreate { id, mut bot } => {
                 owner("create a private bot")?;
                 let cwd = folder(&bot.cwd)
@@ -2161,7 +2318,7 @@ impl Server {
                 Ok(None)
             }
             DeviceMessage::Hibernate { session } => {
-                self.hibernate(&session)?;
+                self.hibernate(&session, false)?;
                 // Its hibernated state reaches every client in the list.
                 Ok(None)
             }
@@ -2171,15 +2328,31 @@ impl Server {
                 session,
                 id,
                 command,
-            } => self.request(number, &session, id, |tag| {
-                wire::tagged_command(command, tag)
-            }),
+            } => {
+                let pure_read = matches!(
+                    command["type"].as_str(),
+                    Some(
+                        "get_state"
+                            | "get_messages"
+                            | "get_available_models"
+                            | "get_session_stats"
+                            | "get_commands"
+                            | "get_available_thinking_levels"
+                            | "get_last_assistant_text"
+                            | "get_fork_messages"
+                    )
+                );
+                self.request(number, &session, id, pure_read, |tag| {
+                    wire::tagged_command(command, tag)
+                })
+            }
             // Tagged with the attachment, so its answer reaches only it.
             DeviceMessage::Desktop {
                 session,
                 id,
                 payload,
-            } => self.request(number, &session, id, |tag| {
+                pure_read,
+            } => self.request(number, &session, id, pure_read, |tag| {
                 wire::desktop_command(&payload, tag)
             }),
             DeviceMessage::Answer {
@@ -2204,28 +2377,25 @@ impl Server {
                 // Refused before anything wakes: an answer that fits no open
                 // question (already answered, expired, or one that never
                 // was) is not worth an agent.
-                {
+                let serial = {
                     let mut state = self.state.lock().unwrap();
-                    let attached = state
-                        .client(number)
-                        .is_some_and(|client| client.attached.iter().any(|a| a.session == session));
-                    if !attached {
-                        return Err(NOT_ATTACHED.into());
-                    }
-                    let found = state
-                        .sessions
-                        .iter()
-                        .find(|found| found.id == session)
-                        .ok_or(NO_SESSION)?;
+                    let serial = state
+                        .attachment(number, &session)
+                        .ok_or(NOT_ATTACHED)?
+                        .number;
+                    let found = state.session(&session).ok_or(NO_SESSION)?;
                     answer_fits(found, &id, &answer)?;
-                }
+                    serial
+                };
                 self.wake_locked(&session)?;
                 let mut state = self.state.lock().unwrap();
+                state
+                    .attachment(number, &session)
+                    .filter(|a| a.number == serial)
+                    .ok_or(NOT_ATTACHED)?;
                 let found = state.session(&session).ok_or(NO_SESSION)?;
                 answer_question(found, &id, answer)?;
-                // Its turn may still be starting: not what it sleeps on for
-                // [`QUIET`].
-                found.wrote = Some(Instant::now());
+                found.note_activity();
                 state.touched(&session);
                 Ok(None)
             }
@@ -2442,17 +2612,13 @@ impl Server {
         number: u64,
         session: &str,
         id: String,
+        pure_read: bool,
         command: impl FnOnce(u64) -> Result<Value, String>,
     ) -> Result<Option<Value>, String> {
         // Only what a client that follows the session writes wakes it.
         {
             let mut state = self.state.lock().unwrap();
-            let attached = state
-                .client(number)
-                .is_some_and(|client| client.attached.iter().any(|a| a.session == session));
-            if !attached {
-                return Err(NOT_ATTACHED.into());
-            }
+            state.attachment(number, session).ok_or(NOT_ATTACHED)?;
         }
         // A hibernated session starts its agent again for this, and the
         // write is not met halfway by another hibernate.
@@ -2460,36 +2626,39 @@ impl Server {
         let _writing = gate.lock().unwrap();
         // Still followed (it may have detached meanwhile), and a message the
         // server won't deliver: neither wakes a session for nothing.
-        let (serial, pending) = {
-            let mut state = self.state.lock().unwrap();
-            let client = state.client(number).ok_or(NOT_ATTACHED)?;
-            let attachment = client
-                .attached
-                .iter()
-                .find(|attachment| attachment.session == session)
-                .ok_or(NOT_ATTACHED)?;
-            (attachment.number, attachment.pending.clone())
-        };
+        let serial = self
+            .state
+            .lock()
+            .unwrap()
+            .attachment(number, session)
+            .ok_or(NOT_ATTACHED)?
+            .number;
         let command = command(serial)?;
         self.wake_locked(session)?;
         let mut state = self.state.lock().unwrap();
-        // The agent the session runs now: a wake replaced it, and the
-        // client's forwarder follows it.
-        let process = state
-            .sessions
-            .iter()
-            .find(|found| found.id == session)
-            .and_then(|found| found.process.clone())
-            .ok_or("that session hibernated")?;
-        // Held while the command is written, so its response can't reach
-        // the forwarder before its id is known.
-        let mut pending = pending.lock().unwrap();
-        let ours = process.relay(command).map_err(|err| format!("{err:#}"))?;
-        pending.insert(ours, id);
-        // Its turn may still be starting: not what it sleeps on for [`QUIET`].
-        if let Some(found) = state.session(session) {
-            found.wrote = Some(Instant::now());
-        }
+        // A wake can detach a client if its forwarder could not be started.
+        let pending = state
+            .attachment(number, session)
+            .filter(|a| a.number == serial)
+            .ok_or(NOT_ATTACHED)?
+            .pending
+            .clone();
+        let found = state.session(session).ok_or(NO_SESSION)?;
+        found.sync_work();
+        let process = found.process.as_ref().ok_or("that session hibernated")?;
+        // The state lock keeps the response from being handled before its
+        // id is known.
+        let ours = if pure_read {
+            process.relay(command).map_err(|err| format!("{err:#}"))?
+        } else {
+            let ours = found
+                .work
+                .relay(process, command)
+                .map_err(|err| format!("{err:#}"))?;
+            found.note_activity();
+            ours
+        };
+        pending.lock().unwrap().insert(ours, id);
         Ok(None)
     }
 
@@ -2565,10 +2734,16 @@ impl Server {
             process.shutdown(STOP_GRACE);
             return Err("that session is closing".into());
         }
+        // Install the session's tap before any attachment can see replies.
+        session.work = Work::track(&process);
         session.process = Some(process.clone());
         session.generation += 1;
         session.session_file = resume;
         session.restored = false;
+        // Start a new awake interval, whatever woke it. Subsequent reads
+        // of this agent don't change that interval.
+        session.since = now_ms();
+        session.last_activity = None;
         let generation = session.generation;
         // Every client that followed it while it slept follows the agent
         // that starts: the same attachment, a forwarder on the new tap.
@@ -2610,6 +2785,7 @@ impl Server {
                 pending,
                 gate,
                 process: Arc::downgrade(&process),
+                server: Arc::downgrade(self),
             };
             let server = self.clone();
             if let Err(error) =
@@ -2649,6 +2825,30 @@ impl Server {
         }
     }
 
+    /// Collect candidates without agent I/O, then check again under each
+    /// session's wake lock. No other session's wake lock or the shared state
+    /// is held during an agent's conversation read or shutdown.
+    fn sweep_idle(self: &Arc<Self>) {
+        let due: Vec<_> = {
+            let mut state = self.state.lock().unwrap();
+            let timeout = state.sweep_timeout();
+            state
+                .sessions
+                .iter_mut()
+                .filter_map(|session| {
+                    // A reply may be the last record from an agent with no
+                    // attached client. Observe it now, not only once it is due.
+                    session.sync_work();
+                    (session.idle_past(timeout) && session.hibernate_refusal().is_none())
+                        .then(|| session.id.clone())
+                })
+                .collect()
+        };
+        for id in due {
+            let _ = self.hibernate(&id, true);
+        }
+    }
+
     /// Put session `id` to sleep when S4 allows it and it is quiet
     /// ([`QUIET`]): its conversation file is remembered first (as `stop`
     /// does), its agent and everything it started stop, and the session stays
@@ -2656,14 +2856,25 @@ impl Server {
     /// what one of them writes next starts the agent again
     /// ([`Self::wake_locked`]). Why not, otherwise — and a refusal changes
     /// nothing, its saved sessions included.
-    fn hibernate(self: &Arc<Self>, id: &str) -> Result<(), String> {
+    fn hibernate(self: &Arc<Self>, id: &str, sweep: bool) -> Result<(), String> {
         let gate = self.wake_gate(id)?;
         // Against a wake of the same session: neither meets the other half
         // way, and a prompt written now reaches the agent that starts after.
-        let _hibernating = gate.lock().unwrap();
+        let _hibernating = if sweep {
+            gate.try_lock().map_err(|_| "that session is busy")?
+        } else {
+            gate.lock().unwrap()
+        };
+        let check = |launching: &HashMap<String, String>, state: &mut State| {
+            if launching.values().any(|session| session == id) {
+                return Err("that session is starting a bot assignment".into());
+            }
+            state.may_hibernate(id, sweep)
+        };
         {
-            let state = self.state.lock().unwrap();
-            state.may_hibernate(id)?;
+            let launching = self.assignment_writes.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
+            check(&launching, &mut state)?;
             let asleep = state
                 .sessions
                 .iter()
@@ -2679,7 +2890,7 @@ impl Server {
         // that decides: a refusal writes nothing. A file its agent won't name
         // is never slept on, since resuming a stale one would bring back the
         // wrong conversation.
-        let (file, name) = match self.read_file(id) {
+        let AgentState { file, name, busy } = match self.read_agent_state(id) {
             Some(remembered) => remembered,
             None => {
                 let state = self.state.lock().unwrap();
@@ -2690,12 +2901,17 @@ impl Server {
                 };
             }
         };
+        if busy {
+            return Err("that session is running a turn".into());
+        }
         let process = {
+            let launching = self.assignment_writes.lock().unwrap();
             let mut state = self.state.lock().unwrap();
             // Checked again under the lock it shares with `request` and
             // `answer`, which also hold its wake lock: nothing written in
             // between is lost.
-            state.may_hibernate(id)?;
+            check(&launching, &mut state)?;
+            drop(launching);
             if state.session(id).is_none() {
                 // Gone meanwhile: a client closed it.
                 return Err(NO_SESSION.into());
@@ -2726,6 +2942,7 @@ impl Server {
                 // The exit of the agent it just lost is neither its failure
                 // nor its end: its follower is of a generation it left.
                 session.generation += 1;
+                session.work = Work::default();
             }
             state.refresh(id);
             state.persist(&self.saved_path());
@@ -2838,7 +3055,10 @@ impl Server {
                 outcome: Outcome::NotDelivered("the assignment prompt was not sent".into()),
             };
             assignments::save_run(&history, assignment_id, &run)?;
-            launching.insert(assignment_id.to_owned());
+            launching.insert(
+                assignment_id.to_owned(),
+                run.session_id.clone().expect("the launch is reserved"),
+            );
             (assignment, run, cwd, spec)
         };
         // Until it is a session or has failed, rotation keeps it.
@@ -2896,10 +3116,30 @@ impl Server {
             "Bot instructions:\n{}\n\nAssignment:\n{}",
             bot.spec.instructions, assignment.text
         );
-        let delivered = process
-            .request_blocking(json!({"type":"prompt", "message":message}), FILE_DEADLINE)
-            .is_ok();
-        self.register(start, process, incoming)?;
+        let mut work = Work::track(&process);
+        let (sink, receipts) = async_channel::unbounded();
+        process.tap(sink);
+        let delivered = work
+            .relay(&process, json!({"type":"prompt", "message":message}))
+            .is_ok_and(|id| {
+                // The assignment API has its own deadline, but letting it
+                // expire must not consume the session's eventual reply.
+                let (send, wait) = mpsc::channel();
+                let records = receipts.clone();
+                let task = std::thread::spawn(move || {
+                    while let Ok(record) = records.recv_blocking() {
+                        if record["type"] == "response" && record["id"] == id {
+                            let _ = send.send(record["success"] == true);
+                            break;
+                        }
+                    }
+                });
+                let delivered = wait.recv_timeout(FILE_DEADLINE) == Ok(true);
+                receipts.close();
+                let _ = task.join();
+                delivered
+            });
+        self.register(start, process, incoming, work)?;
         if delivered {
             save_outcome(run, Outcome::Delivered)?;
         }
@@ -3015,7 +3255,8 @@ impl Server {
         } else {
             Self::spawn_agent(&start.cwd, start.launch.as_ref(), start.resume.as_deref())?
         };
-        self.register(start, process, incoming)
+        let work = Work::track(&process);
+        self.register(start, process, incoming, work)
     }
 
     fn register(
@@ -3023,6 +3264,7 @@ impl Server {
         start: Start,
         process: Arc<PiProcess>,
         incoming: async_channel::Receiver<Incoming>,
+        work: Work,
     ) -> Result<(), String> {
         let id = start.id;
         {
@@ -3048,8 +3290,8 @@ impl Server {
                 closed: None,
                 activity: Activity::Idle,
                 since: now_ms(),
-                wrote: None,
-                changed: None,
+                last_activity: None,
+                work,
                 session_file: start.resume,
                 restored: start.restored,
                 named: false,
@@ -3131,6 +3373,7 @@ impl Server {
             // Restarted: a close waiting to stop it is undone.
             session.closed = None;
             session.generation += 1;
+            session.work = Work::default();
             let launch = if bot.is_some() {
                 None
             } else {
@@ -3185,9 +3428,12 @@ impl Server {
         let generation = session.generation;
         let started = match spawned {
             Ok((process, incoming)) => {
+                session.work = Work::track(&process);
                 session.process = Some(process);
                 session.ended = None;
                 session.session_file = resume;
+                session.since = now_ms();
+                session.last_activity = None;
                 Some(incoming)
             }
             Err(why) => {
@@ -3221,20 +3467,24 @@ impl Server {
         let mut exit = None;
         while let Ok(item) = incoming.recv_blocking() {
             match item {
-                Incoming::Ui(request) if request.method.is_dialog() => {
-                    if let Some(timeout) = request.timeout {
-                        self.expire_later(id, request.id.clone(), timeout);
-                    }
+                Incoming::Ui(request) => {
                     let mut state = self.state.lock().unwrap();
                     if let Some(session) = state.live(id, generation) {
-                        session.questions.push(request);
-                        state.touched(id);
+                        session.sync_work();
+                        if request.method.is_dialog() {
+                            if let Some(timeout) = request.timeout {
+                                self.expire_later(id, request.id.clone(), timeout);
+                            }
+                            session.questions.push(request);
+                            state.touched(id);
+                        }
                     }
                 }
                 Incoming::Event(event) => {
                     let mut state = self.state.lock().unwrap();
                     let mut retitled = false;
                     if let Some(session) = state.live(id, generation) {
+                        session.sync_work();
                         match event["type"].as_str() {
                             Some("agent_start") => {
                                 session.running = true;
@@ -3299,7 +3549,6 @@ impl Server {
                     exit = Some(code);
                     break;
                 }
-                Incoming::Ui(_) => {}
             }
         }
         let mut state = self.state.lock().unwrap();
@@ -3444,6 +3693,7 @@ impl Server {
             pending: pending.clone(),
             gate: gate.clone(),
             process: Arc::downgrade(&process),
+            server: Arc::downgrade(self),
         };
         client.attached.push(Attachment {
             session: session.clone(),
@@ -3596,6 +3846,7 @@ struct Forwarder {
     pending: Pending,
     gate: Gate,
     process: Weak<PiProcess>,
+    server: Weak<Server>,
 }
 
 impl Forwarder {
@@ -3691,9 +3942,19 @@ impl Forwarder {
         let message = match record["type"].as_str() {
             Some("response") => {
                 let ours = record["id"].as_str().unwrap_or_default();
+                let Some(server) = self.server.upgrade() else {
+                    return Err(End::Stopped);
+                };
+                let mut state = server.state.lock().unwrap();
                 let Some(id) = self.pending.lock().unwrap().remove(ours) else {
                     return Ok(());
                 };
+                if let Some(session) = state.session(&self.session)
+                    && let (Some(current), Some(ours)) = (&session.process, self.process.upgrade())
+                    && Arc::ptr_eq(current, &ours)
+                {
+                    session.sync_work();
+                }
                 wire::response(&self.session, &id, record)
             }
             Some("extension_ui_response") => {

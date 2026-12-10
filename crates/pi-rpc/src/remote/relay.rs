@@ -7,6 +7,9 @@
 //! A device sends:
 //!
 //! - `{"type":"list"}`: the host answers `sessions`.
+//! - With `"idleTimeout": true` ([`supports_idle_timeout`]), the machine's
+//!   owner may read `{"type":"idle_timeout","id":"…"}` or add `"seconds"`
+//!   to set it. Both answer `idle_timeout` with `id` and `seconds`.
 //! - To a headless server whose `hello` says `"botDefinitions": true`
 //!   ([`supports_bot_definitions`]), the machine's owner may send
 //!   `{"type":"bot_create","id":"…","bot":{"name":"…","instructions":"…","cwd":"…"}}`
@@ -433,6 +436,10 @@ impl Launch {
 #[derive(Debug, Clone)]
 pub enum DeviceMessage {
     List,
+    IdleTimeout {
+        id: String,
+        seconds: Option<u64>,
+    },
     BotCreate {
         id: String,
         bot: BotSpec,
@@ -507,6 +514,7 @@ pub enum DeviceMessage {
         session: String,
         id: String,
         payload: String,
+        pure_read: bool,
     },
     /// `cwd` is not empty; the host checks it is a folder.
     Open {
@@ -1859,6 +1867,17 @@ impl DeviceMessage {
         let kind = message["type"].as_str().ok_or("a message needs a type")?;
         Ok(match kind {
             "list" => Self::List,
+            "idle_timeout" => Self::IdleTimeout {
+                id: id(message, "id")?,
+                seconds: message
+                    .get("seconds")
+                    .map(|seconds| {
+                        seconds
+                            .as_u64()
+                            .ok_or("seconds must be a non-negative integer")
+                    })
+                    .transpose()?,
+            },
             "bot_create" => {
                 let id = id(message, "id")?;
                 if !message.as_object().is_some_and(|fields| fields.len() == 3)
@@ -2023,11 +2042,17 @@ impl DeviceMessage {
                 id: id(message, "id")?,
                 command: command(&message["command"])?,
             },
-            "desktop" => Self::Desktop {
-                session: id(message, "session")?,
-                id: id(message, "id")?,
-                payload: desktop_payload(message)?,
-            },
+            "desktop" => {
+                let session = id(message, "session")?;
+                let id = id(message, "id")?;
+                let (payload, pure_read) = desktop_payload(message)?;
+                Self::Desktop {
+                    session,
+                    id,
+                    payload,
+                    pure_read,
+                }
+            }
             "answer" => Self::Answer {
                 session: id(message, "session")?,
                 id: id(message, "id")?,
@@ -2296,7 +2321,7 @@ fn resume(message: &Value) -> Result<Option<String>, String> {
 
 /// A `desktop` message's payload: a JSON object of at most
 /// [`MAX_REQUEST_BYTES`] whose `requestId` leaves room for the host's tag.
-fn desktop_payload(message: &Value) -> Result<String, String> {
+fn desktop_payload(message: &Value) -> Result<(String, bool), String> {
     let payload = message["payload"]
         .as_str()
         .ok_or("a desktop request needs a payload")?;
@@ -2308,7 +2333,36 @@ fn desktop_payload(message: &Value) -> Result<String, String> {
     let document: Value = serde_json::from_str(payload)
         .map_err(|_| "a desktop payload must be a JSON object".to_string())?;
     match document["requestId"].as_str() {
-        Some(id) if !id.is_empty() && id.len() <= DESKTOP_ID_LIMIT => Ok(payload.to_string()),
+        Some(id) if !id.is_empty() && id.len() <= DESKTOP_ID_LIMIT => {
+            let pure_read = match document["method"].as_str() {
+                Some("get_update_status") => document["params"]["refresh"] != true,
+                Some(
+                    "capabilities"
+                    | "get_snapshot"
+                    | "get_permission_mode"
+                    | "list_subagents"
+                    | "list_jobs"
+                    | "get_subscription_usage"
+                    | "get_design_canvas"
+                    | "get_config"
+                    | "get_job_output"
+                    | "get_subagent_thread"
+                    | "list_sessions"
+                    | "get_changes"
+                    | "get_change_diff"
+                    | "get_review_mode"
+                    | "get_usage_stats"
+                    | "list_agent_definitions"
+                    | "get_status"
+                    | "get_background_subagents"
+                    | "get_profile_binding"
+                    | "get_auth_status"
+                    | "get_telemetry",
+                ) => true,
+                _ => false,
+            };
+            Ok((payload.to_string(), pure_read))
+        }
         _ => Err(format!(
             "a desktop payload's requestId must be text of 1 to {DESKTOP_ID_LIMIT} bytes"
         )),
@@ -2643,6 +2697,24 @@ pub fn close_undoable(session: &str, secs: u64) -> Value {
 /// work or a question), it is closing or closed, or it ended.
 pub fn hibernate(session: &str) -> Value {
     json!({"type": "hibernate", "session": session})
+}
+
+/// Whether an owner connection can read and write the server's idle timeout.
+pub fn supports_idle_timeout(hello: &Value) -> bool {
+    hello["idleTimeout"] == true
+}
+
+/// Query or set the server's idle timeout. Zero disables the idle sweep.
+pub fn idle_timeout(id: &str, seconds: Option<u64>) -> Value {
+    match seconds {
+        Some(seconds) => idle_timeout_value(id, seconds),
+        None => json!({"type": "idle_timeout", "id": id}),
+    }
+}
+
+/// A server's effective idle timeout, in seconds.
+pub fn idle_timeout_value(id: &str, seconds: u64) -> Value {
+    json!({"type": "idle_timeout", "id": id, "seconds": seconds})
 }
 
 /// `host`, to a server: set its pairing host, or with `None` ask how it

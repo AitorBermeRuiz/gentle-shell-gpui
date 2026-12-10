@@ -24,9 +24,9 @@ const SERVER: &str = env!("CARGO_BIN_EXE_gentle-shell-server");
 /// `say` with the user's prompt "Fix the titles", `name` with the session
 /// named "Auth fixes", `crash` by exiting with 3, `job` with a background job
 /// that runs and `jobend` with that job done, `latestart` with an
-/// `agent_start` a second after it was written, `lateturn` answering at once
-/// and starting its turn a second later from a subshell (the instant between
-/// a prompt's answer and its `agent_start`), `fails` with a failed
+/// `agent_start` a second after it was written, `held-turn` answering at
+/// once and starting only when told, `slow-turn` answering after three
+/// seconds then starting one second after its answer, `fails` with a failed
 /// response, a `prompt` or `steer` whose message says `reject` with a failed
 /// response and nothing else, `slow` with its answer a second later, from a
 /// subshell so the stand-in reads commands meanwhile, and an Agent UI event
@@ -51,7 +51,7 @@ if [ -d "$GENTLE_SHELL_SERVER_DIR" ]; then
   printf '%s\n' "$$" >> "$GENTLE_SHELL_SERVER_DIR/agents.pids"
   printf '%s\n' "$*" >> "$GENTLE_SHELL_SERVER_DIR/agents.args"
 fi
-touch conversation.jsonl
+[ -f no-file ] || touch conversation.jsonl
 while IFS= read -r line; do
   case "$line" in *extension_ui_response*) continue ;; esac
   id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
@@ -71,14 +71,48 @@ while IFS= read -r line; do
         ( sleep 2; printf '{"type":"response","id":"%s","command":"x","success":true,"data":{"isStreaming":false,"sessionFile":"%s/conversation.jsonl"}}\n' "$id" "$PWD" ) &
         continue
       fi
-      data="{\"isStreaming\":false,\"sessionFile\":\"$PWD/conversation.jsonl\"}" ;;
+      if [ -f emit-activity ]; then
+        printf '%s\n' '{"type":"message_update","message":{"role":"assistant","content":[]}}'
+      fi
+      if [ -f no-file ]; then
+        data='{"isStreaming":false}'
+      elif [ -f agent-busy ] && IFS= read -r flag < agent-busy && [ -n "$flag" ]; then
+        data="{\"$flag\":true,\"sessionFile\":\"$PWD/conversation.jsonl\"}"
+      else
+        data="{\"isStreaming\":false,\"sessionFile\":\"$PWD/conversation.jsonl\"}"
+      fi ;;
     *'"type":"ask"'*) printf '{"type":"extension_ui_request","id":"%s","method":"confirm","title":"Go?","message":"Sure?"}\n' "$tag" ;;
     *'"type":"run"'*) printf '{"type":"agent_start"}\n' ;;
     *'"type":"settle"'*) printf '{"type":"agent_settled","aborted":false}\n' ;;
     *'"type":"latestart"'*) sleep 1; printf '{"type":"agent_start"}\n' ;;
-    *'"type":"lateturn"'*)
-      printf '{"type":"response","id":"%s","command":"x","success":true,"data":{}}\n' "$id"
-      ( sleep 1; printf '{"type":"agent_start"}\n' ) &
+    *'"type":"prompt"'*park-older*) older="$id"; continue ;;
+    *'"type":"prompt"'*fast-newer*)
+      printf '{"type":"response","id":"%s","command":"prompt","success":true,"data":{"disposition":"started"}}\n' "$id"
+      printf '%s\n' '{"type":"agent_start"}' '{"type":"agent_end"}' '{"type":"agent_settled"}'
+      continue ;;
+    *'"type":"fail-older"'*)
+      printf '{"type":"response","id":"%s","command":"prompt","success":false,"error":"preflight failed"}\n' "$older" ;;
+    *'"type":"prompt"'*late-continuation*)
+      ( while [ ! -f release-ack ]; do sleep .05; done
+        printf '{"type":"response","id":"%s","command":"prompt","success":true,"data":{"disposition":"started"}}\n' "$id"
+        while [ ! -f release-start ]; do sleep .05; done
+        printf '%s\n' '{"type":"agent_start"}'
+      ) &
+      continue ;;
+    *gentle:desktop*get_update_status*refresh*true*)
+      ( while [ ! -f release-refresh ]; do sleep .05; done
+        printf '{"type":"response","id":"%s","command":"prompt","success":true,"data":{"disposition":"handled"}}\n' "$id"
+      ) &
+      continue ;;
+    *'"type":"prompt"'*held-turn*)
+      printf '{"type":"response","id":"%s","command":"prompt","success":true,"data":{}}\n' "$id"
+      continue ;;
+    *'"type":"prompt"'*slow-turn*)
+      ( sleep 3
+        printf '{"type":"response","id":"%s","command":"prompt","success":true,"data":{}}\n' "$id"
+        sleep 1
+        printf '{"type":"agent_start"}\n'
+      ) &
       continue ;;
     *'"type":"fails"'*) printf '{"type":"response","id":"%s","command":"x","success":false,"error":"no"}\n' "$id"; continue ;;
     *'"type":"slow"'*)
@@ -87,16 +121,19 @@ while IFS= read -r line; do
     *'"type":"prompt"'*reject*|*'"type":"steer"'*reject*)
       printf '{"type":"response","id":"%s","command":"x","success":false,"error":"no"}\n' "$id"; continue ;;
     *'"type":"job"'*) printf '{"type":"tool_execution_end","result":{"details":{"gentleJobs":{"jobId":"j1","status":"running"}}}}\n' ;;
+    *'"type":"subagent"'*) printf '{"type":"tool_execution_end","result":{"details":{"gentleAgents":{"taskId":"a1","status":"running"}}}}\n' ;;
     *'"type":"jobend"'*) printf '{"type":"tool_execution_end","result":{"details":{"gentleJobs":{"jobId":"j1","status":"completed"}}}}\n' ;;
     *gentle:desktop*)
       request=$(printf '%s' "$line" | sed -n 's/.*\\"requestId\\":\\"\([^\\]*\)\\".*/\1/p')
       printf '{"type":"extension_ui_request","id":"d","method":"setWidget","widgetKey":"gentle-desktop-rpc","widgetLines":["{\\"requestId\\":\\"%s\\",\\"ok\\":true,\\"data\\":{\\"jobs\\":[]}}"]}\n' "$request" ;;
     *gentle-ui:event*)
+      data='{"disposition":"handled"}'
       reply=$(printf '%s' "$line" | sed -n 's/.*\\"reply\\":\\"\(relay-[0-9]*-\)\\".*/\1/p')
       printf '{"type":"extension_ui_request","id":"w","method":"setWidget","widgetKey":"gentle-ui.outcome","widgetLines":["{\\"id\\":\\"s\\",\\"ok\\":true,\\"reply\\":\\"%s\\"}"]}\n' "$reply" ;;
     *'"type":"say"'*) printf '{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Fix the titles\\nmore"}]}}\n' ;;
     *'"type":"name"'*) printf '{"type":"session_info_changed","name":"Auth fixes"}\n' ;;
     *'"type":"crash"'*) exit 3 ;;
+    *'"type":"prompt"'*) data='{"disposition":"handled"}' ;;
   esac
   printf '{"type":"response","id":"%s","command":"x","success":true,"data":%s}\n' "$id" "$data"
 done
@@ -135,7 +172,20 @@ while IFS= read -r line; do
       mkdir -p "${file%/*}"
       touch "$file"
       [ ! -f lost-ack ] || exit 3
-      printf '{"type":"extension_ui_request","id":"consent","method":"confirm","title":"Approve?","message":"Continue?"}\n' ;;
+      if [ -f slow-assignment ]; then
+        ( sleep 8
+          printf '{"type":"response","id":"%s","command":"prompt","success":true,"data":{"disposition":"started"}}\n' "$id"
+          printf '{"type":"agent_start"}\n'
+        ) &
+        continue
+      fi
+      if [ -f assignment-turn ]; then
+        data='{"disposition":"started"}'
+        printf '{"type":"agent_start"}\n'
+      else
+        data='{"disposition":"handled"}'
+        printf '{"type":"extension_ui_request","id":"consent","method":"confirm","title":"Approve?","message":"Continue?"}\n'
+      fi ;;
   esac
   printf '{"type":"response","id":"%s","command":"x","success":true,"data":%s}\n' "$id" "$data"
 done
@@ -163,7 +213,8 @@ impl Scratch {
         command
             .arg(arg)
             .env("GENTLE_SHELL_SERVER_DIR", self.0.join("state"))
-            .env("GENTLE_SHELL_BIN", self.0.join("gentle-shell"));
+            .env("GENTLE_SHELL_BIN", self.0.join("gentle-shell"))
+            .env("GENTLE_SHELL_SERVER_TEST_IDLE_FLOOR_SECS", "1");
         let bot_launcher = self.0.join("bot-launcher");
         if bot_launcher.is_file() {
             // The account's own `gentle-shell` and Gentle Shell home, here
@@ -8033,6 +8084,690 @@ fn hibernating_stops_the_agent_keeps_the_session_listed_and_a_prompt_wakes_it() 
     assert_eq!(listed["sessions"][0]["state"], "idle");
 }
 
+fn client_with_production_idle_floor(scratch: &Scratch) -> Connection {
+    let mut command = scratch.command("stdio");
+    command.env_remove("GENTLE_SHELL_SERVER_TEST_IDLE_FLOOR_SECS");
+    Scratch::greet(command).0
+}
+
+fn idle_timeout(client: &Connection, seconds: Option<u64>) -> Value {
+    run_request(client, &relay::idle_timeout("timeout", seconds))
+}
+
+fn assert_idle_timeout(client: &Connection, set: Option<u64>, expected: u64) {
+    assert_eq!(
+        idle_timeout(client, set),
+        json!({"type": "idle_timeout", "id": "timeout", "seconds": expected})
+    );
+}
+
+fn open_for_sweep(client: &Connection, cwd: &Path) -> String {
+    let opened = run_request(client, &relay::open("open", cwd.to_str().unwrap()));
+    assert_eq!(opened["type"], "opened", "{opened}");
+    opened["session"].as_str().unwrap().to_owned()
+}
+
+fn attach_for_sweep(client: &Connection, session: &str) -> Value {
+    client.send(&relay::attach(session)).unwrap();
+    let snapshot = next(client, "snapshot");
+    assert_eq!(snapshot["session"], session);
+    snapshot
+}
+
+fn awake_for_sweep(client: &Connection, session: &str, activity: &str) -> Value {
+    client.send(&json!({"type": "list"})).unwrap();
+    let entry = entry_where(client, session, |entry| entry["state"] == activity);
+    assert_eq!(entry.get("hibernated"), None, "{entry}");
+    entry
+}
+
+#[test]
+fn idle_sweep_setting_defaults_to_thirty_minutes_and_zero_stays_off_after_restart() {
+    let scratch = Scratch::new("ist");
+    let (client, hello) = scratch.client_greeted();
+    assert_idle_timeout(&client, None, 1800);
+    assert!(relay::supports_idle_timeout(&hello));
+    assert_idle_timeout(&client, Some(0), 0);
+    for seconds in [json!(-1), json!("0"), Value::Null] {
+        assert_eq!(
+            run_request(
+                &client,
+                &json!({"type": "idle_timeout", "id": "invalid", "seconds": seconds})
+            ),
+            json!({"type": "error", "id": "invalid", "message": "seconds must be a non-negative integer"})
+        );
+        assert_idle_timeout(&client, None, 0);
+    }
+    let (client, _) = restart_activation_server(&scratch, client);
+    assert_idle_timeout(&client, None, 0);
+    let session = open_for_sweep(&client, &scratch.0.join("project"));
+    let snapshot = attach_for_sweep(&client, &session);
+    assert_eq!(snapshot["messages"][0]["content"], "hello");
+    quiet();
+    let reply = run_request(
+        &client,
+        &relay::request(&session, "state", json!({"type": "get_state"})),
+    );
+    assert_eq!(reply["record"]["success"], true);
+    awake_for_sweep(&client, &session, "idle");
+    assert_eq!(agents_started(&scratch), ["--mode rpc"]);
+    assert_eq!(running_agents(&scratch), 1);
+    // The same old idle session becomes eligible once the setting is on.
+    assert_idle_timeout(&client, Some(1), 1);
+    entry_where(&client, &session, |entry| entry["hibernated"] == true);
+}
+
+#[test]
+fn idle_sweep_stops_a_headless_agent_and_keeps_its_conversation() {
+    let scratch = Scratch::new("ish");
+    let project = std::fs::canonicalize(scratch.0.join("project")).unwrap();
+    let client = scratch.client();
+    assert_idle_timeout(&client, Some(1), 1);
+    let session = open_for_sweep(&client, &project);
+    attach_for_sweep(&client, &session);
+    let command = relay::request(
+        &session,
+        "first",
+        json!({"type": "prompt", "message": "hi"}),
+    );
+    assert_eq!(run_request(&client, &command)["record"]["success"], true);
+    let pid = agent_pids(&scratch).remove(0);
+    drop(client);
+    assert!(gone(&pid), "the idle headless agent still runs");
+
+    let client = scratch.client();
+    client.send(&json!({"type": "list"})).unwrap();
+    let entry = entry_where(&client, &session, |entry| entry["hibernated"] == true);
+    assert_eq!(entry["cwd"], project.to_str().unwrap());
+    assert_eq!(entry["state"], "idle");
+    assert_eq!(
+        attach_for_sweep(&client, &session)["messages"][0]["content"],
+        format!("resumed {}", project.join("conversation.jsonl").display())
+    );
+}
+
+#[test]
+fn idle_sweep_retains_an_attachment_and_a_prompt_resumes_the_conversation() {
+    let scratch = Scratch::new("isa");
+    let project = std::fs::canonicalize(scratch.0.join("project")).unwrap();
+    let client = scratch.client();
+    assert_idle_timeout(&client, Some(1), 1);
+    let session = open_for_sweep(&client, &project);
+    attach_for_sweep(&client, &session);
+    let pid = agent_pids(&scratch).remove(0);
+    entry_where(&client, &session, |entry| entry["hibernated"] == true);
+    let reply = run_request(
+        &client,
+        &relay::request(
+            &session,
+            "wake",
+            json!({"type": "prompt", "message": "again"}),
+        ),
+    );
+    assert_eq!(reply["type"], "response", "{reply}");
+    assert_eq!(reply["record"]["success"], true);
+    awake_for_sweep(&client, &session, "idle");
+    assert!(gone(&pid), "the old agent still runs");
+    assert_eq!(
+        agents_started(&scratch),
+        [
+            "--mode rpc".to_owned(),
+            format!(
+                "--mode rpc --session {}",
+                project.join("conversation.jsonl").display()
+            )
+        ]
+    );
+}
+
+#[test]
+fn idle_sweep_is_not_postponed_by_relay_or_agent_reads() {
+    let scratch = Scratch::new("isp");
+    let client = scratch.client();
+    assert_idle_timeout(&client, Some(1), 1);
+    let session = open_for_sweep(&client, &scratch.0.join("project"));
+    attach_for_sweep(&client, &session);
+    let first = awake_for_sweep(&client, &session, "idle");
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    let (send, received) = std::sync::mpsc::channel();
+    let incoming = client.incoming().clone();
+    let reader = std::thread::spawn(move || {
+        while let Ok(message) = incoming.recv_blocking() {
+            if send.send(message).is_err() {
+                break;
+            }
+        }
+    });
+    loop {
+        for (id, command) in [("state", "get_state"), ("messages", "get_messages")] {
+            client
+                .send(&relay::request(&session, id, json!({"type": command})))
+                .unwrap();
+        }
+        client
+            .send(&relay::desktop(
+                &session,
+                "desktop",
+                &json!({
+                    "requestId": "read", "method": "get_snapshot", "params": {}
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        client.send(&json!({"type": "list"})).unwrap();
+        let next_poll = std::time::Instant::now() + Duration::from_millis(150);
+        while let Ok(message) =
+            received.recv_timeout(next_poll.saturating_duration_since(std::time::Instant::now()))
+        {
+            if message["type"] != "sessions" {
+                continue;
+            }
+            let entry = &message["sessions"][0];
+            if entry["hibernated"] == true {
+                // A poll can already be in flight and wake it. The ordered
+                // asleep announcement proves it was idle long enough.
+                drop(received);
+                drop(client);
+                reader.join().unwrap();
+                return;
+            }
+            assert_eq!(entry["since"], first["since"], "a read counted as activity");
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "polling kept the session awake"
+        );
+    }
+}
+
+#[test]
+fn idle_sweep_wakes_a_never_used_session_fresh_in_the_same_folder() {
+    let scratch = Scratch::new("isf");
+    let project = std::fs::canonicalize(scratch.0.join("project")).unwrap();
+    std::fs::write(project.join("no-file"), "").unwrap();
+    let client = scratch.client();
+    assert_idle_timeout(&client, Some(1), 1);
+    let session = open_for_sweep(&client, &project);
+    assert_eq!(
+        attach_for_sweep(&client, &session)["state"],
+        json!({"isStreaming": false})
+    );
+    let entry = entry_where(&client, &session, |entry| entry["hibernated"] == true);
+    assert_eq!(entry["cwd"], project.to_str().unwrap());
+    let reply = run_request(
+        &client,
+        &relay::request(&session, "show", json!({"type": "get_state"})),
+    );
+    assert_eq!(reply["record"]["data"], json!({"isStreaming": false}));
+    awake_for_sweep(&client, &session, "idle");
+    assert_eq!(agents_started(&scratch), ["--mode rpc", "--mode rpc"]);
+    entry_where(&client, &session, |entry| entry["hibernated"] == true);
+}
+
+#[test]
+fn idle_sweep_does_not_stop_a_recent_prompt_or_one_with_a_slow_ack() {
+    let scratch = Scratch::new("iss");
+    let client = scratch.client();
+    assert_idle_timeout(&client, Some(2), 2);
+    let session = open_for_sweep(&client, &scratch.0.join("project"));
+    attach_for_sweep(&client, &session);
+    let before = awake_for_sweep(&client, &session, "idle")["since"]
+        .as_u64()
+        .unwrap();
+    let sent_at = std::time::Instant::now();
+    let reply = run_request(
+        &client,
+        &relay::request(
+            &session,
+            "prompt",
+            json!({"type": "prompt", "message": "slow-turn"}),
+        ),
+    );
+    assert_eq!(reply["record"]["success"], true);
+    assert!(sent_at.elapsed() > Duration::from_secs(2));
+    let entry = awake_for_sweep(&client, &session, "idle");
+    assert!(
+        entry["since"].as_u64().unwrap() >= before + 2_000,
+        "{entry}"
+    );
+    let error = refused(&client, &relay::hibernate(&session));
+    assert_eq!(error["message"], "that session is running a turn");
+    entry_where(&client, &session, |entry| entry["state"] == "working");
+    assert_eq!(agents_started(&scratch), ["--mode rpc"]);
+    sent(
+        &client,
+        &session,
+        "settle",
+        json!({"type": "settle"}),
+        "idle",
+    );
+    entry_where(&client, &session, |entry| entry["hibernated"] == true);
+}
+
+#[test]
+fn idle_sweep_keeps_a_slow_prompt_after_its_sender_disconnects() {
+    let scratch = Scratch::new("isdrop");
+    let sender = scratch.client();
+    let observer = scratch.client();
+    assert_idle_timeout(&observer, Some(1), 1);
+    let session = open_for_sweep(&sender, &scratch.0.join("project"));
+    attach_for_sweep(&sender, &session);
+    sender
+        .send(&relay::request(
+            &session,
+            "prompt",
+            json!({"type": "prompt", "message": "slow-turn"}),
+        ))
+        .unwrap();
+    let barrier = relay::request(&session, "barrier", json!({"type": "get_state"}));
+    assert_eq!(run_request(&sender, &barrier)["record"]["success"], true);
+    let pid = agent_pids(&scratch).remove(0);
+    drop(sender);
+    observer.send(&json!({"type": "list"})).unwrap();
+    let entry = entry_where(&observer, &session, |entry| {
+        entry["hibernated"] == true || entry["state"] == "working"
+    });
+    assert_eq!(entry["state"], "working", "{entry}");
+    assert!(running(&pid));
+}
+
+#[test]
+fn idle_sweep_keeps_an_acked_prompt_until_its_turn_finishes() {
+    let scratch = Scratch::new("isheld");
+    let mut command = scratch.command("stdio");
+    // Keep an effective floor above QUIET, but short enough to watch the
+    // session sweep after the turn really finishes.
+    command.env("GENTLE_SHELL_SERVER_TEST_IDLE_FLOOR_SECS", "5");
+    let client = Scratch::greet(command).0;
+    assert_idle_timeout(&client, Some(1), 1);
+    let project = scratch.0.join("project");
+    let session = open_for_sweep(&client, &project);
+    attach_for_sweep(&client, &session);
+    let prompt = relay::request(
+        &session,
+        "prompt",
+        json!({"type": "prompt", "message": "held-turn"}),
+    );
+    assert_eq!(run_request(&client, &prompt)["record"]["success"], true);
+    let pid = agent_pids(&scratch).remove(0);
+    quiet();
+    awake_for_sweep(&client, &session, "idle");
+    assert!(running(&pid));
+    let run = relay::request(&session, "start", json!({"type": "run"}));
+    assert_eq!(run_request(&client, &run)["record"]["success"], true);
+    awake_for_sweep(&client, &session, "working");
+    let end = relay::request(&session, "end", json!({"type": "settle"}));
+    assert_eq!(run_request(&client, &end)["record"]["success"], true);
+    entry_where(&client, &session, |entry| entry["hibernated"] == true);
+    assert!(gone(&pid));
+}
+
+#[test]
+fn idle_sweep_keeps_a_bot_assignment_after_its_ack_deadline() {
+    let scratch = Scratch::new("islatebot");
+    bot_launcher(&scratch);
+    let project = scratch.0.join("project");
+    std::fs::write(project.join("slow-assignment"), "").unwrap();
+    let client = scratch.client();
+    assert_idle_timeout(&client, Some(1), 1);
+    let bot = assignment_bot(&scratch, &client);
+    let assignment = submitted_assignment(
+        &client,
+        &assignment_submit(&bot, "sub", "one", "keep working"),
+    );
+    let run = run_request(&client, &bot_run("bot_assignment_start", &bot, &assignment));
+    assert_eq!(run["state"], "unconfirmed", "{run}");
+    let session = run["sessionId"].as_str().unwrap();
+    let pids = std::fs::read_to_string(project.join("bot-pids")).unwrap();
+    let pid = pids.lines().next().unwrap();
+    client.send(&json!({"type": "list"})).unwrap();
+    let entry = entry_where(&client, session, |entry| {
+        entry["hibernated"] == true || entry["state"] == "working"
+    });
+    assert_eq!(entry["state"], "working", "{entry}");
+    assert!(running(pid));
+    let status = run_request(
+        &client,
+        &bot_run("bot_assignment_status", &bot, &assignment),
+    );
+    assert_eq!(status["state"], "unconfirmed", "{status}");
+    assert_eq!(status["sessionId"], session);
+}
+
+fn assert_work_refuses_hibernation(client: &Connection, session: &str) {
+    client.send(&relay::hibernate(session)).unwrap();
+    loop {
+        let reply = plain::first_message(client, Duration::from_secs(10)).unwrap();
+        if reply["type"] == "error" {
+            assert_eq!(reply["message"], "that session is running a turn");
+            assert_eq!(reply["session"], session);
+            break;
+        }
+        if reply["type"] == "sessions" {
+            assert_ne!(reply["sessions"][0]["hibernated"], true, "{reply}");
+        }
+    }
+}
+
+#[test]
+fn a_model_change_keeps_its_quiet_window_even_with_the_sweep_disabled() {
+    let scratch = Scratch::new("ism");
+    let client = scratch.client();
+    assert_idle_timeout(&client, Some(0), 0);
+    let session = open_for_sweep(&client, &scratch.0.join("project"));
+    attach_for_sweep(&client, &session);
+    let change = relay::request(
+        &session,
+        "model",
+        json!({"type": "set_model", "provider": "mock", "modelId": "mock-1"}),
+    );
+    assert_eq!(run_request(&client, &change)["record"]["success"], true);
+    assert_work_refuses_hibernation(&client, &session);
+    quiet();
+    hibernated(&client, &session);
+}
+
+#[test]
+fn an_unknown_desktop_method_counts_as_activity_but_a_known_read_does_not() {
+    let scratch = Scratch::new("isdesk");
+    let client = scratch.client();
+    assert_idle_timeout(&client, Some(0), 0);
+    let session = open_for_sweep(&client, &scratch.0.join("project"));
+    attach_for_sweep(&client, &session);
+    let request = |method| {
+        relay::desktop(
+            &session,
+            method,
+            &json!({"requestId": method, "method": method}).to_string(),
+        )
+    };
+    assert_eq!(
+        run_request(&client, &request("future_method"))["record"]["success"],
+        true
+    );
+    assert_work_refuses_hibernation(&client, &session);
+    quiet();
+    assert_eq!(
+        run_request(&client, &request("get_config"))["record"]["success"],
+        true
+    );
+    hibernated(&client, &session);
+}
+
+#[test]
+fn out_of_order_preflight_does_not_leave_a_finished_turn_busy() {
+    let scratch = Scratch::new("order");
+    let client = scratch.client();
+    assert_idle_timeout(&client, Some(0), 0);
+    let session = open_for_sweep(&client, &scratch.0.join("project"));
+    attach_for_sweep(&client, &session);
+    client
+        .send(&relay::request(
+            &session,
+            "a",
+            json!({"type": "prompt", "message": "park-older"}),
+        ))
+        .unwrap();
+    let newer = relay::request(
+        &session,
+        "b",
+        json!({"type": "prompt", "message": "fast-newer"}),
+    );
+    assert_eq!(run_request(&client, &newer)["record"]["success"], true);
+    client
+        .send(&relay::request(
+            &session,
+            "release",
+            json!({"type": "fail-older"}),
+        ))
+        .unwrap();
+    let failed = next(&client, "response");
+    assert_eq!(failed["id"], "a");
+    assert_eq!(failed["record"]["success"], false);
+    assert_eq!(next(&client, "response")["id"], "release");
+    quiet();
+    hibernated(&client, &session);
+}
+
+#[test]
+fn idle_sweep_keeps_an_update_refresh_after_its_sender_disconnects() {
+    let scratch = Scratch::new("isrefresh");
+    let sender = scratch.client();
+    let observer = scratch.client();
+    let project = scratch.0.join("project");
+    assert_idle_timeout(&observer, Some(1), 1);
+    let session = open_for_sweep(&sender, &project);
+    attach_for_sweep(&sender, &session);
+    let pid = agent_pids(&scratch).remove(0);
+    let payload =
+        json!({"requestId": "refresh", "method": "get_update_status", "params": {"refresh": true}})
+            .to_string();
+    sender
+        .send(&relay::desktop(&session, "refresh", &payload))
+        .unwrap();
+    let barrier = relay::request(&session, "barrier", json!({"type": "get_state"}));
+    assert_eq!(run_request(&sender, &barrier)["record"]["success"], true);
+    drop(sender);
+    let witness = open_for_sweep(&observer, &project);
+    entry_where(&observer, &witness, |entry| entry["hibernated"] == true);
+    awake_for_sweep(&observer, &session, "idle");
+    assert!(running(&pid));
+    std::fs::write(project.join("release-refresh"), "").unwrap();
+    entry_where(&observer, &session, |entry| entry["hibernated"] == true);
+    assert!(gone(&pid));
+}
+
+#[test]
+fn idle_sweep_keeps_a_continuation_that_acknowledges_after_the_prior_turn() {
+    let scratch = Scratch::new("iscont");
+    // Keep the production floor: after the ack, the floor (not a promise
+    // to match a future turn to this request) protects the gap to start.
+    let client = client_with_production_idle_floor(&scratch);
+    assert_idle_timeout(&client, Some(1), 1);
+    let project = scratch.0.join("project");
+    let session = open_for_sweep(&client, &project);
+    attach_for_sweep(&client, &session);
+    sent(&client, &session, "run", json!({"type": "run"}), "working");
+    client.send(&relay::request(&session, "continuation", json!({"type": "prompt", "streamingBehavior": "followUp", "message": "late-continuation"}))).unwrap();
+    sent(
+        &client,
+        &session,
+        "settle",
+        json!({"type": "settle"}),
+        "idle",
+    );
+    let pid = agent_pids(&scratch).remove(0);
+    std::thread::sleep(Duration::from_secs(3));
+    awake_for_sweep(&client, &session, "idle");
+    assert!(running(&pid));
+    // With no ack yet, even explicit hibernation must refuse after QUIET.
+    assert_work_refuses_hibernation(&client, &session);
+    std::fs::write(project.join("release-ack"), "").unwrap();
+    let ack = next(&client, "response");
+    assert_eq!(ack["id"], "continuation");
+    assert_eq!(ack["record"]["success"], true);
+    std::thread::sleep(Duration::from_secs(3));
+    awake_for_sweep(&client, &session, "idle");
+    std::fs::write(project.join("release-start"), "").unwrap();
+    entry_where(&client, &session, |entry| entry["state"] == "working");
+    assert_eq!(agent_pids(&scratch), std::slice::from_ref(&pid));
+    assert!(running(&pid));
+}
+
+#[test]
+fn idle_sweep_does_not_run_below_the_production_floor() {
+    let scratch = Scratch::new("isfloor");
+    let client = client_with_production_idle_floor(&scratch);
+    assert_idle_timeout(&client, Some(1), 1);
+    let session = open_for_sweep(&client, &scratch.0.join("project"));
+    attach_for_sweep(&client, &session);
+    let pid = agent_pids(&scratch).remove(0);
+    std::thread::sleep(Duration::from_secs(3));
+    awake_for_sweep(&client, &session, "idle");
+    assert!(running(&pid));
+    assert_idle_timeout(&client, None, 1);
+}
+
+#[test]
+fn pure_reads_do_not_renew_activity_but_an_agent_event_does() {
+    let scratch = Scratch::new("isevt");
+    let client = scratch.client();
+    assert_idle_timeout(&client, Some(0), 0);
+    let project = scratch.0.join("project");
+    let session = open_for_sweep(&client, &project);
+    attach_for_sweep(&client, &session);
+    let before = awake_for_sweep(&client, &session, "idle");
+    for params in [json!({}), json!({"refresh": false})] {
+        let payload = json!({"requestId": "read", "method": "get_update_status", "params": params});
+        let read = relay::desktop(&session, "read", &payload.to_string());
+        assert_eq!(run_request(&client, &read)["record"]["success"], true);
+    }
+    let read = relay::request(&session, "commands", json!({"type": "get_commands"}));
+    assert_eq!(run_request(&client, &read)["record"]["success"], true);
+    assert_eq!(
+        awake_for_sweep(&client, &session, "idle")["since"],
+        before["since"]
+    );
+    quiet();
+    let marker = project.join("emit-activity");
+    std::fs::write(&marker, "").unwrap();
+    let read = relay::request(&session, "state-with-event", json!({"type": "get_state"}));
+    assert_eq!(run_request(&client, &read)["record"]["success"], true);
+    std::fs::remove_file(marker).unwrap();
+    let after = awake_for_sweep(&client, &session, "idle");
+    assert!(
+        after["since"].as_u64().unwrap() > before["since"].as_u64().unwrap(),
+        "{after}"
+    );
+    assert_work_refuses_hibernation(&client, &session);
+    quiet();
+    hibernated(&client, &session);
+}
+
+#[test]
+fn final_agent_state_blocks_hibernation_while_streaming_or_compacting() {
+    for (name, flag) in [("isstream", "isStreaming"), ("iscompact", "isCompacting")] {
+        let scratch = Scratch::new(name);
+        let client = scratch.client();
+        let project = scratch.0.join("project");
+        let marker = project.join("agent-busy");
+        std::fs::write(&marker, format!("{flag}\n")).unwrap();
+        let session = open_for_sweep(&client, &project);
+        assert_eq!(attach_for_sweep(&client, &session)["state"][flag], true);
+        let pid = agent_pids(&scratch).remove(0);
+        assert_work_refuses_hibernation(&client, &session);
+        assert!(running(&pid));
+        std::fs::write(marker, "\n").unwrap();
+        hibernated(&client, &session);
+        assert!(gone(&pid));
+    }
+}
+
+#[test]
+fn idle_sweep_skips_turns_questions_background_work_pending_closes_ended_and_sleeping() {
+    let scratch = Scratch::new("isb");
+    let client = scratch.client();
+    let project = scratch.0.join("project");
+    let working = [
+        ("run", "working"),
+        ("job", "working"),
+        ("subagent", "working"),
+        ("ask", "waiting"),
+    ]
+    .map(|(command, state)| {
+        let session = open_for_sweep(&client, &project);
+        attach_for_sweep(&client, &session);
+        let reply = run_request(
+            &client,
+            &relay::request(
+                &session,
+                command,
+                json!({"type": command, "tag": "question"}),
+            ),
+        );
+        assert_eq!(reply["record"]["success"], true);
+        awake_for_sweep(&client, &session, state);
+        (session, state)
+    });
+    let closing = open_for_sweep(&client, &project);
+    attach_for_sweep(&client, &closing);
+    client.send(&relay::close_undoable(&closing, 300)).unwrap();
+    entry_where(&client, &closing, |entry| entry["closed"] == true);
+    let ended = open_for_sweep(&client, &project);
+    attach_for_sweep(&client, &ended);
+    client
+        .send(&relay::request(&ended, "end", json!({"type": "crash"})))
+        .unwrap();
+    entry_where(&client, &ended, |entry| entry["state"] == "error");
+    let asleep = open_for_sweep(&client, &project);
+    client.send(&relay::hibernate(&asleep)).unwrap();
+    let slept = entry_where(&client, &asleep, |entry| entry["hibernated"] == true);
+    let idle = open_for_sweep(&client, &project);
+    assert_idle_timeout(&client, Some(1), 1);
+    entry_where(&client, &idle, |entry| entry["hibernated"] == true);
+    for (session, activity) in working {
+        awake_for_sweep(&client, &session, activity);
+    }
+    assert_eq!(awake_for_sweep(&client, &closing, "idle")["closed"], true);
+    assert_eq!(
+        awake_for_sweep(&client, &ended, "error")["error"],
+        "the agent exited with code 3"
+    );
+    client.send(&json!({"type": "list"})).unwrap();
+    assert_eq!(
+        entry_where(&client, &asleep, |entry| entry["hibernated"] == true),
+        slept
+    );
+    for pid in agent_pids(&scratch).into_iter().take(5) {
+        assert!(running(&pid), "the blocked agent {pid} no longer runs");
+    }
+}
+
+#[test]
+fn idle_sweep_skips_a_live_bot_assignment() {
+    let scratch = Scratch::new("isi");
+    bot_launcher(&scratch);
+    let project = scratch.0.join("project");
+    std::fs::write(project.join("assignment-turn"), "").unwrap();
+    let client = scratch.client();
+    let bot = assignment_bot(&scratch, &client);
+    let assignment = submitted_assignment(
+        &client,
+        &assignment_submit(&bot, "sub", "one", "keep working"),
+    );
+    let run = run_request(&client, &bot_run("bot_assignment_start", &bot, &assignment));
+    assert_eq!(run["state"], "delivered", "{run}");
+    let session = run["sessionId"].as_str().unwrap();
+    awake_for_sweep(&client, session, "working");
+    // An ordinary idle agent provides evidence the sweep ran.
+    let idle = open_for_sweep(&client, &project);
+    assert_idle_timeout(&client, Some(1), 1);
+    entry_where(&client, &idle, |entry| entry["hibernated"] == true);
+    awake_for_sweep(&client, session, "working");
+    let status = run_request(
+        &client,
+        &bot_run("bot_assignment_status", &bot, &assignment),
+    );
+    assert_eq!(status["sessionId"], session);
+    assert_eq!(status["sessionAvailable"], true);
+    let pids = std::fs::read_to_string(project.join("bot-pids")).unwrap();
+    assert!(running(pids.lines().next().unwrap()));
+}
+
+#[test]
+fn read_requests_do_not_renew_the_explicit_hibernation_quiet_window() {
+    let scratch = Scratch::new("irq");
+    let client = scratch.client();
+    let session = open_for_sweep(&client, &scratch.0.join("project"));
+    attach_for_sweep(&client, &session);
+    let reply = run_request(
+        &client,
+        &relay::request(&session, "state", json!({"type": "get_state"})),
+    );
+    assert_eq!(reply["record"]["success"], true);
+    hibernated(&client, &session);
+}
+
 #[test]
 fn hibernation_is_refused_while_a_turn_runs_or_a_question_waits() {
     let scratch = Scratch::new("hibt");
@@ -8672,10 +9407,14 @@ fn hibernation_is_refused_right_after_a_prompt_until_it_goes_quiet() {
     client.send(&relay::attach(&session)).unwrap();
     next(&client, "snapshot");
 
-    // Its turn starts a second after the prompt was answered: until then the
-    // list says idle, and it may not sleep.
+    // Hold agent_start until the refusal so this checks the quiet window,
+    // not the running-turn guard.
     client
-        .send(&relay::request(&session, "p1", json!({"type": "lateturn"})))
+        .send(&relay::request(
+            &session,
+            "p1",
+            json!({"type": "prompt", "message": "held-turn"}),
+        ))
         .unwrap();
     next(&client, "response");
     let error = refused(&client, &relay::hibernate(&session));
@@ -8686,8 +9425,14 @@ fn hibernation_is_refused_right_after_a_prompt_until_it_goes_quiet() {
         "the refused hibernate started an agent"
     );
 
-    // The turn starts and ends as it would, and then it may sleep.
-    entry_where(&client, &session, |entry| entry["state"] == "working");
+    // Release the turn only now; once it settles it may sleep.
+    sent(
+        &client,
+        &session,
+        "start",
+        json!({"type": "run"}),
+        "working",
+    );
     sent(&client, &session, "2", json!({"type": "settle"}), "idle");
     quiet();
     hibernated(&client, &session);
