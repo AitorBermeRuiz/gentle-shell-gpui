@@ -4,7 +4,7 @@
 // nodes, never HTML, so agent text can't become markup; links open only
 // http(s) and mailto.
 
-import { h } from './dom.js';
+import { h, icon } from './dom.js';
 import { mermaidDiagram, diagramView } from './surfaces.js';
 
 const FENCE = /^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/;
@@ -166,7 +166,7 @@ function listItem({ lines }) {
   if (!task) return h('li', {}, parts);
   const done = task[1] !== ' ';
   return h('li', { class: `task${done ? ' done' : ''}` },
-    h('span', { class: 'box', role: 'img', 'aria-label': done ? 'Done' : 'Not done' }, done ? '✓' : ''),
+    h('span', { class: `cb${done ? ' on' : ''}`, role: 'img', 'aria-label': done ? 'Done' : 'Not done' }, done ? icon('check') : null),
     h('span', {}, parts));
 }
 

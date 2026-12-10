@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as app from '../app.js';
+import { markdown } from '../rich.js';
 import {
   ago,
   diffRows,
@@ -616,8 +617,8 @@ test('a Bots tab right after Inbox lists every connected machine’s bots as Inb
   t.after(() => { delete globalThis.document; delete globalThis.Node; });
   const tabs = app.sectionLinks(botCatalog);
   assert.deepEqual(tabs.map((a) => a.getAttribute('href')), ['#/all-bots', '#/machines', '#/stats', '#/settings']);
-  assert.equal(tabs[0].getAttribute('aria-label'), 'Bots');
-  assert.equal(tabs[0].className, 'iconbtn');
+  assert.equal(tabs[0].textContent, 'Bots', 'a text tab, not an icon');
+  assert.equal(tabs[0].className, 'tab');
 
   const { root, view, calls } = openOverview(t, async (path) => {
     const url = new URL(path, 'https://phone.invalid/');
@@ -967,4 +968,333 @@ test('images in user messages and tool results are kept, live and from a snapsho
   assert.deepEqual(c.tools.get('r2').images, []);
   applyRecord({ type: 'tool_execution_end', toolCallId: 'r2', isError: false, result: { content: [pic('image/jpeg')] } });
   assert.deepEqual(c.tools.get('r2').images, [{ mimeType: 'image/jpeg', data: PNG }]);
+});
+
+// ---------------------------------------------------------------------------
+// The polished client: bugs the audit found, and the motion that must be able to turn off.
+
+// A DOM with what the screens use beyond FakeElement: a tree with parents, classes, data attributes, queries.
+class Dom extends FakeElement {
+  constructor(tag) { super(tag); this.dataset = {}; this.parent = null; this.value = ''; }
+  get isConnected() { let n = this; while (n) { if (n.isRoot) return true; n = n.parent; } return false; }
+  get children() { return this.childNodes.filter((n) => n instanceof FakeElement); }
+  get classList() {
+    const el = this;
+    const names = () => String(el.className || '').split(' ').filter(Boolean);
+    return {
+      contains: (name) => names().includes(name),
+      toggle(name, force) { const on = force ?? !names().includes(name); el.className = (on ? [...new Set([...names(), name])] : names().filter((x) => x !== name)).join(' '); return on; },
+    };
+  }
+  append(...nodes) { super.append(...nodes); for (const n of nodes) if (n instanceof Dom) n.parent = this; }
+  replaceChildren(...nodes) { for (const n of this.childNodes) if (n instanceof Dom) n.parent = null; super.replaceChildren(...nodes); for (const n of nodes) if (n instanceof Dom) n.parent = this; }
+  remove() { if (this.parent) this.parent.childNodes = this.parent.childNodes.filter((n) => n !== this); this.parent = null; }
+  before(...nodes) { const at = this.parent.childNodes.indexOf(this); this.parent.childNodes.splice(at, 0, ...nodes); for (const n of nodes) n.parent = this.parent; }
+  replaceWith(node) { const at = this.parent.childNodes.indexOf(this); this.parent.childNodes[at] = node; node.parent = this.parent; this.parent = null; }
+  closest() { return null; }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
+  querySelectorAll(sel) {
+    if (sel.startsWith('button')) { // the sheet's focusable elements
+      return all(this).filter((n) => n !== this && (['BUTTON', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName) || n.hasAttribute?.('href') || (n.hasAttribute?.('tabindex') && n.getAttribute('tabindex') !== '-1')));
+    }
+    const classes = sel.replace(':scope > ', '').split('.').filter(Boolean);
+    const pool = sel.startsWith(':scope > ') ? this.children : all(this).filter((n) => n !== this);
+    return pool.filter((n) => classes.every((c) => String(n.className || '').split(' ').includes(c)));
+  }
+}
+const hasClass = (n, cls) => String(n.className || n.getAttribute?.('class') || '').split(' ').includes(cls);
+const textOf = (el) => el.textContent.replace(/\s+/g, ' ').trim();
+
+// Mounts a screen in a page of its own; `t` undoes the globals.
+function page(t, machines = []) {
+  const root = new Dom('div');
+  root.isRoot = true;
+  const appEl = new Dom('div');
+  appEl.className = 'app';
+  appEl.isRoot = true;
+  const sources = [];
+  const leaves = []; // the screens to leave before the page goes
+  globalThis.Node = FakeNode;
+  globalThis.document = {
+    createElement: (tag) => new Dom(tag),
+    createElementNS: (_, tag) => new Dom(tag),
+    querySelector: () => appEl,
+    addEventListener() {},
+    removeEventListener() {},
+    activeElement: null,
+    visibilityState: 'visible',
+  };
+  globalThis.location = { hash: '' };
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.requestAnimationFrame = (fn) => setImmediate(fn);
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.EventSource = class {
+    constructor(url) { this.url = url; this.readyState = 1; this.l = {}; sources.push(this); }
+    addEventListener(name, fn) { (this.l[name] ||= []).push(fn); }
+    close() { this.readyState = 2; }
+    fire(name, data) { for (const fn of this.l[name] || []) fn({ data: JSON.stringify(data) }); }
+  };
+  globalThis.EventSource.CLOSED = 2;
+  const bar = new Dom('p');
+  app.useShell(root, bar);
+  app.useTexts(botCatalog);
+  Object.assign(app.state, { machines, linked: true, tried: true, filter: null, latest: new Map(), openShown: false });
+  t.mock.method(globalThis, 'fetch', async (path, request) => answer({ ok: true, success: true, data: {}, session: 's9', _path: path, _body: request?.body }));
+  t.after(() => {
+    for (const leave of leaves) leave();
+    for (const name of ['document', 'Node', 'location', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'EventSource']) delete globalThis[name];
+    app.useTexts(null);
+    Object.assign(app.state, { machines: null, linked: false, tried: false });
+  });
+  return { root, appEl, bar, sources, leaves };
+}
+const studio = (sessions, extra = {}) => ({ id: 'm', name: 'studio', os: 'macos', host: true, status: 'connected', lastSeen: Date.now(), sessions, ...extra });
+
+test('task-list boxes render as a tick inside their box, not as the composer’s box', () => {
+  fakeDom();
+  const rich = globalThis.document;
+  const root = new FakeElement('div');
+  root.append(...markdown('- [x] shipped\n- [ ] later'));
+  delete globalThis.document; delete globalThis.Node;
+  void rich;
+  const boxes = all(root).filter((n) => String(n.className).split(' ').includes('cb'));
+  assert.deepEqual(boxes.map((b) => b.className), ['cb on', 'cb']);
+  assert.equal(byTag(boxes[0], 'SVG').length, 1, 'the done box holds its tick');
+  assert.equal(boxes[1].childNodes.length, 0, 'the open box is empty');
+  assert.equal(all(root).filter((n) => String(n.className).split(' ').includes('box')).length, 0, 'no class the composer’s .box rule would catch');
+  assert.match(rule('.cb'), /display: grid/);
+  assert.match(rule('.cb'), /place-items: center/);
+});
+
+test('a changed file’s diff never prints «null» and says when it was cut short', () => {
+  fakeDom();
+  const holder = new FakeElement('div');
+  holder.replaceChildren(...app.diffNodes({ diff: '@@ -1 +1 @@\n-a\n+b' }));
+  assert.ok(!holder.textContent.includes('null'));
+  assert.equal(holder.childNodes.length, 1);
+  holder.replaceChildren(...app.diffNodes({ diff: '@@ -1 +1 @@\n-a\n+b', truncated: true }));
+  assert.match(holder.textContent, /cut short/);
+  assert.ok(!holder.textContent.includes('null'));
+  delete globalThis.document; delete globalThis.Node;
+});
+
+test('a card’s one line of text is plain words, not markdown', () => {
+  assert.equal(app.plainLine('- Shipped phone access\n- more'), 'Shipped phone access');
+  assert.equal(app.plainLine('## What **changed** in `app.css`'), 'What changed in app.css');
+  assert.equal(app.plainLine('1. [the docs](https://x.y) are ready'), 'the docs are ready');
+  assert.equal(app.plainLine('snake_case_name stays'), 'snake_case_name stays');
+  assert.equal(app.plainLine(''), '');
+});
+
+test('an unreachable machine says "not reachable" once, with or without a last-seen time', (t) => {
+  const { root, leaves } = page(t, [studio([]), { id: 'v', name: 'vps', status: 'unreachable', sessions: [] }, { id: 'w', name: 'wasp', status: 'unreachable', lastSeen: Date.now() - 60000, sessions: [] }]);
+  leaves.push(app.inbox().leave);
+  const notices = all(root).filter((n) => n.className === 'notice').map(textOf);
+  assert.equal(notices.length, 2);
+  assert.equal(notices[0], 'vps · Not reachable');
+  assert.match(notices[1], /^wasp · Not reachable · Last seen /);
+  for (const line of notices) assert.equal(line.match(/not reachable/gi).length, 1, line);
+});
+
+test('the Inbox puts an unreachable machine’s sessions in Offline, dimmed and without a spinner', (t) => {
+  const { root, leaves } = page(t, [studio([{ id: 'a', state: 'working', title: 'Alive', since: Date.now() }]),
+    { id: 'v', name: 'vps', status: 'unreachable', sessions: [{ id: 'b', state: 'working', title: 'Gone', since: Date.now() }] }]);
+  leaves.push(app.inbox().leave);
+  const cards = all(root).filter((n) => String(n.className).split(' ').includes('card'));
+  const gone = cards.find((c) => textOf(c).includes('Gone'));
+  assert.ok(gone.className.includes('offline') && gone.className.includes('off'));
+  assert.equal(all(gone).filter((n) => hasClass(n, 'spin')).length, 0, 'no spinner on stale work');
+  assert.match(textOf(gone), /Offline/);
+  const alive = cards.find((c) => textOf(c).includes('Alive'));
+  assert.equal(all(alive).filter((n) => hasClass(n, 'spin')).length, 1, 'live work keeps its spinner');
+});
+
+test('when the host itself is gone every card stops spinning and says Offline', (t) => {
+  const { root, leaves } = page(t, [studio([{ id: 'a', state: 'working', title: 'Alive', since: Date.now() }, { id: 'c', state: 'waiting', title: 'Asks', since: Date.now() }])]);
+  const view = app.inbox();
+  leaves.push(view.leave);
+  assert.equal(all(root).filter((n) => hasClass(n, 'spin')).length, 1);
+  app.state.linked = false;
+  view.machines();
+  assert.equal(all(root).filter((n) => hasClass(n, 'spin')).length, 0, 'the spinner is gone');
+  const alive = all(root).find((n) => String(n.className).includes('card') && textOf(n).includes('Alive'));
+  assert.match(textOf(alive), /Offline/);
+  const asks = all(root).find((n) => String(n.className).includes('card') && textOf(n).includes('Asks'));
+  assert.match(textOf(asks), /Needs you/, 'what waits for you still says so');
+});
+
+// The conversation of session `id` on machine `m`: its stream (fire its events) and its page.
+function conversationOf(t, session, machine = studio([session])) {
+  const env = page(t, [machine]);
+  const view = app.conversation('m', session.id);
+  env.leaves.push(() => view.leave());
+  return { ...env, view, stream: env.sources.find((s) => s.url.startsWith('api/session')) };
+}
+const classed = (root, cls) => all(root).filter((n) => hasClass(n, cls));
+
+test('an ended or failed session that sent no conversation stops loading and offers a new session in its folder', async (t) => {
+  const { root, stream } = conversationOf(t, { id: 's4', state: 'error', title: 'Fix relay', cwd: '/work/api-server' });
+  assert.match(root.textContent, /Loading the conversation…/);
+  stream.fire('ended', { reason: 'that session’s agent stopped: the agent exited with code 3' });
+  await settle();
+  assert.doesNotMatch(root.textContent, /Loading the conversation…/);
+  const card = classed(root, 'ended')[0];
+  assert.equal(card.hidden, false);
+  assert.ok(card.className.includes('error'), 'a failed session is marked as an error');
+  assert.equal(textOf(card.childNodes[0]), 'This session stopped with an error');
+  assert.match(textOf(card), /That session’s agent stopped: the agent exited with code 3/);
+  assert.ok(buttonNamed(card, 'New session in api-server'), 'the way on');
+  assert.equal(classed(root, 'composer')[0].hidden, true, 'no composer for a session that is over');
+  assert.doesNotMatch(root.textContent, /No messages yet/);
+});
+
+test('an ended session that did send its conversation keeps it above the card', async (t) => {
+  const { root, stream } = conversationOf(t, { id: 's5', state: 'idle', title: 'Done', cwd: '/work/dotfiles' });
+  stream.fire('snapshot', { messages: [{ role: 'user', content: 'ship it' }], state: { isStreaming: false }, questions: [] });
+  await settle();
+  stream.fire('ended', { reason: 'the machine stopped' });
+  await settle();
+  assert.match(textOf(classed(root, 'tx')[0]), /ship it/);
+  assert.equal(classed(root, 'ended')[0].hidden, false);
+  assert.ok(!classed(root, 'ended')[0].className.includes('error'));
+});
+
+test('the working strip’s live region holds only its words; the ticking clock sits outside it', async (t) => {
+  const { root, stream } = conversationOf(t, { id: 's1', state: 'working', title: 'Busy', since: Date.now() - 5000, cwd: '/work/x' });
+  stream.fire('snapshot', { messages: [], state: { isStreaming: true }, questions: [] });
+  await settle();
+  const strip = classed(root, 'strip')[0];
+  assert.equal(strip.hidden, false);
+  const live = all(strip).filter((n) => n.getAttribute?.('role') === 'status');
+  assert.equal(live.length, 1);
+  assert.equal(textOf(live[0]), 'Working');
+  assert.equal(classed(live[0], 'el').length, 0, 'no clock inside the live region');
+  assert.equal(classed(strip, 'el').length, 1);
+  assert.match(classed(strip, 'el')[0].textContent, /^\d+s$/);
+});
+
+test('one action in the composer: Stop while the agent works and nothing is typed, Send otherwise', async (t) => {
+  const { root, stream } = conversationOf(t, { id: 's1', state: 'working', title: 'Busy', cwd: '/work/x' });
+  stream.fire('snapshot', { messages: [], state: { isStreaming: true }, questions: [] });
+  await settle();
+  const act = classed(root, 'act')[0];
+  assert.equal(act.getAttribute('aria-label'), 'Stop the agent');
+  const box = classed(root, 'composer')[0];
+  const field = all(box).find((n) => n.tagName === 'TEXTAREA');
+  field.value = 'steer left';
+  await field.fire('input');
+  assert.equal(act.getAttribute('aria-label'), 'Send to the running agent');
+  assert.equal(all(root).filter((n) => String(n.className).split(' ').includes('stop')).length, 0, 'no separate Stop button');
+});
+
+test('answering an approval leaves «Approved · time» where it was asked; denying leaves «Denied»', async (t) => {
+  const { root, stream } = conversationOf(t, { id: 's3', state: 'waiting', title: 'Prune', cwd: '/work/engram' });
+  const ask = { id: 'q1', method: 'confirm', title: 'Run this command?', message: 'engram prune --older-than 90d' };
+  stream.fire('snapshot', { messages: [{ role: 'user', content: 'prune' }], state: { isStreaming: true }, questions: [ask] });
+  await settle();
+  assert.equal(classed(root, 'trail').length, 0);
+  await buttonNamed(root, 'Approve').click();
+  await settle();
+  const [trail] = classed(root, 'trail');
+  assert.ok(trail, 'the decision stays in the transcript');
+  assert.match(textOf(trail), /^Approved · .+ engram prune --older-than 90d$/);
+  assert.equal(byTag(trail, 'TIME').length, 1, 'with its time');
+  assert.equal(trail.getAttribute('role'), 'status');
+  assert.ok(classed(classed(root, 'tx')[0], 'trail').length === 1, 'inside the conversation');
+  stream.fire('resolved', { id: 'q1' });
+  await settle();
+  assert.equal(classed(root, 'ask').length, 0, 'the question card is gone');
+  assert.equal(classed(root, 'trail').length, 1, 'the trail is not');
+});
+
+test('denying an approval leaves «Denied · time», marked as a refusal', async (t) => {
+  const { root, stream } = conversationOf(t, { id: 's2', state: 'waiting', title: 'Other', cwd: '/work/b' });
+  stream.fire('snapshot', { messages: [], state: { isStreaming: true }, questions: [{ id: 'q2', method: 'confirm', title: 'Run?', message: 'rm -rf build' }] });
+  await settle();
+  await buttonNamed(root, 'Deny').click();
+  await settle();
+  const [denied] = classed(root, 'trail');
+  assert.match(textOf(denied), /^Denied · /);
+  assert.ok(denied.className.includes('bad'));
+});
+
+test('the approval trail renders for every way of answering', () => {
+  fakeDom();
+  const { answered } = transcriptModel();
+  app.useTexts(botCatalog);
+  const at = new Date(2026, 11, 10, 11, 6).getTime();
+  const q = (method, message) => ({ req: { id: 'x', method, message } });
+  const said = (item) => textOf(renderItem(item));
+  assert.match(said(answered(q('confirm', 'npm publish'), { confirmed: true }, at)), /^Approved · .*11.*06.* npm publish$/);
+  assert.match(said(answered(q('confirm', 'npm publish'), { confirmed: false }, at)), /^Denied · /);
+  assert.match(said(answered(q('select', 'pick'), { value: 'All projects' }, at)), /^Answered · .* All projects$/);
+  assert.match(said(answered(q('select', 'pick'), { cancelled: true }, at)), /^Dismissed · /);
+  app.useTexts(null);
+  delete globalThis.document; delete globalThis.Node;
+});
+
+test('a sheet has a grabber, makes the page inert, keeps Tab inside and gives focus back on Escape', (t) => {
+  const { appEl } = page(t);
+  const behind = new Dom('div');
+  behind.className = 'screen';
+  appEl.append(behind);
+  const opener = new Dom('button');
+  document.activeElement = opener;
+  const events = [];
+  document.addEventListener = (name, fn) => events.push([name, fn]);
+  document.removeEventListener = (name, fn) => events.splice(events.findIndex(([n, f]) => n === name && f === fn), 1);
+  const sheet = app.openSheet('Model', [new Dom('button'), new Dom('button')]);
+  const back = appEl.children.find((n) => n.className.includes('sheet-back'));
+  assert.equal(classed(back, 'grab').length, 1, 'a grabber');
+  assert.equal(behind.inert, true, 'the page behind is inert');
+  const key = (name, extra = {}) => { const e = { key: name, preventDefault() { this.prevented = true; }, ...extra }; events.forEach(([, fn]) => fn(e)); return e; };
+  const stops = back.querySelectorAll('button, [href]');
+  stops.at(-1).focus();
+  assert.equal(key('Tab').prevented, true, 'Tab past the last control wraps');
+  assert.equal(document.activeElement, stops[0]);
+  assert.equal(key('Tab', { shiftKey: true }).prevented, true, 'Shift+Tab before the first wraps back');
+  assert.equal(document.activeElement, stops.at(-1));
+  key('Escape');
+  assert.equal(behind.inert, false, 'the page is live again');
+  assert.equal(document.activeElement, opener, 'focus goes back to what opened it');
+  assert.equal(appEl.children.includes(back), false);
+  void sheet;
+});
+
+// The stylesheet.
+const sheetCss = readFileSync(new URL('../app.css', import.meta.url), 'utf8');
+test('motion: everything animated is switched off for reduced motion, and no decoration runs on its own', () => {
+  const block = /@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/.exec(sheetCss);
+  assert.ok(block, 'a reduced-motion block');
+  assert.match(block[1], /\*, \*::before, \*::after \{ animation: none !important; transition: none !important \}/);
+  // Every keyframe in use is one of the quiet ones: no sweep, shimmer or aurora.
+  assert.deepEqual([...sheetCss.matchAll(/@keyframes (\w+)/g)].map((m) => m[1]).sort(), ['appear', 'breathe', 'fade', 'glow', 'pop', 'rise', 'spin']);
+  // The sheet comes in with a short entrance; the glow is on working and waiting cards only.
+  assert.match(rule('.sheet'), /animation: rise \.26s/);
+  assert.match(rule('.card.working::after'), /animation: glow/);
+  assert.match(rule('.card.need::after'), /animation: glow/);
+  assert.doesNotMatch(css, /background-position|shimmer|sweep|aurora/);
+});
+
+test('fields: 16 px so iOS does not zoom, and a border that keeps 3:1', () => {
+  assert.match(rule('.box textarea'), /font-size: var\(--title-size\)/);
+  assert.match(rule('.gform input'), /font-size: var\(--title-size\)/);
+  assert.match(rule('.gform input'), /border: 1px solid var\(--line\)/);
+  assert.match(rule('.ask input'), /font-size: var\(--title-size\)/);
+  assert.match(sheetCss, /--line: color-mix\(in srgb, var\(--fg\) 40%, var\(--surface\)\)/);
+});
+
+test('touch targets: every control a thumb presses is at least 44 px', () => {
+  for (const [selector, property] of [['.iconbtn', 'height: 44px'], ['.back', 'min-height: 44px'], ['.btn', 'min-height: 44px'], ['.tool-line', 'min-height: 44px'],
+    ['.chip-btn', 'min-height: 44px'], ['.act', 'height: 44px'], ['.attach', 'height: 44px'], ['.todo-pill', 'min-height: 44px'], ['.ghost', 'min-height: 44px'],
+    ['.fb', 'min-height: 44px'], ['.ck-row', 'min-height: 44px'], ['.surface figcaption .expand', 'height: 44px'], ['.seg a', 'min-height: 44px']]) {
+    assert.ok(rule(selector).includes(property), `${selector} ${property}`);
+  }
+});
+
+test('each status colour is defined once, with no stray duplicate of a rule', () => {
+  for (const selector of ['.st.on', '.st.off', '.st.wait']) {
+    const count = [...css.matchAll(/([^{}]+)\{/g)].filter(([, sel]) => sel.split(',').map((s) => s.trim()).includes(selector)).length;
+    assert.equal(count, 1, selector);
+  }
 });

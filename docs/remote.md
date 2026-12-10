@@ -16,7 +16,7 @@ Your phone talks to one machine, the **host**, which reaches every other machine
 3. **Every other machine reachable**: in Gentle Shell Desktop, Configuration → Remote access → **Reachable from the tailnet**, or `gentle-shell-server install --tailnet` on a machine without the app.
 4. **Make it the host**: Configuration → Remote access → Machines → **Add a machine** (`tailscale://<host>`), then **Make host** on its row, and switch **Phone access** on.
 5. **Put it on HTTPS**: run, on the host, the command the page shows, `tailscale serve --bg http://127.0.0.1:47472/<secret>`; on a host without the app, `gentle-shell-server phone-url` prints it. If Tailscale answers *Access denied*, run `sudo tailscale set --operator=$USER` once and try again.
-6. **On the phone**: once step 5's `tailscale serve` runs, open `https://<host>.<tailnet>.ts.net/`, add it to the home screen, and in ⚙︎ Settings → Notifications switch **Notify this phone** on and **Send a test**. Not the Tailnet card's `tailscale://<host>.<tailnet>.ts.net:47471`: that address is for Gentle Shell on your other devices, and a browser can't open it.
+6. **On the phone**: once step 5's `tailscale serve` runs, open `https://<host>.<tailnet>.ts.net/`, add it to the home screen, and in the **Settings** tab → Notifications switch **Notify this phone** on and **Send a test**. Not the Tailnet card's `tailscale://<host>.<tailnet>.ts.net:47471`: that address is for Gentle Shell on your other devices, and a browser can't open it.
 
 <table>
   <tr>
