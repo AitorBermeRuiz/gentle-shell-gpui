@@ -895,8 +895,23 @@ test('the bot’s settings pick a time and weekdays on the machine clock, keepin
   assert.match(view.root.textContent, /Runs Mon–Sat at 00:00, machine time/);
 });
 
+// The browser's history of hashes: `location.hash = …` pushes an entry (what a
+// link or a tap between screens does), `replace` rewrites the entry the reader is
+// on, and Back moves onto the one before it.
+function hashHistory(start) {
+  const entries = [start];
+  let at = 0;
+  const location = {
+    get hash() { return entries[at]; },
+    set hash(value) { entries.splice(at + 1); entries.push(value); at = entries.length - 1; },
+    replace(value) { entries[at] = value; },
+  };
+  return { entries, location, back() { if (at > 0) at -= 1; return entries[at]; } };
+}
+
 test('the bot’s settings delete the bot only after a confirmation, leave for the Bots tab, and say why a refusal happened', async (t) => {
-  globalThis.location = { hash: '#/bots/x/y' };
+  const history = hashHistory('#/bots/x/y');
+  globalThis.location = history.location;
   t.after(() => { delete globalThis.location; });
   const posts = [];
   const make = (reply) => {
@@ -934,16 +949,18 @@ test('the bot’s settings delete the bot only after a confirmation, leave for t
   await buttonNamed(view.root, 'Delete bot…').click();
   await buttonNamed(view.root, 'Delete').click();
   assert.deepEqual(posts, [{ machine: two, botId: thisBot }]);
-  assert.equal(location.hash, '#/all-bots');
+  assert.equal(history.location.hash, '#/all-bots');
+  assert.deepEqual(history.entries, ['#/all-bots'], 'no page of the deleted bot is left behind');
   delete globalThis.document; delete globalThis.Node;
 
-  location.hash = '#/bots/x/y';
+  history.location.hash = '#/bots/x/y';
   view = make(() => answer({ error: 'a private bot assignment is being launched; try again once it has started' }));
   await settings(view);
   await buttonNamed(view.root, 'Delete bot…').click();
   await buttonNamed(view.root, 'Delete').click();
   assert.match(view.root.textContent, /being launched/, 'the server’s reason shows');
-  assert.equal(location.hash, '#/bots/x/y', 'a refused delete stays');
+  assert.equal(history.location.hash, '#/bots/x/y', 'a refused delete stays');
+  assert.deepEqual(history.entries, ['#/all-bots', '#/bots/x/y'], 'and the history as it was');
   assert.ok(buttonNamed(view.root, 'Delete bot…'));
   delete globalThis.document; delete globalThis.Node;
 
@@ -952,6 +969,67 @@ test('the bot’s settings delete the bot only after a confirmation, leave for t
   await buttonNamed(view.root, 'Delete bot…').click();
   await buttonNamed(view.root, 'Delete').click();
   assert.match(view.root.textContent, /Deleting is not available on this connection/);
+});
+
+test('deleting the only bot leaves no page for the browser’s Back to reopen', async (t) => {
+  const history = hashHistory('#/all-bots');
+  globalThis.location = history.location;
+  t.after(() => { delete globalThis.location; });
+  fakeDom();
+  t.after(() => { delete globalThis.document; delete globalThis.Node; });
+  let deleted = false;
+  t.mock.method(globalThis, 'fetch', async (path, request) => {
+    const url = new URL(path, 'https://phone.invalid/');
+    const { machine, botId } = Object.fromEntries(url.searchParams);
+    if (url.pathname === '/api/bots') return answer({ machine, bots: deleted ? [] : [{ id: thisBot, name: 'Notes' }] });
+    if (url.pathname === '/api/bot-delete') {
+      const body = JSON.parse(request.body);
+      deleted = true;
+      return answer({ machine: body.machine, botId: body.botId, deleted: true });
+    }
+    if (url.pathname === '/api/bot-assignments') return answer({ machine, botId, assignments: [] });
+    if (url.pathname === '/api/bot-daily') return answer({ machine, botId, daily: null });
+    return answer({ error: 'not found' }, 404);
+  });
+  const onlyTwo = [machinesForBots[1]];
+
+  // The Bots tab lists the only bot, and its row is where the reader goes.
+  const overviewRoot = new FakeElement('div');
+  const overview = app.botsOverview(overviewRoot, botCatalog);
+  overview.machines(onlyTwo);
+  await settle();
+  const [row] = cardsOf(overviewRoot);
+  history.location.hash = row.getAttribute('href');
+  assert.deepEqual(app.routeParts(history.location.hash), ['bots', two, thisBot], 'the row opens the bot');
+  overview.leave();
+
+  // That screen’s settings delete it.
+  const root = new FakeElement('div');
+  const screen = app.botsScreen(root, botCatalog, { machine: two, bot: thisBot });
+  screen.machines(onlyTwo);
+  await settle();
+  await buttonNamed(root, 'Bot settings').click();
+  await settle();
+  await buttonNamed(root, 'Delete bot…').click();
+  await buttonNamed(root, 'Delete').click();
+  await settle();
+  assert.equal(deleted, true);
+  assert.equal(history.location.hash, '#/all-bots', 'it leaves for the Bots tab');
+  screen.leave();
+
+  // The Back right after it lands on the Bots tab: the page of a bot the
+  // machine no longer lists is nowhere behind the reader.
+  assert.equal(history.back(), '#/all-bots');
+  assert.deepEqual(app.routeParts(history.location.hash), ['all-bots']);
+
+  // Opened by hand instead, that page still says the bot is gone.
+  const goneRoot = new FakeElement('div');
+  const gone = app.botsScreen(goneRoot, botCatalog, { machine: two, bot: thisBot });
+  gone.machines(onlyTwo);
+  await settle();
+  assert.match(goneRoot.textContent, /This bot isn’t on this machine anymore/);
+  assert.deepEqual(cardsOf(goneRoot), [], 'and shows no work of a bot that is gone');
+  gone.leave();
 });
 
 test('a reload failing after a confirmed delete still shows the bot as deleted and offers no second delete', async (t) => {
