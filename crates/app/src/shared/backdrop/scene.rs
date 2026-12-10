@@ -21,8 +21,17 @@ pub const STRIDE: usize = 10;
 const FRAME_BUDGET: Duration = Duration::from_millis(250);
 /// Memory for the whole JS runtime.
 const MEMORY_LIMIT: usize = 64 << 20;
-/// The slowest a heavy scene drops to: 8 fps.
-const SLOWEST: Duration = Duration::from_millis(125);
+/// The most shapes a frame keeps; the rest aren't drawn. The window paints
+/// every shape again on each of its redraws (streamed text, a spinner), on
+/// the thread that answers the person: 60,000 shapes cost ~28 ms there per
+/// redraw, this many about 5. The built-in scenes draw under 10,000.
+pub const MAX_SHAPES: usize = 12_000;
+/// The most path points a frame keeps; a path past them isn't drawn.
+const MAX_POINTS: usize = 1 << 17;
+/// The longest a frame shows. A scene that costs more than its share of the
+/// CPU draws less often instead, down to this: even a frame at the
+/// `FRAME_BUDGET` then takes at most an eighth of a core.
+const SLOWEST: Duration = Duration::from_secs(2);
 /// How long before a frame is due its turn starts: the display shows a
 /// frame at its next refresh, so asking a little early lands on the refresh
 /// that is due instead of the one after it.
@@ -328,6 +337,10 @@ impl Engine {
         };
         engine.arm(Duration::from_secs(2));
         engine.context.with(|ctx| -> Result<(), String> {
+            ctx.eval::<(), _>(format!(
+                "const __MAX_SHAPES = {MAX_SHAPES}, __MAX_POINTS = {MAX_POINTS};"
+            ))
+            .map_err(|e| js_error(&ctx, e))?;
             ctx.eval::<(), _>(KIT).map_err(|e| js_error(&ctx, e))?;
             // A block, so the scene's own names don't clash with the kit's;
             // opened on the first line so errors name the file's own lines.
@@ -501,9 +514,17 @@ fn run(shared: &Shared, setup: Setup, ready: &async_channel::Sender<()>) -> Resu
             .interval
             .store(interval.as_micros() as u64, Ordering::Relaxed);
         // The next frame starts no sooner than the pace allows, less the
-        // slack the window keeps to catch the display's refresh...
-        if let Some(rest) = interval.saturating_sub(SLACK).checked_sub(spent) {
-            std::thread::sleep(rest);
+        // slack the window keeps to catch the display's refresh. A heavy
+        // scene rests long, so the rest ends early for a new size, holding
+        // still, the conversation or the end (each wakes this thread)...
+        let due = started + interval.saturating_sub(SLACK);
+        while let Some(rest) = due.checked_duration_since(Instant::now())
+            && shared.moving.load(Ordering::Relaxed)
+            && !shared.stop.load(Ordering::Relaxed)
+            && !shared.app_changed.load(Ordering::Relaxed)
+            && shared.size() == size
+        {
+            std::thread::park_timeout(rest);
         }
         // ...and only once this one is on screen: a frame nobody sees is
         // wasted work, and starting right after the window shows one keeps
@@ -545,6 +566,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_heavy_scene_draws_less_often_instead_of_taking_more_cpu() {
+        let calm = Pace {
+            period: Duration::from_secs_f64(1. / 12.),
+            share: 0.08,
+        };
+        // Cheap: the motion's own rate.
+        assert_eq!(pace(Duration::from_millis(2), calm), calm.period);
+        // Heavy: a 100 ms frame keeps to 8% of a core, not 8 fps.
+        let heavy = pace(Duration::from_millis(100), calm).as_secs_f64();
+        assert!((heavy - 1.25).abs() < 1e-6, "{heavy}");
+        // At the frame budget, never rarer than one frame every `SLOWEST`.
+        assert_eq!(pace(FRAME_BUDGET * 4, calm), SLOWEST);
+    }
+
+    #[test]
+    fn a_frame_keeps_at_most_the_shape_and_point_limits() {
+        let shapes = "SCENES.x = { draw(g) { for (let i = 0; i < 50000; i++) g.rect(i % 900, i % 700, 2, 2, '#fff'); } }";
+        let engine = Engine::new(shapes, COLORS, 22.).unwrap();
+        let (commands, _) = engine.frame((900., 700.), 1., None).unwrap();
+        assert_eq!(commands.len(), MAX_SHAPES * STRIDE);
+
+        // An ASCII grid on a huge window: cells grow, and stay under the limit.
+        let grid = "const C = { bg: '#223344', fg: '#556677' }; SCENES.x = { cell: () => C };";
+        let engine = Engine::new(grid, COLORS, 22.).unwrap();
+        let (commands, _) = engine.frame((7680., 4320.), 1., None).unwrap();
+        assert!(
+            commands.len() / STRIDE < MAX_SHAPES,
+            "{}",
+            commands.len() / STRIDE
+        );
+
+        // A path past the point limit isn't drawn; the ones before it are.
+        let points = format!(
+            "SCENES.x = {{ draw(g) {{ const p = []; for (let i = 0; i < {}; i++) p.push(i % 900, i % 700); \
+             g.polyline([0, 0, 10, 10], '#fff'); g.polyline(p, '#fff'); }} }}",
+            MAX_POINTS
+        );
+        let engine = Engine::new(&points, COLORS, 22.).unwrap();
+        let (commands, points) = engine.frame((900., 700.), 1., None).unwrap();
+        let drawn: Vec<usize> = commands
+            .as_chunks::<STRIDE>()
+            .0
+            .iter()
+            .map(|c| super::super::subpaths(&points, c[1], c[2]).count())
+            .collect();
+        assert_eq!(drawn, [1, 0]);
     }
 
     #[test]

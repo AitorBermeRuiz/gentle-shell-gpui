@@ -37,7 +37,8 @@ the `background` and `solid` keys.
   reading tool; it shows images.
 - `previews/<stem>.txt`: the theme, when it was rendered, the frame cost
   (average and worst ms), commands and points per frame, the frame rate it
-  will run at, and the error with its line if the scene failed.
+  will run at, the cost and frame rate on a 3840 × 2160 window, and the
+  error with its line if the scene failed.
 - `previews/<stem>.grid.png` (a theme with a picture): the picture with a
   labeled 0.1 grid and its effect regions outlined and numbered.
 - `previews/<stem>.effects.png` (a picture with effects): each effect's
@@ -118,8 +119,9 @@ A scene is JavaScript, run sandboxed: no files, network, timers, DOM or
 modules, only computing and drawing. A frame may take at most 250 ms and
 memory is capped. A frame that takes 3 ms or less runs at the full rate of
 the person's Scene motion (24 fps at Smooth, 12 at Calm; Fluid's 60 needs
-8 ms or less); a heavier one is shown less often (down to 8 fps) and looks
-choppier, so keep frames cheap. The file
+8 ms or less); a heavier one is shown less often, so it never takes more
+than its share of the CPU (a 20 ms frame runs at 4 fps, a 100 ms one about once a
+second), and looks choppier: keep frames cheap, also on a large screen. The file
 registers itself:
 
 ```js
@@ -517,7 +519,9 @@ lanterns small, dim and slow and near ones large, bright and faster.
 
 - Build static paths, palettes and positions once at the top of the file
   and reuse them; draw them with transforms.
-- A few hundred to about 2000 shapes per frame; no per-pixel loops.
+- A few hundred to about 2000 shapes per frame; no per-pixel loops. A frame
+  keeps at most 12,000 shapes and 131,072 path points; what it draws past
+  them isn't shown (the preview says so).
 - In ASCII scenes, `cell` runs for every cell: skip shapes by their box
   first and compute per-frame values once, not per cell (`koi-pond` does
   both). What only the window size decides (a column's ground, a cell's
@@ -530,7 +534,13 @@ lanterns small, dim and slow and near ones large, bright and faster.
   and keep closures and spreads out of the loop.
 - Read the frame cost and frame rate in `previews/<stem>.txt`. Under 3 ms
   runs at the full 24 fps (under 8 ms, at Fluid's 60); above that, cut
-  counts, glows or path points.
+  counts, glows or path points. Check the 3840 × 2160 line too: work that
+  grows with the window (shapes per pixel of width, loops over the area)
+  costs several times more there.
+- An ASCII grid never has more than about 4500 cells (a 1920 × 1080 window
+  at 22 px): on a larger window the cells grow instead, so `cell` costs the
+  same on any screen. `size` caps that growth; a scene that sets it pays for
+  every cell of a large window.
 
 ## Sharing
 
