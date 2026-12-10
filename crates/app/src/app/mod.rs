@@ -218,11 +218,15 @@ pub fn run(
             });
             built = Some(workspace.clone());
             // The scene reads the shown tab's conversation.
+            // It holds still while that tab's agent works.
             let shown = workspace.clone();
+            let working = workspace.clone();
             cx.new(|_| {
-                crate::shared::backdrop::Shell::new(workspace, move |cx| {
-                    shown.read(cx).scene_app(cx)
-                })
+                crate::shared::backdrop::Shell::new(
+                    workspace,
+                    move |cx| shown.read(cx).scene_app(cx),
+                    move |cx| working.read(cx).scene_working(cx),
+                )
             })
         })
         .expect("failed to open the Gentle Shell window");

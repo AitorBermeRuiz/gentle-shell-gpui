@@ -368,6 +368,24 @@ fn read_animate_unfocused(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether scenes keep moving while the person works (types, or the shown
+/// agent answers), the person's choice in Configuration › Appearance, saved
+/// as `animateWhileWorking` (`true` or `false`) in the app's settings file.
+/// Missing means on: themes are there to move. Off, scenes hold still while
+/// the person works, as wallpaper apps pause while another app is in use.
+const WORKING_KEY: &str = "animateWhileWorking";
+
+struct WorkingChoice(bool);
+
+impl Global for WorkingChoice {}
+
+/// The saved [`WORKING_KEY`]: on unless it is `false`.
+fn read_animate_while_working(path: &std::path::Path) -> bool {
+    crate::shared::themes::read_key(path, WORKING_KEY)
+        .and_then(|value| value.as_bool())
+        .unwrap_or(true)
+}
+
 /// Read the saved motion, decorations, background motion and custom
 /// background choices, and keep following the power state.
 pub fn init(cx: &mut App) {
@@ -391,6 +409,9 @@ pub fn init(cx: &mut App) {
     )));
     cx.set_global(UnfocusedChoice(
         store.as_deref().is_some_and(read_animate_unfocused),
+    ));
+    cx.set_global(WorkingChoice(
+        store.as_deref().is_none_or(read_animate_while_working),
     ));
     custom::init(cx);
     cx.set_global(PowerNow(power::current()));
@@ -483,6 +504,24 @@ pub fn set_animate_unfocused(on: bool, cx: &mut App) {
     }
 }
 
+/// Whether scenes keep moving while the person works, by their choice.
+pub fn animate_while_working(cx: &App) -> bool {
+    cx.try_global::<WorkingChoice>().is_none_or(|c| c.0)
+}
+
+/// Choose and save whether scenes keep moving while the person works.
+pub fn set_animate_while_working(on: bool, cx: &mut App) {
+    cx.set_global(WorkingChoice(on));
+    cx.refresh_windows();
+    if let Some(path) = crate::shared::themes::store_path() {
+        cx.background_executor()
+            .spawn(async move {
+                let _ = crate::shared::themes::write_key(&path, WORKING_KEY, on.into());
+            })
+            .detach();
+    }
+}
+
 /// Whether a window lets looping motion run: it is in front, or the person
 /// chose to keep motion going behind it.
 pub fn lets_move(window_active: bool, animate_unfocused: bool) -> bool {
@@ -553,6 +592,42 @@ pub fn shown(cx: &App) -> Option<&Backdrop> {
 /// rests: nobody is watching it, and every frame redraws the window.
 const IDLE: Duration = Duration::from_secs(120);
 
+/// How long after the last key, or the end of the shown agent's work, a
+/// scene holding still for work moves again.
+const QUIET: Duration = Duration::from_secs(5);
+
+/// Whether a scene holds still for work now (the shown agent is working,
+/// or the last key or the agent's work ended less than [`QUIET`] ago), and
+/// when it may move again: `None` while the agent works, which redraws the
+/// window when it stops.
+fn work_rest(working: bool, last_work: Option<Instant>, now: Instant) -> (bool, Option<Instant>) {
+    if working {
+        return (true, None);
+    }
+    match last_work.map(|at| at + QUIET) {
+        Some(until) if until > now => (true, Some(until)),
+        _ => (false, None),
+    }
+}
+
+/// Redraw the view at `at`, keeping a pending redraw in `slot` that is
+/// still on its way: when it fires too early, the redraw schedules the next.
+fn redraw_at<V: 'static>(slot: &mut Option<(Instant, Task<()>)>, at: Instant, cx: &mut Context<V>) {
+    if slot
+        .as_ref()
+        .is_some_and(|(when, _)| *when > Instant::now())
+    {
+        return;
+    }
+    let task = cx.spawn(async move |this, cx| {
+        cx.background_executor()
+            .timer(at.saturating_duration_since(Instant::now()))
+            .await;
+        let _ = this.update(cx, |_, cx| cx.notify());
+    });
+    *slot = Some((at, task));
+}
+
 /// Longest step of the parallax drift's easing between two frames: after
 /// a rest, the first frame eases from where it was instead of jumping.
 const DRIFT_STEP: f32 = 1. / 30.;
@@ -562,18 +637,25 @@ const DRIFT_STEP: f32 = 1. / 30.;
 /// redraw it and the window root only: the content (the workspace) is
 /// reused from its cache unless it changed itself. A scene holds still
 /// after [`IDLE`] without a key, click, scroll or pointer move in the
-/// window, and moves again with the next one. The scene reads the shown
-/// conversation (`g.app`) from `app`. With parallax, the picture or video
-/// drifts against the pointer, eased; the shell redraws only while it
-/// drifts.
+/// window, and moves again with the next one; unless the person chose
+/// otherwise ([`animate_while_working`]), it also holds still while they
+/// type or the shown agent works (`working`), until [`QUIET`] after. The
+/// scene reads the shown conversation (`g.app`) from `app`. With parallax,
+/// the picture or video drifts against the pointer, eased; the shell
+/// redraws only while it drifts.
 pub struct Shell {
     content: AnyView,
     app: Box<dyn Fn(&App) -> AppState>,
+    working: Box<dyn Fn(&App) -> bool>,
     last_input: Instant,
+    /// The last key, or the last time the shown agent was seen working.
+    last_work: Option<Instant>,
     /// The scene rests for want of input.
     idle: bool,
     /// When the pending idle check fires, and the task that fires it.
     check: Option<(Instant, Task<()>)>,
+    /// When the scene resting for work may move again, and its redraw.
+    quiet: Option<(Instant, Task<()>)>,
     /// The backdrop drifts with the pointer: pointer moves redraw.
     drifts: bool,
     /// Where the pointer was last seen in the window.
@@ -584,13 +666,20 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(content: impl Into<AnyView>, app: impl Fn(&App) -> AppState + 'static) -> Self {
+    pub fn new(
+        content: impl Into<AnyView>,
+        app: impl Fn(&App) -> AppState + 'static,
+        working: impl Fn(&App) -> bool + 'static,
+    ) -> Self {
         Self {
             content: content.into(),
             app: Box::new(app),
+            working: Box::new(working),
             last_input: Instant::now(),
+            last_work: None,
             idle: false,
             check: None,
+            quiet: None,
             drifts: false,
             pointer: None,
             drift: (0., 0.),
@@ -604,26 +693,6 @@ impl Shell {
             self.idle = false;
             cx.notify();
         }
-    }
-
-    /// Redraw once [`IDLE`] passes since the last input, to rest the scene.
-    /// A check still on its way stays: when it fires too early (the person
-    /// touched the window since), the redraw schedules the next one.
-    fn check_idle_at(&mut self, at: Instant, cx: &mut Context<Self>) {
-        if self
-            .check
-            .as_ref()
-            .is_some_and(|(when, _)| *when > Instant::now())
-        {
-            return;
-        }
-        let task = cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(at.saturating_duration_since(Instant::now()))
-                .await;
-            let _ = this.update(cx, |_, cx| cx.notify());
-        });
-        self.check = Some((at, task));
     }
 
     /// How far the picture drifts this frame with `parallax`: eased toward
@@ -661,6 +730,17 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::shared::diagnostics::render("Backdrop");
         self.idle = self.last_input.elapsed() >= IDLE;
+        let now = Instant::now();
+        let keep_moving = animate_while_working(cx);
+        let working = !keep_moving && (self.working)(cx);
+        if working {
+            self.last_work = Some(now);
+        }
+        let (resting, wake) = if keep_moving {
+            (false, None)
+        } else {
+            work_rest(working, self.last_work, now)
+        };
         let app = (self.app)(cx);
         let parallax = if cx.reduce_motion() {
             0.
@@ -669,14 +749,20 @@ impl Render for Shell {
         };
         self.drifts = parallax > 0.;
         let drift = self.drift_now(parallax, window);
-        let layer = layer(self.idle, app, drift, window, cx);
+        let layer = layer(self.idle, resting, app, drift, window, cx);
         if !self.idle && layer.as_ref().is_some_and(|l| l.moves) {
-            self.check_idle_at(self.last_input + IDLE, cx);
+            redraw_at(&mut self.check, self.last_input + IDLE, cx);
+        }
+        if let Some(at) = wake.filter(|_| layer.is_some()) {
+            redraw_at(&mut self.quiet, at, cx);
         }
         div()
             .relative()
             .size_full()
-            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, cx| this.touched(cx)))
+            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, cx| {
+                this.last_work = Some(Instant::now());
+                this.touched(cx);
+            }))
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| this.touched(cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 this.touched(cx);
@@ -741,10 +827,13 @@ struct Placement {
 /// none or its decorations are hidden. Without the layer its keyed state
 /// leaves with the frame, and the scene thread and video with it. `idle`:
 /// nobody has touched the window for a while, so the scene and video hold
-/// still. `app`: the shown conversation, which the scene reads without
-/// restarting. `drift`: how far the picture has drifted with the pointer.
+/// still. `working`: the person types or the shown agent works, so they
+/// hold still too, also behind the window. `app`: the shown conversation,
+/// which the scene reads without restarting. `drift`: how far the picture
+/// has drifted with the pointer.
 fn layer(
     idle: bool,
+    working: bool,
     app: AppState,
     drift: (f32, f32),
     window: &mut Window,
@@ -756,20 +845,17 @@ fn layer(
     let active = window.is_window_active();
     let unfocused = animate_unfocused(cx);
     let reduce = cx.reduce_motion();
-    let moving = scene_moves(motion, backdrop.speed, idle, active, unfocused, reduce);
+    let moves = |speed| !working && scene_moves(motion, speed, idle, active, unfocused, reduce);
+    let moving = moves(backdrop.speed);
     // A GIF plays whenever motion may run, whatever the scene's speed.
-    let lively = scene_moves(motion, 1., idle, active, unfocused, reduce);
+    let lively = moves(1.);
     let power = cx
         .try_global::<PowerNow>()
         .map_or_else(Power::default, |p| p.0);
     // Only a custom video can ask to rest on battery.
     let battery_rest =
         power == Power::Battery && custom::custom(cx).is_some_and(|c| c.pause_on_battery);
-    let video_moves = backdrop
-        .video
-        .as_ref()
-        .is_some_and(|v| scene_moves(motion, v.speed, idle, active, unfocused, reduce))
-        && !battery_rest;
+    let video_moves = backdrop.video.as_ref().is_some_and(|v| moves(v.speed)) && !battery_rest;
 
     // Kept while the layer renders, so the scene stops with the window or the theme.
     let slot = window.use_keyed_state("theme-backdrop", cx, |_, _| Slot::default());
@@ -1723,8 +1809,10 @@ fn paint_frame(
 mod tests {
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
     use super::{
-        Motion, Power, UNFOCUSED_KEY, eased, lets_move, read_animate_unfocused, scene_moves,
+        Motion, Power, QUIET, UNFOCUSED_KEY, WORKING_KEY, eased, lets_move, read_animate_unfocused,
+        read_animate_while_working, scene_moves, work_rest,
     };
+    use std::time::{Duration, Instant};
 
     #[test]
     fn a_window_behind_rests_motion_unless_the_person_keeps_it() {
@@ -1780,5 +1868,42 @@ mod tests {
         crate::shared::themes::write_key(&path, UNFOCUSED_KEY, false.into()).unwrap();
         assert!(!read_animate_unfocused(&path));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn animate_while_working_is_on_until_saved_off() {
+        let dir = std::env::temp_dir().join(format!(
+            "gentle-backdrop-working-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        // No file, then a file without the key: on.
+        assert!(read_animate_while_working(&path));
+        crate::shared::themes::write_key(&path, "theme", "Gentle".into()).unwrap();
+        assert!(read_animate_while_working(&path));
+        crate::shared::themes::write_key(&path, WORKING_KEY, false.into()).unwrap();
+        assert!(!read_animate_while_working(&path));
+        crate::shared::themes::write_key(&path, WORKING_KEY, true.into()).unwrap();
+        assert!(read_animate_while_working(&path));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_scene_holds_still_while_the_person_works_and_moves_again_after() {
+        let now = Instant::now();
+        // Never worked: it moves.
+        assert_eq!(work_rest(false, None, now), (false, None));
+        // The agent works: still, until the agent stops (no timer).
+        assert_eq!(work_rest(true, Some(now), now), (true, None));
+        // A key a second ago: still, moving again `QUIET` after it.
+        let key = now - Duration::from_secs(1);
+        assert_eq!(work_rest(false, Some(key), now), (true, Some(key + QUIET)));
+        // Long enough after: it moves.
+        assert_eq!(work_rest(false, Some(key), key + QUIET), (false, None));
     }
 }
