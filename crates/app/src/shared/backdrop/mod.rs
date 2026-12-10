@@ -1000,28 +1000,27 @@ fn layer(
             scene.set_pace(motion.pace());
             scene.set_tween(tween.map(|(_, pace)| pace));
             let latest = scene.frame();
-            (latest, tween_every.and_then(|_| scene.tween_from()))
+            (latest, tween_every.and_then(|_| scene.tweened()))
         })
     });
     if code.is_none() {
         slot.update(cx, |slot, _| slot.running = None);
     }
-    // Between two frames that follow one another the window moves the
-    // shapes itself, at the motion's display rate, while the scene computes
-    // its next frame; it keeps drawing at that rate until one doesn't
-    // follow, so the scene needn't ask for a draw of its own.
+    // While the scene's frames follow one another the window moves the
+    // shapes between them itself, at the motion's display rate and a little
+    // behind the scene, so motion keeps an even speed; the scene needn't
+    // ask for draws of its own then.
     let frame = match scene {
-        Some((Some(to), Some((from, along)))) => {
+        Some((_, Some((from, to)))) => {
             if let Some(every) = tween_every {
                 ui::request_frame_in(every, window, cx);
             }
-            if along < 1. {
-                Some(Arc::new(scene::tween(&from, &to, along)))
-            } else {
-                Some(to)
+            match to {
+                Some((to, along)) => Some(Arc::new(scene::tween(&from, &to, along))),
+                None => Some(from),
             }
         }
-        Some((frame, _)) => frame,
+        Some((frame, None)) => frame,
         None => None,
     };
     let sky = backdrop.sky.clone();
