@@ -133,7 +133,9 @@ const branches = (segs, tips, x, y, a, len, w, depth, seed, lo, hi) => {
 // A tree: [x, base y, angle, length, width (shares of the height), levels,
 // depth 1 mid or 2 near, the angles its branches keep between].
 const TREES = [[1.03, .04, 3.1, .22, .03, 3, 2, 2.6, 3.55], [-.02, 1.02, -1.05, .24, .045, 4, 2, -2.6, -.25],
-  [.53, .73, -1.62, .08, .012, 3, 1, -2.4, -.7], [.9, .72, -1.5, .07, .011, 3, 1, -2.4, -.7]];
+  [.53, .73, -1.62, .08, .012, 3, 1, -2.4, -.7], [.9, .72, -1.5, .07, .011, 3, 1, -2.4, -.7],
+  [.17, .74, -1.5, .085, .012, 3, 1, -2.4, -.7], [.41, .72, -1.66, .07, .01, 3, 1, -2.4, -.7],
+  [.69, .72, -1.55, .075, .011, 3, 1, -2.4, -.7], [.78, .745, -1.6, .065, .01, 3, 1, -2.4, -.7]];
 // Per depth: bark, blossom tones (light, petal, deep), cloud size, opacity.
 const TREE_TONE = [null, [BARK[1], ['#f6c6de', '#d98cbc', '#a86494'], .02, .85], [BARK[0], SAKURA, .032, 1]];
 
@@ -147,14 +149,14 @@ const layoutOf = (W, H) => {
     for (const p of tips) {
       // Each spray's flowers one by one, open ones and buds, with a few
       // loose petals.
-      const n = d === 2 ? 5 : 4;
+      const n = d === 2 ? 5 : 3;
       for (let k = 0; k < n; k++) {
         const a = hash(p.id, k, 1) * TAU, q = Math.sqrt(hash(p.id, k, 2));
         flowers.push({ x: p.x + Math.cos(a) * q * size * 1.3, y: p.y + Math.sin(a) * q * size * .9,
           r: H * (d === 2 ? .008 + .006 * hash(p.id, k, 3) : .0045 + .0025 * hash(p.id, k, 3)),
           a: hash(p.id, k, 4) * TAU, bud: hash(p.id, k, 5) < .2, id: p.id * 7 + k });
       }
-      for (let k = 0; k < 3; k++) specks.push({ x: p.x + (hash(p.id, k, 11) - .5) * size * 2.4, y: p.y + (hash(p.id, k, 12) - .5) * size * 1.7,
+      if (d === 2) for (let k = 0; k < 3; k++) specks.push({ x: p.x + (hash(p.id, k, 11) - .5) * size * 2.4, y: p.y + (hash(p.id, k, 12) - .5) * size * 1.7,
         r: H * (d === 2 ? .0022 : .0014), id: p.id * 3 + k });
     }
     return { segs, specks, flowers, d, i };
@@ -169,7 +171,18 @@ const layoutOf = (W, H) => {
   for (let i = 0; i < 40; i++) stars.push({ x: hash(i, 81) * W, y: hash(i, 82) * H * .45, r: .6 + 1.2 * hash(i, 83), p: hash(i, 84) * TAU });
   const P = pandaOf(W, H);
   P.y = H - P.R * 2.2;
-  return LAY = { W, H, trees, fuji, snow, hills, stars, panda: P, rose: chestRose(P.R) };
+  // Paper lanterns strung across the top, from the left tree to the right
+  // branch, the string sagging between them.
+  const string = [], lamps = [];
+  for (let k = 0; k <= 24; k++) {
+    const u = k / 24, x = W * lerp(.02, .8, u), y = H * (.06 + .16 * Math.sin(Math.PI * u));
+    string.push(x, y);
+    if (k % 4 === 2) lamps.push({ x, y, s: H * (.05 + .012 * hash(k, 71)), id: k });
+  }
+  // Fallen petals on the ground.
+  const carpet = [];
+  for (let k = 0; k < 40; k++) carpet.push({ x: hash(k, 75) * W * .8, y: H * (.8 + .19 * hash(k, 76)), r: H * (.003 + .003 * hash(k, 77)), c: k % 3 });
+  return LAY = { W, H, trees, fuji, snow, hills, stars, string, lamps, carpet, panda: P, rose: chestRose(P.R) };
 };
 
 // A five-petal cherry blossom, r across its petals; a bud when closed.
@@ -211,6 +224,18 @@ const lantern = (g, x, y, s, t, i) => {
   g.rect(x - s * .08, y - s * .7, s * .16, s * .14, '#f6e7a8', .55 + .4 * lit);
   g.poly([x - s * .3, y - s * .74, x + s * .3, y - s * .74, x + s * .12, y - s * .88, x - s * .12, y - s * .88], '#2e3450');
   g.circle(x, y - s * .91, s * .045, '#2e3450');
+};
+
+// A paper lantern hanging at x, y, s tall, its light breathing.
+const paperLantern = (g, x, y, s, lit) => {
+  g.glow(x, y + s * .6, s * 1.4, '#ff9a8a', .16 * lit);
+  g.line(x, y, x, y + s * .12, '#120e1c', .9, Math.max(1, s * .04));
+  g.rect(x - s * .22, y + s * .1, s * .44, s * .08, '#1d1626');
+  g.ellipse(x, y + s * .6, s * .36, s * .44, TORII[0], .95);
+  g.ellipse(x - s * .08, y + s * .55, s * .2, s * .32, '#ff8f9e', .35 + .3 * lit);
+  g.rect(x - s * .34, y + s * .42, s * .68, s * .025, TORII[1], .6);
+  g.rect(x - s * .34, y + s * .74, s * .68, s * .025, TORII[1], .6);
+  g.rect(x - s * .22, y + s * 1.02, s * .44, s * .08, '#1d1626');
 };
 
 // A torii gate standing at x on the ground at y, h tall.
@@ -259,6 +284,21 @@ SCENES['gentle-panda'] = {
     g.rect(0, H * .7, W, H * .3, '#0b0f1e');
     g.gradient(0, H * .7, W, H * .06, 180, '#2a2350', '#2a235000', .3);
 
+    // The pond: the moon and the sky in it, ripples, petals afloat, and
+    // petals fallen on the ground.
+    const pcx = W * .47, pcy = H * .88, prx = W * .17, pry = H * .045;
+    g.ellipse(pcx, pcy, prx, pry, '#0e1634', .95);
+    g.ellipse(pcx, pcy - pry * .2, prx * .8, pry * .55, '#1a2350', .6);
+    for (let k = 0; k < 6; k++) {
+      const w = prx * (.08 + .05 * Math.sin(t * .9 + k * 1.7)), y = pcy - pry * .5 + k * pry * .16;
+      g.rect(W * .55 - w / 2 + 3 * Math.sin(t * .7 + k), y, w, Math.max(1, pry * .05), MOON, .35 - .04 * k);
+    }
+    for (let k = 0; k < 7; k++) {
+      const x = pcx + (hash(k, 77) - .5) * prx * 1.5 + 6 * Math.sin(t * .2 + k), y = pcy + (hash(k, 78) - .5) * pry * 1.1;
+      g.ellipse(x, y, H * .005, H * .0025, SAKURA[1], .8);
+    }
+    for (const c of Y.carpet) g.ellipse(c.x, c.y, c.r, c.r * .55, SAKURA[c.c], .7);
+
     // The torii, the cherry trees behind the panda and the lanterns.
     torii(g, W * .3, H * .84, H * .26);
     for (const tr of Y.trees) if (tr.d === 1) tree(g, tr, t, gust);
@@ -271,6 +311,16 @@ SCENES['gentle-panda'] = {
       g.circle(x, y, 1.5 * f, '#f6e7a8', .2 + .7 * b);
     }
     tree(g, Y.trees[0], t, gust);
+
+    // The string of paper lanterns, swaying a little.
+    g.polyline(Y.string, '#120e1c', .8, Math.max(1, H * .002));
+    for (const l of Y.lamps) {
+      g.save();
+      g.translate(l.x, l.y);
+      g.rotate(.06 * gust * noise(l.id * .5, t * .4));
+      paperLantern(g, 0, 0, l.s, .75 + .25 * noise(l.id * 3.1, t * 1.3));
+      g.restore();
+    }
 
     // ── The panda ──
     const P = Y.panda, R = P.R, pen = R * .024, breath = Math.sin(t * 1.5);
