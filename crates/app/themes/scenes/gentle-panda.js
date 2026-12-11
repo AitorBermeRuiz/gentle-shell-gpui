@@ -162,9 +162,11 @@ const layoutOf = (W, H) => {
     return { segs, specks, flowers, d, i };
   });
   // Mount Fuji, its snow, the far hills in bloom.
-  const fuji = path().moveTo(W * .22, H * .7).lineTo(W * .41, H * .42).lineTo(W * .445, H * .395).lineTo(W * .475, H * .395).lineTo(W * .51, H * .42).lineTo(W * .7, H * .7).close();
-  const snow = path().moveTo(W * .41, H * .42).lineTo(W * .445, H * .395).lineTo(W * .475, H * .395).lineTo(W * .51, H * .42)
-    .lineTo(W * .535, H * .455).lineTo(W * .5, H * .445).lineTo(W * .485, H * .47).lineTo(W * .46, H * .45).lineTo(W * .44, H * .475).lineTo(W * .42, H * .448).lineTo(W * .385, H * .458).close();
+  // Its shape is in heights, so a wide window doesn't stretch it flat.
+  const fx = W * .47, F = (u, v) => [fx + u * H, v * H];
+  const outline = (pts) => { const p = path().moveTo(...F(pts[0], pts[1])); for (let k = 2; k < pts.length; k += 2) p.lineTo(...F(pts[k], pts[k + 1])); return p.close(); };
+  const fuji = outline([-.5, .7, -.07, .42, -.03, .395, .03, .395, .07, .42, .5, .7]);
+  const snow = outline([-.07, .42, -.03, .395, .03, .395, .07, .42, .12, .46, .07, .45, .045, .475, .01, .452, -.025, .478, -.055, .45, -.11, .462]);
   const hills = [];
   for (let i = 0; i < 9; i++) hills.push({ x: W * (i / 8) + (hash(i, 91) - .5) * W * .06, y: H * (.68 + .03 * hash(i, 92)), rx: W * (.07 + .05 * hash(i, 93)), ry: H * (.035 + .02 * hash(i, 94)) });
   const stars = [];
@@ -181,7 +183,10 @@ const layoutOf = (W, H) => {
   }
   // A red arched bridge over the pond: its deck as one band, its posts and
   // its rail.
-  const bx0 = W * .3, bx1 = W * .64, by = H * .895, bh = H * .065, deck = path(), rail = [], posts = [];
+  // The bridge crosses the pond's far side, its feet on the shore stones,
+  // so the koi swim in the open water before it.
+  const pond = { x: W * .47, y: H * .89, rx: Math.min(W * .21, H * .45), ry: H * .07 };
+  const bx0 = pond.x - pond.rx * .8, bx1 = pond.x + pond.rx * .8, by = pond.y - pond.ry * .6, bh = H * .06, deck = path(), rail = [], posts = [];
   for (let k = 0; k <= 16; k++) {
     const u = k / 16, x = lerp(bx0, bx1, u), y = by - bh * Math.sin(Math.PI * u);
     if (k) deck.lineTo(x, y); else deck.moveTo(x, y);
@@ -193,11 +198,18 @@ const layoutOf = (W, H) => {
     deck.lineTo(lerp(bx0, bx1, u), by - bh * Math.sin(Math.PI * u) + H * .018);
   }
   deck.close();
-  const bridge = { deck, rail, posts };
+  const bridge = { deck, rail, posts, foot: by + H * .006 };
+  // Stones round the pond's shore, and lily pads on the water.
+  const rim = [], pads = [];
+  for (let k = 0; k < 22; k++) {
+    const a = k / 22 * TAU + .1 * hash(k, 101);
+    rim.push({ x: pond.x + Math.cos(a) * pond.rx * 1.02, y: pond.y + Math.sin(a) * pond.ry * 1.08, rx: H * (.012 + .008 * hash(k, 102)), ry: H * (.006 + .003 * hash(k, 103)), c: hash(k, 104) < .5 ? '#3a3f58' : '#2c3047' });
+  }
+  for (let k = 0; k < 5; k++) pads.push({ x: pond.x + (hash(k, 105) - .5) * pond.rx * 1.5, y: pond.y + (hash(k, 106) - .5) * pond.ry * 1.1, r: H * (.012 + .006 * hash(k, 107)), bloom: k === 1 || k === 3 });
   // Fallen petals on the ground.
   const carpet = [];
   for (let k = 0; k < 40; k++) carpet.push({ x: hash(k, 75) * W * .8, y: H * (.8 + .19 * hash(k, 76)), r: H * (.003 + .003 * hash(k, 77)), c: k % 3 });
-  return LAY = { W, H, trees, fuji, snow, hills, stars, string, lamps, carpet, bridge, panda: P, rose: chestRose(P.R) };
+  return LAY = { W, H, trees, fuji, snow, hills, stars, string, lamps, carpet, bridge, pond, rim, pads, panda: P, rose: chestRose(P.R) };
 };
 
 // A five-petal cherry blossom, r across its petals; a bud when closed.
@@ -256,19 +268,26 @@ const paperLantern = (g, x, y, s, lit) => {
 // Koi: body color, patch color.
 const KOI = [['#f3eee6', '#ff7a3d'], ['#f3eee6', '#d9566e'], ['#e0c15a', '#f3eee6'], ['#ff8a4c', '#f3eee6']];
 
-// A koi s long at x, y heading a, seen from above and flattened by the
-// pond's angle, its tail beating.
+// A koi's body seen from above, 1 long, nose to the right.
+const KOI_BODY = [.5, 0, .44, .09, .3, .14, .08, .15, -.14, .11, -.3, .06, -.4, 0, -.3, -.06, -.14, -.11, .08, -.15, .3, -.14, .44, -.09];
+
+// A koi s long at x, y heading a, under the water, seen from above and
+// flattened by the pond's angle, its tail beating.
 const koi = (g, x, y, a, s, c, beat) => {
   g.save();
   g.translate(x, y);
-  g.scale(1, .65);
+  g.scale(1, .7);
   g.rotate(a);
-  g.poly([-s * .45, 0, -s * .75, -s * .16 - beat * s * .08, -s * .72, s * .16 - beat * s * .08], c[0], .9);
-  g.ellipse(-s * .05, -s * .1, s * .12, s * .05, c[0], .75);
-  g.ellipse(-s * .05, s * .1, s * .12, s * .05, c[0], .75);
-  g.ellipse(0, 0, s * .5, s * .15, c[0], .95);
-  g.ellipse(s * .12, 0, s * .16, s * .1, c[1], .95);
-  g.ellipse(-s * .22, s * .02, s * .1, s * .07, c[1], .9);
+  g.scale(s, s);
+  g.ellipse(-.02, .06, .44, .14, '#060a1c', .35); // its shadow on the bottom
+  g.poly([-.36, 0, -.62, -.2 + beat * .08, -.52, beat * .05, -.62, .2 + beat * .08], c[0], .85);
+  g.poly([.14, .12, .02, .3, -.06, .14], c[0], .7);
+  g.poly([.14, -.12, .02, -.3, -.06, -.14], c[0], .7);
+  g.poly(KOI_BODY, c[0], .95);
+  g.ellipse(.22, .02, .12, .08, c[1], .95);
+  g.ellipse(-.08, -.03, .1, .07, c[1], .9);
+  g.circle(.4, .06, .02, '#0a0b12', .9);
+  g.circle(.4, -.06, .02, '#0a0b12', .9);
   g.restore();
 };
 
@@ -283,8 +302,9 @@ const torii = (g, x, y, h) => {
   }
   g.rect(x - w * .44, y - h * .72, w * .88, h * .06, TORII[0]);
   g.rect(x - p * .3, y - h * .86, p * .6, h * .14, TORII[1]);
-  g.poly([x - w * .54, y - h * .98, x - w * .48, y - h * .88, x + w * .48, y - h * .88, x + w * .54, y - h * .98, x + w * .3, y - h * .92, x - w * .3, y - h * .92], TORII[2]);
   g.rect(x - w * .48, y - h * .9, w * .96, h * .05, TORII[0]);
+  g.poly([x - w * .56, y - h * 1.0, x - w * .5, y - h * .9, x + w * .5, y - h * .9, x + w * .56, y - h * 1.0, x + w * .3, y - h * .95, x - w * .3, y - h * .95], TORII[0]);
+  g.rect(x - w * .5, y - h * .905, w, h * .015, TORII[1], .8);
 };
 
 SCENES['gentle-panda'] = {
@@ -325,28 +345,35 @@ SCENES['gentle-panda'] = {
 
     // The pond: the moon and the sky in it, ripples, petals afloat, and
     // petals fallen on the ground.
-    const pcx = W * .47, pcy = H * .885, prx = W * .2, pry = H * .05;
+    const pcx = Y.pond.x, pcy = Y.pond.y, prx = Y.pond.rx, pry = Y.pond.ry;
+    for (const r of Y.rim) g.ellipse(r.x, r.y + r.ry * .6, r.rx, r.ry, '#05070d', .6);
     g.ellipse(pcx, pcy, prx, pry, '#0e1634', .95);
     g.ellipse(pcx, pcy - pry * .2, prx * .8, pry * .55, '#1a2350', .6);
     for (let k = 0; k < 6; k++) {
       const w = prx * (.08 + .05 * Math.sin(t * .9 + k * 1.7)), y = pcy - pry * .5 + k * pry * .16;
-      g.rect(W * .55 - w / 2 + 3 * Math.sin(t * .7 + k), y, w, Math.max(1, pry * .05), MOON, .35 - .04 * k);
+      g.rect(pcx + prx * .4 - w / 2 + 3 * Math.sin(t * .7 + k), y, w, Math.max(1, pry * .05), MOON, .35 - .04 * k);
     }
     for (let k = 0; k < 7; k++) {
       const x = pcx + (hash(k, 77) - .5) * prx * 1.5 + 6 * Math.sin(t * .2 + k), y = pcy + (hash(k, 78) - .5) * pry * 1.1;
       g.ellipse(x, y, H * .005, H * .0025, SAKURA[1], .8);
     }
-    for (let k = 0; k < 4; k++) {
-      const sp = .18 + .06 * k, th = t * sp * (k % 2 ? -1 : 1) + k * 1.7, rk = .45 + .12 * k;
-      const x = pcx + Math.cos(th) * prx * rk, y = pcy + Math.sin(th) * pry * rk * .9;
-      const head = Math.atan2(Math.cos(th) * pry * (k % 2 ? -1 : 1), -Math.sin(th) * prx * (k % 2 ? -1 : 1));
-      koi(g, x, y, head, H * .065, KOI[k], Math.sin(t * 6 + k * 2));
-    }
     const B = Y.bridge;
-    for (const q of B.posts) g.rect(q.x - H * .003, q.y - H * .03, H * .006, H * .93 - q.y, TORII[1]); // down into the water
+    for (const q of B.posts) g.rect(q.x - H * .003, q.y - H * .03, H * .006, B.foot - q.y + H * .03, TORII[1]); // down into the water
     B.deck.fill(TORII[0]);
     g.polyline(B.rail, TORII[0], 1, Math.max(1.5, H * .005));
     for (const q of B.posts) g.rect(q.x - H * .004, q.y - H * .034, H * .008, H * .007, TORII[2]);
+    for (let k = 0; k < 4; k++) {
+      const sp = .16 + .05 * k, th = t * sp * (k % 2 ? -1 : 1) + k * 1.7, rk = .4 + .12 * k;
+      const x = pcx + Math.cos(th) * prx * rk, y = pcy + pry * .15 + Math.sin(th) * pry * rk * .6;
+      const head = Math.atan2(Math.cos(th) * pry * (k % 2 ? -1 : 1), -Math.sin(th) * prx * (k % 2 ? -1 : 1));
+      koi(g, x, y, head, H * .085, KOI[k], Math.sin(t * 6 + k * 2));
+    }
+    for (const pd of Y.pads) {
+      g.ellipse(pd.x, pd.y, pd.r, pd.r * .45, '#2d5a48', .9);
+      g.ellipse(pd.x - pd.r * .2, pd.y - pd.r * .08, pd.r * .5, pd.r * .18, '#3f7a5e', .7);
+      if (pd.bloom) blossom(g, pd.x + pd.r * .2, pd.y - pd.r * .2, pd.r * .7, .3, false, SAKURA, 1);
+    }
+    for (const r of Y.rim) g.ellipse(r.x, r.y, r.rx, r.ry, r.c, .95);
     for (const c of Y.carpet) g.ellipse(c.x, c.y, c.r, c.r * .55, SAKURA[c.c], .7);
 
     lantern(g, W * .16, H * .9, H * .16, t, 1);
