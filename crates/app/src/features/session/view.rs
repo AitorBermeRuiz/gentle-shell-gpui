@@ -3932,6 +3932,7 @@ fn working_indicator(
         .items_center()
         .child(slots.slot(key, move || {
             h_flex()
+                .debug_selector(|| "working-indicator".into())
                 .gap_2()
                 .items_center()
                 .child(ui::pulse(
