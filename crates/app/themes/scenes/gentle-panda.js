@@ -181,16 +181,16 @@ const layoutOf = (W, H) => {
   }
   // A red arched bridge over the pond: its deck as one band, its posts and
   // its rail.
-  const bx0 = W * .33, bx1 = W * .55, by = H * .885, bh = H * .055, deck = path(), rail = [], posts = [];
+  const bx0 = W * .3, bx1 = W * .64, by = H * .895, bh = H * .065, deck = path(), rail = [], posts = [];
   for (let k = 0; k <= 16; k++) {
     const u = k / 16, x = lerp(bx0, bx1, u), y = by - bh * Math.sin(Math.PI * u);
     if (k) deck.lineTo(x, y); else deck.moveTo(x, y);
-    rail.push(x, y - H * .028);
+    rail.push(x, y - H * .03);
     if (k % 4 === 0) posts.push({ x, y });
   }
   for (let k = 16; k >= 0; k--) {
     const u = k / 16;
-    deck.lineTo(lerp(bx0, bx1, u), by - bh * Math.sin(Math.PI * u) + H * .012);
+    deck.lineTo(lerp(bx0, bx1, u), by - bh * Math.sin(Math.PI * u) + H * .018);
   }
   deck.close();
   const bridge = { deck, rail, posts };
@@ -318,9 +318,14 @@ SCENES['gentle-panda'] = {
     g.rect(0, H * .7, W, H * .3, '#0b0f1e');
     g.gradient(0, H * .7, W, H * .06, 180, '#2a2350', '#2a235000', .3);
 
+    // The torii, the cherry trees behind the panda and the lanterns.
+    torii(g, W * .3, H * .84, H * .26);
+    for (const tr of Y.trees) if (tr.d === 1) tree(g, tr, t, gust);
+    lantern(g, W * .7, H * .8, H * .09, t, 2);
+
     // The pond: the moon and the sky in it, ripples, petals afloat, and
     // petals fallen on the ground.
-    const pcx = W * .47, pcy = H * .88, prx = W * .17, pry = H * .045;
+    const pcx = W * .47, pcy = H * .885, prx = W * .2, pry = H * .05;
     g.ellipse(pcx, pcy, prx, pry, '#0e1634', .95);
     g.ellipse(pcx, pcy - pry * .2, prx * .8, pry * .55, '#1a2350', .6);
     for (let k = 0; k < 6; k++) {
@@ -338,17 +343,13 @@ SCENES['gentle-panda'] = {
       koi(g, x, y, head, H * .065, KOI[k], Math.sin(t * 6 + k * 2));
     }
     const B = Y.bridge;
-    for (const q of B.posts) g.rect(q.x - H * .003, q.y - H * .028, H * .006, H * .028 + H * .01, TORII[1]);
+    for (const q of B.posts) g.rect(q.x - H * .003, q.y - H * .03, H * .006, H * .93 - q.y, TORII[1]); // down into the water
     B.deck.fill(TORII[0]);
     g.polyline(B.rail, TORII[0], 1, Math.max(1.5, H * .005));
-    for (const q of B.posts) g.rect(q.x - H * .004, q.y - H * .032, H * .008, H * .007, TORII[2]);
+    for (const q of B.posts) g.rect(q.x - H * .004, q.y - H * .034, H * .008, H * .007, TORII[2]);
     for (const c of Y.carpet) g.ellipse(c.x, c.y, c.r, c.r * .55, SAKURA[c.c], .7);
 
-    // The torii, the cherry trees behind the panda and the lanterns.
-    torii(g, W * .3, H * .84, H * .26);
-    for (const tr of Y.trees) if (tr.d === 1) tree(g, tr, t, gust);
     lantern(g, W * .16, H * .9, H * .16, t, 1);
-    lantern(g, W * .56, H * .86, H * .11, t, 2);
     for (let i = 0; i < 8; i++) {
       const x = hash(i, 31) * W + 40 * Math.sin(t * .17 * (1 + hash(i, 32)) + i), y = H * (.45 + .4 * hash(i, 33)) + 26 * Math.cos(t * .13 * (1 + hash(i, 34)) + i * 2);
       const b = clamp(Math.sin(t * (.5 + .5 * hash(i, 35)) + i * 3) * 1.3 - .1, 0, 1);
