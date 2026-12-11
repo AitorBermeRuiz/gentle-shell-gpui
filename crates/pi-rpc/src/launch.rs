@@ -422,9 +422,23 @@ pub fn bundled_launcher() -> Option<PathBuf> {
     let home = crate::home::home_dir();
     let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let registered = unix_registered_managed_targets(&home);
-    bundled_candidates(&home, local_app_data.as_deref(), &registered, cfg!(windows))
-        .into_iter()
-        .find(|launcher| launcher.is_file())
+    let candidates =
+        bundled_candidates(&home, local_app_data.as_deref(), &registered, cfg!(windows));
+    first_usable_launcher(candidates, &home, cfg!(windows))
+}
+
+/// The first of `candidates` that is there. On macOS and Linux one outside
+/// `~/.gentle-shell` is gentle-ai's managed install, which counts only when
+/// it is whole ([`managed_install`]: a valid `installation.json` among
+/// others), as gentle-ai's `DiscoverUserShellInstalls` skips a broken one: a
+/// broken newer install must not hide a working older one, nor be launched
+/// through its raw binding.
+fn first_usable_launcher(candidates: Vec<PathBuf>, home: &Path, windows: bool) -> Option<PathBuf> {
+    let own = home.join(".gentle-shell");
+    candidates.into_iter().find(|launcher| {
+        launcher.is_file()
+            && (windows || launcher.starts_with(&own) || managed_install(launcher).is_some())
+    })
 }
 
 /// Where those installs keep their launcher: on macOS and Linux
@@ -539,9 +553,11 @@ fn is_trusted_unix_target_dir(path: &Path) -> bool {
 
 /// Targets recorded in gentle-ai's Unix registry
 /// (`~/.gentle-ai/shell-installs.json`, `ReadUserShellInstalls` /
-/// `DiscoverUserShellInstalls`), ordered newest `updated_at` first. Tolerant
-/// for discovery: a missing, oversized, or malformed registry yields no
-/// entries, and every target must pass both [`private_hierarchy_path`] and
+/// `DiscoverUserShellInstalls`), ordered newest `updated_at` first (compared
+/// as instants, as gentle-ai's `time.Time`). Tolerant for discovery: a
+/// missing, oversized, or malformed registry yields no entries, as does one
+/// with an `updated_at` that isn't RFC 3339 (Go fails to read the whole file
+/// then), and every target must pass both [`private_hierarchy_path`] and
 /// [`is_trusted_unix_target_dir`] before it is returned.
 #[cfg(unix)]
 fn unix_registered_managed_targets(home: &Path) -> Vec<PathBuf> {
@@ -564,9 +580,23 @@ fn unix_registered_managed_targets(home: &Path) -> Vec<PathBuf> {
     let Some(installs) = obj.get("installs").and_then(serde_json::Value::as_array) else {
         return Vec::new();
     };
-    let mut entries: Vec<(String, PathBuf)> = installs
+    // Missing or `null` is Go's zero time, older than any other.
+    let mut updated = Vec::with_capacity(installs.len());
+    for entry in installs {
+        let instant = match entry.get("updated_at") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(text)) => match rfc3339_instant(text) {
+                Some(instant) => Some(instant),
+                None => return Vec::new(),
+            },
+            Some(_) => return Vec::new(),
+        };
+        updated.push(instant);
+    }
+    let mut entries: Vec<(Option<(i64, u32)>, PathBuf)> = installs
         .iter()
-        .filter_map(|entry| {
+        .zip(updated)
+        .filter_map(|(entry, updated_at)| {
             let entry = entry.as_object()?;
             let target = entry.get("target")?.as_str()?;
             let mode = entry.get("mode")?.as_str()?;
@@ -586,15 +616,10 @@ fn unix_registered_managed_targets(home: &Path) -> Vec<PathBuf> {
             {
                 return None;
             }
-            let updated_at = entry
-                .get("updated_at")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string();
             Some((updated_at, path))
         })
         .collect();
-    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     let mut unique = Vec::new();
     for (_, path) in entries {
         if !unique.contains(&path) {
@@ -602,6 +627,86 @@ fn unix_registered_managed_targets(home: &Path) -> Vec<PathBuf> {
         }
     }
     unique
+}
+
+/// An RFC 3339 timestamp as Go's `time.Time` reads it from JSON
+/// (`2026-12-08T10:00:00.5Z`, or with a `±hh:mm` offset), as seconds since
+/// the epoch and nanoseconds, so that one written with a fraction of a second
+/// and one without compare as instants, not as text.
+#[cfg(any(unix, test))]
+fn rfc3339_instant(text: &str) -> Option<(i64, u32)> {
+    let number = |part: &str| -> Option<i64> {
+        (!part.is_empty() && part.bytes().all(|c| c.is_ascii_digit()))
+            .then(|| part.parse().ok())
+            .flatten()
+    };
+    let (date, time) = text.split_once(['T', 't'])?;
+    let mut date = date.split('-');
+    let (year, month, day) = (date.next()?, date.next()?, date.next()?);
+    if date.next().is_some() || year.len() != 4 || month.len() != 2 || day.len() != 2 {
+        return None;
+    }
+    let (year, month, day) = (number(year)?, number(month)?, number(day)?);
+    let clock = time.get(..8)?;
+    let mut clock_parts = clock.split(':');
+    let (hour, minute, second) = (
+        clock_parts.next()?,
+        clock_parts.next()?,
+        clock_parts.next()?,
+    );
+    if [hour, minute, second].iter().any(|part| part.len() != 2) {
+        return None;
+    }
+    let (hour, minute, second) = (number(hour)?, number(minute)?, number(second)?);
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let mut rest = &time[8..];
+    let mut nanos = 0;
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        if !(1..=9).contains(&digits) {
+            return None;
+        }
+        nanos = u32::try_from(number(&fraction[..digits])?).ok()? * 10u32.pow(9 - digits as u32);
+        rest = &fraction[digits..];
+    }
+    let offset = match rest {
+        "Z" | "z" => 0,
+        _ => {
+            let sign = match rest.as_bytes().first()? {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let (hours, minutes) = rest[1..].split_once(':')?;
+            if hours.len() != 2 || minutes.len() != 2 {
+                return None;
+            }
+            sign * (number(hours)? * 3600 + number(minutes)? * 60)
+        }
+    };
+    // Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's
+    // `days_from_civil`).
+    let (y, m) = if month <= 2 {
+        (year - 1, month + 9)
+    } else {
+        (year, month - 3)
+    };
+    let era = y.div_euclid(400);
+    let year_of_era = y - era * 400;
+    let day_of_year = (153 * m + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    Some((
+        days * 86_400 + hour * 3600 + minute * 60 + second - offset,
+        nanos,
+    ))
 }
 
 #[cfg(not(unix))]
@@ -3058,10 +3163,12 @@ mod managed_tests {
         )
         .unwrap();
 
-        let chosen = bundled_candidates(&guard.dir, None, &registered, false)
-            .into_iter()
-            .find(|p| p.is_file())
-            .unwrap();
+        let chosen = first_usable_launcher(
+            bundled_candidates(&guard.dir, None, &registered, false),
+            &guard.dir,
+            false,
+        )
+        .unwrap();
         assert_eq!(chosen, binding);
         let managed = managed_install(&chosen).unwrap();
         assert_eq!(managed.homes().agent, newer.join("agent"));
@@ -3070,6 +3177,80 @@ mod managed_tests {
             env_of(&spec, "GENTLE_SHELL_HOME"),
             Some(newer.join("agent").as_os_str())
         );
+
+        // A broken newer install (its manifest names another folder) doesn't
+        // hide a whole older one, as in gentle-ai's `DiscoverUserShellInstalls`.
+        let whole = |root: &Path| {
+            for file in [
+                "supervisor",
+                "runtime/node/bin/node",
+                "prefix/lib/node_modules/gentle-pi/bin/gentle-shell.mjs",
+            ] {
+                let p = root.join(file);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, "").unwrap();
+            }
+            let manifest = serde_json::json!({
+                "Schema": "gentle-shell-user-install/v1",
+                "Destination": root.to_string_lossy(),
+                "Mode": "separate",
+            });
+            std::fs::write(root.join("installation.json"), manifest.to_string()).unwrap();
+            let escaped = root.to_string_lossy().replace('\'', "'\\''");
+            let binding = root.join(&launcher);
+            std::fs::create_dir_all(binding.parent().unwrap()).unwrap();
+            std::fs::write(
+                &binding,
+                format!(
+                    "#!/bin/sh\nif test \"${{1-}}\" = install; then shift; exec '{escaped}/supervisor' shell install \"$@\"; fi\nexec '{escaped}/supervisor' shell launch '{escaped}' \"$@\"\n"
+                ),
+            )
+            .unwrap();
+            binding
+        };
+        let older_binding = whole(&older);
+        let moved = serde_json::json!({
+            "Schema": "gentle-shell-user-install/v1",
+            "Destination": older.to_string_lossy(),
+            "Mode": "separate",
+        });
+        std::fs::write(newer.join("installation.json"), moved.to_string()).unwrap();
+        assert_eq!(
+            first_usable_launcher(
+                bundled_candidates(&guard.dir, None, &registered, false),
+                &guard.dir,
+                false,
+            ),
+            Some(older_binding)
+        );
+    }
+
+    /// gentle-ai writes `updated_at` as Go's RFC 3339 with nanoseconds, which
+    /// drops a zero fraction: compared as text, `…:00.5Z` sorts before
+    /// `…:00Z` although it is later.
+    #[test]
+    fn registry_timestamps_compare_as_instants() {
+        let at = |text: &str| rfc3339_instant(text).unwrap();
+        assert_eq!(at("1970-01-01T00:00:00Z"), (0, 0));
+        assert_eq!(at("2026-12-08T10:00:00Z").0, 1_796_724_000);
+        assert!(at("2026-12-08T10:00:00.5Z") > at("2026-12-08T10:00:00Z"));
+        assert!(at("2026-12-08T10:00:00.123456789Z") < at("2026-12-08T10:00:01Z"));
+        // The same instant in another offset.
+        assert_eq!(at("2026-12-08T12:30:00+02:30"), at("2026-12-08T10:00:00Z"));
+        assert_eq!(at("2026-02-28T23:00:00-01:00"), at("2026-03-01T00:00:00Z"));
+        for invalid in [
+            "",
+            "2026-12-08",
+            "2026-12-08 10:00:00Z",
+            "2026-13-08T10:00:00Z",
+            "2026-12-08T24:00:00Z",
+            "2026-12-08T10:00:00",
+            "2026-12-08T10:00:00.Z",
+            "2026-12-08T10:00:00.1234567891Z",
+            "2026-12-08T10:00:00+0200",
+        ] {
+            assert_eq!(rfc3339_instant(invalid), None, "{invalid}");
+        }
     }
 
     #[test]
