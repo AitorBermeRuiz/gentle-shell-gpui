@@ -179,10 +179,25 @@ const layoutOf = (W, H) => {
     string.push(x, y);
     if (k % 4 === 2) lamps.push({ x, y, s: H * (.05 + .012 * hash(k, 71)), id: k });
   }
+  // A red arched bridge over the pond: its deck as one band, its posts and
+  // its rail.
+  const bx0 = W * .33, bx1 = W * .55, by = H * .885, bh = H * .055, deck = path(), rail = [], posts = [];
+  for (let k = 0; k <= 16; k++) {
+    const u = k / 16, x = lerp(bx0, bx1, u), y = by - bh * Math.sin(Math.PI * u);
+    if (k) deck.lineTo(x, y); else deck.moveTo(x, y);
+    rail.push(x, y - H * .028);
+    if (k % 4 === 0) posts.push({ x, y });
+  }
+  for (let k = 16; k >= 0; k--) {
+    const u = k / 16;
+    deck.lineTo(lerp(bx0, bx1, u), by - bh * Math.sin(Math.PI * u) + H * .012);
+  }
+  deck.close();
+  const bridge = { deck, rail, posts };
   // Fallen petals on the ground.
   const carpet = [];
   for (let k = 0; k < 40; k++) carpet.push({ x: hash(k, 75) * W * .8, y: H * (.8 + .19 * hash(k, 76)), r: H * (.003 + .003 * hash(k, 77)), c: k % 3 });
-  return LAY = { W, H, trees, fuji, snow, hills, stars, string, lamps, carpet, panda: P, rose: chestRose(P.R) };
+  return LAY = { W, H, trees, fuji, snow, hills, stars, string, lamps, carpet, bridge, panda: P, rose: chestRose(P.R) };
 };
 
 // A five-petal cherry blossom, r across its petals; a bud when closed.
@@ -236,6 +251,25 @@ const paperLantern = (g, x, y, s, lit) => {
   g.rect(x - s * .34, y + s * .42, s * .68, s * .025, TORII[1], .6);
   g.rect(x - s * .34, y + s * .74, s * .68, s * .025, TORII[1], .6);
   g.rect(x - s * .22, y + s * 1.02, s * .44, s * .08, '#1d1626');
+};
+
+// Koi: body color, patch color.
+const KOI = [['#f3eee6', '#ff7a3d'], ['#f3eee6', '#d9566e'], ['#e0c15a', '#f3eee6'], ['#ff8a4c', '#f3eee6']];
+
+// A koi s long at x, y heading a, seen from above and flattened by the
+// pond's angle, its tail beating.
+const koi = (g, x, y, a, s, c, beat) => {
+  g.save();
+  g.translate(x, y);
+  g.scale(1, .65);
+  g.rotate(a);
+  g.poly([-s * .45, 0, -s * .75, -s * .16 - beat * s * .08, -s * .72, s * .16 - beat * s * .08], c[0], .9);
+  g.ellipse(-s * .05, -s * .1, s * .12, s * .05, c[0], .75);
+  g.ellipse(-s * .05, s * .1, s * .12, s * .05, c[0], .75);
+  g.ellipse(0, 0, s * .5, s * .15, c[0], .95);
+  g.ellipse(s * .12, 0, s * .16, s * .1, c[1], .95);
+  g.ellipse(-s * .22, s * .02, s * .1, s * .07, c[1], .9);
+  g.restore();
 };
 
 // A torii gate standing at x on the ground at y, h tall.
@@ -297,6 +331,17 @@ SCENES['gentle-panda'] = {
       const x = pcx + (hash(k, 77) - .5) * prx * 1.5 + 6 * Math.sin(t * .2 + k), y = pcy + (hash(k, 78) - .5) * pry * 1.1;
       g.ellipse(x, y, H * .005, H * .0025, SAKURA[1], .8);
     }
+    for (let k = 0; k < 4; k++) {
+      const sp = .18 + .06 * k, th = t * sp * (k % 2 ? -1 : 1) + k * 1.7, rk = .45 + .12 * k;
+      const x = pcx + Math.cos(th) * prx * rk, y = pcy + Math.sin(th) * pry * rk * .9;
+      const head = Math.atan2(Math.cos(th) * pry * (k % 2 ? -1 : 1), -Math.sin(th) * prx * (k % 2 ? -1 : 1));
+      koi(g, x, y, head, H * .065, KOI[k], Math.sin(t * 6 + k * 2));
+    }
+    const B = Y.bridge;
+    for (const q of B.posts) g.rect(q.x - H * .003, q.y - H * .028, H * .006, H * .028 + H * .01, TORII[1]);
+    B.deck.fill(TORII[0]);
+    g.polyline(B.rail, TORII[0], 1, Math.max(1.5, H * .005));
+    for (const q of B.posts) g.rect(q.x - H * .004, q.y - H * .032, H * .008, H * .007, TORII[2]);
     for (const c of Y.carpet) g.ellipse(c.x, c.y, c.r, c.r * .55, SAKURA[c.c], .7);
 
     // The torii, the cherry trees behind the panda and the lanterns.
