@@ -311,8 +311,10 @@ impl TyperView {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.imported(results, cx);
-                // The system's file dialog took the keyboard.
-                this.focus.focus(window, cx);
+                // The system's file dialog took the keyboard; a panel hidden meanwhile must not take it back.
+                if this.visible {
+                    this.focus.focus(window, cx);
+                }
             });
         })
         .detach();
