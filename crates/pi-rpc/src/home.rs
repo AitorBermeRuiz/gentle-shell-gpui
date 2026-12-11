@@ -394,7 +394,8 @@ fn pi_package_with(
                 anyhow::anyhow!(
                     "could not locate the Pi package: GENTLE_SHELL_PI is {}, which is \
                      neither a link to {PI_PACKAGE}'s CLI nor an npm, pnpm or yarn shim \
-                     that runs it",
+                     that runs it; point GENTLE_SHELL_PI at Pi's `pi` command, or unset it \
+                     to use the Pi beside gentle-pi",
                     pi.to_string_lossy()
                 )
             });
