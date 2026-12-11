@@ -312,87 +312,91 @@ SCENES['gentle-panda'] = {
     const W = g.width, H = g.height, Y = layoutOf(W, H), f = clamp(H / 800, .65, 1.4);
     const gust = .6 + .5 * noise(t * .08, 5.5);
 
-    // The night: stars twinkling, a lavender moon and its glow.
-    for (let i = 0; i < Y.stars.length; i++) {
-      const s = Y.stars[i], b = .35 + .65 * (.5 + .5 * Math.sin(t * (.6 + s.r * .4) + s.p));
-      g.circle(s.x, s.y, s.r * f, '#dfe4ff', .25 + .55 * b);
-    }
-    g.glow(W * .58, H * .13, H * .55, MOON, .16);
-    g.circle(W * .58, H * .13, H * .06, '#ece8ff', .92);
-    g.circle(W * .58 - H * .016, H * .13 - H * .013, H * .013, '#d2cbf2', .5);
-    g.circle(W * .58 + H * .021, H * .13 + H * .016, H * .009, '#d2cbf2', .45);
+    // On a picture (the theme's `image`), only the panda and the petals:
+    // the picture is the garden.
+    if (!g.image) {
+      // The night: stars twinkling, a lavender moon and its glow.
+      for (let i = 0; i < Y.stars.length; i++) {
+        const s = Y.stars[i], b = .35 + .65 * (.5 + .5 * Math.sin(t * (.6 + s.r * .4) + s.p));
+        g.circle(s.x, s.y, s.r * f, '#dfe4ff', .25 + .55 * b);
+      }
+      g.glow(W * .58, H * .13, H * .55, MOON, .16);
+      g.circle(W * .58, H * .13, H * .06, '#ece8ff', .92);
+      g.circle(W * .58 - H * .016, H * .13 - H * .013, H * .013, '#d2cbf2', .5);
+      g.circle(W * .58 + H * .021, H * .13 + H * .016, H * .009, '#d2cbf2', .45);
 
-    // Mount Fuji, a pagoda and the far hills in bloom, in the haze.
-    Y.fuji.fillGradient(180, '#2a3158', '#151a33', .95);
-    Y.snow.fill('#e3e0f6', .85);
-    const px = W * .63, pb = H * .7, ph = H * .2;
-    g.rect(px - ph * .006, pb - ph * 1.08, ph * .012, ph * .2, '#121628');
-    for (let k = 0; k < 4; k++) {
-      const y = pb - ph * (.2 + .22 * k), rw = ph * (.34 - .05 * k);
-      g.rect(px - rw * .55, y, rw * 1.1, ph * .2, '#141a30');
-      g.poly([px - rw, y + ph * .02, px + rw, y + ph * .02, px + rw * .7, y - ph * .05, px - rw * .7, y - ph * .05], '#1a2140');
-      g.rect(px - rw * .3, y + ph * .06, rw * .6, ph * .05, GOLD, .25);
-    }
-    for (const h of Y.hills) g.ellipse(h.x, h.y, h.rx, h.ry, '#2a2546', .7);
-    g.gradient(0, H * .5, W, H * .3, 180, '#3a3266' + '00', '#3a3266', .3);
-    g.rect(0, H * .7, W, H * .3, '#0b0f1e');
-    g.gradient(0, H * .7, W, H * .06, 180, '#2a2350', '#2a235000', .3);
+      // Mount Fuji, a pagoda and the far hills in bloom, in the haze.
+      Y.fuji.fillGradient(180, '#2a3158', '#151a33', .95);
+      Y.snow.fill('#e3e0f6', .85);
+      const px = W * .63, pb = H * .7, ph = H * .2;
+      g.rect(px - ph * .006, pb - ph * 1.08, ph * .012, ph * .2, '#121628');
+      for (let k = 0; k < 4; k++) {
+        const y = pb - ph * (.2 + .22 * k), rw = ph * (.34 - .05 * k);
+        g.rect(px - rw * .55, y, rw * 1.1, ph * .2, '#141a30');
+        g.poly([px - rw, y + ph * .02, px + rw, y + ph * .02, px + rw * .7, y - ph * .05, px - rw * .7, y - ph * .05], '#1a2140');
+        g.rect(px - rw * .3, y + ph * .06, rw * .6, ph * .05, GOLD, .25);
+      }
+      for (const h of Y.hills) g.ellipse(h.x, h.y, h.rx, h.ry, '#2a2546', .7);
+      g.gradient(0, H * .5, W, H * .3, 180, '#3a3266' + '00', '#3a3266', .3);
+      g.rect(0, H * .7, W, H * .3, '#0b0f1e');
+      g.gradient(0, H * .7, W, H * .06, 180, '#2a2350', '#2a235000', .3);
 
-    // The torii, the cherry trees behind the panda and the lanterns.
-    torii(g, W * .3, H * .84, H * .26);
-    for (const tr of Y.trees) if (tr.d === 1) tree(g, tr, t, gust);
-    lantern(g, W * .7, H * .8, H * .09, t, 2);
+      // The torii, the cherry trees behind the panda and the lanterns.
+      torii(g, W * .3, H * .84, H * .26);
+      for (const tr of Y.trees) if (tr.d === 1) tree(g, tr, t, gust);
+      lantern(g, W * .7, H * .8, H * .09, t, 2);
 
-    // The pond: the moon and the sky in it, ripples, petals afloat, and
-    // petals fallen on the ground.
-    const pcx = Y.pond.x, pcy = Y.pond.y, prx = Y.pond.rx, pry = Y.pond.ry;
-    for (const r of Y.rim) g.ellipse(r.x, r.y + r.ry * .6, r.rx, r.ry, '#05070d', .6);
-    g.ellipse(pcx, pcy, prx, pry, '#0e1634', .95);
-    g.ellipse(pcx, pcy - pry * .2, prx * .8, pry * .55, '#1a2350', .6);
-    for (let k = 0; k < 6; k++) {
-      const w = prx * (.08 + .05 * Math.sin(t * .9 + k * 1.7)), y = pcy - pry * .5 + k * pry * .16;
-      g.rect(pcx + prx * .4 - w / 2 + 3 * Math.sin(t * .7 + k), y, w, Math.max(1, pry * .05), MOON, .35 - .04 * k);
-    }
-    for (let k = 0; k < 7; k++) {
-      const x = pcx + (hash(k, 77) - .5) * prx * 1.5 + 6 * Math.sin(t * .2 + k), y = pcy + (hash(k, 78) - .5) * pry * 1.1;
-      g.ellipse(x, y, H * .005, H * .0025, SAKURA[1], .8);
-    }
-    const B = Y.bridge;
-    for (const q of B.posts) g.rect(q.x - H * .003, q.y - H * .03, H * .006, B.foot - q.y + H * .03, TORII[1]); // down into the water
-    B.deck.fill(TORII[0]);
-    g.polyline(B.rail, TORII[0], 1, Math.max(1.5, H * .005));
-    for (const q of B.posts) g.rect(q.x - H * .004, q.y - H * .034, H * .008, H * .007, TORII[2]);
-    for (let k = 0; k < 4; k++) {
-      const sp = .16 + .05 * k, th = t * sp * (k % 2 ? -1 : 1) + k * 1.7, rk = .4 + .12 * k;
-      const x = pcx + Math.cos(th) * prx * rk, y = pcy + pry * .15 + Math.sin(th) * pry * rk * .6;
-      const head = Math.atan2(Math.cos(th) * pry * (k % 2 ? -1 : 1), -Math.sin(th) * prx * (k % 2 ? -1 : 1));
-      koi(g, x, y, head, H * .085, KOI[k], Math.sin(t * 6 + k * 2));
-    }
-    for (const pd of Y.pads) {
-      g.ellipse(pd.x, pd.y, pd.r, pd.r * .45, '#2d5a48', .9);
-      g.ellipse(pd.x - pd.r * .2, pd.y - pd.r * .08, pd.r * .5, pd.r * .18, '#3f7a5e', .7);
-      if (pd.bloom) blossom(g, pd.x + pd.r * .2, pd.y - pd.r * .2, pd.r * .7, .3, false, SAKURA, 1);
-    }
-    for (const r of Y.rim) g.ellipse(r.x, r.y, r.rx, r.ry, r.c, .95);
-    for (const c of Y.carpet) g.ellipse(c.x, c.y, c.r, c.r * .55, SAKURA[c.c], .7);
+      // The pond: the moon and the sky in it, ripples, petals afloat, and
+      // petals fallen on the ground.
+      const pcx = Y.pond.x, pcy = Y.pond.y, prx = Y.pond.rx, pry = Y.pond.ry;
+      for (const r of Y.rim) g.ellipse(r.x, r.y + r.ry * .6, r.rx, r.ry, '#05070d', .6);
+      g.ellipse(pcx, pcy, prx, pry, '#0e1634', .95);
+      g.ellipse(pcx, pcy - pry * .2, prx * .8, pry * .55, '#1a2350', .6);
+      for (let k = 0; k < 6; k++) {
+        const w = prx * (.08 + .05 * Math.sin(t * .9 + k * 1.7)), y = pcy - pry * .5 + k * pry * .16;
+        g.rect(pcx + prx * .4 - w / 2 + 3 * Math.sin(t * .7 + k), y, w, Math.max(1, pry * .05), MOON, .35 - .04 * k);
+      }
+      for (let k = 0; k < 7; k++) {
+        const x = pcx + (hash(k, 77) - .5) * prx * 1.5 + 6 * Math.sin(t * .2 + k), y = pcy + (hash(k, 78) - .5) * pry * 1.1;
+        g.ellipse(x, y, H * .005, H * .0025, SAKURA[1], .8);
+      }
+      const B = Y.bridge;
+      for (const q of B.posts) g.rect(q.x - H * .003, q.y - H * .03, H * .006, B.foot - q.y + H * .03, TORII[1]); // down into the water
+      B.deck.fill(TORII[0]);
+      g.polyline(B.rail, TORII[0], 1, Math.max(1.5, H * .005));
+      for (const q of B.posts) g.rect(q.x - H * .004, q.y - H * .034, H * .008, H * .007, TORII[2]);
+      for (let k = 0; k < 4; k++) {
+        const sp = .16 + .05 * k, th = t * sp * (k % 2 ? -1 : 1) + k * 1.7, rk = .4 + .12 * k;
+        const x = pcx + Math.cos(th) * prx * rk, y = pcy + pry * .15 + Math.sin(th) * pry * rk * .6;
+        const head = Math.atan2(Math.cos(th) * pry * (k % 2 ? -1 : 1), -Math.sin(th) * prx * (k % 2 ? -1 : 1));
+        koi(g, x, y, head, H * .085, KOI[k], Math.sin(t * 6 + k * 2));
+      }
+      for (const pd of Y.pads) {
+        g.ellipse(pd.x, pd.y, pd.r, pd.r * .45, '#2d5a48', .9);
+        g.ellipse(pd.x - pd.r * .2, pd.y - pd.r * .08, pd.r * .5, pd.r * .18, '#3f7a5e', .7);
+        if (pd.bloom) blossom(g, pd.x + pd.r * .2, pd.y - pd.r * .2, pd.r * .7, .3, false, SAKURA, 1);
+      }
+      for (const r of Y.rim) g.ellipse(r.x, r.y, r.rx, r.ry, r.c, .95);
+      for (const c of Y.carpet) g.ellipse(c.x, c.y, c.r, c.r * .55, SAKURA[c.c], .7);
 
-    lantern(g, W * .16, H * .9, H * .16, t, 1);
-    for (let i = 0; i < 8; i++) {
-      const x = hash(i, 31) * W + 40 * Math.sin(t * .17 * (1 + hash(i, 32)) + i), y = H * (.45 + .4 * hash(i, 33)) + 26 * Math.cos(t * .13 * (1 + hash(i, 34)) + i * 2);
-      const b = clamp(Math.sin(t * (.5 + .5 * hash(i, 35)) + i * 3) * 1.3 - .1, 0, 1);
-      g.glow(x, y, 14 * f, GOLD, .08 + .3 * b);
-      g.circle(x, y, 1.5 * f, '#f6e7a8', .2 + .7 * b);
-    }
-    tree(g, Y.trees[0], t, gust);
+      lantern(g, W * .16, H * .9, H * .16, t, 1);
+      for (let i = 0; i < 8; i++) {
+        const x = hash(i, 31) * W + 40 * Math.sin(t * .17 * (1 + hash(i, 32)) + i), y = H * (.45 + .4 * hash(i, 33)) + 26 * Math.cos(t * .13 * (1 + hash(i, 34)) + i * 2);
+        const b = clamp(Math.sin(t * (.5 + .5 * hash(i, 35)) + i * 3) * 1.3 - .1, 0, 1);
+        g.glow(x, y, 14 * f, GOLD, .08 + .3 * b);
+        g.circle(x, y, 1.5 * f, '#f6e7a8', .2 + .7 * b);
+      }
+      tree(g, Y.trees[0], t, gust);
 
-    // The string of paper lanterns, swaying a little.
-    g.polyline(Y.string, '#120e1c', .8, Math.max(1, H * .002));
-    for (const l of Y.lamps) {
-      g.save();
-      g.translate(l.x, l.y);
-      g.rotate(.06 * gust * noise(l.id * .5, t * .4));
-      paperLantern(g, 0, 0, l.s, .75 + .25 * noise(l.id * 3.1, t * 1.3));
-      g.restore();
+      // The string of paper lanterns, swaying a little.
+      g.polyline(Y.string, '#120e1c', .8, Math.max(1, H * .002));
+      for (const l of Y.lamps) {
+        g.save();
+        g.translate(l.x, l.y);
+        g.rotate(.06 * gust * noise(l.id * .5, t * .4));
+        paperLantern(g, 0, 0, l.s, .75 + .25 * noise(l.id * 3.1, t * 1.3));
+        g.restore();
+      }
     }
 
     // ── The panda ──
@@ -522,7 +526,7 @@ SCENES['gentle-panda'] = {
 
     // The near cherry tree framing the left edge, and petals drifting
     // through it all.
-    tree(g, Y.trees[1], t, gust);
+    if (!g.image) tree(g, Y.trees[1], t, gust);
     for (let i = 0; i < 26; i++) {
       const near = hash(i, 51) > .7, size = (near ? 16 : 7 + 6 * hash(i, 52)) * f, fall = near ? 34 : 14 + 10 * hash(i, 53), span = H + 80;
       const y = (hash(i, 54) * span + t * fall) % span - 40;
