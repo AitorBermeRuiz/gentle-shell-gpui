@@ -1125,15 +1125,12 @@ fn layer(
                             window.paint_quad(fill(bounds, color(f64::from(bg), f64::from(dim))));
                         }
                     }
-                    // Each in one layer: thousands of overlapping shapes
-                    // share one draw order instead of each being placed in
-                    // GPUI's bounds tree, by far the costliest part otherwise.
-                    // Within a layer, shapes keep their order and glyphs draw
-                    // over shapes.
+                    // In layers ([`paint_frame`]): thousands of overlapping
+                    // shapes share a few draw orders instead of each being
+                    // placed in GPUI's bounds tree, by far the costliest
+                    // part otherwise.
                     if let Some(frame) = &frame {
-                        window.paint_layer(bounds, |window| {
-                            paint_frame(&frame.commands, &frame.points, bounds.origin, window, cx)
-                        });
+                        paint_frame(&frame.commands, &frame.points, bounds, window, cx);
                     }
                     if fade > 0. {
                         window.paint_layer(bounds, |window| {
@@ -1719,11 +1716,37 @@ fn convex_outline(points: &[f64], start: f64, count: f64) -> Option<&[[f64; 2]]>
     (runs.next().is_none() && gentle_core::polygon::convex(run)).then_some(run)
 }
 
-/// Paint a scene's frame (`kit.js` documents the commands).
+/// Where a run of commands from `start` ends that one layer draws in their
+/// own order. Within a layer GPUI draws every quad, then every path, then
+/// glyphs, then pictures, so a shape of an earlier kind after a later one
+/// (a torii's rects after a mountain's path) starts a new layer, or it
+/// would draw under what the scene drew before it.
+fn run_end(chunks: &[[f64; STRIDE]], start: usize) -> usize {
+    let mut top = 0;
+    for (i, c) in chunks.iter().enumerate().skip(start) {
+        let rank = match c[0] as u32 {
+            1 | 2 | 5 => 1,
+            6..=8 => 2,
+            3 => 3,
+            4 => 4,
+            _ => 0,
+        };
+        if rank < top {
+            return i;
+        }
+        top = rank;
+    }
+    chunks.len()
+}
+
+/// Paint a scene's frame (`kit.js` documents the commands) in `bounds`, in
+/// the order it drew them: each run [`run_end`] finds in one layer, so
+/// thousands of shapes share a few draw orders instead of each being placed
+/// in GPUI's bounds tree.
 fn paint_frame(
     commands: &[f64],
     points: &[f64],
-    origin: Point<Pixels>,
+    bounds: Bounds<Pixels>,
     window: &mut Window,
     _: &mut App,
 ) {
@@ -1734,9 +1757,28 @@ fn paint_frame(
             *current.borrow_mut() = family.clone();
         }
     });
-    let (ox, oy) = (f32::from(origin.x), f32::from(origin.y));
+    let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
     let at = |x: f64, y: f64| point(px(ox + x as f32), px(oy + y as f32));
-    for c in commands.as_chunks::<STRIDE>().0 {
+    let chunks = commands.as_chunks::<STRIDE>().0;
+    let mut start = 0;
+    while start < chunks.len() {
+        let end = run_end(chunks, start);
+        window.paint_layer(bounds, |window| {
+            paint_run(&chunks[start..end], points, at, &family, window)
+        });
+        start = end;
+    }
+}
+
+/// One run of [`paint_frame`], in the layer it is in.
+fn paint_run(
+    commands: &[[f64; STRIDE]],
+    points: &[f64],
+    at: impl Fn(f64, f64) -> Point<Pixels>,
+    family: &SharedString,
+    window: &mut Window,
+) {
+    for c in commands {
         match c[0] as u32 {
             // rect: x, y, w, h, radius, color, alpha
             1 => {
@@ -1765,7 +1807,7 @@ fn paint_frame(
                     continue;
                 };
                 let size = (c[3] as f32).clamp(4., 200.);
-                let Some(g) = glyph(ch, size, c[7] != 0., &family, window) else {
+                let Some(g) = glyph(ch, size, c[7] != 0., family, window) else {
                     continue;
                 };
                 let baseline = at(
@@ -1874,10 +1916,32 @@ fn paint_frame(
 mod tests {
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
     use super::{
-        Motion, Power, QUIET, UNFOCUSED_KEY, WORKING_KEY, eased, lets_move, read_animate_unfocused,
-        read_animate_while_working, scene_moves, work_rest,
+        Motion, Power, QUIET, STRIDE, UNFOCUSED_KEY, WORKING_KEY, eased, lets_move,
+        read_animate_unfocused, read_animate_while_working, run_end, scene_moves, work_rest,
     };
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_shape_of_an_earlier_kind_after_a_later_one_starts_a_new_layer() {
+        let command = |kind: f64| {
+            let mut c = [0.; STRIDE];
+            c[0] = kind;
+            c
+        };
+        // rect, path | rect, ellipse, glyph | path: a rect after a path, or
+        // a path after a glyph, would draw under it in the same layer.
+        let frame = [
+            command(1.),
+            command(7.),
+            command(1.),
+            command(2.),
+            command(3.),
+            command(6.),
+        ];
+        assert_eq!(run_end(&frame, 0), 2);
+        assert_eq!(run_end(&frame, 2), 5);
+        assert_eq!(run_end(&frame, 5), 6);
+    }
 
     #[test]
     fn a_window_behind_rests_motion_unless_the_person_keeps_it() {
