@@ -61,6 +61,10 @@ const SCENES: &[(&str, &str)] = &[
     ),
     ("panda", include_str!("../../../themes/scenes/panda.js")),
     (
+        "gentle-panda",
+        include_str!("../../../themes/scenes/gentle-panda.js"),
+    ),
+    (
         "cloud-drift",
         include_str!("../../../themes/scenes/cloud-drift.js"),
     ),

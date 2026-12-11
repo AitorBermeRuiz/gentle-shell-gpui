@@ -555,6 +555,7 @@ const EXAMPLES: &[&str] = &[
     include_str!("../../themes/examples/context-rain.json"),
     include_str!("../../themes/examples/egdev-pulso.json"),
     include_str!("../../themes/examples/panda.json"),
+    include_str!("../../themes/examples/gentle-panda.json"),
 ];
 
 pub fn example_themes() -> Vec<Theme> {
