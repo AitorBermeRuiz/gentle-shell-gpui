@@ -880,38 +880,28 @@ fn served_launch(
 }
 
 /// Apply what the backend sends to the tab `this`, in order, until it stops
-/// or the tab is gone. A stream repaints at most every
-/// [`crate::shared::ui::stream_wait`]: what arrives meanwhile waits in the
-/// queue and is applied with it.
+/// or the tab is gone. Each batch is applied at once; its repaint comes at
+/// the stream's pace ([`crate::shared::ui::repaint_stream`]).
 async fn apply_incoming(
     this: &WeakEntity<SessionView>,
     rx: &async_channel::Receiver<pi_rpc::Incoming>,
     cx: &mut AsyncWindowContext,
 ) {
-    let mut painted = None;
     while let Ok(first) = rx.recv().await {
-        let wait = crate::shared::ui::stream_wait(painted);
-        if !wait.is_zero() {
-            cx.background_executor().timer(wait).await;
-        }
-        // One update (and one frame) for what is already queued, as much
-        // as `UPDATE_BUDGET` allows.
+        // One update for what is already queued, as much as
+        // `UPDATE_BUDGET` allows.
         let deadline = Instant::now() + UPDATE_BUDGET;
         if this
             .update_in(cx, |this, window, cx| {
-                this.handle_batch(queued_until(first, rx, deadline), window, cx)
+                this.stream_batch(queued_until(first, rx, deadline), window, cx)
             })
             .is_err()
         {
             break;
         }
-        if rx.is_empty() {
-            painted = Some(Instant::now());
-        } else {
+        if !rx.is_empty() {
             // A burst: let the loop handle input and draw before the rest
-            // (`recv` would return at once without it), which goes on
-            // without waiting for the stream's pace.
-            painted = None;
+            // (`recv` would return at once without it).
             smol::future::yield_now().await;
         }
     }

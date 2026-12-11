@@ -204,6 +204,8 @@ pub struct TerminalView {
     double_interrupt: DoubleInterrupt,
     /// Counts the close hints shown, so each one runs its own fade.
     close_hints: u64,
+    /// The shell's output repaints at most ~30 times a second.
+    stream_pace: ui::StreamPace,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -433,30 +435,27 @@ impl TerminalView {
         };
 
         cx.spawn(async move |this, cx| {
-            // The shell's output repaints at most every `ui::stream_wait`;
-            // anything else (a reply the program waits for) goes at once.
-            let mut painted = None;
             while let Ok(event) = rx.recv().await {
-                if matches!(event, TermEvent::Wakeup) {
-                    let wait = ui::stream_wait(painted);
-                    if !wait.is_zero() {
-                        cx.background_executor().timer(wait).await;
-                    }
-                }
                 let mut batch = vec![event];
                 while let Ok(event) = rx.try_recv() {
                     batch.push(event);
                 }
                 let alive = this.update(cx, |this, cx| {
+                    // Output alone repaints at the stream's pace; anything
+                    // else (an exit, a title) at once.
+                    let output = batch.iter().all(|e| matches!(e, TermEvent::Wakeup));
                     for event in batch {
                         this.on_term_event(event, cx);
                     }
-                    cx.notify();
+                    if output {
+                        ui::repaint_stream(this, |this| &mut this.stream_pace, cx);
+                    } else {
+                        cx.notify();
+                    }
                 });
                 if alive.is_err() {
                     break;
                 }
-                painted = Some(Instant::now());
             }
         })
         .detach();
@@ -484,6 +483,7 @@ impl TerminalView {
             shell_idle,
             double_interrupt: DoubleInterrupt::default(),
             close_hints: 0,
+            stream_pace: Default::default(),
         }
     }
 
@@ -534,6 +534,8 @@ impl TerminalView {
                         Ok(Some(TerminalRecord::Output(bytes))) => {
                             parser.advance(&mut *this.term.lock(), &bytes);
                             remote::shell_wrote(&relay.machine, cx);
+                            ui::repaint_stream(this, |this| &mut this.stream_pace, cx);
+                            return true;
                         }
                         Ok(Some(TerminalRecord::Ended)) => {
                             relay.connection = None;
