@@ -906,6 +906,36 @@ impl SessionView {
         self.composer.clone()
     }
 
+    /// Where the keyboard goes when this session's pane is focused: a
+    /// waiting dialog's field, the session itself for a select or a confirm
+    /// (whose keys it reads), else the composer. Focusing it leaves what
+    /// was typed in the dialog's field as it is.
+    pub fn keyboard_target(&self, cx: &App) -> FocusHandle {
+        match self.extension.dialogs.front().map(|d| &d.method) {
+            Some(UiMethod::Input { .. } | UiMethod::Editor { .. }) => {
+                self.dialog_input.read(cx).focus_handle(cx)
+            }
+            Some(_) => self.focus_handle.clone(),
+            None => self.composer.read(cx).focus_handle(cx),
+        }
+    }
+
+    /// Receive `request` as if the backend had sent it.
+    #[cfg(test)]
+    pub(crate) fn receive_ui(
+        &mut self,
+        request: pi_rpc::UiRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_batch(vec![pi_rpc::Incoming::Ui(request)], window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dialog_text(&self, cx: &App) -> String {
+        self.dialog_input.read(cx).value().to_string()
+    }
+
     /// Show an informational line in the conversation.
     pub fn note(&mut self, text: String, cx: &mut Context<Self>) {
         self.transcript.notice(NoticeLevel::Info, text);

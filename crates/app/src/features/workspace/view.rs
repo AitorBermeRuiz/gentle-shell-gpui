@@ -2818,4 +2818,201 @@ exec /bin/cat >/dev/null
             assert!(ws.stages.is_empty(), "no browser card");
         });
     }
+
+    /// Two agent tabs: the first gets `method` from its backend while the
+    /// second is shown and holds the keyboard. Returns the first's session
+    /// and pane.
+    fn question_in_the_background(
+        cx: &mut TestAppContext,
+        method: pi_rpc::UiMethod,
+        typed: &str,
+    ) -> (
+        gpui_kit::Entity<Workspace>,
+        gpui_kit::VisualTestContext,
+        gpui_kit::Entity<crate::features::session::SessionView>,
+        super::super::PaneId,
+    ) {
+        let (workspace, mut cx) = workspace_window(cx);
+        let (session, pane) = cx.update(|window, cx| {
+            cx.set_reduce_motion(true);
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            window.activate_window();
+            workspace.update(cx, |ws, cx| {
+                ws.open_agent_tab(ws.root(), window, cx);
+                let pane = ws.focused_pane().unwrap();
+                (ws.active_session().unwrap(), pane)
+            })
+        });
+        cx.run_until_parked();
+        session.update_in(&mut cx, |view, window, cx| {
+            view.receive_ui(
+                pi_rpc::UiRequest {
+                    id: "question".into(),
+                    timeout: None,
+                    method,
+                },
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        if !typed.is_empty() {
+            cx.simulate_input(typed);
+        }
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.open_agent_tab(ws.root(), window, cx);
+                ws.focus_active(window, cx);
+            })
+        });
+        cx.run_until_parked();
+        (workspace, cx, session, pane)
+    }
+
+    fn pick(options: &[&str]) -> pi_rpc::UiMethod {
+        pi_rpc::UiMethod::Select {
+            title: "Pick one".into(),
+            options: options.iter().map(|s| (*s).into()).collect(),
+        }
+    }
+
+    /// #873: a question waiting in a background tab has the keyboard once
+    /// `reveal` shows its tab, so ↓ and Enter answer it without a click.
+    fn keys_answer_after(
+        cx: &mut TestAppContext,
+        reveal: fn(
+            &mut Workspace,
+            super::super::PaneId,
+            &mut gpui_kit::Window,
+            &mut gpui_kit::Context<Workspace>,
+        ),
+    ) {
+        let (workspace, mut cx, session, pane) =
+            question_in_the_background(cx, pick(&["First", "Second"]), "");
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| reveal(ws, pane, window, cx)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        assert_eq!(
+            session.read_with(&cx, |s, _| (s.needs_you(), s.dialog_choice())),
+            (true, 1),
+            "↓ moved the cursor to Second"
+        );
+        cx.simulate_keystrokes("enter");
+        assert!(
+            !session.read_with(&cx, |s, _| s.needs_you()),
+            "Enter answered the question"
+        );
+    }
+
+    /// A waiting confirm takes its keys too: y answers it.
+    #[gpui::test]
+    fn a_notice_hands_the_keyboard_to_a_waiting_confirm(cx: &mut TestAppContext) {
+        let confirm = pi_rpc::UiMethod::Confirm {
+            title: "Go on?".into(),
+            message: String::new(),
+        };
+        let (workspace, mut cx, session, pane) = question_in_the_background(cx, confirm, "");
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.reveal_pane(pane, window, cx)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("y");
+        assert!(
+            !session.read_with(&cx, |s, _| s.needs_you()),
+            "y answered the confirm"
+        );
+    }
+
+    #[gpui::test]
+    fn a_notice_hands_the_keyboard_to_a_waiting_question(cx: &mut TestAppContext) {
+        keys_answer_after(cx, |ws, pane, window, cx| ws.reveal_pane(pane, window, cx));
+    }
+
+    #[gpui::test]
+    fn a_tab_click_hands_the_keyboard_to_a_waiting_question(cx: &mut TestAppContext) {
+        keys_answer_after(cx, |ws, _, window, cx| ws.activate(0, window, cx));
+    }
+
+    #[gpui::test]
+    fn the_next_tab_keys_hand_the_keyboard_to_a_waiting_question(cx: &mut TestAppContext) {
+        keys_answer_after(cx, |ws, _, window, cx| ws.step_drawn(true, window, cx));
+    }
+
+    /// A waiting input keeps what was typed in it when its tab comes back,
+    /// and takes the next keys.
+    #[gpui::test]
+    fn revealing_a_waiting_input_keeps_its_text(cx: &mut TestAppContext) {
+        let input = pi_rpc::UiMethod::Input {
+            title: "Name".into(),
+            placeholder: None,
+        };
+        let (workspace, mut cx, session, pane) = question_in_the_background(cx, input, "abc");
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.reveal_pane(pane, window, cx)));
+        cx.run_until_parked();
+        cx.simulate_input("d");
+        assert_eq!(session.read_with(&cx, |s, cx| s.dialog_text(cx)), "abcd");
+    }
+
+    /// The same for an editor, whose text starts as the backend's prefill.
+    #[gpui::test]
+    fn revealing_a_waiting_editor_keeps_its_text(cx: &mut TestAppContext) {
+        let editor = pi_rpc::UiMethod::Editor {
+            title: "Edit".into(),
+            prefill: Some("draft".into()),
+        };
+        let (workspace, mut cx, session, pane) = question_in_the_background(cx, editor, " one");
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.reveal_pane(pane, window, cx)));
+        cx.run_until_parked();
+        cx.simulate_input("!");
+        // The prefill leaves the cursor at its start, so " one" went before
+        // it; "!" lands right after it, where the cursor was left.
+        assert_eq!(
+            session.read_with(&cx, |s, cx| s.dialog_text(cx)),
+            " one!draft"
+        );
+    }
+
+    /// Focus composer (⌘L) asks for the prompt, so it goes there even while
+    /// a question waits; the question keeps waiting.
+    #[gpui::test]
+    fn focus_composer_reaches_the_prompt_past_a_waiting_question(cx: &mut TestAppContext) {
+        let (workspace, mut cx, session, pane) =
+            question_in_the_background(cx, pick(&["First", "Second"]), "");
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.reveal_pane(pane, window, cx);
+                ws.on_focus_composer(&super::super::FocusComposer, window, cx);
+                assert!(ws.panes[&pane].item.focus.is_focused(window));
+            })
+        });
+        assert!(
+            session.read_with(&cx, |s, _| s.needs_you()),
+            "the question still waits"
+        );
+    }
+
+    /// An agent with nothing waiting still hands the keyboard to its prompt.
+    #[gpui::test]
+    fn revealing_an_agent_without_a_question_focuses_its_prompt(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = workspace_window(cx);
+        let (prompt, pane) = cx.update(|window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            window.activate_window();
+            workspace.update(cx, |ws, cx| {
+                ws.open_agent_tab(ws.root(), window, cx);
+                let pane = ws.focused_pane().unwrap();
+                let prompt = ws.panes[&pane].item.focus.clone();
+                ws.open_agent_tab(ws.root(), window, cx);
+                ws.focus_active(window, cx);
+                (prompt, pane)
+            })
+        });
+        cx.update(|window, cx| {
+            assert!(!prompt.is_focused(window));
+            workspace.update(cx, |ws, cx| ws.reveal_pane(pane, window, cx));
+            assert!(prompt.is_focused(window));
+        });
+    }
 }
