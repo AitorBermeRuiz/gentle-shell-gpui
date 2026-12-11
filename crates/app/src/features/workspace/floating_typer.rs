@@ -99,7 +99,9 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Focusable as _, Modifiers, TestAppContext, VisualTestContext, px, size};
+    use gpui_kit::{
+        AppContext as _, Focusable as _, Modifiers, TestAppContext, VisualTestContext, px, size,
+    };
 
     use super::super::view::tests::{isolated, isolated_with_shell, workspace_window};
     use super::super::{Overlay, Workspace};
@@ -494,5 +496,243 @@ mod tests {
             assert!(origin.is_focused(window));
             assert!(ws.read(cx).floating_terminal.is_some(), "the shell is kept");
         });
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn each_panel_hidden_after_the_other_returns_to_origin(cx: &mut TestAppContext) {
+        if isolated_with_shell(
+            &format!("{P}each_panel_hidden_after_the_other_returns_to_origin"),
+            true,
+        ) {
+            return;
+        }
+        cx.executor().allow_parking();
+        let (ws, mut cx, origin) = window(cx);
+        let state = |cx: &mut VisualTestContext| {
+            draw(cx);
+            let drawn = (
+                cx.debug_bounds("floating-typer").is_some(),
+                cx.debug_bounds("floating-terminal").is_some(),
+            );
+            let flags = ws.read_with(cx, |ws, _| {
+                (ws.typer_visible(), ws.floating_terminal_visible())
+            });
+            assert_eq!(drawn, flags);
+            drawn
+        };
+        cx.simulate_keystrokes(TOGGLE);
+        assert_eq!(state(&mut cx), (true, false));
+        cx.simulate_keystrokes("ctrl-`");
+        assert_eq!(state(&mut cx), (false, true));
+        cx.simulate_keystrokes("ctrl-`");
+        assert_eq!(state(&mut cx), (false, false));
+        cx.update(|window, _| assert!(origin.is_focused(window), "typer->terminal->hide"));
+
+        cx.simulate_keystrokes("ctrl-`");
+        assert_eq!(state(&mut cx), (false, true));
+        cx.simulate_keystrokes(TOGGLE);
+        assert_eq!(state(&mut cx), (true, false));
+        ws.read_with(&cx, |ws, _| {
+            assert_eq!(
+                ws.typer.as_ref().unwrap().return_to.as_ref(),
+                Some(&origin),
+                "the typer would return to the hidden shell"
+            )
+        });
+        cx.simulate_keystrokes(TOGGLE);
+        assert_eq!(state(&mut cx), (false, false));
+        cx.update(|window, _| assert!(origin.is_focused(window), "terminal->typer->hide"));
+
+        // No draw in between.
+        cx.simulate_keystrokes(&format!("{TOGGLE} ctrl-` {TOGGLE} ctrl-`"));
+        assert_eq!(state(&mut cx), (false, true));
+        cx.simulate_keystrokes("ctrl-`");
+        assert_eq!(state(&mut cx), (false, false));
+        cx.update(|window, _| assert!(origin.is_focused(window), "rapid alternation"));
+    }
+
+    #[gpui::test]
+    fn a_dialog_blocks_opening_and_keeps_the_keyboard_on_hide(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        if isolated(&format!(
+            "{P}a_dialog_blocks_opening_and_keeps_the_keyboard_on_hide"
+        )) {
+            return;
+        }
+        let (ws, mut cx, _origin) = window(cx);
+        cx.update(|window, cx| {
+            window.open_alert_dialog(cx, |alert, _, _| alert.title("Busy"));
+        });
+        cx.run_until_parked();
+        draw(&mut cx);
+        cx.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+            ws.update(cx, |ws, cx| {
+                ws.on_toggle_typer(&super::ToggleTyper, window, cx)
+            });
+            assert!(ws.read(cx).typer.is_none(), "built under a dialog");
+            window.close_dialog(cx);
+        });
+        cx.run_until_parked();
+        draw(&mut cx);
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.on_toggle_typer(&super::ToggleTyper, window, cx)
+            })
+        });
+        draw(&mut cx);
+        assert!(cx.debug_bounds("floating-typer").is_some());
+        let view = typer(&ws, &cx);
+        cx.update(|window, cx| {
+            window.open_alert_dialog(cx, |alert, _, _| alert.title("Busy"));
+        });
+        cx.run_until_parked();
+        draw(&mut cx);
+        cx.update(|window, cx| {
+            assert!(
+                !view.focus_handle(cx).is_focused(window),
+                "inconclusive: the dialog did not take the keyboard"
+            );
+            let held = window.focused(cx);
+            ws.update(cx, |ws, cx| {
+                ws.on_toggle_typer(&super::ToggleTyper, window, cx)
+            });
+            assert!(!ws.read(cx).typer_visible());
+            assert_eq!(window.focused(cx), held, "hide took the dialog's keyboard");
+        });
+    }
+
+    #[gpui::test]
+    fn the_leader_never_starts_over_the_typer(cx: &mut TestAppContext) {
+        if isolated(&format!("{P}the_leader_never_starts_over_the_typer")) {
+            return;
+        }
+        let (ws, mut cx) = workspace_window(cx);
+        cx.update(|window, cx| {
+            crate::app::bind_keys(cx);
+            ws.update(cx, |ws, cx| ws.focus_active(window, cx));
+            let _ = window.draw(cx);
+        });
+        let leader = gpui_kit::Keystroke::parse("ctrl-space").unwrap();
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.leader_key(&leader, window, cx);
+                assert!(
+                    ws.leader.is_some(),
+                    "control: the leader starts in a bare workspace"
+                );
+                ws.cancel_leader(window, cx);
+            })
+        });
+        cx.simulate_keystrokes(TOGGLE);
+        draw(&mut cx);
+        let view = typer(&ws, &cx);
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.leader_key(&leader, window, cx);
+                assert!(ws.leader.is_none(), "the leader started over the typer");
+            });
+            assert!(view.focus_handle(cx).is_focused(window));
+        });
+        cx.simulate_keystrokes("ctrl-space");
+        cx.update(|window, cx| {
+            assert!(ws.read(cx).leader.is_none());
+            assert!(ws.read(cx).typer_visible());
+            assert!(view.focus_handle(cx).is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn title_buttons_stay_inside_narrow_windows(cx: &mut TestAppContext) {
+        if isolated(&format!("{P}title_buttons_stay_inside_narrow_windows")) {
+            return;
+        }
+        let (_ws, mut cx, _) = window(cx);
+        let mut report = Vec::new();
+        let mut bad = false;
+        for (width, height) in [(420., 520.), (720., 480.), (1280., 820.)] {
+            for scale in [0.8, 1., 1.5] {
+                cx.update(|_, cx| {
+                    gpui_kit::component::Theme::global_mut(cx).font_size = px(16. * scale)
+                });
+                cx.simulate_resize(size(px(width), px(height)));
+                draw(&mut cx);
+                cx.run_until_parked();
+                draw(&mut cx);
+                let shell = cx.debug_bounds("title-floating-terminal");
+                let typer = cx.debug_bounds("title-typer");
+                report.push(format!("{width}@{scale}: shell={shell:?} typer={typer:?}"));
+                match (shell, typer) {
+                    (Some(shell), Some(typer)) => {
+                        bad |= shell.left() < px(0.)
+                            || typer.right() > px(width)
+                            || shell.right() > typer.left() + px(1.)
+                            || typer.size.width <= px(0.)
+                            || shell.size.width <= px(0.);
+                    }
+                    _ => bad = true,
+                }
+            }
+        }
+        assert!(!bad, "{}", report.join("\n"));
+    }
+
+    #[gpui::test]
+    fn an_open_model_picker_underneath_does_not_take_the_typers_keys(cx: &mut TestAppContext) {
+        if isolated(&format!(
+            "{P}an_open_model_picker_underneath_does_not_take_the_typers_keys"
+        )) {
+            return;
+        }
+        let (ws, mut cx, _origin) = window(cx);
+        // Control: Enter in the typing view starts another round.
+        cx.simulate_keystrokes(TOGGLE);
+        draw(&mut cx);
+        let view = typer(&ws, &cx);
+        let round = |cx: &VisualTestContext| view.read_with(cx, |v, _| v.session().round_number());
+        let before = round(&cx);
+        cx.simulate_keystrokes("enter");
+        assert_ne!(round(&cx), before, "control: Enter starts another round");
+        cx.simulate_keystrokes(TOGGLE);
+        draw(&mut cx);
+        assert!(cx.debug_bounds("floating-typer").is_none());
+
+        // An agent tab with its model picker open, then the typer over it.
+        let session = cx.update(|window, cx| {
+            cx.new(|cx| {
+                crate::features::session::SessionView::new(
+                    std::env::temp_dir(),
+                    None,
+                    window,
+                    cx,
+                    false,
+                )
+            })
+        });
+        cx.update(|window, cx| session.update(cx, |s, cx| s.set_model_picker(true, window, cx)));
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.on_toggle_typer(&super::ToggleTyper, window, cx)
+            })
+        });
+        draw(&mut cx);
+        assert!(cx.debug_bounds("floating-typer").is_some());
+        cx.update(|window, cx| assert!(view.focus_handle(cx).is_focused(window)));
+        let before = round(&cx);
+        cx.simulate_keystrokes("enter");
+        let enter_reached = round(&cx) != before;
+        cx.simulate_keystrokes("escape");
+        draw(&mut cx);
+        let (visible, focused) = cx.update(|window, cx| {
+            (
+                ws.read(cx).typer_visible(),
+                view.focus_handle(cx).is_focused(window),
+            )
+        });
+        assert!(
+            enter_reached && !visible,
+            "enter reached the typer: {enter_reached}; after Esc the typer is visible: {visible}, holds the keyboard: {focused}"
+        );
     }
 }
