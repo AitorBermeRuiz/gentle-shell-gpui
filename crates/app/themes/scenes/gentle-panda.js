@@ -143,16 +143,21 @@ const layoutOf = (W, H) => {
   const trees = TREES.map((tr, i) => {
     const segs = [], tips = [];
     branches(segs, tips, W * tr[0], H * tr[1], tr[2], H * tr[3], H * tr[4], tr[5], i + 3, tr[7], tr[8]);
-    const d = tr[6], size = H * TREE_TONE[d][2], clouds = [], specks = [], flowers = [];
+    const d = tr[6], size = H * TREE_TONE[d][2], specks = [], flowers = [];
     for (const p of tips) {
-      for (let k = 0; k < 3; k++) clouds.push({ x: p.x + (hash(p.id, k, 1) - .5) * size * 2.2, y: p.y + (hash(p.id, k, 2) - .5) * size * 1.4,
-        r: size * p.s * (.45 + .4 * hash(p.id, k, 3)), c: Math.floor(hash(p.id, k, 4) * 3), id: p.id * 5 + k });
-      for (let k = 0; k < (d === 2 ? 6 : 3); k++) specks.push({ x: p.x + (hash(p.id, k, 11) - .5) * size * 2.6, y: p.y + (hash(p.id, k, 12) - .5) * size * 1.8,
-        r: size * (.1 + .08 * hash(p.id, k, 13)), id: p.id * 6 + k });
-      if (d === 2) for (let k = 0; k < 2; k++) if (hash(p.id, k, 9) < .55) flowers.push({ x: p.x + (hash(p.id, k, 5) - .5) * size * 2.4, y: p.y + (hash(p.id, k, 6) - .5) * size * 1.6,
-        r: H * .011 * (.8 + .5 * hash(p.id, k, 7)), a: hash(p.id, k, 8) * TAU, id: p.id * 3 + k });
+      // Each spray's flowers one by one, open ones and buds, with a few
+      // loose petals.
+      const n = d === 2 ? 5 : 4;
+      for (let k = 0; k < n; k++) {
+        const a = hash(p.id, k, 1) * TAU, q = Math.sqrt(hash(p.id, k, 2));
+        flowers.push({ x: p.x + Math.cos(a) * q * size * 1.3, y: p.y + Math.sin(a) * q * size * .9,
+          r: H * (d === 2 ? .008 + .006 * hash(p.id, k, 3) : .0045 + .0025 * hash(p.id, k, 3)),
+          a: hash(p.id, k, 4) * TAU, bud: hash(p.id, k, 5) < .2, id: p.id * 7 + k });
+      }
+      for (let k = 0; k < 3; k++) specks.push({ x: p.x + (hash(p.id, k, 11) - .5) * size * 2.4, y: p.y + (hash(p.id, k, 12) - .5) * size * 1.7,
+        r: H * (d === 2 ? .0022 : .0014), id: p.id * 3 + k });
     }
-    return { segs, clouds, specks, flowers, d, i };
+    return { segs, specks, flowers, d, i };
   });
   // Mount Fuji, its snow, the far hills in bloom.
   const fuji = path().moveTo(W * .22, H * .7).lineTo(W * .41, H * .42).lineTo(W * .445, H * .395).lineTo(W * .475, H * .395).lineTo(W * .51, H * .42).lineTo(W * .7, H * .7).close();
@@ -167,27 +172,32 @@ const layoutOf = (W, H) => {
   return LAY = { W, H, trees, fuji, snow, hills, stars, panda: P, rose: chestRose(P.R) };
 };
 
-// A five-petal cherry blossom.
-const blossom = (g, x, y, r, a, al) => {
+// A five-petal cherry blossom, r across its petals; a bud when closed.
+const blossom = (g, x, y, r, a, bud, tone, al) => {
+  if (bud) {
+    g.circle(x, y, r * .45, tone[2], al);
+    g.circle(x - r * .1, y - r * .12, r * .22, tone[1], al);
+    return;
+  }
   for (let k = 0; k < 5; k++) {
     const b = a + k / 5 * TAU;
-    g.circle(x + Math.cos(b) * r * .55, y + Math.sin(b) * r * .55, r * .5, k % 2 ? SAKURA[1] : SAKURA[0], al);
+    g.circle(x + Math.cos(b) * r * .58, y + Math.sin(b) * r * .58, r * .44, k % 2 ? tone[1] : tone[0], al);
   }
-  g.circle(x, y, r * .26, SAKURA[3], al);
-  g.circle(x, y, r * .1, '#fff3c4', al);
+  g.circle(x, y, r * .26, tone[2], al);
 };
 
 const tree = (g, tr, t, gust) => {
-  const T = TREE_TONE[tr.d], sway = (1.5 + 2 * tr.d) * gust;
+  const T = TREE_TONE[tr.d], sway = (1.5 + 2 * tr.d) * gust, near = tr.d === 2;
   for (const s of tr.segs) g.poly(s, T[0], 1);
-  // Soft clouds of bloom, petals catching the light, open flowers.
-  for (const c of tr.clouds) {
-    const x = c.x + sway * noise(c.id * .21, t * .3), y = c.y;
-    g.circle(x, y, c.r, T[1][2], T[3] * .5);
-    g.circle(x - c.r * .15, y - c.r * .15, c.r * .7, T[1][1], T[3] * .55);
+  for (const fl of tr.flowers) {
+    const x = fl.x + sway * noise(fl.id * .33, t * .3), y = fl.y;
+    if (near) blossom(g, x, y, fl.r, fl.a + .25 * noise(fl.id, t * .2), fl.bud, T[1], 1);
+    else { // far off, a flower is a dot of pink with its heart
+      g.circle(x, y, fl.r, fl.bud ? T[1][2] : T[1][0], T[3]);
+      g.circle(x, y, fl.r * .4, T[1][2], T[3]);
+    }
   }
-  for (const d of tr.specks) g.circle(d.x + sway * noise(d.id * .27, t * .3), d.y, d.r, T[1][0], T[3] * .85);
-  for (const fl of tr.flowers) blossom(g, fl.x + sway * noise(fl.id * .33, t * .3), fl.y, fl.r, fl.a + .2 * noise(fl.id, t * .2), 1);
+  for (const d of tr.specks) g.circle(d.x + sway * noise(d.id * .27, t * .3), d.y, d.r, T[1][0], T[3] * .8);
 };
 
 // A stone lantern, its light breathing.
@@ -244,7 +254,7 @@ SCENES['gentle-panda'] = {
       g.poly([px - rw, y + ph * .02, px + rw, y + ph * .02, px + rw * .7, y - ph * .05, px - rw * .7, y - ph * .05], '#1a2140');
       g.rect(px - rw * .3, y + ph * .06, rw * .6, ph * .05, GOLD, .25);
     }
-    for (const h of Y.hills) g.ellipse(h.x, h.y, h.rx, h.ry, '#5d4a7c', .55);
+    for (const h of Y.hills) g.ellipse(h.x, h.y, h.rx, h.ry, '#2a2546', .7);
     g.gradient(0, H * .5, W, H * .3, 180, '#3a3266' + '00', '#3a3266', .3);
     g.rect(0, H * .7, W, H * .3, '#0b0f1e');
     g.gradient(0, H * .7, W, H * .06, 180, '#2a2350', '#2a235000', .3);
