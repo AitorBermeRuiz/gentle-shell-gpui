@@ -9,7 +9,6 @@
 //! - Windows: `gentle-shell-server start` in the account's `Run` key, at
 //!   sign-in. No administrator is needed for any of them.
 
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -385,9 +384,11 @@ fn install_systemd(paths: &Paths, exe: &Path, options: &Options) -> Result<()> {
     let dir = config_dir()?.join("systemd/user");
     std::fs::create_dir_all(&dir)?;
     let unit = dir.join(UNIT);
+    // Folders that exist now; `unit_path` keeps the ones a unit can carry.
+    let path = unit_path(std::env::split_paths(&pi_rpc::child_path()).filter(|dir| dir.is_dir()));
     std::fs::write(
         &unit,
-        unit_text(exe, &options.args(), &paths.log, &pi_rpc::child_path()),
+        unit_text(exe, &options.args(), &paths.log, path.as_deref()),
     )
     .with_context(|| format!("could not write {}", unit.display()))?;
     systemctl(&["daemon-reload"])?;
@@ -440,26 +441,27 @@ fn config_dir() -> Result<PathBuf> {
 
 /// The unit that runs `exe` as the server with `args`, its output in `log`
 /// (as `start` and launchd write it; the journal has systemd's own lines).
-/// `path` is the PATH the server's sessions search: a user unit starts
-/// without the login shell's, so the folders `install` found `gentle-shell`
-/// (a pnpm global install) and its Node in are written with the unit.
-/// systemd ends the sessions' agents with it (they are in its cgroup). A
-/// server that can't listen yet (Tailscale still connecting at boot) exits
-/// and is tried again every 5 seconds.
-fn unit_text(exe: &Path, args: &[String], log: &Path, path: &OsStr) -> String {
+/// `path` ([`unit_path`]) is the PATH the server's sessions search: a user
+/// unit starts without the login shell's, so the folders `install` found
+/// `gentle-shell` (a pnpm global install) and its Node in are written with
+/// the unit. systemd ends the sessions' agents with it (they are in its
+/// cgroup). A server that can't listen yet (Tailscale still connecting at
+/// boot) exits and is tried again every 5 seconds.
+fn unit_text(exe: &Path, args: &[String], log: &Path, path: Option<&str>) -> String {
     let mut command = format!("\"{}\" run", exe.display());
     for arg in args {
         command.push(' ');
         command.push_str(arg);
     }
-    let path = path.to_string_lossy();
+    let environment =
+        path.map_or_else(String::new, |path| format!("Environment=\"PATH={path}\"\n"));
     let log = log.display();
     format!(
         "[Unit]\n\
          Description=Gentle Shell server (agent sessions for Gentle Shell Desktop)\n\
          \n\
          [Service]\n\
-         Environment=\"PATH={path}\"\n\
+         {environment}\
          ExecStart={command}\n\
          StandardOutput=append:{log}\n\
          StandardError=append:{log}\n\
@@ -469,6 +471,39 @@ fn unit_text(exe: &Path, args: &[String], log: &Path, path: &OsStr) -> String {
          [Install]\n\
          WantedBy=default.target\n"
     )
+}
+
+/// `dirs` as the value of the unit's quoted `Environment="PATH=…"`, in order,
+/// or `None` when none is left. Only absolute folders are kept: the server
+/// starts sessions in folders its clients pick, where an empty entry, `.` or
+/// `node_modules/.bin` would find `node` inside the opened project. So are
+/// dropped the ones systemd can't hold as written: not UTF-8, or with a
+/// control character (a newline would start a directive of its own).
+/// `\` and `"` are escaped, and `%` (systemd's specifiers) doubled.
+fn unit_path(dirs: impl IntoIterator<Item = PathBuf>) -> Option<String> {
+    let mut value = String::new();
+    for dir in dirs {
+        let Some(text) = dir.to_str() else {
+            continue;
+        };
+        if !text.starts_with('/') || text.chars().any(char::is_control) {
+            continue;
+        }
+        if !value.is_empty() {
+            value.push(':');
+        }
+        for c in text.chars() {
+            match c {
+                '\\' | '"' => {
+                    value.push('\\');
+                    value.push(c);
+                }
+                '%' => value.push_str("%%"),
+                c => value.push(c),
+            }
+        }
+    }
+    (!value.is_empty()).then_some(value)
 }
 
 fn launch_agent() -> Result<PathBuf> {
@@ -630,7 +665,7 @@ mod tests {
     fn the_unit_runs_the_installed_binary_with_its_options_logs_and_restarts_it() {
         let exe = Path::new("/home/me/.local/bin/gentle-shell-server");
         let log = Path::new("/home/me/.local/state/gentle-shell-server/server.log");
-        let text = unit_text(exe, &[], log, OsStr::new("/usr/bin:/bin"));
+        let text = unit_text(exe, &[], log, Some("/usr/bin:/bin"));
         assert!(text.contains("ExecStart=\"/home/me/.local/bin/gentle-shell-server\" run\n"));
         assert!(text.contains(
             "StandardOutput=append:/home/me/.local/state/gentle-shell-server/server.log\n"
@@ -639,7 +674,7 @@ mod tests {
         assert!(text.contains("Restart=on-failure"));
         assert!(text.contains("WantedBy=default.target"));
         assert!(
-            unit_text(exe, &options().args(), log, OsStr::new("/usr/bin:/bin"))
+            unit_text(exe, &options().args(), log, Some("/usr/bin:/bin"))
                 .contains("run --tailnet=47471 --tailnet-allow-identified\n")
         );
     }
@@ -651,16 +686,40 @@ mod tests {
         // A user unit gets none of the login shell's PATH: a pnpm global
         // install's folder is not in the default one, so the server could not
         // find `gentle-shell`. `install` writes the PATH it read with the unit.
-        let path = OsStr::new("/home/me/.local/share/pnpm:/usr/bin");
+        let path = unit_path(["/home/me/.local/share/pnpm", "/usr/bin"].map(PathBuf::from));
         assert!(
-            unit_text(exe, &[], log, path)
+            unit_text(exe, &[], log, path.as_deref())
                 .contains("Environment=\"PATH=/home/me/.local/share/pnpm:/usr/bin\"\n")
         );
+        // Nothing a unit can carry: no line, systemd's default PATH.
+        assert!(!unit_text(exe, &[], log, None).contains("Environment="));
+    }
+
+    #[test]
+    fn the_unit_path_keeps_only_absolute_folders_systemd_reads_as_written() {
+        let path = |dirs: &[&str]| unit_path(dirs.iter().map(PathBuf::from));
         // A home folder with a space stays one value.
-        assert!(
-            unit_text(exe, &[], log, OsStr::new("/home/Ana Li/bin:/usr/bin"))
-                .contains("Environment=\"PATH=/home/Ana Li/bin:/usr/bin\"\n")
+        assert_eq!(
+            path(&["/home/Ana Li/bin", "/usr/bin"]).as_deref(),
+            Some("/home/Ana Li/bin:/usr/bin")
         );
+        // Sessions run in the folder a client opened: an entry relative to
+        // it would find `node` in that project.
+        assert_eq!(
+            path(&["", ".", "node_modules/.bin", "/usr/bin"]).as_deref(),
+            Some("/usr/bin")
+        );
+        // A newline would start a directive; the entry is dropped.
+        assert_eq!(
+            path(&["/x\nExecStartPre=/bin/sh", "/usr/bin"]).as_deref(),
+            Some("/usr/bin")
+        );
+        // `%` is a specifier and `\` and `"` escapes inside the quotes.
+        assert_eq!(
+            path(&["/opt/100%", r"/opt/a\b", "/opt/\"q\""]).as_deref(),
+            Some(r#"/opt/100%%:/opt/a\\b:/opt/\"q\""#)
+        );
+        assert_eq!(path(&["relative", ""]), None);
     }
 
     #[test]
