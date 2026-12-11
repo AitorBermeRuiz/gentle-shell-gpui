@@ -1626,12 +1626,46 @@ fn live_phase(period: f32) -> f32 {
 /// piece; the first piece after a pause shows at once.
 const STREAM_FRAME: Duration = SLOW_FRAME;
 
-/// How long a stream that last repainted at `last` waits before its next
-/// repaint ([`STREAM_FRAME`]); zero once that much time has passed.
-pub(crate) fn stream_wait(last: Option<std::time::Instant>) -> Duration {
-    last.map_or(Duration::ZERO, |at| {
+/// When a view's stream last repainted, and whether a repaint is owed.
+#[derive(Default)]
+pub(crate) struct StreamPace {
+    painted: Option<std::time::Instant>,
+    owed: bool,
+}
+
+/// Repaint `view` for what its stream just applied: at once, or, within
+/// [`STREAM_FRAME`] of the last one, once that much time has passed (one
+/// repaint owed however much more arrives meanwhile). What arrived is
+/// applied already; only the drawing waits, so nothing that reacts to it
+/// (an exit, a reply) is held back.
+pub(crate) fn repaint_stream<T: 'static>(
+    view: &mut T,
+    pace: fn(&mut T) -> &mut StreamPace,
+    cx: &mut gpui_kit::Context<T>,
+) {
+    let state = pace(view);
+    if state.owed {
+        return;
+    }
+    let wait = state.painted.map_or(Duration::ZERO, |at| {
         STREAM_FRAME.saturating_sub(at.elapsed())
+    });
+    if wait.is_zero() {
+        state.painted = Some(std::time::Instant::now());
+        cx.notify();
+        return;
+    }
+    state.owed = true;
+    cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(wait).await;
+        let _ = this.update(cx, |view, cx| {
+            let state = pace(view);
+            state.owed = false;
+            state.painted = Some(std::time::Instant::now());
+            cx.notify();
+        });
     })
+    .detach();
 }
 
 /// `window.request_animation_frame()`, counted by the resource diagnostics

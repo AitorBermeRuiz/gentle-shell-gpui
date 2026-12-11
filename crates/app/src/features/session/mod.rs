@@ -198,6 +198,8 @@ pub struct SessionView {
     /// This conversation is on screen with nothing over the window (the
     /// workspace says so): its web views may show.
     web_shown: bool,
+    /// The backend's events repaint at most ~30 times a second.
+    stream_pace: crate::shared::ui::StreamPace,
     /// Another machine's session this tab follows instead of a backend of
     /// its own: conversation-only, never saved.
     remote: Option<crate::features::remote::SessionRef>,
@@ -530,6 +532,7 @@ impl SessionView {
             canvas: None,
             runs_on: None,
             web_shown: false,
+            stream_pace: Default::default(),
             remote: None,
             reconnecting: false,
             served: None,
