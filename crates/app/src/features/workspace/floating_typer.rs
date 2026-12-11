@@ -212,7 +212,13 @@ mod tests {
         cx.simulate_input(&target[..first]);
         assert!(view.read_with(&cx, |view, _| view.ticking()));
         std::thread::sleep(std::time::Duration::from_millis(20));
-        cx.simulate_keystrokes("x backspace"); // a corrected mistake
+        // A corrected mistake: a key the quote does not expect there, whatever round was drawn.
+        let wrong = if target[first..].starts_with('x') {
+            "z"
+        } else {
+            "x"
+        };
+        cx.simulate_keystrokes(&format!("{wrong} backspace"));
         cx.simulate_input(&target[first..]);
         draw(&mut cx);
         assert!(cx.debug_bounds("typer-results").is_some());
