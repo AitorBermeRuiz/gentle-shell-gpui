@@ -120,6 +120,22 @@ pub fn builtin_scene_names() -> impl Iterator<Item = &'static str> {
     SCENES.iter().map(|(name, _)| *name)
 }
 
+/// Pictures the shipped example themes name in `image`: the embedded copies
+/// have no folder to find them in. Credits in
+/// `themes/examples/IMAGES.md`.
+const IMAGES: &[(&str, &[u8])] = &[(
+    "gentle-panda-yozakura.jpg",
+    include_bytes!("../../../themes/examples/gentle-panda-yozakura.jpg"),
+)];
+
+/// A built-in picture's bytes by file name.
+pub fn builtin_image(name: &str) -> Option<&'static [u8]> {
+    IMAGES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, bytes)| *bytes)
+}
+
 /// The last scene that failed: `(theme, why)`.
 static SCENE_ERROR: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
 
