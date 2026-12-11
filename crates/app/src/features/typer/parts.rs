@@ -90,11 +90,11 @@ pub(super) fn pill(id: &'static str, text: String, selected: bool) -> Stateful<D
         .child(text)
 }
 
-/// A capsule button that names its key: the mouse's Enter and Esc.
+/// A capsule button; with `key`, it names the key that does the same (the mouse's Enter and Esc).
 pub(super) fn action_button(
     id: &'static str,
     title: String,
-    key: &str,
+    key: Option<&str>,
     primary: bool,
 ) -> Stateful<Div> {
     let color = if primary { on_accent() } else { ui::muted() };
@@ -125,11 +125,13 @@ pub(super) fn action_button(
             }
         })
         .child(title)
-        .child(keycap(key, color).when(!primary, |cap| {
-            cap.group_hover(id, |style| {
-                style
-                    .border_color(ui::accent().opacity(0.7))
-                    .text_color(ui::accent())
+        .children(key.map(|key| {
+            keycap(key, color).when(!primary, |cap| {
+                cap.group_hover(id, |style| {
+                    style
+                        .border_color(ui::accent().opacity(0.7))
+                        .text_color(ui::accent())
+                })
             })
         }))
 }

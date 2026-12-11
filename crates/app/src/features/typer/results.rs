@@ -206,7 +206,7 @@ impl TyperView {
                                 .text_color(ui::muted())
                                 .child(text(count).replace("{}", &history.len().to_string())),
                         )
-                        .child(wpm_bars(history)),
+                        .child(wpm_bars(history, 48., None, None)),
                     )
                 })
                 .when(curve, |charts| {

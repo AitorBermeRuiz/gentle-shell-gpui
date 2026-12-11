@@ -1,6 +1,6 @@
 //! Typing practice (AiberTyper's rules, `gentle_core::typer`) as a floating
-//! panel: the typing view, the collection picker and the results. The
-//! workspace shows and hides it (`workspace/floating_typer.rs`).
+//! panel: the typing view, the collection picker, the results and the stats
+//! screen. The workspace shows and hides it (`workspace/floating_typer.rs`).
 //!
 //! The view is its own entity, so a keystroke notifies it and not the
 //! workspace, and it asks for frames only while something moves: the 2 Hz
@@ -10,13 +10,18 @@ mod charts;
 mod parts;
 mod picker;
 mod results;
+mod stats;
 mod store;
 mod typing;
+
+#[cfg(test)]
+mod tests;
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gentle_core::typer::{PanelKey, PanelModifiers, Session};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::shared::language;
@@ -28,9 +33,13 @@ const CONTEXT: &str = "Typer";
 /// How often the live stats and the ghost move while a round runs.
 const TICK: Duration = Duration::from_millis(500);
 
-/// Unbinds the Root's Tab and Shift+Tab inside the panel, so they reach its key handler.
+/// Unbinds the Root's Tab and Shift+Tab and the app's Configuration key inside the panel, so they reach its
+/// key handler.
 pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys(["tab", "shift-tab"].map(|keys| KeyBinding::new(keys, NoAction, Some(CONTEXT))));
+    cx.bind_keys(
+        ["tab", "shift-tab", "cmd-,", "ctrl-,"]
+            .map(|keys| KeyBinding::new(keys, NoAction, Some(CONTEXT))),
+    );
 }
 
 pub(crate) enum TyperEvent {
@@ -67,8 +76,10 @@ pub(crate) struct TyperView {
     moves: usize,
     /// When the results appeared: their animations play once from here.
     finished: Option<Instant>,
-    /// Why the last import failed, shown in the picker.
+    /// Why the last import failed, shown in the picker and in the collections list.
     import_note: Option<String>,
+    /// The stats screen, while it is open in place of the round.
+    stats: Option<stats::Stats>,
 }
 
 impl EventEmitter<TyperEvent> for TyperView {}
@@ -105,7 +116,10 @@ fn random() -> Box<dyn FnMut() -> f64> {
 impl TyperView {
     /// Reads the typer's files: called on the first open, never before.
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let store = Store::new();
+        Self::with_store(Store::new(), cx)
+    }
+
+    fn with_store(store: Store, cx: &mut Context<Self>) -> Self {
         let session = store.session(&|key| language::text(cx, key), random());
         Self {
             round_number: session.round_number(),
@@ -123,7 +137,13 @@ impl TyperView {
             moves: 0,
             finished: None,
             import_note: None,
+            stats: None,
         }
+    }
+
+    #[cfg(test)]
+    fn at(root: std::path::PathBuf, cx: &mut Context<Self>) -> Self {
+        Self::with_store(Store::at(root), cx)
     }
 
     #[cfg(test)]
@@ -141,6 +161,10 @@ impl TyperView {
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.visible = visible;
         self.marked = None;
+        if visible && self.stats.is_some() {
+            // Shown again, maybe on another day.
+            self.refresh_stats();
+        }
         self.changed(cx);
     }
 
@@ -157,6 +181,7 @@ impl TyperView {
             self.from = self.place;
         }
         let moving = self.visible
+            && self.stats.is_none()
             && !self.session.picking()
             && self.session.result().is_none()
             && self.session.round().elapsed(now()).is_some();
@@ -182,6 +207,9 @@ impl TyperView {
     /// Confirmed text from the keyboard or an input method.
     fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
         self.marked = None;
+        if self.stats.is_some() {
+            return;
+        }
         if self.session.picking() {
             self.session.type_in_picker(text);
         } else if self.session.result().is_none() {
@@ -216,6 +244,14 @@ impl TyperView {
             modifiers,
             self.session.picking(),
         );
+        if self.stats.is_some() {
+            // The stats screen takes no text: Esc and its own key leave it, the rest does nothing.
+            cx.stop_propagation();
+            if matches!(key, PanelKey::Hide | PanelKey::Settings) {
+                self.close_stats(cx);
+            }
+            return;
+        }
         // Text, composed or not, arrives through the input handler; these keys go on to it.
         let text = match &key {
             PanelKey::Pass => keystroke.key != "backspace",
@@ -241,8 +277,8 @@ impl TyperView {
                     self.type_text(cx);
                 }
             }
-            // shortcut: the stats screen is the next task, `Cmd+,` does nothing until it lands.
-            PanelKey::Ignore | PanelKey::Settings | PanelKey::Filter(_) => {}
+            PanelKey::Ignore | PanelKey::Filter(_) => {}
+            PanelKey::Settings => self.open_stats(cx),
             PanelKey::Hide => cx.emit(TyperEvent::Hide),
             PanelKey::OpenPicker => self.open_picker(cx),
             PanelKey::ToggleLanguage => self.toggle_language(cx),
@@ -310,14 +346,24 @@ impl TyperView {
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.imported(results, cx);
-                // The system's file dialog took the keyboard; a panel hidden meanwhile must not take it back.
-                if this.visible {
-                    this.focus.focus(window, cx);
-                }
+                this.after_import(results, window, cx)
             });
         })
         .detach();
+    }
+
+    /// What follows the file dialog: the imported collections, and the keyboard back.
+    fn after_import(
+        &mut self,
+        results: Vec<(Result<String, ImportError>, std::path::PathBuf)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.imported(results, cx);
+        // The system's file dialog took the keyboard; a panel hidden meanwhile must not take it back.
+        if self.visible {
+            self.focus.focus(window, cx);
+        }
     }
 
     fn imported(
@@ -472,7 +518,10 @@ impl EntityInputHandler for TyperView {
 
 impl Render for TyperView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let screen = if self.session.picking() {
+        let stats = self.stats.is_some();
+        let screen = if stats {
+            self.render_stats(window, cx).into_any_element()
+        } else if self.session.picking() {
             self.render_picker(cx).into_any_element()
         } else if let Some(result) = self.session.result() {
             self.render_results(result, window, cx).into_any_element()
@@ -490,6 +539,8 @@ impl Render for TyperView {
             .w_full()
             .min_h_0()
             .overflow_y_scroll()
+            // The stats screen has the reference window's height, less in a shorter window: its tab scrolls.
+            .when(stats, |card| card.flex().flex_col().h(parts::pt(560.)))
             .text_color(crate::shared::ui::fg())
             .child(self.measure(cx))
             .child(

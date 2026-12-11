@@ -96,7 +96,14 @@ impl Store {
         )
     }
 
-    /// Reads the collections folder again: before the picker opens and after an import.
+    /// The collections folder, made if it was not there yet: what "Open folder" shows.
+    pub fn collections_folder(&self) -> io::Result<PathBuf> {
+        let folder = self.path(COLLECTIONS)?;
+        std::fs::create_dir_all(&folder)?;
+        Ok(folder)
+    }
+
+    /// Reads the collections folder again: before the picker or the collections list opens and after an import.
     pub fn reload_collections(&self, session: &mut Session, name: &dyn Fn(&'static str) -> String) {
         session.set_collections(Collection::load(self.collection_files()), name);
     }
@@ -278,6 +285,20 @@ mod tests {
             session.round().target().iter().collect::<String>(),
             "one two three"
         );
+    }
+
+    #[test]
+    fn the_collections_folder_is_made_before_it_is_shown() {
+        let dir = crate::TestDir::new();
+        let store = Store::at(dir.0.join("typer"));
+        let folder = dir.0.join("typer/collections");
+        assert!(!folder.exists());
+        assert_eq!(store.collections_folder().unwrap(), folder);
+        assert!(folder.is_dir());
+        // Again, with a collection in it: nothing is lost.
+        std::fs::write(folder.join("mine.json"), b"{}").unwrap();
+        assert_eq!(store.collections_folder().unwrap(), folder);
+        assert!(folder.join("mine.json").is_file());
     }
 
     #[test]

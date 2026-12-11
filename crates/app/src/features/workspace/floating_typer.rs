@@ -105,6 +105,8 @@ mod tests {
     use super::super::{Overlay, Workspace};
     use crate::features::typer::TyperView;
 
+    const P: &str = "features::workspace::floating_typer::tests::";
+
     const TOGGLE: &str = if cfg!(target_os = "macos") {
         "cmd-shift-y"
     } else {
@@ -259,6 +261,82 @@ mod tests {
         draw(&mut cx);
         assert!(cx.debug_bounds("floating-typer").is_none());
         cx.update(|window, _| assert!(origin.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn the_gear_and_the_settings_key_open_the_stats_screen_and_esc_returns_to_the_round(
+        cx: &mut TestAppContext,
+    ) {
+        if isolated(&format!(
+            "{P}the_gear_and_the_settings_key_open_the_stats_screen_and_esc_returns_to_the_round"
+        )) {
+            return;
+        }
+        let (ws, mut cx, _origin) = window(cx);
+        cx.simulate_keystrokes(TOGGLE);
+        draw(&mut cx);
+        let view = typer(&ws, &cx);
+        let target: String = view.read_with(&cx, |view, _| {
+            view.session().round().target().iter().collect()
+        });
+        let first = target.chars().next().unwrap().len_utf8();
+        cx.simulate_input(&target[..first]);
+        assert!(view.read_with(&cx, |view, _| view.ticking()));
+        let round = |cx: &VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                (
+                    view.session().round_number(),
+                    view.session().round().typed().len(),
+                )
+            })
+        };
+        let kept = round(&cx);
+
+        // The app binds this key to Configuration; inside the panel it is the panel's.
+        let settings = if cfg!(target_os = "macos") {
+            "cmd-,"
+        } else {
+            "ctrl-,"
+        };
+        cx.simulate_keystrokes(settings);
+        draw(&mut cx);
+        assert!(cx.debug_bounds("typer-stats").is_some());
+        assert!(cx.debug_bounds("typer-typing").is_none());
+        cx.update(|window, cx| {
+            assert!(
+                matches!(ws.read(cx).overlay, Some((Overlay::Docs(_), _))),
+                "Configuration opened underneath"
+            );
+            assert!(view.focus_handle(cx).is_focused(window));
+        });
+        assert!(
+            !view.read_with(&cx, |view, _| view.ticking()),
+            "no timer on the stats screen"
+        );
+        // Nothing typed here reaches the round, and Enter starts no other one.
+        cx.simulate_input("x");
+        cx.simulate_keystrokes("a enter tab backspace");
+        assert_eq!(round(&cx), kept);
+
+        cx.simulate_keystrokes("escape");
+        draw(&mut cx);
+        assert!(cx.debug_bounds("typer-typing").is_some(), "Esc goes back");
+        assert!(
+            cx.debug_bounds("floating-typer").is_some(),
+            "and hides nothing"
+        );
+        assert_eq!(round(&cx), kept, "the round is kept");
+        assert!(view.read_with(&cx, |view, _| view.ticking()));
+
+        // The gear opens it too; the same key closes it.
+        let gear = cx.debug_bounds("typer-gear").unwrap().center();
+        cx.simulate_click(gear, Modifiers::none());
+        draw(&mut cx);
+        assert!(cx.debug_bounds("typer-stats").is_some());
+        cx.simulate_keystrokes(settings);
+        draw(&mut cx);
+        assert!(cx.debug_bounds("typer-typing").is_some());
+        assert_eq!(round(&cx), kept);
     }
 
     #[gpui::test]

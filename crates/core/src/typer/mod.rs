@@ -7,6 +7,7 @@
 //! the text to write and [`Message`]s (a catalog key plus its arguments) for
 //! every sentence the logic composes.
 
+mod calendar;
 mod key_stats;
 mod keys;
 mod round;
@@ -16,6 +17,7 @@ mod typing;
 #[cfg(test)]
 mod vectors;
 
+pub use calendar::*;
 pub use key_stats::*;
 pub use keys::*;
 pub use round::*;

@@ -1,45 +1,69 @@
 //! The results' drawings: the history bars, the round's speed curve and the
-//! record's particle burst. Paint only; none takes input.
+//! record's particle burst. Paint only; the bars take a click when asked to.
 
 use std::f32::consts::TAU;
+use std::rc::Rc;
 
 use gpui_kit::component::h_flex;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::parts::pt;
 use crate::shared::ui;
 
-/// The bars' height, in points.
-const BARS: f32 = 48.;
+/// What a click on a bar does with its index.
+pub(super) type SelectBar = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-/// One bar per round, oldest first, the last one highlighted.
-pub(super) fn wpm_bars(wpms: &[f64]) -> Div {
+/// One bar per round, oldest first, `height` points tall, the `selected` one (the last when None) highlighted.
+/// With `on_select` every column takes a click, the whole of it and not only its bar.
+pub(super) fn wpm_bars(
+    wpms: &[f64],
+    height: f32,
+    selected: Option<usize>,
+    on_select: Option<SelectBar>,
+) -> Div {
     let top = wpms.iter().copied().fold(0., f64::max);
     let low = wpms.iter().copied().fold(f64::INFINITY, f64::min) * 0.7;
-    let last = wpms.len().saturating_sub(1);
+    let highlighted = selected.unwrap_or(wpms.len().saturating_sub(1));
     h_flex()
         .items_end()
         .gap(px(5.))
-        .h(pt(BARS))
+        .h(pt(height))
         .children(wpms.iter().enumerate().map(|(index, wpm)| {
-            let height = if top > low {
-                6. + (BARS - 6.) * ((wpm - low) / (top - low)) as f32
+            let tall = if top > low {
+                6. + (height - 6.) * ((wpm - low) / (top - low)) as f32
             } else {
-                BARS
+                height
             };
-            let bar = div()
+            let group = SharedString::from(format!("typer-bar-{index}"));
+            let bar = div().h(pt(tall)).rounded_t(px(3.)).map(|bar| {
+                if index == highlighted {
+                    bar.bg(linear_gradient(
+                        180.,
+                        linear_color_stop(ui::accent(), 0.),
+                        linear_color_stop(ui::danger(), 1.),
+                    ))
+                } else {
+                    bar.bg(ui::accent().opacity(0.3))
+                        .group_hover(group.clone(), |style| style.bg(ui::accent().opacity(0.65)))
+                }
+            });
+            let column = div()
+                .id(("typer-bar", index))
+                .flex()
+                .flex_col()
+                .justify_end()
                 .flex_1()
                 .max_w(pt(22.))
-                .h(pt(height))
-                .rounded_t(px(3.));
-            if index == last {
-                bar.bg(linear_gradient(
-                    180.,
-                    linear_color_stop(ui::accent(), 0.),
-                    linear_color_stop(ui::danger(), 1.),
-                ))
-            } else {
-                bar.bg(ui::accent().opacity(0.3))
+                .h_full()
+                .child(bar);
+            match on_select.clone() {
+                Some(on_select) => column
+                    .group(group)
+                    .debug_selector(move || format!("typer-bar-{index}"))
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| on_select(index, window, cx)),
+                None => column,
             }
         }))
 }

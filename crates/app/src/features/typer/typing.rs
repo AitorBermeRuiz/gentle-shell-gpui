@@ -5,7 +5,8 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gentle_core::typer::{Lang, Mark, line_window, mark_runs, wrap_lines};
-use gpui_kit::component::h_flex;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -145,7 +146,26 @@ impl TyperView {
                                     this.toggle_language(cx);
                                 }
                             }))
-                    })),
+                    }))
+                    .child({
+                        let tooltip = format!(
+                            "{} ({})",
+                            language::text(cx, "typer.stats.open"),
+                            ui::shortcut(",")
+                        );
+                        div()
+                            .id("typer-gear")
+                            .debug_selector(|| "typer-gear".into())
+                            .flex_none()
+                            .cursor_pointer()
+                            .text_color(ui::muted())
+                            .hover(|style| style.text_color(ui::accent()))
+                            .child(Icon::new(IconName::Settings).size(pt(14.)))
+                            .tooltip(move |window, cx| {
+                                ui::tooltip(tooltip.clone()).build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.open_stats(cx)))
+                    }),
             )
             .child(
                 div()
@@ -264,7 +284,7 @@ impl TyperView {
                 action_button(
                     "typer-again",
                     language::text(cx, "typer.another_round"),
-                    "Enter",
+                    Some("Enter"),
                     true,
                 )
                 .debug_selector(|| "typer-again".into())
@@ -274,7 +294,7 @@ impl TyperView {
                 action_button(
                     "typer-close",
                     language::text(cx, "typer.close"),
-                    "Esc",
+                    Some("Esc"),
                     false,
                 )
                 .debug_selector(|| "typer-close".into())
